@@ -370,8 +370,10 @@ async fn a_sealed_rollout_appends_no_further_turn_however_a_call_addresses_the_j
 
         // Sealing through the later spelling: it seals the one trajectory when the
         // spelling names the same job, and seals a trajectory of its OWN job when it names
-        // another — in both cases the seal belongs to the job the ARN resolves to.
-        let sealed = complete_rollout(&router, &later, "traj-1", "ready").await;
+        // another — in both cases the seal belongs to the job the ARN resolves to. The mark
+        // is the `failed` one, which is the seal that establishes a trajectory for the pair
+        // it names whether or not anything sampled it.
+        let sealed = complete_rollout(&router, &later, "traj-1", "failed").await;
         assert_eq!(
             sealed.status,
             200,
@@ -390,8 +392,8 @@ async fn a_sealed_rollout_appends_no_further_turn_however_a_call_addresses_the_j
                 .unwrap_or_else(|| panic!("case {case:?}: expected the sampled trajectory"));
             let expected = if same_job {
                 (
-                    state::TrajectoryStatus::Ready,
-                    Some(state::CompletionStatus::Ready),
+                    state::TrajectoryStatus::Failed,
+                    Some(state::CompletionStatus::Failed),
                 )
             } else {
                 (state::TrajectoryStatus::InProgress, None)
@@ -411,8 +413,8 @@ async fn a_sealed_rollout_appends_no_further_turn_however_a_call_addresses_the_j
         let again = sample(&router, &first, "traj-1", "once more", false).await;
         if same_job {
             let expected = state::AppendRefusal::Sealed {
-                status: state::TrajectoryStatus::Ready,
-                completion_status: Some(state::CompletionStatus::Ready),
+                status: state::TrajectoryStatus::Failed,
+                completion_status: Some(state::CompletionStatus::Failed),
             }
             .message("traj-1");
             assert_eq!(

@@ -7,11 +7,14 @@
 //! RULE: a lifecycle call whose own effect ESTABLISHES a resource's terminal status needs
 //! no prior record of that resource — it creates the record and applies the transition as
 //! one atomic step, so of any number of simultaneous identical calls exactly ONE commits
-//! and every other is refused by the status the winner established, while a call that only
-//! READS or SCORES that resource still reports it absent until the record exists. Here
-//! that is `CompleteRollout` sealing the `(JobArn, TrajectoryId)` pair of a job
-//! `SageMaker.CreateJob` minted and no `Sample` call ever materialised, against
-//! `UpdateReward`, which can only score a trajectory that exists.
+//! and every other is refused by the status the winner established — while a call that only
+//! READS or SCORES that resource, or that CLAIMS it reached a status it can only have
+//! reached by running, reports it absent until the record exists. Here that is
+//! `CompleteRollout` marking FAILED the `(JobArn, TrajectoryId)` pair of a job
+//! `SageMaker.CreateJob` minted and no `Sample` call ever materialised — the failure path a
+//! rollout takes before it issues any inference call — against the same mark asking for
+//! `ready` and against `UpdateReward`, each of which can only be served by a trajectory
+//! that exists.
 //!
 //! Only this suite can observe it end to end: the job half and the rollout half are
 //! separate crates with separate stores, and they agree solely because the control plane
@@ -308,7 +311,7 @@ fn rows() -> Vec<Row> {
             status: "failed",
         },
         Row {
-            case: "nine marks of a ready rollout, id at the length minimum",
+            case: "nine marks claiming success for a never-sampled rollout, id at the length minimum",
             category: JOB_CATEGORIES[0],
             job_name: "race-run-b",
             trajectory_id: "t".to_string(),
@@ -398,12 +401,14 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
     }
 }
 
-/// RULE: the mark of a rollout the control plane's job holds but no sampling call
+/// RULE: the FAILED mark of a rollout the control plane's job holds but no sampling call
 /// materialised is served — it creates the trajectory and seals it as one transition — so
 /// exactly one of N simultaneous identical marks is accepted, the others are refused
 /// `400 ValidationException` with the transition sentence, and the reward submission that
-/// follows is answered by the status the winning mark established. Before the mark exists
-/// there is no trajectory to score at all.
+/// follows is answered by the status the winning mark established. A mark claiming such a
+/// rollout completed successfully establishes nothing, so every one of N of those reports
+/// the trajectory absent instead. Before any mark exists there is no trajectory to score at
+/// all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
     for Row {
@@ -483,11 +488,19 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
             }
         }
 
+        // What the race resolves to follows from the status the marks ask for: the `failed`
+        // mark ESTABLISHES the trajectory, so exactly one commits and the rest are refused
+        // by the status the winner made, while a mark claiming the rollout completed
+        // successfully is served only by a record that already stands — of which a
+        // never-sampled rollout has none, so every one of them reports the pair absent.
+        let establishes = status == "failed";
+        let absent_sentence = format!("Trajectory {trajectory_id} not found for account {ACCOUNT}");
+        let expected_accepted = usize::from(establishes);
         assert_eq!(
             accepted.len(),
-            1,
-            "case {case:?}: expected exactly 1 of {marks} simultaneous marks to be accepted, \
-             got {} accepted and {} refused ({:?})",
+            expected_accepted,
+            "case {case:?}: expected exactly {expected_accepted} of {marks} simultaneous marks \
+             to be accepted, got {} accepted and {} refused ({:?})",
             accepted.len(),
             refused.len(),
             refused
@@ -495,69 +508,86 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
                 .map(|answer| (answer.status, answer.error_code()))
                 .collect::<Vec<_>>()
         );
-        let sentence = transition_sentence(&trajectory_id, status, status);
+        let expected_refusal = if establishes {
+            (
+                400,
+                "ValidationException".to_string(),
+                transition_sentence(&trajectory_id, status, status),
+            )
+        } else {
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                absent_sentence.clone(),
+            )
+        };
         for answer in &refused {
             assert_eq!(
-                (
-                    answer.status,
-                    answer.error_code().as_str(),
-                    answer.message().as_str()
-                ),
-                (400, "ValidationException", sentence.as_str()),
-                "case {case:?}: expected every losing mark to be refused 400 \
-                 ValidationException {sentence:?}, got {} {:?} / {}",
+                (answer.status, answer.error_code(), answer.message()),
+                expected_refusal,
+                "case {case:?}: expected every mark that did not commit to be answered \
+                 {expected_refusal:?}, got {} {:?} / {}",
                 answer.status,
                 answer.error_code(),
                 answer.text()
             );
         }
 
-        // The reward submission is answered by the status the one accepted mark
-        // established: a rollout sealed `failed` is terminal and admits no reward, while
-        // one sealed `ready` gets past the transition and is held to one score per
-        // captured turn — of which a never-sampled rollout has none.
+        // The reward submission is answered by what the race left behind: a rollout sealed
+        // `failed` is terminal and admits no reward, and where no mark established anything
+        // there is still no trajectory to score.
         let rewarded = update_reward(&router, &arn, &trajectory_id, &[0.5]).await;
-        let expected_message = if status == "ready" {
-            format!(
-                "Rewards list must contain one reward value per turn in the trajectory; \
-                 trajectory {trajectory_id} has 0 turn(s) but 1 reward value(s) were provided"
+        let expected_reward = if establishes {
+            (
+                400,
+                "ValidationException".to_string(),
+                transition_sentence(&trajectory_id, "reward_received", status),
             )
         } else {
-            transition_sentence(&trajectory_id, "reward_received", status)
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                absent_sentence,
+            )
         };
         assert_eq!(
-            (
-                rewarded.status,
-                rewarded.error_code().as_str(),
-                rewarded.message().as_str()
-            ),
-            (400, "ValidationException", expected_message.as_str()),
-            "case {case:?}: expected the reward submission to be answered by the sealed status, \
+            (rewarded.status, rewarded.error_code(), rewarded.message()),
+            expected_reward,
+            "case {case:?}: expected the reward submission to be answered {expected_reward:?}, \
              got {} {:?} / {}",
             rewarded.status,
             rewarded.error_code(),
             rewarded.text()
         );
 
-        // And a mark for a job the control plane never minted is still refused: the rollout
-        // belongs to a job, so a pair of no job names no trajectory to establish.
+        // And the same mark for a job the control plane never minted names a pair of its
+        // OWN: these calls route nothing to a model session, so they are served from this
+        // service's own trajectory records — the `failed` mark establishes one under that
+        // pair, while the mark claiming the rollout completed successfully is served only by
+        // a record that already stands and reports the trajectory absent.
         let ghost = format!("arn:aws:sagemaker:{REGION}:{ACCOUNT}:job/{category}/ghost-run");
-        let refused_ghost = complete_rollout(&router, &ghost, &trajectory_id, status, "ghost").await;
-        assert_eq!(
-            (
-                refused_ghost.status,
-                refused_ghost.error_code().as_str(),
-                refused_ghost.message().as_str()
-            ),
+        let ghost_mark = complete_rollout(&router, &ghost, &trajectory_id, status, "ghost").await;
+        let expected_ghost = if status == "failed" {
+            (200, String::new(), String::new())
+        } else {
             (
                 404,
-                "ResourceNotFoundException",
-                format!("Trajectory {trajectory_id} not found for account {ACCOUNT}").as_str()
+                "ResourceNotFoundException".to_string(),
+                format!("Trajectory {trajectory_id} not found for account {ACCOUNT}"),
+            )
+        };
+        assert_eq!(
+            (
+                ghost_mark.status,
+                ghost_mark.error_code(),
+                ghost_mark.message()
             ),
-            "case {case:?}: expected a mark for an unminted job to be refused, got {} {:?} / {}",
-            refused_ghost.status,
-            refused_ghost.error_code(),
-            refused_ghost.text()
+            expected_ghost,
+            "case {case:?}: expected the {status} mark of a pair under an unminted job to be \
+             answered {expected_ghost:?}, got {} {:?} / {}",
+            ghost_mark.status,
+            ghost_mark.error_code(),
+            ghost_mark.text()
         );
     }
 }

@@ -266,6 +266,7 @@ fn shared_refusal(case: &Case) -> state::SamplingRefusal {
     let answer = state::serve_sampling_turn(
         &*engine,
         &store,
+        &crate::harness::addressed_region(&case.job_arn),
         &state::TurnRequest {
             job_arn: &case.job_arn,
             trajectory_id: case.trajectory_id,
@@ -623,6 +624,7 @@ fn a_body_that_cannot_be_rendered_whole_is_reported_and_captures_nothing() {
         let answer = state::serve_sampling_turn(
             &*engine,
             &store,
+            &crate::harness::addressed_region(&arn),
             &state::TurnRequest {
                 job_arn: &arn,
                 trajectory_id,
@@ -696,6 +698,7 @@ fn a_call_refused_on_its_own_terms_is_refused_before_any_body_is_rendered() {
         let answer = state::serve_sampling_turn(
             &*engine,
             &store,
+            &crate::harness::addressed_region(&case.job_arn),
             &state::TurnRequest {
                 job_arn: &case.job_arn,
                 trajectory_id: case.trajectory_id,

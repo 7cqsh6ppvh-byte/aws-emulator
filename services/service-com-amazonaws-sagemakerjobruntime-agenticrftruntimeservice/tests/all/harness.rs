@@ -58,16 +58,23 @@ pub const DEFAULT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 
 /// A SigV4 `Authorization` header whose credential scope names `service` — the primary
 /// routing signal `resolve_route_key` reads — presenting `access_key_id`, which is what
-/// names the principal the request speaks for. Request authentication is off on the test
-/// router, so the signature itself is never checked.
+/// names the principal the request speaks for, and addressing `region`, which is the
+/// Region the call is served in. Request authentication is off on the test router, so the
+/// signature itself is never checked.
 #[must_use]
-pub fn authorization_as(access_key_id: &str, service: &str) -> String {
+pub fn authorization_in_region(access_key_id: &str, service: &str, region: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 \
-         Credential={access_key_id}/20240101/us-east-1/{service}/aws4_request, \
+         Credential={access_key_id}/20240101/{region}/{service}/aws4_request, \
          SignedHeaders=host, Signature=\
          0000000000000000000000000000000000000000000000000000000000000000"
     )
+}
+
+/// The same header, addressing [`REGION`].
+#[must_use]
+pub fn authorization_as(access_key_id: &str, service: &str) -> String {
+    authorization_in_region(access_key_id, service, REGION)
 }
 
 /// The same header, presenting [`DEFAULT_ACCESS_KEY_ID`].
@@ -193,6 +200,12 @@ pub fn mounted_with_identity() -> (Arc<engine::InMemoryEngine>, MultiServiceRout
 
 /// Dispatch one request to `path` with `headers` and `body`, signed for this service with
 /// [`DEFAULT_ACCESS_KEY_ID`], and reduce the answer.
+///
+/// The call ADDRESSES the Region the `JobArn` it carries names ([`carried_region`]), which
+/// is the ordinary case: a caller reaches the endpoint of the Region its job lives in, and
+/// an ARN addressed to any other Region is refused for that before anything it names is
+/// resolved (`state::unservable_job_arn_message`). A suite about THAT rule chooses the
+/// Region itself ([`send_in_region`]).
 pub async fn send(
     router: &MultiServiceRouter,
     path: &str,
@@ -200,6 +213,19 @@ pub async fn send(
     body: Vec<u8>,
 ) -> Reply {
     send_as(router, DEFAULT_ACCESS_KEY_ID, path, headers, body).await
+}
+
+/// The Region the `JobArn` among `headers` names, or [`REGION`] when the headers carry no
+/// job ARN with a Region of its own.
+#[must_use]
+pub fn carried_region(headers: &[(&str, &str)]) -> String {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(JOB_ARN_HEADER))
+        .map_or_else(
+            || REGION.to_string(),
+            |(_, job_arn)| addressed_region(job_arn),
+        )
 }
 
 /// The same dispatch, presenting `access_key_id` — the one thing that names the principal
@@ -212,10 +238,40 @@ pub async fn send_as(
     headers: &[(&str, &str)],
     body: Vec<u8>,
 ) -> Reply {
+    let region = carried_region(headers);
+    send_addressing(router, access_key_id, &region, path, headers, body).await
+}
+
+/// The same dispatch, addressing `region`: the Region the call is served in, which is what
+/// an input ARN of this service has to agree with. A suite that varies the Region a job ARN
+/// names reaches the emulator through this.
+pub async fn send_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Reply {
+    send_addressing(router, DEFAULT_ACCESS_KEY_ID, region, path, headers, body).await
+}
+
+/// The ONE dispatch every helper above funnels through: it presents `access_key_id` and
+/// addresses `region`.
+pub async fn send_addressing(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    region: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> Reply {
     let mut request = http::Request::builder()
         .method("POST")
         .uri(format!("https://{HOST}{path}"))
-        .header("authorization", authorization_as(access_key_id, SIGNING_NAME))
+        .header(
+            "authorization",
+            authorization_in_region(access_key_id, SIGNING_NAME, region),
+        )
         .header("host", HOST);
     for (name, value) in headers {
         request = request.header(*name, *value);
@@ -315,6 +371,21 @@ pub fn job_arn(partition: &str, region: &str, account: &str, category: &str, nam
 #[must_use]
 pub fn minted_job_arn(category: &str, name: &str) -> String {
     job_arn("aws", REGION, ACCOUNT, category, name)
+}
+
+/// The Region a call carrying `job_arn` is served in when the caller addressed the Region
+/// the ARN itself names — the ordinary case, and the one a suite about anything OTHER than
+/// how a call addresses its job wants: an ARN addressed to another Region is refused for
+/// its addressing before anything it names is resolved
+/// (`state::unservable_job_arn_message`).
+///
+/// A value naming no Region (the empty Region field the `@pattern` admits) is served in
+/// [`REGION`], the Region this emulator's own ARNs are minted in.
+#[must_use]
+pub fn addressed_region(job_arn: &str) -> String {
+    ::service_common::arn::region_of(job_arn, "sagemaker")
+        .unwrap_or(REGION)
+        .to_string()
 }
 
 /// Record the job `category` / `name`, addressable at `arn`, in the shared job directory —

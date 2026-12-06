@@ -237,10 +237,12 @@ async fn create_job(
 }
 
 /// One `Sample` or `SampleWithResponseStream` call, as a runtime client makes it: the job
-/// ARN and the trajectory id in headers, the inference payload as the body.
+/// ARN and the trajectory id in headers, the inference payload as the body, addressed to
+/// the Region the client reaches the runtime in — which an input ARN has to agree with.
 async fn sample(
     router: &MultiServiceRouter,
     streamed: bool,
+    region: &str,
     job_arn: &str,
     trajectory_id: &str,
     payload: &Value,
@@ -254,7 +256,7 @@ async fn sample(
         router,
         "POST",
         path,
-        "us-east-1",
+        region,
         &[
             (JOB_ARN_HEADER, job_arn),
             (TRAJECTORY_ID_HEADER, trajectory_id),
@@ -264,9 +266,10 @@ async fn sample(
     .await
 }
 
-/// One `CompleteRollout` call.
+/// One `CompleteRollout` call, addressed to `region`.
 async fn complete_rollout(
     router: &MultiServiceRouter,
+    region: &str,
     job_arn: &str,
     trajectory_id: &str,
     status: &str,
@@ -275,7 +278,7 @@ async fn complete_rollout(
         router,
         "POST",
         "/complete-rollout",
-        "us-east-1",
+        region,
         &[(JOB_ARN_HEADER, job_arn)],
         serde_json::to_vec(&json!({
             "TrajectoryId": trajectory_id,
@@ -287,9 +290,11 @@ async fn complete_rollout(
     .await
 }
 
-/// One `UpdateReward` call: `Rewards` is "one reward value per turn in the trajectory".
+/// One `UpdateReward` call, addressed to `region`: `Rewards` is "one reward value per turn
+/// in the trajectory".
 async fn update_reward(
     router: &MultiServiceRouter,
+    region: &str,
     job_arn: &str,
     trajectory_id: &str,
     rewards: &[f64],
@@ -298,7 +303,7 @@ async fn update_reward(
         router,
         "POST",
         "/update-reward",
-        "us-east-1",
+        region,
         &[(JOB_ARN_HEADER, job_arn)],
         serde_json::to_vec(&json!({
             "TrajectoryId": trajectory_id,
@@ -446,7 +451,7 @@ async fn a_client_samples_the_job_the_control_plane_minted_for_it() {
 
         let mut completion_ids: BTreeSet<String> = BTreeSet::new();
         for (index, (payload, streamed)) in turns.iter().enumerate() {
-            let served = sample(&router, *streamed, &arn, trajectory_id, payload).await;
+            let served = sample(&router, *streamed, region, &arn, trajectory_id, payload).await;
             assert_eq!(
                 served.status,
                 200,
@@ -546,7 +551,7 @@ async fn a_client_samples_the_job_the_control_plane_minted_for_it() {
         // The trajectory the sampling calls created is in the store the NEXT request
         // reads: sealing it and rewarding it — one reward per captured turn — can only
         // succeed if those turns were persisted under the minted ARN.
-        let sealed = complete_rollout(&router, &arn, trajectory_id, "ready").await;
+        let sealed = complete_rollout(&router, region, &arn, trajectory_id, "ready").await;
         assert_eq!(
             sealed.status,
             200,
@@ -559,7 +564,7 @@ async fn a_client_samples_the_job_the_control_plane_minted_for_it() {
         let rewards: Vec<f64> = (0..turns.len())
             .map(|index| 0.25 + index as f64)
             .collect();
-        let rewarded = update_reward(&router, &arn, trajectory_id, &rewards).await;
+        let rewarded = update_reward(&router, region, &arn, trajectory_id, &rewards).await;
         assert_eq!(
             rewarded.status,
             200,
@@ -574,9 +579,11 @@ async fn a_client_samples_the_job_the_control_plane_minted_for_it() {
 }
 
 /// RULE (the re-addressed half): a job is resolved by the category and name its ARN
-/// carries, so the job a create minted is served however a caller addresses it — this
-/// emulator serves one account in one Region, and partition, Region and account are how an
-/// ARN is addressed, not which job it names.
+/// carries, so the job a create minted is served however a caller addresses it — the
+/// partition and the account are how an ARN is addressed, not which job it names, and a
+/// caller reaching the runtime in another Region with that Region's ARN is served the same
+/// job. What an ARN may NOT do is name a Region other than the one serving the call: that
+/// is refused before any lookup, and the runtime crate's own suites pin it.
 #[tokio::test]
 async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -595,17 +602,29 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
     // reports as the job that served the turn.
     let expected_model = format!("{}/rollout-9", JOB_CATEGORIES[0]);
 
-    // Rows differ along the partition, Region and account the sampling call addresses the
-    // SAME created job through — including the empty Region the runtime's pattern admits
-    // (`[a-z0-9\-]*`). That these collapse onto one job is the directory's stated rule for
-    // an emulator serving a single account and Region
+    // Rows differ along the partition, the account and the Region the sampling call
+    // addresses the SAME created job through — including the empty Region the runtime's
+    // pattern admits (`[a-z0-9\-]*`), which names no Region at all — each call made in the
+    // Region its ARN names. That these collapse onto one job is the directory's stated rule
+    // for an emulator serving a single account
     // (`services/common/src/agentic_rft_jobs.rs`, `JobDirectory::get_by_arn`), which the
     // control plane and this data plane share; the crate-level rows for it are in the
     // runtime's own `tests/all/job_resolution.rs`.
-    let rows: Vec<(&str, String)> = vec![
-        ("the ARN CreateJob answered", minted),
+    let rows: Vec<(&str, String, &str)> = vec![
+        ("the ARN CreateJob answered", minted, "us-east-1"),
         (
-            "another Region and account",
+            "another account, in the Region of the create",
+            job_arn(
+                "aws",
+                "us-east-1",
+                "123456789012",
+                JOB_CATEGORIES[0],
+                "rollout-9",
+            ),
+            "us-east-1",
+        ),
+        (
+            "another Region and account, reached in that Region",
             job_arn(
                 "aws",
                 "eu-west-1",
@@ -613,9 +632,10 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
                 JOB_CATEGORIES[0],
                 "rollout-9",
             ),
+            "eu-west-1",
         ),
         (
-            "another partition",
+            "another partition, reached in its Region",
             job_arn(
                 "aws-cn",
                 "cn-north-1",
@@ -623,9 +643,10 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
                 JOB_CATEGORIES[0],
                 "rollout-9",
             ),
+            "cn-north-1",
         ),
         (
-            "a gov partition and account",
+            "a gov partition and account, reached in its Region",
             job_arn(
                 "aws-us-gov",
                 "us-gov-west-1",
@@ -633,19 +654,22 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
                 JOB_CATEGORIES[0],
                 "rollout-9",
             ),
+            "us-gov-west-1",
         ),
         (
             "the empty Region the pattern admits",
             job_arn("aws", "", "123456789012", JOB_CATEGORIES[0], "rollout-9"),
+            "us-east-1",
         ),
     ];
 
-    for (index, (case, arn)) in rows.iter().enumerate() {
+    for (index, (case, arn, region)) in rows.iter().enumerate() {
         for streamed in [false, true] {
             let trajectory_id = format!("traj-{index}-{streamed}");
             let served = sample(
                 &router,
                 streamed,
+                region,
                 arn,
                 &trajectory_id,
                 &chat_payload("addressed differently"),
@@ -674,10 +698,13 @@ async fn the_minted_job_is_served_however_the_data_plane_addresses_it() {
     }
 }
 
-/// RULE (the refused half): a well-formed `JobArn` that no create minted resolves to no
-/// job, so the sampling call is refused `400 ValidationException` naming the ARN the
-/// request carried, and nothing is captured — the refused pair holds no trajectory for
-/// `CompleteRollout` to seal.
+/// RULE (the refused half): a well-formed `JobArn` the runtime cannot serve a sampling call
+/// for is refused `400 ValidationException` naming the value, and nothing is captured — the
+/// refused pair holds no trajectory for a later call to read. WHICH sentence it carries
+/// follows from WHAT the ARN cannot name: one whose job category no job is created under
+/// names no job of any category and is refused for that before any lookup, while an ARN of a
+/// category jobs ARE created under, that no create minted, is refused by the lookup naming
+/// the ARN.
 #[tokio::test]
 async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
     /// What the control plane holds when the refused call is made.
@@ -688,12 +715,22 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
         Created(&'static str, &'static str),
     }
 
-    // Rows differ along WHY the ARN resolves to nothing: nothing was created, another
-    // name of the same category was, the name is held under the other category, the name
-    // differs only in case, or the ARN's category segment is one no `JobCategory` can
-    // name (the control plane's `JobArn` carries `[a-zA-Z0-9]+` there, while the runtime's
-    // pattern also admits `_` and `-`).
-    let rows: Vec<(&str, Setup, String)> = vec![
+    /// Why the row's ARN cannot be served, which is what decides the sentence.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Refused {
+        /// The category is one jobs are created under, but no create minted this job.
+        NoSuchJob,
+        /// The category segment names a category no job is created under.
+        UnknownCategory(&'static str),
+    }
+
+    // Rows differ along WHY the ARN cannot be served: nothing was created, another name of
+    // the same category was, the name is held under the other category, the name differs
+    // only in case, or the ARN's category segment is one no `JobCategory` can name (the
+    // control plane's `JobArn` carries `[a-zA-Z0-9]+` there, while the runtime's pattern
+    // also admits `_` and `-`). Every call is made in the Region its ARN names, so no row
+    // is refused for how it is addressed.
+    let rows: Vec<(&str, Setup, String, Refused)> = vec![
         (
             "no job was ever created",
             Setup::Nothing,
@@ -704,6 +741,7 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 JOB_CATEGORIES[0],
                 "ghost-run",
             ),
+            Refused::NoSuchJob,
         ),
         (
             "another name of the same category",
@@ -715,6 +753,7 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 JOB_CATEGORIES[0],
                 "rollout-2",
             ),
+            Refused::NoSuchJob,
         ),
         (
             "the created name under the other category",
@@ -726,6 +765,7 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 JOB_CATEGORIES[0],
                 "rollout-1",
             ),
+            Refused::NoSuchJob,
         ),
         (
             "the created name in another case",
@@ -737,21 +777,23 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 JOB_CATEGORIES[0],
                 "ROLLOUT-1",
             ),
+            Refused::NoSuchJob,
         ),
         (
             "a category segment no JobCategory can name",
             Setup::Created(JOB_CATEGORIES[0], "rollout-1"),
             job_arn(
                 "aws",
-                "us-west-2",
+                "us-east-1",
                 "123456789012",
                 "agentic_rft",
                 "rollout-1",
             ),
+            Refused::UnknownCategory("agentic_rft"),
         ),
     ];
 
-    for (case, setup, arn) in rows {
+    for (case, setup, arn, refused_for) in rows {
         for streamed in [false, true] {
             let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
             let router = build_router(&engine);
@@ -766,9 +808,17 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 );
             }
 
+            let expected_message = match refused_for {
+                Refused::NoSuchJob => format!("Could not find job with jobArn {arn}"),
+                Refused::UnknownCategory(category) => {
+                    format!("Unrecognized job category '{category}' in ARN: {arn}")
+                }
+            };
+
             let refused = sample(
                 &router,
                 streamed,
+                "us-east-1",
                 &arn,
                 "traj-1",
                 &chat_payload("sample my own job"),
@@ -778,16 +828,16 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
                 (refused.status, refused.error_code().as_str()),
                 (400, "ValidationException"),
                 "case {case:?} (streamed={streamed}): expected 400 ValidationException for an \
-                 ARN no create minted, got {} {:?} / {}",
+                 ARN the runtime cannot serve, got {} {:?} / {}",
                 refused.status,
                 refused.error_code(),
                 refused.text()
             );
             assert_eq!(
                 refused.message(),
-                format!("Could not find job with jobArn {arn}"),
-                "case {case:?} (streamed={streamed}): expected the refusal to name the \
-                 request's own jobArn, got {:?}",
+                expected_message,
+                "case {case:?} (streamed={streamed}): expected the refusal {expected_message:?}, \
+                 got {:?}",
                 refused.message()
             );
             assert_eq!(
@@ -799,17 +849,33 @@ async fn an_arn_no_create_minted_is_refused_and_captures_nothing() {
             );
 
             // Nothing was captured: the pair the refused call named holds no trajectory,
-            // which is what the next request sees.
-            let sealed = complete_rollout(&router, &arn, "traj-1", "ready").await;
+            // which is what the next request sees. A seal claiming the rollout completed
+            // successfully can only be served by a record that exists, so it reports the
+            // trajectory absent — unless the ARN itself is one no call of this data plane
+            // is served for, which is refused the same way whichever operation carries it.
+            let sealed = complete_rollout(&router, "us-east-1", &arn, "traj-1", "ready").await;
+            let expected_seal = match refused_for {
+                Refused::NoSuchJob => (404, "ResourceNotFoundException".to_string()),
+                Refused::UnknownCategory(_) => (400, "ValidationException".to_string()),
+            };
             assert_eq!(
-                (sealed.status, sealed.error_code().as_str()),
-                (404, "ResourceNotFoundException"),
+                (sealed.status, sealed.error_code()),
+                expected_seal,
                 "case {case:?} (streamed={streamed}): expected the refused call to capture no \
-                 turn, so CompleteRollout finds no trajectory, got {} {:?} / {}",
+                 turn, so CompleteRollout answers {expected_seal:?}, got {} {:?} / {}",
                 sealed.status,
                 sealed.error_code(),
                 sealed.text()
             );
+            if refused_for == Refused::UnknownCategory("agentic_rft") {
+                assert_eq!(
+                    sealed.message(),
+                    expected_message,
+                    "case {case:?} (streamed={streamed}): expected the seal to be refused with \
+                     the same sentence the sampling call got, got {:?}",
+                    sealed.message()
+                );
+            }
         }
     }
 }

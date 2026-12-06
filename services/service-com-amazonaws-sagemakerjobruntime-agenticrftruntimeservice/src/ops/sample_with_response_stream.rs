@@ -201,6 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let turn = crate::state::serve_sampling_turn(
             &*self.engine,
             &state,
+            &crate::state::serving_region(ctx),
             &crate::state::TurnRequest {
                 job_arn: &job_arn,
                 trajectory_id: &trajectory_id,

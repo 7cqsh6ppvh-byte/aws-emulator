@@ -76,21 +76,38 @@
 //!
 //! # How this operation seals a rollout
 //!
-//! Sealing is ONE transition of the stored trajectory, and it is the transition that
-//! ESTABLISHES the trajectory's terminal status: the model makes no captured turn a
-//! precondition of it, so a resolved `(JobArn, TrajectoryId)` pair this emulator holds no
-//! trajectory under is CREATED and sealed in one step, under the lock the transition is
-//! applied in ([`crate::state::MissingTrajectory::Create`]). That is what makes exactly one
-//! of any number of simultaneous marks of one rollout the mark that commits.
+//! Sealing is ONE transition of the stored trajectory, and the two terminal statuses the
+//! `Status` member carries say different things about the rollout, so they are served by
+//! different records ([`crate::state::MissingTrajectory::for_seal`]):
+//!
+//! * `failed` is "Trajectory failed; terminal state, no further processing". A rollout that
+//!   failed before it issued any inference call is the normal case of it — the model makes
+//!   no captured turn a precondition of the mark — so a `(JobArn, TrajectoryId)` pair this
+//!   emulator holds no trajectory under is CREATED and sealed in one step, under the lock
+//!   the transition is applied in. That is what makes exactly one of any number of
+//!   simultaneous marks of one rollout the mark that commits.
+//! * `ready` is "Trajectory completed successfully; sealed and eligible for reward
+//!   submission", which is a claim ABOUT a rollout that ran, so it is served only by a
+//!   trajectory this service already holds and a pair it holds nothing under is reported
+//!   absent for the account, as the reward submission that only reads one is. `Status` is
+//!   optional and asks for `ready` when it is omitted.
 //!
 //! The lifecycle runs forwards once ([`crate::state::TrajectoryStatus::admits`]), so EVERY
-//! later seal is refused with the one sentence a transition the current status does not admit
-//! is worded with ([`crate::state::transition_message`]) — including a seal asking for the
-//! status the trajectory already holds, which `@idempotent` does NOT make succeed: the
-//! recorded service answers that repeat with the 400 `ValidationException` transition
-//! sentence. Nothing in this lifecycle answers the modelled `ConflictException`; the 409 this
-//! operation's error set declares is unreachable, and a conflicting re-seal is a refused
-//! TRANSITION rather than a conflict.
+//! later seal is refused with the one sentence the lifecycle words such a refusal with
+//! ([`crate::state::seal_refusal_message`]) — including a seal asking for the status the
+//! trajectory already holds, which `@idempotent` does NOT make succeed: the recorded service
+//! answers that repeat with the 400 `ValidationException` transition sentence, and answers a
+//! seal that would make a trajectory the platform already failed eligible again by naming
+//! that termination. Nothing in this lifecycle answers the modelled `ConflictException`; the
+//! 409 this operation's error set declares is unreachable, and a conflicting re-seal is a
+//! refused TRANSITION rather than a conflict.
+//!
+//! How the call ADDRESSES the job is settled before any of that, by the one reading of an
+//! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
+//! through [`crate::state::serve_rollout_trajectory`]): an ARN addressed to another Region,
+//! or naming a job category no job is created under, is refused 400 `ValidationException`.
+//! The JOB itself is not resolved here — this call routes no turn to a model session — so the
+//! only absence it reports is the trajectory's.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -260,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // IAM has already decided authorization under this operation's own IAM action by
         // the time this runs: the decision is taken in the layer every operation of this
@@ -284,28 +301,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `(JobArn, TrajectoryId)` pair is resolved through the ONE resolution both
         // rollout-lifecycle operations serve a call by, so this operation cannot disagree
-        // with `UpdateReward` about which pairs are refused, in which order, or with which
-        // sentence; what is this operation's own is the error it reports a refusal through,
-        // and what it does to the trajectory it is handed.
+        // with `UpdateReward` about how an ARN is read, which pairs are refused, in which
+        // order, or with which sentence; what is this operation's own is the error it reports
+        // a refusal through, and what it does to the trajectory it is handed.
         //
-        // Sealing is what ESTABLISHES the trajectory's terminal status — the model makes no
-        // captured turn a precondition of it — so a resolved pair this store holds nothing
-        // under is CREATED here rather than reported absent, under the same lock the
-        // transition below is applied in: of any number of simultaneous marks of one
-        // rollout, exactly one finds a trajectory in a status that admits the transition and
-        // every other is refused by it.
+        // Which record a seal is served by follows from the status it asks for: marking a
+        // rollout `failed` establishes the trajectory, so a pair this store holds nothing
+        // under is CREATED here, under the same lock the transition below is applied in — of
+        // any number of simultaneous marks of one rollout, exactly one finds a trajectory in
+        // a status that admits the transition and every other is refused by it — while a seal
+        // claiming the rollout completed successfully is served only by a record that already
+        // stands.
         crate::state::serve_rollout_trajectory(
-            &*self.engine,
             &state,
+            &crate::state::serving_region(ctx),
             &input.job_arn,
             &input.trajectory_id,
-            crate::state::MissingTrajectory::Create,
+            crate::state::MissingTrajectory::for_seal(requested),
             |trajectory, now| {
                 // One lifecycle, one predicate: a trajectory already in a terminal status
                 // cannot be sealed again, not even with the status it already holds.
                 let target = requested.lifecycle_status();
                 if !trajectory.status.admits(target) {
-                    return Err(validation(crate::state::transition_message(
+                    return Err(validation(crate::state::seal_refusal_message(
                         &input.trajectory_id,
                         target,
                         trajectory.status,
@@ -318,7 +336,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(CompleteRolloutOutput {})
             },
         )
-        .map_err(|refusal| refusal.into_modelled_error(service_quota_exceeded, not_found))?
+        .map_err(|refusal| {
+            refusal.into_modelled_error(service_quota_exceeded, validation, not_found)
+        })?
     }
 }
 

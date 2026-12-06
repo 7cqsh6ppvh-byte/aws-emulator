@@ -4,16 +4,18 @@
 //! pair.
 //!
 //! RULE: both rollout-lifecycle operations resolve the pair they carry through the same
-//! path, in the same order — the `JobArn` against the jobs the SageMaker control plane
-//! created, then the pair against this service's own trajectory map — so for one store and
-//! one pair they agree about the job: an ARN that resolves to no job is answered by both
-//! with the same `404 ResourceNotFoundException` naming the trajectory and the account the
-//! call is served for, and neither writes anything for it. What a resolved pair the map
-//! holds nothing under owes the caller is each operation's own, because it follows from
-//! what the operation DOES: `CompleteRollout` establishes the trajectory's terminal status,
-//! so it creates the record there, while `UpdateReward` can only score a trajectory that
-//! exists. What also stays each operation's own is the modelled error a refusal is reported
-//! through and what it then does to the trajectory: the two model the same errors
+//! path, in the same order — how the `JobArn` ADDRESSES a job first, then the pair against
+//! this service's own trajectory map — so for one store and one pair they agree about what
+//! the pair names: a pair the map holds no trajectory under is answered by both with the
+//! same `404 ResourceNotFoundException` naming the trajectory and the account the call is
+//! served for whenever the call can only be served by a record that exists, and neither
+//! writes anything for it. What such a pair owes the caller is otherwise each operation's
+//! own, because it follows from what the operation DOES: the `failed` mark of
+//! `CompleteRollout` establishes the trajectory's terminal status, so it creates the record
+//! there, while `UpdateReward` and a seal claiming success can only be served by a
+//! trajectory that exists. What also stays each operation's own is the modelled error a
+//! refusal is reported through and what it then does to the trajectory: the two model the
+//! same errors
 //! (`smithy_query(query="operation",operation="CompleteRollout,UpdateReward")` — both bind
 //! `ResourceNotFoundException` 404, `ServiceQuotaExceededException` 402 and
 //! `ValidationException` 400)
@@ -21,11 +23,10 @@
 //!
 //! The rows span what the rule generalises over: WHY the pair fails to resolve (no job was
 //! ever created, the job resolves but the id was never sampled, a sibling id of the same
-//! job was sampled instead, the job was deleted under a captured trajectory, the name was
-//! re-created under the other job category), where it resolves (the minted ARN, an ARN in
-//! another partition, Region and account, an id at the modelled 256-character maximum, a
-//! job deleted and re-created at the same ARN), the number of captured turns, and — in the
-//! keying suite — which pair of several in one store the call names.
+//! job was sampled instead), where it resolves (the minted ARN, an ARN in another partition
+//! and account, an id at the modelled 256-character maximum, a job deleted or re-created
+//! under the trajectory the sampling calls captured), the number of captured turns, and —
+//! in the keying suite — which pair of several in one store the call names.
 //!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
 //! afterwards the way the NEXT request would read it.
@@ -156,11 +157,9 @@ enum Directory {
 /// What the shared resolution owes a row's pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
-    /// The `JobArn` resolves to no job, so both operations answer the shared 404 and
-    /// neither writes anything.
-    JobUnresolved,
-    /// The job resolves but the map holds no trajectory under the pair: the seal creates
-    /// one, the reward submission reports the pair absent.
+    /// The map holds no trajectory under the pair, so a call that can only be served by
+    /// one — the reward submission, and the seal that claims the rollout completed
+    /// successfully — reports the pair absent, identically.
     NoRecord,
     /// The pair names a stored, in-progress trajectory, so each operation goes on to its
     /// own rules and neither answers 404.
@@ -198,7 +197,7 @@ fn rows() -> Vec<Row> {
             sampled_id: None,
             turns: 0,
             directory: Directory::NeverCreated,
-            expected: Expected::JobUnresolved,
+            expected: Expected::NoRecord,
         },
         Row {
             case: "the job resolves but the id was never sampled",
@@ -231,7 +230,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some("traj-1".to_string()),
             turns: 3,
             directory: Directory::Deleted,
-            expected: Expected::JobUnresolved,
+            expected: Expected::Resolves,
         },
         Row {
             case: "the name was re-created under the other job category",
@@ -242,7 +241,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some("traj-1".to_string()),
             turns: 1,
             directory: Directory::RecreatedUnderOtherCategory,
-            expected: Expected::JobUnresolved,
+            expected: Expected::Resolves,
         },
         Row {
             case: "an ARN in another partition, Region and account, then deleted",
@@ -259,7 +258,7 @@ fn rows() -> Vec<Row> {
             sampled_id: Some(at_max_id.clone()),
             turns: 1,
             directory: Directory::Deleted,
-            expected: Expected::JobUnresolved,
+            expected: Expected::Resolves,
         },
         Row {
             case: "the minted ARN with one captured turn",
@@ -386,20 +385,14 @@ async fn both_rollout_paths_resolve_one_pair_the_same_way() {
                 row.trajectory_id
             );
             let (expected_status, expected_code, expected_message) = match row.expected {
-                Expected::JobUnresolved => (
+                // Neither a reward submission nor a seal claiming success is served by a
+                // pair the store holds nothing under.
+                Expected::NoRecord => (
                     404,
                     "ResourceNotFoundException",
                     not_found_sentence.clone(),
                 ),
-                Expected::NoRecord if operation == "UpdateReward" => (
-                    404,
-                    "ResourceNotFoundException",
-                    not_found_sentence.clone(),
-                ),
-                // The seal establishes the trajectory, whether or not one was sampled.
-                Expected::NoRecord | Expected::Resolves if operation == "CompleteRollout" => {
-                    (200, "", String::new())
-                }
+                Expected::Resolves if operation == "CompleteRollout" => (200, "", String::new()),
                 // A trajectory `CompleteRollout` has not sealed admits no reward
                 // transition.
                 _ => (
@@ -470,12 +463,12 @@ async fn both_rollout_paths_resolve_one_pair_the_same_way() {
         // else, is served.
         let (first_name, first) = &answers[0];
         let (second_name, second) = &answers[1];
-        if row.expected == Expected::JobUnresolved {
+        if row.expected == Expected::NoRecord {
             assert_eq!(
                 (first.status, first.error_code(), first.message()),
                 (second.status, second.error_code(), second.message()),
-                "case {case:?}: expected {first_name} and {second_name} to refuse an ARN that \
-                 resolves to no job identically, got {} {:?}/{:?} and {} {:?}/{:?}",
+                "case {case:?}: expected {first_name} and {second_name} to report a pair the \
+                 store holds nothing under identically, got {} {:?}/{:?} and {} {:?}/{:?}",
                 first.status,
                 first.error_code(),
                 first.message(),

@@ -18,29 +18,37 @@
 //!
 //! Each of the last two is ONE transition of the stored trajectory, admitted only
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused with one
-//! sentence when it is not ([`transition_message`]). A captured turn is no
-//! precondition of sealing: sealing is what establishes the trajectory's terminal
-//! status, so `CompleteRollout` CREATES the record for a resolved pair nothing
-//! sampled, under the same lock that applies the transition
-//! ([`MissingTrajectory::Create`]) — which is what makes exactly one of any number
-//! of simultaneous marks the one that commits.
+//! sentence when it is not ([`seal_refusal_message`], [`transition_message`]). A
+//! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
+//! before it issued any inference call is the normal case of it, so that mark is what
+//! establishes the trajectory and its terminal status, under the same lock that applies
+//! the transition ([`MissingTrajectory::for_seal`]) — which is what makes exactly one of
+//! any number of simultaneous marks the one that commits. A seal claiming the rollout
+//! completed successfully is a claim ABOUT a rollout that ran, so it is served only by a
+//! record this store already holds, as the reward submission is.
 //!
 //! The job itself is NOT a resource of this store. This service is the data plane
 //! of a job the SageMaker control plane created: its model binds no operation that
 //! creates, lists or deletes a job, so the job a call names is resolved against the
 //! SHARED job directory ([`::service_common::agentic_rft_jobs::JobDirectory`]) that
 //! the control plane writes when it mints one — see [`job_directory`] and
-//! [`job_not_found_message`]. A `JobArn` the member's own modelled constraints admit
-//! (`@length` 1..256 and the ARN `@pattern`, which allow any partition, region,
-//! account and job name) but that no create ever minted names no job, and EVERY
-//! operation of this data plane refuses a call for it rather than serving it: a
-//! sampling call because the turn can be routed to no model session, and
-//! `CompleteRollout` and `UpdateReward` because a trajectory lives inside the job its
-//! key names, so the pair names no trajectory of it either
-//! ([`unresolved_job_trajectory_message`], which the rollout pair reaches through the
-//! one resolution both of them serve a call by, [`serve_rollout_trajectory`], as the
-//! sampling pair reaches its own through [`serve_sampling_turn`]). Beside that, a
-//! sampling call is refused
+//! [`job_not_found_message`]. WHAT a call's `JobArn` names is read in two steps:
+//!
+//! * the ARN itself, which is a property of the request and of nothing it names, so it
+//!   is settled before any lookup and alike on all four operations
+//!   ([`unservable_job_arn_message`]): an ARN addressed to another Region names a
+//!   resource of another endpoint, and one whose resource path names a job category no
+//!   job is created under names no job of any;
+//! * then the JOB, for the calls that have to route the request to it. A sampling call
+//!   routes a turn to the job's model session, so a `JobArn` no create ever minted is
+//!   refused rather than served an inference ([`serve_sampling_turn`]). `CompleteRollout`
+//!   and `UpdateReward` route nothing — they move the lifecycle status of a trajectory
+//!   this store owns — so they are served from these records whatever the directory
+//!   holds, and the only absence they report is the trajectory's, for the ACCOUNT the
+//!   call is served for ([`trajectory_not_found_message`], through the one resolution
+//!   both of them serve a call by, [`serve_rollout_trajectory`]).
+//!
+//! Beside that, a sampling call is refused
 //! on state this service owns: a trajectory `CompleteRollout` has sealed, and the
 //! emulator bounds below.
 
@@ -175,6 +183,44 @@ pub fn transition_message(
         target.as_str(),
         current.as_str()
     )
+}
+
+/// How this service refuses a lifecycle call that would make a trajectory the platform
+/// already failed usable again.
+///
+/// `failed` is the status a rollout the platform terminated holds — "Trajectory failed;
+/// terminal state, no further processing" — so a call asking for the status that makes a
+/// trajectory eligible for further processing is answered by naming that termination,
+/// rather than as a bare inadmissible transition: the caller's rollout did not merely
+/// take a step the lifecycle forbids, the platform ended it.
+///
+/// Built from the request's own trajectory id, which is what the caller is told to quote.
+#[must_use]
+pub fn platform_termination_message(trajectory_id: &str) -> String {
+    format!(
+        "Trajectory {trajectory_id} was terminated by the platform. Contact AWS support with \
+         this trajectory id if the issue persists."
+    )
+}
+
+/// How this service refuses a `CompleteRollout` whose seal the trajectory's current status
+/// does not admit ([`TrajectoryStatus::admits`]).
+///
+/// One wording per reason: sealing a trajectory the platform failed `ready` would make it
+/// eligible for reward submission again, which is refused by naming the termination
+/// ([`platform_termination_message`]); every other seal the lifecycle does not admit is a
+/// transition refusal ([`transition_message`]).
+#[must_use]
+pub fn seal_refusal_message(
+    trajectory_id: &str,
+    target: TrajectoryStatus,
+    current: TrajectoryStatus,
+) -> String {
+    if current == TrajectoryStatus::Failed && target == TrajectoryStatus::Ready {
+        platform_termination_message(trajectory_id)
+    } else {
+        transition_message(trajectory_id, target, current)
+    }
 }
 
 /// The terminal status `CompleteRollout` seals a trajectory with.
@@ -825,29 +871,106 @@ pub fn job_not_found_message(job_arn: &str) -> String {
     format!("Could not find job with jobArn {job_arn}")
 }
 
-/// The not-found sentence a trajectory-lifecycle call is refused with when the `JobArn`
-/// it carries names no job, or `None` when the job resolves.
+// ---------------------------------------------------------------------------
+// How a call ADDRESSES the job, before anything it names is resolved
+// ---------------------------------------------------------------------------
+
+/// The AWS service an operation's `JobArn` names a resource of, from the member's own
+/// `@pattern` (`^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/…`).
+const JOB_ARN_VENDOR: &str = "sagemaker";
+
+/// The Region a call is served in when its request names none.
 ///
-/// A trajectory exists only inside the job its key names: a sampling call of that job is
-/// what creates it, and nothing of it outlives the job, so a `JobArn` [`job_exists`]
-/// resolves nothing for names no trajectory of that job either, whatever this store still
-/// holds under the pair — the pair is reported absent with the same sentence an id that
-/// was never sampled gets ([`trajectory_not_found_message`]).
+/// A request reaching this data plane carries the Region it addressed in its SigV4
+/// credential scope ([`serving_region`]); one signed with no scope at all addressed no
+/// Region, and this is the Region the emulator then serves it in — the same default the
+/// framework signs its own URLs in.
+pub const DEFAULT_REGION: &str = "us-east-1";
+
+/// The Region this call is served in: the Region of the SigV4 credential scope the request
+/// was signed under, or [`DEFAULT_REGION`] when it carries no scope or one whose Region is
+/// not a Region label.
 ///
-/// The job half of the rollout pair's resolution, which both of them reach through
-/// [`serve_rollout_trajectory`], so neither can disagree with the sampling path about
-/// whether an ARN denotes a job.
+/// The scope is parsed by the framework's own single source of it
+/// (`emulator_server::sigv4_credential_scope`), so this crate holds no second parse, and
+/// the Region it reports is the one the CALLER addressed — which is what an input ARN of
+/// this service has to agree with ([`misaddressed_job_arn_message`]).
 #[must_use]
-pub fn unresolved_job_trajectory_message<Eng: Send + Sync + 'static>(
-    engine: &Eng,
-    job_arn: &str,
-    trajectory_id: &str,
-) -> Option<String> {
-    if job_exists(engine, job_arn) {
-        None
-    } else {
-        Some(trajectory_not_found_message(trajectory_id))
+pub fn serving_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
+    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
+        .map(|scope| scope.region)
+        .and_then(|region| {
+            ::service_common::arn::region_label(region.as_str()).map(str::to_string)
+        })
+        .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+/// How this service refuses an input ARN addressed to a Region other than the one serving
+/// the call.
+///
+/// Built from the ARN exactly as the request spelled it and the Region the call is served
+/// in, so the sentence says both which value was refused and which Region the caller has
+/// to address it in.
+#[must_use]
+pub fn region_mismatch_message(job_arn: &str, region: &str) -> String {
+    format!("Input arn {job_arn} does not match the current region {region}")
+}
+
+/// The refusal a request's `JobArn` gets for the Region it is addressed to, or `None` when
+/// the ARN is addressed to the Region serving the call.
+///
+/// A regional service answers only for its OWN Region: a resource ARN names the Region its
+/// resource lives in, so an ARN naming another Region addresses an endpoint the caller did
+/// not reach, and the service says so rather than looking for the resource it names. This
+/// is a property of the ADDRESSING alone, so it is decided before the job, the trajectory
+/// or anything else the request names is resolved, and it is the same rule for every
+/// operation of this data plane — the two shared seams both of its operation families are
+/// served by ([`serve_sampling_turn`], [`serve_rollout_trajectory`]) apply it first.
+///
+/// An ARN whose Region field is EMPTY — which this member's `@pattern` admits
+/// (`[a-z0-9\-]*`) — names no Region to disagree with, so it is not refused here.
+#[must_use]
+pub fn misaddressed_job_arn_message(job_arn: &str, region: &str) -> Option<String> {
+    let named = ::service_common::arn::region_of(job_arn, JOB_ARN_VENDOR)?;
+    (named != region).then(|| region_mismatch_message(job_arn, region))
+}
+
+/// How this service refuses a `JobArn` whose resource path names a category no job is
+/// created under.
+///
+/// Built from the category the ARN spelled and the ARN exactly as the request spelled it,
+/// so the sentence says which segment was not recognised and in which value.
+#[must_use]
+pub fn unrecognized_job_category_message(category: &str, job_arn: &str) -> String {
+    format!("Unrecognized job category '{category}' in ARN: {job_arn}")
+}
+
+/// The refusal a request's `JobArn` gets for the way it names a job, or `None` when the
+/// ARN is one this data plane can serve a call for.
+///
+/// Two rules, both about the VALUE the request carries and about nothing it resolves to,
+/// so both are decided before the job, the trajectory or anything else the request names
+/// is looked up, and both are the same for every operation of this data plane:
+///
+/// 1. the ARN has to be addressed to the Region serving the call
+///    ([`misaddressed_job_arn_message`]);
+/// 2. its resource path has to name a category jobs are created under
+///    ([`::service_common::agentic_rft_jobs::JOB_CATEGORIES`]) — the member's `@pattern`
+///    admits any `[a-zA-Z0-9_\-]+` there, so a value outside that vocabulary is well
+///    formed and still names no job of any category, which the service says rather than
+///    reporting a job it looked for and did not find.
+///
+/// The ARN's own syntax is not re-checked here: `JobArn`'s `@pattern` is enforced at the
+/// boundary before a handler runs, so a value reaching this is already an ARN of this
+/// service naming a `job` resource.
+#[must_use]
+pub fn unservable_job_arn_message(job_arn: &str, region: &str) -> Option<String> {
+    if let Some(misaddressed) = misaddressed_job_arn_message(job_arn, region) {
+        return Some(misaddressed);
     }
+    let category = ::service_common::agentic_rft_jobs::job_category_of_arn(job_arn)?;
+    (!::service_common::agentic_rft_jobs::is_job_category(category))
+        .then(|| unrecognized_job_category_message(category, job_arn))
 }
 
 // ---------------------------------------------------------------------------
@@ -873,26 +996,68 @@ pub enum MissingTrajectory {
     Create,
 }
 
+impl MissingTrajectory {
+    /// What a `CompleteRollout` sealing a pair with `status` owes a pair this store holds
+    /// no trajectory under.
+    ///
+    /// The two terminal statuses say different things about the rollout, so they need
+    /// different records to be served by: `failed` is "Trajectory failed; terminal state,
+    /// no further processing" — a rollout that failed before it captured anything is the
+    /// normal case of it, so the mark itself is what establishes the trajectory and its
+    /// terminal status — while `ready` is "Trajectory completed successfully; sealed and
+    /// eligible for reward submission", which is a claim ABOUT a rollout that ran, so it
+    /// is served only by a trajectory this service already holds and is otherwise reported
+    /// absent for the account ([`trajectory_not_found_message`]).
+    #[must_use]
+    pub const fn for_seal(status: CompletionStatus) -> Self {
+        match status {
+            CompletionStatus::Failed => Self::Create,
+            CompletionStatus::Ready => Self::Refuse,
+        }
+    }
+}
+
 /// Why a rollout-lifecycle call was not served by the shared resolution, in the only
-/// terms the two rollout operations differ on when they report it: whether an emulator
-/// bound was reached, and the sentence to report.
+/// terms the two rollout operations differ on when they report it: WHICH class of their
+/// modelled errors answers it, and the sentence to report.
 ///
 /// Each operation renders this as one of its OWN modelled errors — a bound as its
-/// `ServiceQuotaExceededException`, anything else as its `ResourceNotFoundException` —
-/// through [`RolloutRefusal::into_modelled_error`], the one place that branch is
+/// `ServiceQuotaExceededException`, a request this service will not accept as its
+/// `ValidationException`, a pair naming no trajectory as its `ResourceNotFoundException`
+/// — through [`RolloutRefusal::into_modelled_error`], the one place that branch is
 /// written, so only the error enum is named at the handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RolloutRefusal {
     message: String,
-    quota: bool,
+    kind: RolloutRefusalKind,
+}
+
+/// WHICH class of a rollout operation's modelled errors a [`RolloutRefusal`] is answered
+/// through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RolloutRefusalKind {
+    /// The request itself is one this service will not accept.
+    Invalid,
+    /// The pair names no trajectory this call can be served by.
+    NotFound,
+    /// An emulator bound was reached.
+    Quota,
 }
 
 impl RolloutRefusal {
+    /// A request this service will not accept, whatever it names.
+    fn invalid(message: String) -> Self {
+        Self {
+            message,
+            kind: RolloutRefusalKind::Invalid,
+        }
+    }
+
     /// A pair that names no trajectory this call can be served by.
     fn not_found(message: String) -> Self {
         Self {
             message,
-            quota: false,
+            kind: RolloutRefusalKind::NotFound,
         }
     }
 
@@ -900,14 +1065,20 @@ impl RolloutRefusal {
     fn quota(message: String) -> Self {
         Self {
             message,
-            quota: true,
+            kind: RolloutRefusalKind::Quota,
         }
     }
 
     /// Whether a bound was reached, rather than the pair naming no trajectory.
     #[must_use]
     pub const fn is_quota(&self) -> bool {
-        self.quota
+        matches!(self.kind, RolloutRefusalKind::Quota)
+    }
+
+    /// Whether the request itself is what was refused, rather than anything it names.
+    #[must_use]
+    pub const fn is_invalid(&self) -> bool {
+        matches!(self.kind, RolloutRefusalKind::Invalid)
     }
 
     /// The sentence this refusal is reported with, consuming the refusal.
@@ -917,18 +1088,19 @@ impl RolloutRefusal {
     }
 
     /// Report this refusal as one of the calling operation's OWN modelled errors: a
-    /// bound through `quota`, anything else through `not_found`, each handed the
-    /// sentence to report.
+    /// bound through `quota`, a request this service will not accept through `invalid`,
+    /// anything else through `not_found`, each handed the sentence to report.
     #[must_use]
     pub fn into_modelled_error<E>(
         self,
         quota: impl FnOnce(String) -> E,
+        invalid: impl FnOnce(String) -> E,
         not_found: impl FnOnce(String) -> E,
     ) -> E {
-        if self.quota {
-            quota(self.message)
-        } else {
-            not_found(self.message)
+        match self.kind {
+            RolloutRefusalKind::Quota => quota(self.message),
+            RolloutRefusalKind::Invalid => invalid(self.message),
+            RolloutRefusalKind::NotFound => not_found(self.message),
         }
     }
 }
@@ -938,39 +1110,44 @@ impl RolloutRefusal {
 ///
 /// `CompleteRollout` and `UpdateReward` reach the SAME state through this, so neither can
 /// drift from the other on which calls are refused, in which order, or with which
-/// sentence: the `JobArn` is resolved against the jobs the SageMaker control plane minted
-/// ([`unresolved_job_trajectory_message`]) BEFORE the store is locked, because a trajectory
-/// lives inside the job its key names, and only then is the pair looked up in this
-/// service's own map. What a pair the store holds nothing under owes the caller is the
-/// calling operation's to state ([`MissingTrajectory`]): a reporting or scoring call is
-/// refused with the sentence an id that was never sampled gets
-/// ([`trajectory_not_found_message`]), while the call whose own effect establishes the
-/// trajectory's terminal status creates the record here, under the lock the transition is
-/// applied in, and is bounded by the store's own ceiling on trajectories
-/// ([`MAX_TRAJECTORIES`], reported as a quota through [`trajectory_bound_message`]).
-/// What is left to each of them is what genuinely differs: the modelled error constructor
-/// a refusal is reported through, the request checks that operation owns, and what it does
-/// to the trajectory once it has it.
+/// sentence: HOW the call addressed the job is settled first, before the store is locked
+/// and before anything the request names is looked up
+/// ([`unservable_job_arn_message`] — a `JobArn` naming another Region addresses an
+/// endpoint this call did not reach, and one naming an unknown job category names no job
+/// of any), and only then is the pair looked up in this service's
+/// own map. The job itself is NOT resolved here: a rollout-lifecycle call routes no turn to
+/// a model session and carries no inference, it moves the lifecycle status of a trajectory
+/// this service owns, which is why the only absence it reports is the trajectory's and is
+/// reported for the ACCOUNT the call is served for ([`trajectory_not_found_message`]).
+///
+/// What a pair the store holds nothing under owes the caller is the calling operation's to
+/// state ([`MissingTrajectory`]): a call that scores a trajectory, or one that claims a
+/// rollout ran, is refused with the sentence an id that was never sampled gets, while the
+/// call whose own effect establishes the trajectory's terminal status creates the record
+/// here, under the lock the transition is applied in, and is bounded by the store's own
+/// ceiling on trajectories ([`MAX_TRAJECTORIES`], reported as a quota through
+/// [`trajectory_bound_message`]). What is left to each of them is what genuinely differs:
+/// the modelled error constructor a refusal is reported through, the request checks that
+/// operation owns, and what it does to the trajectory once it has it.
 ///
 /// `apply` is handed the trajectory for writing and the instant the call is served
 /// at, so both operations stamp one clock reading taken before the lock, and answers
 /// whatever that operation owes its caller — including its own refusal, which is why the
 /// answer is nested: the outer `Err` is the shared resolution's, the inner value
 /// is the operation's own.
-pub fn serve_rollout_trajectory<Eng, T, F>(
-    engine: &Eng,
+pub fn serve_rollout_trajectory<T, F>(
     state: &::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>,
+    region: &str,
     job_arn: &str,
     trajectory_id: &str,
     missing: MissingTrajectory,
     apply: F,
 ) -> Result<T, RolloutRefusal>
 where
-    Eng: Send + Sync + 'static,
     F: FnOnce(&mut Trajectory, SystemTime) -> T,
 {
-    if let Some(message) = unresolved_job_trajectory_message(engine, job_arn, trajectory_id) {
-        return Err(RolloutRefusal::not_found(message));
+    if let Some(message) = unservable_job_arn_message(job_arn, region) {
+        return Err(RolloutRefusal::invalid(message));
     }
     let now = SystemTime::now();
     let mut guard = state.lock();
@@ -1130,16 +1307,19 @@ impl SamplingRefusal {
 /// ([`TurnRequest::request_content_type`]) — is derived here, from the request
 /// this path is handed.
 ///
-/// In order: a request carrying no inference request payload is refused; then
-/// the `JobArn` is resolved, because it names the job the turn belongs to,
-/// created in the SageMaker control plane — this service's model binds no
-/// operation that creates, lists or deletes one, so the job is resolved against
-/// the directory that control plane writes ([`job_exists`]). The member's
-/// modelled constraints (`@length` 1..256 and the ARN `@pattern`) are already
-/// enforced by the time a handler runs, and they admit any partition, region,
-/// account and job name: an ARN no create ever minted is well formed and still
-/// names no job, so the request cannot be routed to a model session and is
-/// refused rather than served an inference. Only then is the turn captured, with
+/// In order: HOW the call addressed the job is settled first, because that is a
+/// property of the request alone and of nothing it names
+/// ([`unservable_job_arn_message`]); then a request carrying no inference
+/// request payload is refused; then the `JobArn` is resolved, because it names
+/// the job the turn belongs to, created in the SageMaker control plane — this
+/// service's model binds no operation that creates, lists or deletes one, so the
+/// job is resolved against the directory that control plane writes
+/// ([`job_exists`]). The member's modelled constraints (`@length` 1..256 and the
+/// ARN `@pattern`) are already enforced by the time a handler runs, and they
+/// admit any partition, region, account and job name: an ARN no create ever
+/// minted is well formed and still names no job, so the request cannot be routed
+/// to a model session and is refused rather than served an inference. Only then
+/// is the turn captured, with
 /// [`ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState::append_turn`]
 /// refusing it — writing nothing — on the trajectory's own state and the
 /// emulator's bounds.
@@ -1152,6 +1332,7 @@ impl SamplingRefusal {
 pub fn serve_sampling_turn<Eng, F>(
     engine: &Eng,
     state: &::engine::ServiceState<ComAmazonawsSagemakerjobruntimeAgenticrftruntimeserviceState>,
+    region: &str,
     request: &TurnRequest<'_>,
     respond: F,
 ) -> Result<ServedTurn, SamplingRefusal>
@@ -1159,6 +1340,9 @@ where
     Eng: Send + Sync + 'static,
     F: FnOnce(usize) -> Result<(Vec<u8>, String), ResponseBodyFailure>,
 {
+    if let Some(message) = unservable_job_arn_message(request.job_arn, region) {
+        return Err(SamplingRefusal::invalid(message));
+    }
     if request.request_body.is_empty() {
         return Err(SamplingRefusal::invalid(EMPTY_BODY_MESSAGE.to_string()));
     }

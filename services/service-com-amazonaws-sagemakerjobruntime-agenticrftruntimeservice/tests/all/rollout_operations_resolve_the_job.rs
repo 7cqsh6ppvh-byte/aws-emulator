@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! EVERY operation of this data plane resolves the `JobArn` it carries, not just the
-//! sampling ones.
+//! What every operation of this data plane resolves about the `JobArn` it carries — and
+//! what only the calls that route a turn resolve.
 //!
-//! RULE: a data-plane operation that names its parent resource only by an identifier in
-//! the request resolves that identifier against the resource the control plane created
-//! before it reads or writes any child of it, so a well-formed identifier that resolves to
-//! nothing is refused with the operation's own modelled client error and the call changes
-//! no state. Here the parent is the job (`JobArn`: `@required`, `@length` 1..256, pattern
+//! RULE (the ARN itself): an input ARN is read before anything it names is looked up, so a
+//! value the member's own `@pattern` admits but that this endpoint cannot serve a call for
+//! is refused as a bad request with a sentence naming the value: an ARN addressed to a
+//! Region other than the one serving the call names a resource of another endpoint, and one
+//! whose resource path names a category no resource of this kind is created under names no
+//! resource at all. `JobArn` is `@required`, `@length` 1..256 and patterned
 //! `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`
-//! on all four operations — `smithy_query(query="operation",operation="Sample,SampleWithResponseStream,CompleteRollout,UpdateReward")`)
-//! and the child is the trajectory: a trajectory exists only inside the job its key names,
-//! so once the ARN resolves to no job, `CompleteRollout` and `UpdateReward` find no
-//! trajectory of it and answer `404 ResourceNotFoundException` naming the trajectory and
-//! the account, exactly as they answer for an id nothing ever sampled, while `Sample`
-//! answers `400 ValidationException` naming the ARN. Neither of the two writes anything:
-//! a trajectory captured while the job existed is left exactly as it was.
+//! on all four operations (`smithy_query(query="operation",
+//! operation="Sample,SampleWithResponseStream,CompleteRollout,UpdateReward")`), so the
+//! Region and the category segments it admits are the service's to judge, and all four
+//! operations judge them alike.
 //!
-//! The rows span what the rule generalises over rather than one request: WHY the ARN
-//! resolves to nothing (never created, created then deleted, re-created under the other
-//! job category), whether a trajectory was captured under that ARN first and how far
-//! through its lifecycle it got, the partition, Region and account the ARN is addressed
-//! through, the trajectory id's length, the number of captured turns, the `Status` asked
-//! for and the number of reward values submitted.
+//! RULE (what the ARN names): resolving the JOB belongs to the calls that have to route the
+//! request to it. `Sample` and `SampleWithResponseStream` route a turn to the job's model
+//! session, so a `JobArn` the SageMaker control plane never minted is refused
+//! `400 ValidationException` naming the ARN; `CompleteRollout` and `UpdateReward` route
+//! nothing — they move the lifecycle status of a trajectory THIS service owns — so they are
+//! served from this service's own records and the only absence they report is the
+//! trajectory's, `404 ResourceNotFoundException` naming the trajectory and the account.
+//! Marking a rollout `failed` is what establishes such a record, so it is served for a pair
+//! nothing sampled; claiming one completed successfully is a claim about a rollout that ran,
+//! so it is not.
 //!
 //! Every answer goes over the wire through a [`MultiServiceRouter`], and the store is read
 //! afterwards the way the NEXT request would read it, so what is pinned is the emulator's
@@ -36,9 +38,9 @@ use smithy_server_runtime::MultiServiceRouter;
 // The shared harness: the wire-answer reduction and the job-directory setup every suite
 // of this crate drives (`tests/all/harness.rs`).
 use crate::harness::{
-    delete_job, job_arn, mounted_service, register_job as create_job, send, Reply, ACCOUNT,
-    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, SAMPLE_PATH, SAMPLE_STREAM_PATH, TRAJECTORY_ID_HEADER,
-    UPDATE_REWARD_PATH,
+    delete_job, job_arn, mounted_service, register_job, send_in_region, Reply, ACCOUNT,
+    COMPLETE_ROLLOUT_PATH, JOB_ARN_HEADER, REGION, SAMPLE_PATH, SAMPLE_STREAM_PATH,
+    TRAJECTORY_ID_HEADER, UPDATE_REWARD_PATH,
 };
 
 /// The `JobCategory` values the SageMaker control plane creates a job under.
@@ -48,570 +50,561 @@ use crate::harness::{
 /// — exactly `AgentRFT` and `AgentRFTEvaluation`.
 const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
 
-/// One `Sample` or `SampleWithResponseStream` call.
-async fn sample(
-    router: &MultiServiceRouter,
-    path: &str,
-    job_arn: &str,
-    trajectory_id: &str,
-    payload: &[u8],
-) -> Reply {
-    send(
-        router,
-        path,
-        &[
-            (JOB_ARN_HEADER, job_arn),
-            (TRAJECTORY_ID_HEADER, trajectory_id),
-            ("content-type", "application/json"),
-        ],
-        payload.to_vec(),
-    )
-    .await
-}
-
-/// One `CompleteRollout` call.
-async fn complete_rollout(
-    router: &MultiServiceRouter,
-    job_arn: &str,
-    trajectory_id: &str,
-    status: &str,
-) -> Reply {
-    let body = json!({
-        "TrajectoryId": trajectory_id,
-        "Status": status,
-        "ClientToken": "tok-complete",
-    });
-    send(
-        router,
-        COMPLETE_ROLLOUT_PATH,
-        &[
-            (JOB_ARN_HEADER, job_arn),
-            ("content-type", "application/json"),
-        ],
-        serde_json::to_vec(&body).expect("a serializable body"),
-    )
-    .await
-}
-
-/// One `UpdateReward` call.
-async fn update_reward(
-    router: &MultiServiceRouter,
-    job_arn: &str,
-    trajectory_id: &str,
-    rewards: &[f64],
-) -> Reply {
-    let body = json!({
-        "TrajectoryId": trajectory_id,
-        "Rewards": rewards,
-        "ClientToken": "tok-reward",
-    });
-    send(
-        router,
-        UPDATE_REWARD_PATH,
-        &[
-            (JOB_ARN_HEADER, job_arn),
-            ("content-type", "application/json"),
-        ],
-        serde_json::to_vec(&body).expect("a serializable body"),
-    )
-    .await
-}
-
 /// An OpenAI-compatible chat-completions request body.
 fn chat_payload(text: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({ "messages": [{ "role": "user", "content": text }] }))
         .expect("a serializable payload")
 }
 
-/// How far the trajectory under the row's ARN got before the job stopped resolving.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Captured {
-    /// No sampling call was ever served for the pair.
-    Nothing,
-    /// `turns` turns were captured, leaving the trajectory in progress.
-    Turns(usize),
-    /// One turn was captured and `CompleteRollout` sealed the trajectory `ready`.
-    Sealed,
-}
-
-/// What the job directory holds by the time the rollout operations are called.
-#[derive(Debug, Clone, Copy)]
-enum Directory {
-    /// No job was ever created.
-    Empty,
-    /// The row's job was created and then deleted.
-    Deleted,
-    /// The row's job was created, deleted, and the same NAME re-created under the other
-    /// job category — so the row's ARN still resolves to nothing.
-    RecreatedUnderOtherCategory,
-}
-
-/// One row of the unresolvable-job table.
-struct Row {
-    case: &'static str,
-    /// The job category and name the row's ARN addresses.
-    category: &'static str,
-    name: &'static str,
-    /// The ARN every call of the row carries.
-    arn: String,
-    trajectory_id: String,
-    captured: Captured,
-    directory: Directory,
-    /// The `Status` the refused `CompleteRollout` asks for.
-    status: &'static str,
-    /// The reward values the refused `UpdateReward` submits.
-    rewards: Vec<f64>,
-}
-
-fn unresolvable_rows() -> Vec<Row> {
-    // The trajectory id at its modelled 256-character maximum (`@length` 1..256).
-    let at_max_id = "t".repeat(256);
-    vec![
-        Row {
-            case: "no job was ever created and nothing was captured",
-            category: JOB_CATEGORIES[0],
-            name: "ghost-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "ghost-run"),
-            trajectory_id: "traj-1".to_string(),
-            captured: Captured::Nothing,
-            directory: Directory::Empty,
-            status: "ready",
-            rewards: vec![1.0],
-        },
-        Row {
-            case: "one turn captured, then the job was deleted",
-            category: JOB_CATEGORIES[0],
-            name: "deleted-run",
-            arn: job_arn(
-                "aws",
-                "us-east-1",
-                ACCOUNT,
-                JOB_CATEGORIES[0],
-                "deleted-run",
-            ),
-            trajectory_id: "traj-1".to_string(),
-            captured: Captured::Turns(1),
-            directory: Directory::Deleted,
-            status: "ready",
-            rewards: vec![0.5],
-        },
-        Row {
-            case: "three turns captured, then the job was deleted, sealing as failed",
-            category: JOB_CATEGORIES[1],
-            name: "eval-run",
-            arn: job_arn(
-                "aws",
-                "us-east-1",
-                ACCOUNT,
-                JOB_CATEGORIES[1],
-                "eval-run",
-            ),
-            trajectory_id: "rollout-42".to_string(),
-            captured: Captured::Turns(3),
-            directory: Directory::Deleted,
-            status: "failed",
-            rewards: vec![0.1, 0.2, 0.3],
-        },
-        Row {
-            case: "the trajectory was already sealed when the job was deleted",
-            category: JOB_CATEGORIES[0],
-            name: "sealed-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "sealed-run"),
-            trajectory_id: "traj-sealed".to_string(),
-            captured: Captured::Sealed,
-            directory: Directory::Deleted,
-            status: "ready",
-            rewards: vec![1.0],
-        },
-        Row {
-            case: "the job was deleted and the name re-created under the other category",
-            category: JOB_CATEGORIES[0],
-            name: "moved-run",
-            arn: job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "moved-run"),
-            trajectory_id: "traj-1".to_string(),
-            captured: Captured::Turns(1),
-            directory: Directory::RecreatedUnderOtherCategory,
-            status: "ready",
-            rewards: vec![2.5],
-        },
-        Row {
-            case: "addressed in another partition, Region and account, then deleted",
-            category: JOB_CATEGORIES[0],
-            name: "far-run",
-            arn: job_arn(
-                "aws-cn",
-                "cn-north-1",
-                "123456789012",
-                JOB_CATEGORIES[0],
-                "far-run",
-            ),
-            trajectory_id: at_max_id.clone(),
-            captured: Captured::Turns(2),
-            directory: Directory::Deleted,
-            status: "failed",
-            rewards: vec![1.0, 1.0],
-        },
-        Row {
-            case: "a trajectory id at the modelled 256 maximum, never captured",
-            category: JOB_CATEGORIES[0],
-            name: "absent-run",
-            arn: job_arn("aws", "us-west-2", ACCOUNT, JOB_CATEGORIES[0], "absent-run"),
-            trajectory_id: at_max_id,
-            captured: Captured::Nothing,
-            directory: Directory::Empty,
-            status: "ready",
-            rewards: vec![1.0, 2.0],
-        },
-    ]
-}
-
-/// A snapshot of the stored trajectory, as the NEXT request would read it.
-#[derive(Debug, PartialEq)]
-struct Stored {
-    status: &'static str,
-    turns: usize,
-    completion_status: Option<&'static str>,
-    rewards: Option<usize>,
-    sealing_token: Option<String>,
-    reward_token: Option<String>,
-}
-
-/// Read the stored trajectory the way the next request would, or `None` when the pair
-/// names nothing.
-fn stored(
-    engine: &engine::InMemoryEngine,
+/// The four operations, each as one call carrying `job_arn` and `trajectory_id`, dispatched
+/// in the Region `region` — which is the Region the call is served in, and so the Region the
+/// ARN has to agree with.
+async fn call(
+    router: &MultiServiceRouter,
+    operation: &str,
+    region: &str,
     job_arn: &str,
     trajectory_id: &str,
-) -> Option<Stored> {
-    let store = engine.state::<ServiceState>();
-    let guard = store.lock();
-    let trajectory = guard.trajectory(job_arn, trajectory_id)?;
-    Some(Stored {
-        status: trajectory.status.as_str(),
-        turns: trajectory.turns.len(),
-        completion_status: trajectory
-            .completion_status
-            .map(state::CompletionStatus::as_str),
-        rewards: trajectory.rewards.as_ref().map(Vec::len),
-        sealing_token: trajectory.complete_rollout_token.clone(),
-        reward_token: trajectory.update_reward_token.clone(),
-    })
+    status: &str,
+) -> Reply {
+    let json_header = ("content-type", "application/json");
+    match operation {
+        "Sample" | "SampleWithResponseStream" => {
+            let path = if operation == "Sample" {
+                SAMPLE_PATH
+            } else {
+                SAMPLE_STREAM_PATH
+            };
+            send_in_region(
+                router,
+                region,
+                path,
+                &[
+                    (JOB_ARN_HEADER, job_arn),
+                    (TRAJECTORY_ID_HEADER, trajectory_id),
+                    json_header,
+                ],
+                chat_payload("go"),
+            )
+            .await
+        }
+        "CompleteRollout" => {
+            let body = json!({
+                "TrajectoryId": trajectory_id,
+                "Status": status,
+                "ClientToken": "tok-complete",
+            });
+            send_in_region(
+                router,
+                region,
+                COMPLETE_ROLLOUT_PATH,
+                &[(JOB_ARN_HEADER, job_arn), json_header],
+                serde_json::to_vec(&body).expect("a serializable body"),
+            )
+            .await
+        }
+        "UpdateReward" => {
+            let body = json!({
+                "TrajectoryId": trajectory_id,
+                "Rewards": [1.0],
+                "ClientToken": "tok-reward",
+            });
+            send_in_region(
+                router,
+                region,
+                UPDATE_REWARD_PATH,
+                &[(JOB_ARN_HEADER, job_arn), json_header],
+                serde_json::to_vec(&body).expect("a serializable body"),
+            )
+            .await
+        }
+        other => panic!("this model binds no operation named {other:?}"),
+    }
 }
 
-/// RULE (the refused half): once the `JobArn` resolves to no job, `CompleteRollout` and
-/// `UpdateReward` answer `404 ResourceNotFoundException` naming the trajectory and the
-/// account — the same answer `Sample`'s refusal leaves them with — and whatever the store
-/// holds under the pair is left untouched.
+/// The four operations this model binds, in the order the service digest lists them.
+const OPERATIONS: [&str; 4] = [
+    "Sample",
+    "SampleWithResponseStream",
+    "CompleteRollout",
+    "UpdateReward",
+];
+
+/// The sentence an ARN addressed to another Region is refused with: fixed text "Input arn "
+/// / " does not match the current region ", the ARN exactly as the request spelled it and
+/// the Region the call is served in. Written out here rather than taken from the service, so
+/// the suite pins the wording.
+fn region_sentence(job_arn: &str, region: &str) -> String {
+    format!("Input arn {job_arn} does not match the current region {region}")
+}
+
+/// The sentence an ARN naming an unknown job category is refused with: fixed text
+/// "Unrecognized job category '" / "' in ARN: ", the category the ARN spelled and the ARN
+/// itself.
+fn category_sentence(category: &str, job_arn: &str) -> String {
+    format!("Unrecognized job category '{category}' in ARN: {job_arn}")
+}
+
+/// RULE: every operation of this data plane refuses a `JobArn` addressed to a Region other
+/// than the one serving the call, `400 ValidationException` naming the ARN and that Region,
+/// before anything the ARN names is resolved — and serves one addressed to the Region of
+/// the call whatever partition or account it was addressed through, because neither of
+/// those names a Region.
+///
+/// Rows differ along the Region the ARN names against the Region the call is served in
+/// (equal, another Region in the same partition, a Region of another partition, the empty
+/// Region field the `@pattern` admits, which names no Region to disagree) and along the
+/// partition and account, which the rule does not range over.
 #[tokio::test]
-async fn the_rollout_operations_refuse_a_job_arn_that_resolves_to_nothing() {
-    for row in unresolvable_rows() {
-        let case = row.case;
-        let (engine, router) = mounted_service();
-        // A row whose directory is empty never had the job created at all; every other row
-        // needs it while its turns are captured.
-        if !matches!(row.directory, Directory::Empty) {
-            create_job(&engine, row.category, row.name, &row.arn);
-        }
+async fn every_operation_refuses_a_job_arn_addressed_to_another_region() {
+    // (case, partition, the ARN's Region, account, the Region serving the call, refused)
+    let rows: [(&str, &str, &str, &str, &str, bool); 6] = [
+        (
+            "the Region the call is served in",
+            "aws",
+            REGION,
+            ACCOUNT,
+            REGION,
+            false,
+        ),
+        (
+            "the serving Region, addressed through another account",
+            "aws",
+            REGION,
+            "123456789012",
+            REGION,
+            false,
+        ),
+        (
+            "another Region of the same partition",
+            "aws",
+            "eu-west-1",
+            ACCOUNT,
+            REGION,
+            true,
+        ),
+        (
+            "a Region of another partition",
+            "aws-cn",
+            "cn-north-1",
+            "123456789012",
+            REGION,
+            true,
+        ),
+        (
+            "the call served in that other Region instead",
+            "aws",
+            "eu-west-1",
+            ACCOUNT,
+            "eu-west-1",
+            false,
+        ),
+        (
+            "the empty Region the pattern admits, which names no Region",
+            "aws",
+            "",
+            ACCOUNT,
+            REGION,
+            false,
+        ),
+    ];
 
-        // Capture what the row says existed while the job still resolved.
-        match row.captured {
-            Captured::Nothing => {}
-            Captured::Turns(turns) => {
-                for turn in 0..turns {
-                    // Alternate the two sampling operations, so a row's turns are not all
-                    // served by the same one.
-                    let path = if turn % 2 == 0 {
-                        SAMPLE_PATH
-                    } else {
-                        SAMPLE_STREAM_PATH
-                    };
-                    let served = sample(
-                        &router,
-                        path,
-                        &row.arn,
-                        &row.trajectory_id,
-                        &chat_payload("go"),
-                    )
-                    .await;
-                    assert_eq!(
-                        served.status,
-                        200,
-                        "case {case:?}: expected the seeding sampling call to answer 200, got \
-                         {} / {}",
-                        served.status,
-                        served.text()
-                    );
-                }
-            }
-            Captured::Sealed => {
-                let served = sample(
-                    &router,
-                    SAMPLE_PATH,
-                    &row.arn,
-                    &row.trajectory_id,
-                    &chat_payload("go"),
-                )
-                .await;
+    for (case, partition, arn_region, account, serving_region, refused) in rows {
+        let arn = job_arn(partition, arn_region, account, JOB_CATEGORIES[0], "run-1");
+        for operation in OPERATIONS {
+            let (engine, router) = mounted_service();
+            // The job EXISTS wherever it can be registered, so a row is refused for how its
+            // ARN is addressed and not for a job that was never created.
+            register_job(&engine, JOB_CATEGORIES[0], "run-1", &arn);
+            let reply = call(
+                &router,
+                operation,
+                serving_region,
+                &arn,
+                "traj-1",
+                "failed",
+            )
+            .await;
+            let sentence = region_sentence(&arn, serving_region);
+            if refused {
                 assert_eq!(
-                    served.status,
-                    200,
-                    "case {case:?}: expected the seeding Sample to answer 200, got {} / {}",
-                    served.status,
-                    served.text()
+                    (reply.status, reply.error_code(), reply.message()),
+                    (400, "ValidationException".to_string(), sentence.clone()),
+                    "case {case:?}/{operation}: expected 400 ValidationException {sentence:?}, \
+                     got {} {:?} / {}",
+                    reply.status,
+                    reply.error_type,
+                    reply.text()
                 );
-                let sealed = complete_rollout(&router, &row.arn, &row.trajectory_id, "ready").await;
+                let held = engine.state::<ServiceState>().lock().trajectories.len();
                 assert_eq!(
-                    sealed.status,
-                    200,
-                    "case {case:?}: expected the seeding CompleteRollout to answer 200, got {} / {}",
-                    sealed.status,
-                    sealed.text()
+                    held, 0,
+                    "case {case:?}/{operation}: expected the refused call to write nothing, got \
+                     {held} trajectory/ies"
+                );
+            } else {
+                assert_ne!(
+                    reply.message(),
+                    sentence,
+                    "case {case:?}/{operation}: expected an ARN addressed to the serving Region \
+                     not to be refused for its Region, got {} / {}",
+                    reply.status,
+                    reply.text()
                 );
             }
-        }
-
-        // Now the control plane takes the job away.
-        match row.directory {
-            Directory::Empty => {}
-            Directory::Deleted => delete_job(&engine, row.category, row.name),
-            Directory::RecreatedUnderOtherCategory => {
-                delete_job(&engine, row.category, row.name);
-                let other = JOB_CATEGORIES
-                    .iter()
-                    .find(|category| **category != row.category)
-                    .expect("the model declares two job categories");
-                let other_arn = job_arn("aws", "us-east-1", ACCOUNT, other, row.name);
-                create_job(&engine, other, row.name, &other_arn);
-            }
-        }
-        let before = stored(&engine, &row.arn, &row.trajectory_id);
-
-        // The sampling path already refuses this ARN, naming it.
-        let refused_sample = sample(
-            &router,
-            SAMPLE_PATH,
-            &row.arn,
-            &row.trajectory_id,
-            &chat_payload("go"),
-        )
-        .await;
-        assert_eq!(
-            (refused_sample.status, refused_sample.error_code().as_str()),
-            (400, "ValidationException"),
-            "case {case:?}/Sample: expected 400 ValidationException for an ARN that resolves to \
-             no job, got {} {:?} / {}",
-            refused_sample.status,
-            refused_sample.error_type,
-            refused_sample.text()
-        );
-        assert_eq!(
-            refused_sample.message(),
-            format!("Could not find job with jobArn {}", row.arn),
-            "case {case:?}/Sample: expected the job-not-found sentence naming the ARN, got {:?}",
-            refused_sample.message()
-        );
-
-        // And so do the two rollout operations, which until now disagreed with it.
-        for (operation, reply) in [
-            (
-                "CompleteRollout",
-                complete_rollout(&router, &row.arn, &row.trajectory_id, row.status).await,
-            ),
-            (
-                "UpdateReward",
-                update_reward(&router, &row.arn, &row.trajectory_id, &row.rewards).await,
-            ),
-        ] {
-            assert_eq!(
-                (reply.status, reply.error_code().as_str()),
-                (404, "ResourceNotFoundException"),
-                "case {case:?}/{operation}: expected 404 ResourceNotFoundException for an ARN \
-                 that resolves to no job, got {} {:?} / {}",
-                reply.status,
-                reply.error_type,
-                reply.text()
-            );
-            assert_eq!(
-                reply.content_type.as_deref(),
-                Some("application/json"),
-                "case {case:?}/{operation}: expected a restJson1 error document, got {:?}",
-                reply.content_type
-            );
-            assert_eq!(
-                reply.message(),
-                format!(
-                    "Trajectory {} not found for account {ACCOUNT}",
-                    row.trajectory_id
-                ),
-                "case {case:?}/{operation}: expected the trajectory-not-found sentence, got {:?}",
-                reply.message()
-            );
-        }
-
-        // Nothing the refused calls carried reached the store: no trajectory was created,
-        // and one captured while the job existed is byte-for-byte as it was.
-        let after = stored(&engine, &row.arn, &row.trajectory_id);
-        assert_eq!(
-            after, before,
-            "case {case:?}: expected the refused calls to leave the stored trajectory \
-             unchanged, got {after:?} after {before:?}"
-        );
-        if row.captured == Captured::Nothing {
-            assert!(
-                after.is_none(),
-                "case {case:?}: expected the refused calls to create no trajectory, got {after:?}"
-            );
         }
     }
 }
 
-/// RULE (the served half): the same calls SUCCEED while the job resolves, and succeed
-/// again once the control plane re-creates it — so the refusals above are about the job
-/// resolving and not about a trajectory the emulator has poisoned.
+/// RULE: every operation of this data plane refuses a `JobArn` whose resource path names a
+/// job category no job is created under, `400 ValidationException` naming the category and
+/// the ARN, before anything the ARN names is resolved — and gets past that check for either
+/// category the control plane does create jobs under.
+///
+/// Rows differ along the category segment: each modelled value, a value outside the
+/// vocabulary, one differing only in case, and ones using the `_` and `-` characters the
+/// `@pattern` admits there.
 #[tokio::test]
-async fn the_rollout_operations_serve_the_same_pair_while_the_job_resolves() {
-    // Rows differ along the job's category, the partition, Region and account the ARN is
-    // addressed through, the trajectory id's length, the turns captured and the terminal
-    // status asked for.
-    let long_id = "r".repeat(256);
-    let rows: Vec<(&str, &str, &str, String, String, usize, &str)> = vec![
+async fn every_operation_refuses_a_job_arn_naming_an_unknown_job_category() {
+    // (case, the category the ARN spells, whether the category is one jobs are created
+    // under)
+    let rows: [(&str, &str, bool); 6] = [
+        ("the training category", JOB_CATEGORIES[0], true),
+        ("the evaluation category", JOB_CATEGORIES[1], true),
+        ("a category of another resource kind", "Widget", false),
         (
-            "the ARN the control plane minted, sealed ready",
-            JOB_CATEGORIES[0],
-            "served-run",
-            job_arn("aws", "us-east-1", ACCOUNT, JOB_CATEGORIES[0], "served-run"),
-            "traj-1".to_string(),
-            1,
-            "ready",
+            "the training category in another case",
+            "agentrft",
+            false,
+        ),
+        ("a hyphenated value the pattern admits", "agentic-rft", false),
+        ("an underscored value the pattern admits", "rft_job_2", false),
+    ];
+
+    for (case, category, recognised) in rows {
+        let arn = job_arn("aws", REGION, ACCOUNT, category, "run-1");
+        for operation in OPERATIONS {
+            let (engine, router) = mounted_service();
+            // The job EXISTS under whatever category the row names, so a row is refused for
+            // the category being unknown to the service and not for a missing registration.
+            register_job(&engine, category, "run-1", &arn);
+            let reply = call(&router, operation, REGION, &arn, "traj-1", "failed").await;
+            let sentence = category_sentence(category, &arn);
+            if recognised {
+                assert_ne!(
+                    reply.message(),
+                    sentence,
+                    "case {case:?}/{operation}: expected a modelled job category not to be \
+                     refused, got {} / {}",
+                    reply.status,
+                    reply.text()
+                );
+            } else {
+                assert_eq!(
+                    (reply.status, reply.error_code(), reply.message()),
+                    (400, "ValidationException".to_string(), sentence.clone()),
+                    "case {case:?}/{operation}: expected 400 ValidationException {sentence:?}, \
+                     got {} {:?} / {}",
+                    reply.status,
+                    reply.error_type,
+                    reply.text()
+                );
+                let held = engine.state::<ServiceState>().lock().trajectories.len();
+                assert_eq!(
+                    held, 0,
+                    "case {case:?}/{operation}: expected the refused call to write nothing, got \
+                     {held} trajectory/ies"
+                );
+            }
+        }
+    }
+}
+
+/// What the control plane's job directory holds by the time the calls under test are made.
+#[derive(Debug, Clone, Copy)]
+enum Directory {
+    /// The job was never created.
+    NeverCreated,
+    /// The job was created and then deleted.
+    Deleted,
+    /// The job was created, deleted, and the same NAME re-created under the other job
+    /// category, so the row's ARN names no job the directory holds.
+    RecreatedUnderOtherCategory,
+}
+
+/// RULE: resolving the job belongs to the calls that route a turn to it. A `JobArn` the
+/// control plane holds no job for is refused by the sampling operations,
+/// `400 ValidationException` naming the ARN, while the rollout-lifecycle pair is served
+/// from this service's own trajectory records: the `failed` mark establishes one and is
+/// served, and the reward submission and the seal that claims success report the
+/// trajectory absent for the account.
+///
+/// Rows differ along WHY the directory holds no job for the ARN (never created, created
+/// then deleted, the name re-created under the other category) and along the trajectory
+/// id's length, including the modelled 256-character maximum.
+#[tokio::test]
+async fn the_job_lookup_belongs_to_the_calls_that_route_a_turn() {
+    let at_max_id = "t".repeat(256);
+    let rows: [(&str, Directory, &str, &str); 4] = [
+        (
+            "no job was ever created",
+            Directory::NeverCreated,
+            "ghost-run",
+            "traj-1",
         ),
         (
-            "the evaluation category, two turns, sealed failed",
-            JOB_CATEGORIES[1],
-            "served-eval",
-            job_arn(
-                "aws",
-                "us-east-1",
-                ACCOUNT,
-                JOB_CATEGORIES[1],
-                "served-eval",
-            ),
-            "traj-2".to_string(),
-            2,
-            "failed",
+            "the job was created and then deleted",
+            Directory::Deleted,
+            "deleted-run",
+            "traj-1",
         ),
         (
-            "addressed in another partition, Region and account, id at the 256 maximum",
-            JOB_CATEGORIES[0],
-            "served-far",
-            job_arn(
-                "aws-cn",
-                "cn-north-1",
-                "123456789012",
-                JOB_CATEGORIES[0],
-                "served-far",
-            ),
-            long_id,
-            3,
-            "ready",
+            "the name was re-created under the other job category",
+            Directory::RecreatedUnderOtherCategory,
+            "moved-run",
+            "traj-1",
+        ),
+        (
+            "a trajectory id at the modelled 256 maximum",
+            Directory::NeverCreated,
+            "absent-run",
+            at_max_id.as_str(),
         ),
     ];
 
-    for (case, category, name, arn, trajectory_id, turns, status) in rows {
+    for (case, directory, job_name, trajectory_id) in rows {
+        let arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], job_name);
         let (engine, router) = mounted_service();
-        create_job(&engine, category, name, &arn);
-        for _ in 0..turns {
-            let served = sample(
-                &router,
-                SAMPLE_PATH,
-                &arn,
-                &trajectory_id,
-                &chat_payload("go"),
-            )
-            .await;
+        match directory {
+            Directory::NeverCreated => {}
+            Directory::Deleted => {
+                register_job(&engine, JOB_CATEGORIES[0], job_name, &arn);
+                delete_job(&engine, JOB_CATEGORIES[0], job_name);
+            }
+            Directory::RecreatedUnderOtherCategory => {
+                register_job(&engine, JOB_CATEGORIES[0], job_name, &arn);
+                delete_job(&engine, JOB_CATEGORIES[0], job_name);
+                let other_arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[1], job_name);
+                register_job(&engine, JOB_CATEGORIES[1], job_name, &other_arn);
+            }
+        }
+
+        // The calls that route a turn resolve the job, and name the ARN they could not
+        // resolve.
+        for operation in ["Sample", "SampleWithResponseStream"] {
+            let refused = call(&router, operation, REGION, &arn, trajectory_id, "failed").await;
             assert_eq!(
-                served.status,
-                200,
-                "case {case:?}: expected a sampling call for a created job to answer 200, got {} \
-                 / {}",
-                served.status,
-                served.text()
+                (refused.status, refused.error_code(), refused.message()),
+                (
+                    400,
+                    "ValidationException".to_string(),
+                    format!("Could not find job with jobArn {arn}")
+                ),
+                "case {case:?}/{operation}: expected the job-not-found refusal naming the ARN, \
+                 got {} {:?} / {}",
+                refused.status,
+                refused.error_type,
+                refused.text()
             );
         }
 
-        // While the job resolves, the rollout is sealed and the sealed status is what the
-        // store holds.
-        let sealed = complete_rollout(&router, &arn, &trajectory_id, status).await;
+        // The calls that route nothing are served from this service's own records: a pair it
+        // holds no trajectory under is reported absent to the reward submission and to the
+        // seal that claims the rollout completed successfully.
+        for (operation, status) in [("UpdateReward", "failed"), ("CompleteRollout", "ready")] {
+            let absent = call(&router, operation, REGION, &arn, trajectory_id, status).await;
+            assert_eq!(
+                (absent.status, absent.error_code(), absent.message()),
+                (
+                    404,
+                    "ResourceNotFoundException".to_string(),
+                    state::trajectory_not_found_message(trajectory_id)
+                ),
+                "case {case:?}/{operation}: expected the trajectory-absent refusal, got {} {:?} \
+                 / {}",
+                absent.status,
+                absent.error_type,
+                absent.text()
+            );
+        }
         assert_eq!(
-            sealed.status,
-            200,
-            "case {case:?}: expected CompleteRollout to answer 200 for a created job, got {} / {}",
-            sealed.status,
-            sealed.text()
-        );
-        let after_sealing = stored(&engine, &arn, &trajectory_id);
-        assert_eq!(
-            after_sealing,
-            Some(Stored {
-                status,
-                turns,
-                completion_status: Some(status),
-                rewards: None,
-                sealing_token: Some("tok-complete".to_string()),
-                reward_token: None,
-            }),
-            "case {case:?}: expected the sealed trajectory in state, got {after_sealing:?}"
+            engine.state::<ServiceState>().lock().trajectories.len(),
+            0,
+            "case {case:?}: expected the refused calls to write nothing"
         );
 
-        // The control plane takes the job away: the SAME pair is now unresolvable.
-        delete_job(&engine, category, name);
-        let rewards: Vec<f64> = vec![1.0; turns];
-        let refused = update_reward(&router, &arn, &trajectory_id, &rewards).await;
+        // And the mark that ESTABLISHES the trajectory is served, whatever the directory
+        // holds: what it leaves behind is a turn-less trajectory sealed failed, which the
+        // next caller reads.
+        let marked = call(
+            &router,
+            "CompleteRollout",
+            REGION,
+            &arn,
+            trajectory_id,
+            "failed",
+        )
+        .await;
         assert_eq!(
-            (refused.status, refused.error_code().as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: expected UpdateReward to be refused 404 once the job was deleted, \
-             got {} {:?} / {}",
+            (marked.status, marked.text()),
+            (200, "{}".to_string()),
+            "case {case:?}: expected the failed mark to be served with the empty body, got {} / \
+             {}",
+            marked.status,
+            marked.text()
+        );
+        {
+            let store = engine.state::<ServiceState>();
+            let guard = store.lock();
+            let trajectory = guard
+                .trajectory(&arn, trajectory_id)
+                .unwrap_or_else(|| panic!("case {case:?}: expected the mark to establish the \
+                                           trajectory"));
+            assert_eq!(
+                (
+                    trajectory.turns.len(),
+                    trajectory.status.as_str(),
+                    trajectory
+                        .completion_status
+                        .map(state::CompletionStatus::as_str)
+                ),
+                (0, "failed", Some("failed")),
+                "case {case:?}: expected a turn-less trajectory sealed failed, got {trajectory:?}"
+            );
+        }
+
+        // The reward submission of that same pair now reaches the trajectory and is refused
+        // by the status the mark established, not by the pair being absent.
+        let rewarded = call(
+            &router,
+            "UpdateReward",
+            REGION,
+            &arn,
+            trajectory_id,
+            "failed",
+        )
+        .await;
+        assert_eq!(
+            (rewarded.status, rewarded.error_code(), rewarded.message()),
+            (
+                400,
+                "ValidationException".to_string(),
+                format!(
+                    "Cannot transition trajectory {trajectory_id} to reward_received from current \
+                     status: failed"
+                )
+            ),
+            "case {case:?}/UpdateReward: expected the transition refusal, got {} {:?} / {}",
+            rewarded.status,
+            rewarded.error_type,
+            rewarded.text()
+        );
+    }
+}
+
+/// RULE: a seal the trajectory's current status does not admit is refused
+/// `400 ValidationException`, and WHICH sentence it carries follows from what the caller
+/// asked for: asking to make a trajectory the platform already failed eligible for reward
+/// submission is answered by naming that termination, while every other inadmissible seal
+/// is answered by the transition it asked for.
+///
+/// Rows span the lifecycle statuses a trajectory can hold when a later seal arrives
+/// (`failed`, `ready`, `reward_received`) against both terminal statuses a seal can ask
+/// for.
+#[tokio::test]
+async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_termination() {
+    // (case, how the trajectory reached its status, its current status, the Status the
+    // later seal asks for, the sentence it is refused with)
+    let platform_sentence = |trajectory_id: &str| {
+        format!(
+            "Trajectory {trajectory_id} was terminated by the platform. Contact AWS support with \
+             this trajectory id if the issue persists."
+        )
+    };
+    let transition_sentence = |trajectory_id: &str, target: &str, current: &str| {
+        format!("Cannot transition trajectory {trajectory_id} to {target} from current status: {current}")
+    };
+
+    // (case, the seal that establishes the status, whether a reward follows it, the status
+    // the trajectory then holds, the Status the later seal asks for)
+    let rows: [(&str, &str, bool, &str, &str); 6] = [
+        ("failed, asked for failed again", "failed", false, "failed", "failed"),
+        ("failed, asked for ready", "failed", false, "failed", "ready"),
+        ("ready, asked for ready again", "ready", false, "ready", "ready"),
+        ("ready, asked for failed", "ready", false, "ready", "failed"),
+        (
+            "rewarded, asked for ready",
+            "ready",
+            true,
+            "reward_received",
+            "ready",
+        ),
+        (
+            "rewarded, asked for failed",
+            "ready",
+            true,
+            "reward_received",
+            "failed",
+        ),
+    ];
+
+    for (case, seal, rewarded, current, target) in rows {
+        let arn = job_arn("aws", REGION, ACCOUNT, JOB_CATEGORIES[0], "seal-run");
+        let (engine, router) = mounted_service();
+        register_job(&engine, JOB_CATEGORIES[0], "seal-run", &arn);
+
+        // One captured turn, so a `ready` seal and the reward submission that may follow it
+        // are not refused for their own rules.
+        assert_eq!(
+            call(&router, "Sample", REGION, &arn, "traj-1", seal)
+                .await
+                .status,
+            200,
+            "case {case:?}: expected the seeding turn to answer 200"
+        );
+        assert_eq!(
+            call(&router, "CompleteRollout", REGION, &arn, "traj-1", seal)
+                .await
+                .status,
+            200,
+            "case {case:?}: expected the seeding seal to answer 200"
+        );
+        if rewarded {
+            assert_eq!(
+                call(&router, "UpdateReward", REGION, &arn, "traj-1", seal)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding reward submission to answer 200"
+            );
+        }
+
+        let refused = call(&router, "CompleteRollout", REGION, &arn, "traj-1", target).await;
+        let expected = if (current, target) == ("failed", "ready") {
+            platform_sentence("traj-1")
+        } else {
+            transition_sentence("traj-1", target, current)
+        };
+        assert_eq!(
+            (refused.status, refused.error_code(), refused.message()),
+            (400, "ValidationException".to_string(), expected.clone()),
+            "case {case:?}: expected 400 ValidationException {expected:?}, got {} {:?} / {}",
             refused.status,
             refused.error_type,
             refused.text()
         );
 
-        // And once the control plane re-creates the job, the pair resolves again and the
-        // trajectory is still the one that was captured — only a trajectory sealed `ready`
-        // admits the reward transition.
-        create_job(&engine, category, name, &arn);
-        let rewarded = update_reward(&router, &arn, &trajectory_id, &rewards).await;
-        let expected_status = if status == "ready" { 200 } else { 400 };
+        // The refused seal changed nothing the next caller reads.
+        let store = engine.state::<ServiceState>();
+        let guard = store.lock();
+        let trajectory = guard
+            .trajectory(&arn, "traj-1")
+            .unwrap_or_else(|| panic!("case {case:?}: expected the trajectory in state"));
         assert_eq!(
-            rewarded.status,
-            expected_status,
-            "case {case:?}: expected UpdateReward to answer {expected_status} for a trajectory \
-             sealed {status:?} once the job resolves again, got {} {:?} / {}",
-            rewarded.status,
-            rewarded.error_type,
-            rewarded.text()
-        );
-        let final_state = stored(&engine, &arn, &trajectory_id);
-        let expected_rewards = if status == "ready" { Some(turns) } else { None };
-        assert_eq!(
-            final_state,
-            Some(Stored {
-                status: if status == "ready" {
-                    "reward_received"
-                } else {
-                    status
-                },
-                turns,
-                completion_status: Some(status),
-                rewards: expected_rewards,
-                sealing_token: Some("tok-complete".to_string()),
-                reward_token: if status == "ready" {
-                    Some("tok-reward".to_string())
-                } else {
-                    None
-                },
-            }),
-            "case {case:?}: expected the rewarded trajectory in state, got {final_state:?}"
+            trajectory.status.as_str(),
+            current,
+            "case {case:?}: expected the refused seal to leave the status at {current:?}, got \
+             {trajectory:?}"
         );
     }
 }

@@ -2,22 +2,25 @@
 
 //! The crate's README and `src/state.rs` state ONE job-resolution rule.
 //!
-//! RULE: the `JobArn` a data-plane call carries is resolved against the jobs the SageMaker
-//! control plane created — the shared job directory is the only place it can be resolved,
-//! because this model binds no operation that creates, lists or deletes a job — so an ARN
-//! the modelled constraints admit (`@length` 1..256 and the ARN `@pattern`, which allow any
-//! partition, region, account and job name) but that no create ever minted is refused by
-//! EVERY operation with that operation's own modelled client error, and a job the control
-//! plane did create is served however a caller addresses it. That is the rule the crate's
-//! README "Job resolution" section states and the rule `src/state.rs` implements through the
-//! one resolution both operation families reach (`state::job_exists`).
+//! RULE: what a data-plane call's `JobArn` names is read in two steps, and both copies of
+//! the rule — the prose one and the code one — state the same two. The ARN itself is read
+//! first, before anything it names is looked up: a value the modelled constraints admit
+//! (`@length` 1..256 and the ARN `@pattern`, which allow any partition, region, account,
+//! job category and job name) that is addressed to another Region, or that names a job
+//! category no job is created under, is refused as a bad request by every operation. Then
+//! the JOB is resolved, for the calls that route the request to it: the shared job
+//! directory the SageMaker control plane writes is the only place an ARN resolves — this
+//! model binds no operation that creates, lists or deletes a job — so an ARN no create ever
+//! minted is refused by the sampling pair, while the rollout-lifecycle pair, which routes
+//! nothing, is served from this service's own trajectory records and reports only the
+//! trajectory's absence. That is the rule the crate's README "Job resolution" section
+//! states and the rule `src/state.rs` implements through the one resolution each operation
+//! family reaches (`state::job_exists`, `state::unservable_job_arn_message`).
 //!
 //! The rule is written down twice — once as prose, once as code — so this suite asserts BOTH
 //! statements of it: the README section is read back here and must state the resolution it
 //! documents rather than deny it, and the behaviour it describes is then driven over the wire
-//! through an operation of each family (`Sample` and `SampleWithResponseStream`, which the
-//! prose copy covered, and `CompleteRollout` and `UpdateReward`, which it omitted). A drift
-//! in either copy fails this suite.
+//! through an operation of each family. A drift in either copy fails this suite.
 //!
 //! The rows span what the rule generalises over rather than one request: the job's category,
 //! the partition, Region and account the ARN was addressed through, the job-name length, and
@@ -59,13 +62,15 @@ fn documented_rule() -> &'static str {
     &body[..to]
 }
 
-/// Which family an operation belongs to, which is what decides the modelled error its own
-/// refusal of an unresolved job is reported through.
+/// Which family an operation belongs to, which is what decides what its own refusal reports
+/// for an ARN the directory holds no job for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Family {
-    /// `Sample` / `SampleWithResponseStream`: the turn can be routed to no model session.
+    /// `Sample` / `SampleWithResponseStream`: the turn can be routed to no model session,
+    /// so the ARN itself is reported.
     Sampling,
-    /// `CompleteRollout` / `UpdateReward`: the pair names no trajectory of the job.
+    /// `CompleteRollout` / `UpdateReward`: served from this service's own records, so the
+    /// only absence they report is the trajectory's.
     Rollout,
 }
 
@@ -132,19 +137,24 @@ fn the_readme_states_the_resolution_the_code_performs() {
 
     // What the implemented rule is made of, each phrase being a part of `src/state.rs` the
     // prose must not drop: the directory an ARN is resolved against, the predicate the
-    // resolution runs through, and the refusal of each operation family.
-    let required: [(&str, &str); 6] = [
+    // resolution runs through, the reading of the ARN that precedes it, and what each
+    // operation family reports.
+    let required: [(&str, &str); 7] = [
         ("the shared directory an ARN resolves against", "JobDirectory"),
         ("the one predicate the resolution runs through", "job_exists"),
+        (
+            "the reading of the ARN that precedes any lookup",
+            "unservable_job_arn_message",
+        ),
         ("the sampling refusal's status and code", "400 ValidationException"),
         ("the sampling refusal's sentence", "job_not_found_message"),
         (
-            "the rollout refusal's status and code",
+            "the rollout pair's absence status and code",
             "404 ResourceNotFoundException",
         ),
         (
-            "the rollout pair's resolution",
-            "unresolved_job_trajectory_message",
+            "the rollout pair's absence sentence",
+            "trajectory_not_found_message",
         ),
     ];
     for (case, phrase) in required {
@@ -169,10 +179,11 @@ fn the_readme_states_the_resolution_the_code_performs() {
     }
 }
 
-/// RULE (the code copy, driven through an operation of each family): an ARN that resolves to
-/// no created job is refused by every operation with its family's own modelled client error
-/// and nothing is written, and once the control plane has created the job the whole rollout
-/// lifecycle is served over that same ARN.
+/// RULE (the code copy, driven through an operation of each family): an ARN the directory
+/// holds no job for is refused by the sampling pair naming that ARN, and reported by the
+/// rollout pair as the trajectory it holds no record for; nothing is written either way, and
+/// once the control plane has created the job the whole rollout lifecycle is served over
+/// that same ARN.
 #[tokio::test]
 async fn every_operation_resolves_the_job_the_readme_documents() {
     // The job-name segment at its 63-character maximum: `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}`.

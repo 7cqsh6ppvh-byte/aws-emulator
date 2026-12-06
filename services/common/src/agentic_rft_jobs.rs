@@ -56,6 +56,33 @@ pub fn job_identity_of_arn(job_arn: &str) -> Option<&str> {
     crate::arn::resource_id_of_type(job_arn, JOB_RESOURCE_TYPE)
 }
 
+/// The categories a SageMaker job is created under.
+///
+/// Catalog source: `smithy_query(query="shape",shape="JobCategory",
+/// model_path="services/service-com-amazonaws-sagemaker-sagemaker/smithy-model/com-amazonaws-sagemaker-sagemaker.json")`
+/// — the control plane's `JobCategory` enum declares exactly these two values, and the
+/// category a job is created under is the segment its ARN carries between the resource
+/// type and the job name. A data plane reading an ARN's resource path therefore knows
+/// which categories can name a job at all, without the ARN having to resolve to one.
+pub const JOB_CATEGORIES: [&str; 2] = ["AgentRFT", "AgentRFTEvaluation"];
+
+/// Whether `category` is a category jobs are created under ([`JOB_CATEGORIES`]).
+#[must_use]
+pub fn is_job_category(category: &str) -> bool {
+    JOB_CATEGORIES.contains(&category)
+}
+
+/// The CATEGORY segment of the job ARN `job_arn`: the first half of the
+/// `<category>/<name>` resource path a job's ARN carries ([`job_identity_of_arn`]), or
+/// `None` when the value is not a well-formed ARN naming a `job` resource with such a
+/// path.
+#[must_use]
+pub fn job_category_of_arn(job_arn: &str) -> Option<&str> {
+    job_identity_of_arn(job_arn)?
+        .split_once('/')
+        .map(|(category, _name)| category)
+}
+
 /// One job the control plane created, as the directory records it.
 #[derive(Debug, Clone)]
 pub struct JobRecord {

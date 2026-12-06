@@ -88,10 +88,18 @@
 //! a `CompleteRollout` asking for the status the trajectory already holds — with that same
 //! 400 `ValidationException` transition sentence, so a transition already taken is refused
 //! rather than repeated, and the `ClientToken` of the call that took it is recorded instead.
-//! Unlike `CompleteRollout`, this operation only SCORES a trajectory, so a pair this
-//! emulator holds no trajectory under names nothing to score and is reported absent
-//! ([`crate::state::MissingTrajectory::Refuse`]). Nothing in this lifecycle answers the
-//! modelled `ConflictException`: the 409 this operation's error set declares is unreachable.
+//! Unlike the `failed` mark of `CompleteRollout`, this operation only SCORES a trajectory,
+//! so a pair this emulator holds no trajectory under names nothing to score and is reported
+//! absent for the account ([`crate::state::MissingTrajectory::Refuse`]). Nothing in this
+//! lifecycle answers the modelled `ConflictException`: the 409 this operation's error set
+//! declares is unreachable.
+//!
+//! How the call ADDRESSES the job is settled before any of that, by the one reading of an
+//! input ARN this data plane performs ([`crate::state::unservable_job_arn_message`], reached
+//! through [`crate::state::serve_rollout_trajectory`]): an ARN addressed to another Region,
+//! or naming a job category no job is created under, is refused 400 `ValidationException`.
+//! The JOB itself is not resolved here — this call routes no turn to a model session — so the
+//! only absence it reports is the trajectory's.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -221,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // IAM has already decided authorization under this operation's own IAM action by
         // the time this runs: the decision is taken in the layer every operation of this
@@ -242,15 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `(JobArn, TrajectoryId)` pair is resolved through the ONE resolution both
         // rollout-lifecycle operations serve a call by, so this operation cannot disagree
-        // with `CompleteRollout` about which pairs are refused, in which order, or with
-        // which sentence; what is this operation's own is the error it reports a refusal
-        // through, and what it does to the trajectory it is handed.
+        // with `CompleteRollout` about how an ARN is read, which pairs are refused, in which
+        // order, or with which sentence; what is this operation's own is the error it reports
+        // a refusal through, and what it does to the trajectory it is handed.
         //
-        // This operation SCORES a trajectory rather than establishing one, so a resolved
-        // pair the store holds nothing under names no trajectory to score and is refused.
+        // This operation SCORES a trajectory rather than establishing one, so a pair the
+        // store holds nothing under names no trajectory to score and is refused.
         crate::state::serve_rollout_trajectory(
-            &*self.engine,
             &state,
+            &crate::state::serving_region(ctx),
             &input.job_arn,
             &input.trajectory_id,
             crate::state::MissingTrajectory::Refuse,
@@ -289,6 +297,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Ok(UpdateRewardOutput {})
             },
         )
-        .map_err(|refusal| refusal.into_modelled_error(service_quota_exceeded, not_found))?
+        .map_err(|refusal| {
+            refusal.into_modelled_error(service_quota_exceeded, validation, not_found)
+        })?
     }
 }

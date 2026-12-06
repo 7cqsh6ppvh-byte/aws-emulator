@@ -645,6 +645,26 @@ fn transition_sentence(trajectory_id: &str, target: &str, current: &str) -> Stri
     format!("Cannot transition trajectory {trajectory_id} to {target} from current status: {current}")
 }
 
+/// The sentence a SEAL is refused with when the trajectory's current status does not
+/// admit it.
+///
+/// Written out here for the same reason as [`transition_sentence`]: a seal that would make
+/// a trajectory the platform already failed usable again is answered by naming that
+/// termination — fixed text "Trajectory " / " was terminated by the platform. Contact AWS
+/// support with this trajectory id if the issue persists.", with the trajectory id from
+/// the request — and every other seal the lifecycle does not admit gets the transition
+/// sentence.
+fn seal_refusal_sentence(trajectory_id: &str, target: &str, current: &str) -> String {
+    if (current, target) == ("failed", "ready") {
+        format!(
+            "Trajectory {trajectory_id} was terminated by the platform. Contact AWS support \
+             with this trajectory id if the issue persists."
+        )
+    } else {
+        transition_sentence(trajectory_id, target, current)
+    }
+}
+
 /// RULE: `CompleteRollout` seals the trajectory with its terminal status; that seal is
 /// the trajectory's status from then on, and because the lifecycle runs forwards once,
 /// EVERY later seal of it is refused `400 ValidationException` with the transition
@@ -744,7 +764,7 @@ async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
                 replay.error_type,
                 replay.text()
             );
-            let sentence = transition_sentence("traj-1", target, expected.as_str());
+            let sentence = seal_refusal_sentence("traj-1", target, expected.as_str());
             assert_eq!(
                 replay.message(),
                 sentence,
@@ -810,62 +830,88 @@ async fn complete_rollout_seals_the_trajectory_and_refuses_every_later_seal() {
     }
 }
 
-/// RULE: a captured turn is no precondition of sealing — sealing a rollout is what
-/// establishes the trajectory's terminal status — so `CompleteRollout` on a resolved
-/// `(JobArn, TrajectoryId)` pair no sampling call ever materialised CREATES the
-/// trajectory in that status, where the reward submission that only READS one still
-/// reports the pair absent until the mark exists.
+/// RULE: marking a rollout FAILED needs no captured turn — a rollout that failed before
+/// it issued any inference call is the normal case of it, so the mark itself is what
+/// establishes the trajectory and its terminal status — while a mark claiming the rollout
+/// completed successfully (`ready`, which is also what an omitted `Status` means) is a
+/// claim ABOUT a rollout that ran, so a `(JobArn, TrajectoryId)` pair no sampling call
+/// materialised is reported absent for the account instead, as the reward submission that
+/// only READS one is.
+///
+/// Rows differ along the terminal status asked for (including the omitted form the model
+/// leaves optional), the trajectory id's length (both modelled bounds of `@length`
+/// 1..256, and an ordinary one) and how the ARN addresses the job (its partition,
+/// account and job category).
+/// One row of the never-sampled table: a mark of a pair nothing sampled, and what the
+/// mark establishes.
+struct NeverSampledRow {
+    case: &'static str,
+    /// The ARN every call of the row carries.
+    arn: String,
+    trajectory_id: String,
+    /// The `Status` the mark carries, `None` for the omitted form the model leaves
+    /// optional.
+    requested: Option<&'static str>,
+    /// The status the mark seals the trajectory with, `None` where it establishes nothing
+    /// at all.
+    seals: Option<&'static str>,
+}
+
 #[tokio::test]
-async fn a_never_sampled_rollout_is_sealed_by_the_mark_itself() {
-    // The trajectory id at both modelled bounds of `@length` 1..256, and an ordinary
-    // one; the job addressed through another partition, Region, account and category;
-    // and the terminal status asked for, including the omitted form the model leaves
-    // optional.
+async fn a_never_sampled_rollout_is_sealed_only_by_a_failed_mark() {
     let at_max_id = "t".repeat(256);
-    let rows: [(&str, String, &str, Option<&str>, &str); 4] = [
-        (
-            "failed, the normal pre-inference failure path",
-            job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "unsampled-run"),
-            "traj-unsampled",
-            Some("failed"),
-            "failed",
-        ),
-        (
-            "failed, id at the 1-character minimum, evaluation category",
-            job_arn(
+    let rows = vec![
+        NeverSampledRow {
+            case: "failed, the normal pre-inference failure path",
+            arn: job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "unsampled-run"),
+            trajectory_id: "traj-unsampled".to_string(),
+            requested: Some("failed"),
+            seals: Some("failed"),
+        },
+        NeverSampledRow {
+            case: "failed, id at the 1-character minimum, evaluation category",
+            arn: job_arn(
                 "aws",
                 "eu-central-1",
                 "210987654321",
                 "AgentRFTEvaluation",
                 "unsampled-eval",
             ),
-            "t",
-            Some("failed"),
-            "failed",
-        ),
-        (
-            "ready, id at the 256-character maximum, another partition",
-            job_arn(
+            trajectory_id: "t".to_string(),
+            requested: Some("failed"),
+            seals: Some("failed"),
+        },
+        NeverSampledRow {
+            case: "ready, id at the 256-character maximum, another partition",
+            arn: job_arn(
                 "aws-cn",
                 "cn-north-1",
                 "123456789012",
                 "AgentRFT",
                 "unsampled-far",
             ),
-            at_max_id.as_str(),
-            Some("ready"),
-            "ready",
-        ),
-        (
-            "Status omitted, which seals ready",
-            job_arn("aws", "us-west-2", "123456789012", "AgentRFT", "unsampled-default"),
-            "traj-default",
-            None,
-            "ready",
-        ),
+            trajectory_id: at_max_id,
+            requested: Some("ready"),
+            seals: None,
+        },
+        NeverSampledRow {
+            case: "Status omitted, which asks for ready",
+            arn: job_arn("aws", "us-west-2", "123456789012", "AgentRFT", "unsampled-default"),
+            trajectory_id: "traj-default".to_string(),
+            requested: None,
+            seals: None,
+        },
     ];
 
-    for (case, arn, trajectory_id, requested, sealed_with) in rows {
+    for NeverSampledRow {
+        case,
+        arn,
+        trajectory_id,
+        requested,
+        seals,
+    } in rows
+    {
+        let trajectory_id = trajectory_id.as_str();
         let (engine, router) = mounted_service();
         create_job(&engine, &arn);
 
@@ -887,6 +933,35 @@ async fn a_never_sampled_rollout_is_sealed_by_the_mark_itself() {
             "case {case:?}: expected the trajectory-not-found sentence, got {:?}",
             early.message()
         );
+
+        let Some(sealed_with) = seals else {
+            // A mark claiming success names a rollout this service holds nothing for.
+            let refused = complete_rollout(&router, &arn, trajectory_id, requested, "tok-c").await;
+            assert_eq!(
+                (
+                    refused.status,
+                    refused.error_code().as_str(),
+                    refused.message()
+                ),
+                (
+                    404,
+                    "ResourceNotFoundException",
+                    format!("Trajectory {trajectory_id} not found for account {ACCOUNT}")
+                ),
+                "case {case:?}: expected the never-sampled pair to be reported absent, got {} \
+                 {:?} / {}",
+                refused.status,
+                refused.error_type,
+                refused.text()
+            );
+            let held = engine.state::<ServiceState>().lock().trajectories.len();
+            assert_eq!(
+                held, 0,
+                "case {case:?}: expected the refused mark to have written nothing, got {held} \
+                 trajectory/ies"
+            );
+            continue;
+        };
 
         // The mark itself is served, and it is what brings the trajectory into being.
         let sealed = complete_rollout(&router, &arn, trajectory_id, requested, "tok-c").await;
@@ -983,23 +1058,39 @@ async fn a_never_sampled_rollout_is_sealed_by_the_mark_itself() {
     }
 }
 
-/// RULE: creating-and-sealing a rollout is ONE transition on the stored trajectory,
-/// applied under the lock that reads it, so however many identical marks arrive at
-/// once exactly ONE of them commits and every other is refused by the status the
-/// winner established.
+/// RULE: sealing a rollout is ONE transition on the stored trajectory, applied under the
+/// lock that reads it — creating the record when the mark is the `failed` one that
+/// establishes it — so however many identical marks arrive at once exactly ONE of them
+/// commits and every other is refused by the status the winner established.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn simultaneous_marks_of_one_rollout_commit_exactly_once() {
     // Rows differ along how many marks race — a pair, the five of the reported race,
-    // and more marks than the runtime has worker threads — and along the terminal
-    // status they ask for.
-    for (case, marks, status) in [
-        ("two simultaneous marks, failed", 2usize, "failed"),
-        ("five simultaneous marks, failed", 5, "failed"),
-        ("nine simultaneous marks, ready", 9, "ready"),
+    // and more marks than the runtime has worker threads — along the terminal status
+    // they ask for, and along whether the rollout they seal was sampled at all, which
+    // is what decides whether the winning mark CREATES the record or transitions one
+    // that already stands.
+    for (case, marks, status, sampled) in [
+        ("two simultaneous marks, failed", 2usize, "failed", false),
+        ("five simultaneous marks, failed", 5, "failed", false),
+        (
+            "nine simultaneous marks, ready, on a sampled rollout",
+            9,
+            "ready",
+            true,
+        ),
     ] {
         let (engine, router) = mounted_service();
         let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "race-run");
         create_job(&engine, &arn);
+        if sampled {
+            assert_eq!(
+                sample(&router, &arn, "traj-race", &chat_payload("go"), false)
+                    .await
+                    .status,
+                200,
+                "case {case:?}: expected the seeding turn to answer 200"
+            );
+        }
 
         // Every mark waits at the barrier, so they are released together rather than
         // one after another.
@@ -1076,9 +1167,8 @@ async fn simultaneous_marks_of_one_rollout_commit_exactly_once() {
                     trajectory.status.as_str(),
                     trajectory.completion_status.map(state::CompletionStatus::as_str),
                 ),
-                (0, status, Some(status)),
-                "case {case:?}: expected one turn-less trajectory sealed {status:?}, got \
-                 {trajectory:?}"
+                (usize::from(sampled), status, Some(status)),
+                "case {case:?}: expected one trajectory sealed {status:?}, got {trajectory:?}"
             );
         }
     }
@@ -1088,13 +1178,35 @@ async fn simultaneous_marks_of_one_rollout_commit_exactly_once() {
 /// captured turn is — this emulator keeps every trajectory in memory for the life of the
 /// process, so what a caller can create is bounded whichever call creates it — and the
 /// bound is reported as the modelled `ServiceQuotaExceededException` with nothing written;
-/// a mark of a pair the store already holds asks for no new capacity and is served at the
-/// bound.
+/// a mark that creates nothing — one of a pair the store already holds, or one claiming a
+/// rollout the store knows nothing about completed successfully — asks for no new capacity
+/// and is answered without the bound standing in its way.
 #[tokio::test]
 async fn a_mark_that_would_create_a_trajectory_past_the_store_bound_is_a_quota() {
-    // Rows differ along the terminal status the refused mark asks for, which no bound
-    // depends on.
-    for status in ["failed", "ready"] {
+    // Rows differ along the terminal status the mark of an absent pair asks for, which is
+    // what decides whether it would create a record at all: only the `failed` mark that
+    // establishes a trajectory can reach the bound.
+    for (status, expected) in [
+        (
+            "failed",
+            (
+                402,
+                "ServiceQuotaExceededException",
+                // The ONE wording of this bound, which the sampling path reports it with
+                // too: a trajectory is created by a first captured turn or by a failed
+                // mark, and neither can take the store past the ceiling.
+                state::AppendRefusal::TrajectoryQuota.message("one-too-many"),
+            ),
+        ),
+        (
+            "ready",
+            (
+                404,
+                "ResourceNotFoundException",
+                state::trajectory_not_found_message("one-too-many"),
+            ),
+        ),
+    ] {
         let (engine, router) = mounted_service();
         let arn = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "full-run");
         create_job(&engine, &arn);
@@ -1118,20 +1230,11 @@ async fn a_mark_that_would_create_a_trajectory_past_the_store_bound_is_a_quota()
         assert_eq!(
             (
                 refused.status,
-                refused.error_code().as_str(),
-                refused.message().as_str()
+                refused.error_code(),
+                refused.message()
             ),
-            (
-                402,
-                "ServiceQuotaExceededException",
-                // The ONE wording of this bound, which the sampling path reports it with
-                // too: a trajectory is created by a first captured turn or by a seal, and
-                // neither can take the store past the ceiling.
-                state::AppendRefusal::TrajectoryQuota
-                    .message("one-too-many")
-                    .as_str()
-            ),
-            "case {status:?}: expected the trajectory bound to be reported as a service quota, \
+            (expected.0, expected.1.to_string(), expected.2.clone()),
+            "case {status:?}: expected {expected:?} for a mark of an absent pair at the bound, \
              got {} {:?} / {}",
             refused.status,
             refused.error_type,
@@ -1549,8 +1652,9 @@ async fn an_unresolvable_or_unsealed_trajectory_is_answered_before_the_reward_co
 
 /// RULE: `UpdateReward` names a trajectory it can only SCORE, so a pair — the job its
 /// `JobArn` resolves to and its `TrajectoryId` — this emulator holds no trajectory for
-/// is not found; `CompleteRollout` ESTABLISHES one for that same pair, so it seals a
-/// trajectory of its own there and leaves every other pair of the store alone.
+/// is not found; a `CompleteRollout` marking that rollout FAILED ESTABLISHES one for that
+/// same pair, so it seals a trajectory of its own there and leaves every other pair of the
+/// store alone.
 #[tokio::test]
 async fn an_unknown_trajectory_is_scored_by_nobody_and_sealed_on_its_own_pair() {
     let known = job_arn("aws", "us-east-1", "123456789012", "AgentRFT", "run-1");
@@ -1609,7 +1713,7 @@ async fn an_unknown_trajectory_is_scored_by_nobody_and_sealed_on_its_own_pair() 
             rewarded.text()
         );
 
-        let completed = complete_rollout(&router, arn, trajectory_id, Some("ready"), "tok").await;
+        let completed = complete_rollout(&router, arn, trajectory_id, Some("failed"), "tok").await;
         assert_eq!(
             completed.status,
             200,
@@ -1628,7 +1732,7 @@ async fn an_unknown_trajectory_is_scored_by_nobody_and_sealed_on_its_own_pair() 
             .and_then(|trajectory| trajectory.completion_status);
         assert_eq!(
             sealed,
-            Some(state::CompletionStatus::Ready),
+            Some(state::CompletionStatus::Failed),
             "case {case:?}: expected the named pair to hold the seal, got {sealed:?}"
         );
         let sampled = guard

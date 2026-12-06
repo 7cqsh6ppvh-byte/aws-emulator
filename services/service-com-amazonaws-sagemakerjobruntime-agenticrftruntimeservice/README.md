@@ -120,34 +120,49 @@ as a success nor retained on the trajectory.
 This service is a DATA plane: it serves the rollouts of an AgenticRFT job that is
 already running, and its model binds no operation that creates, lists or deletes
 one. The `JobArn` every operation carries is therefore the ARN the caller's own job
-execution was handed, and it is resolved against the SHARED job directory the
-SageMaker control plane writes when it mints a job
-(`service_common::agentic_rft_jobs::JobDirectory`, reached from this crate through
-`state::job_directory` and `state::job_exists`): a create in that control plane is
-the only thing that makes a job addressable here, so its directory is the only place
-an ARN can be resolved. Which partition, Region and account an ARN was addressed
-through identifies no job, so a job the control plane created resolves however a
-caller addresses it, and a trajectory is keyed by the job that resolution identifies
-together with the request's `TrajectoryId` (`state::trajectory_key`). The same holds
-for what a served turn REPORTS: the per-job values of its completion envelope — the
-turn's `id` and the `model` that served it — are derived from the job that resolution
-identifies (`state::job_identity`) and never from the ARN string one call spelled it
-with, so every turn of one rollout, and every response body retained for it, names
-one job (`tests/all/served_turn_reports_the_job.rs`).
+execution was handed, and WHAT IT NAMES is read in two steps, in this order.
 
-A `JobArn` the member's own modelled constraints admit (`@length` 1..256 and the ARN
-`@pattern`, which allow any partition, region, account and job name) but that no
-create ever minted names no job, and EVERY operation of this data plane refuses such
-a call rather than serving it:
+First the ARN itself, which is a property of the request and of nothing it names, so
+it is settled before any lookup and is the same rule on all four operations
+(`state::unservable_job_arn_message`, reached through `state::serve_sampling_turn`
+and `state::serve_rollout_trajectory`):
 
-- `Sample` and `SampleWithResponseStream` are refused `400 ValidationException`
-  carrying `state::job_not_found_message`, before any turn is captured, because the
-  turn can be routed to no model session (`state::serve_sampling_turn`);
-- `CompleteRollout` and `UpdateReward` are refused `404 ResourceNotFoundException`
-  carrying `state::trajectory_not_found_message`, because a trajectory lives inside
-  the job its key names, so the pair names no trajectory of it either
-  (`state::unresolved_job_trajectory_message`, reached through
-  `state::serve_rollout_trajectory`).
+- an ARN addressed to a Region other than the one serving the call names a resource of
+  another endpoint, and is refused `400 ValidationException` carrying
+  `state::region_mismatch_message` — the Region the call is served in is the Region of
+  its SigV4 credential scope (`state::serving_region`), and an ARN whose Region field
+  is empty, which the `@pattern` admits, names no Region to disagree with;
+- an ARN whose resource path names a job category no job is created under
+  (`service_common::agentic_rft_jobs::JOB_CATEGORIES`) names no job of any category,
+  and is refused `400 ValidationException` carrying
+  `state::unrecognized_job_category_message`.
+
+Then the JOB, for the calls that have to route the request to it. A job becomes
+addressable here only because the SageMaker control plane minted it, which it records
+in the SHARED job directory (`service_common::agentic_rft_jobs::JobDirectory`, reached
+from this crate through `state::job_directory` and `state::job_exists`), so that
+directory is the only place an ARN resolves:
+
+- `Sample` and `SampleWithResponseStream` route a turn to the job's model session, so
+  a `JobArn` no create ever minted is refused `400 ValidationException` carrying
+  `state::job_not_found_message`, before any turn is captured
+  (`state::serve_sampling_turn`);
+- `CompleteRollout` and `UpdateReward` route nothing — they move the lifecycle status
+  of a trajectory THIS service owns — so they are served from this service's own
+  records whatever the directory holds, and the only absence they report is the
+  trajectory's: `404 ResourceNotFoundException` carrying
+  `state::trajectory_not_found_message`, which names the trajectory and the ACCOUNT
+  the call is served for (`state::serve_rollout_trajectory`).
+
+Which partition and account an ARN was addressed through identifies no job, so a job
+the control plane created resolves however a caller addresses it within its Region, and
+a trajectory is keyed by the job that resolution identifies together with the request's
+`TrajectoryId` (`state::trajectory_key`). The same holds for what a served turn
+REPORTS: the per-job values of its completion envelope — the turn's `id` and the
+`model` that served it — are derived from the job that resolution identifies
+(`state::job_identity`) and never from the ARN string one call spelled it with, so
+every turn of one rollout, and every response body retained for it, names one job
+(`tests/all/served_turn_reports_the_job.rs`).
 
 A value that misses the modelled constraints never gets that far: it is refused
 `400 ValidationException` by the front door (`Input arn … is malformed`). A request
@@ -172,20 +187,27 @@ wire on every operation, so the two statements of it cannot drift apart again.
 
 ## Rollout lifecycle
 
-Inside a job that resolves, a trajectory runs forwards once: `in_progress` while
-sampling calls append turns, then the terminal status `CompleteRollout` sealed it with
-(`ready` or `failed`), then `reward_received` once `UpdateReward` has recorded the
-scores. Each of the last two is ONE transition of the stored trajectory, admitted only
-from a status that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
+Inside a job, a trajectory runs forwards once: `in_progress` while sampling calls
+append turns, then the terminal status `CompleteRollout` sealed it with (`ready` or
+`failed`), then `reward_received` once `UpdateReward` has recorded the scores. Each of
+the last two is ONE transition of the stored trajectory, admitted only from a status
+that allows it (`state::TrajectoryStatus::admits`) and otherwise refused
 `400 ValidationException` with the one sentence the lifecycle words such a refusal with
 (`state::transition_message`) — including a seal asking for the status the trajectory
-already holds, and a reward submission replaying the scores already recorded.
+already holds, and a reward submission replaying the scores already recorded. A seal
+that would make a trajectory the platform already FAILED eligible for reward submission
+again is answered by naming that termination instead
+(`state::platform_termination_message`, chosen between the two by
+`state::seal_refusal_message`).
 
-A captured turn is NOT a precondition of sealing: sealing is what establishes the
-trajectory's terminal status, so a `CompleteRollout` for a resolved pair no sampling
-call ever materialised creates the record and seals it, under the same lock the
-transition is applied in (`state::MissingTrajectory::Create`). That is what makes the
+A captured turn is NOT a precondition of marking a rollout FAILED: a rollout that
+failed before it issued any inference call is the normal case of it, so that mark is
+what establishes the trajectory and its terminal status, under the same lock the
+transition is applied in (`state::MissingTrajectory::for_seal`). That is what makes the
 create-and-seal atomic: of any number of simultaneous marks of one rollout exactly one
-commits, and every other is refused by the transition the winner made. `UpdateReward`
-only ever SCORES a trajectory, so a pair the store holds nothing under is reported
-absent to it (`state::MissingTrajectory::Refuse`).
+commits, and every other is refused by the transition the winner made. A seal claiming
+the rollout completed successfully (`ready`, which is also what an omitted `Status`
+means) is a claim ABOUT a rollout that ran, and `UpdateReward` only ever SCORES a
+trajectory, so each of those is served only by a record this store already holds and a
+pair it holds nothing under is reported absent to them
+(`state::MissingTrajectory::Refuse`).

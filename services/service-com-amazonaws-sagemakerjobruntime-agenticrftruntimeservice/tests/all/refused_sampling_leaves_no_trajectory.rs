@@ -137,15 +137,12 @@ struct RefusedRow<'a> {
     arn: String,
     payload: &'a [u8],
     stage: Stage,
-    /// Whether the row's `JobArn` resolves to a created job, which is what decides
-    /// whether a seal can establish a trajectory under the pair at all.
-    job_resolves: bool,
 }
 
 /// RULE: whichever stage refuses a sampling call, the call captures no turn, so the
 /// `UpdateReward` that follows it on the same pair finds no trajectory to score —
 /// `404 ResourceNotFoundException` naming the trajectory and the account whenever the ARN
-/// itself is well formed — and a `CompleteRollout` that establishes one there seals a
+/// itself is well formed — and the `CompleteRollout` that establishes one there seals a
 /// trajectory holding NO captured turn.
 #[tokio::test]
 async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations() {
@@ -155,7 +152,7 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
     let chat = chat_payload("go");
 
     // Rows differ along the stage that refuses the sampling call and, for the resolution
-    // stage, along why the ARN resolves to nothing — and whether it resolves at all.
+    // stage, along why the ARN resolves to nothing.
     let rows: Vec<RefusedRow<'_>> = vec![
         RefusedRow {
             case: "a job that was never created",
@@ -163,7 +160,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: job_arn("AgentRFT", "ghost-run"),
             payload: &chat,
             stage: Stage::WellFormed,
-            job_resolves: false,
         },
         RefusedRow {
             case: "a job created and then deleted",
@@ -171,7 +167,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: job_arn("AgentRFT", "finished-run"),
             payload: &chat,
             stage: Stage::WellFormed,
-            job_resolves: false,
         },
         RefusedRow {
             case: "a name held under the other job category",
@@ -179,7 +174,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: job_arn("AgentRFT", "rollout-1"),
             payload: &chat,
             stage: Stage::WellFormed,
-            job_resolves: false,
         },
         RefusedRow {
             case: "a JobArn that is not an ARN at all",
@@ -187,7 +181,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: "not-a-valid-job-arn".to_string(),
             payload: &chat,
             stage: Stage::Malformed,
-            job_resolves: false,
         },
         RefusedRow {
             case: "an ARN-shaped JobArn with too short an account id",
@@ -195,7 +188,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: "arn:aws:sagemaker:us-east-1:12345:job/AgentRFT/rollout-1".to_string(),
             payload: &chat,
             stage: Stage::Malformed,
-            job_resolves: false,
         },
         RefusedRow {
             case: "an empty inference payload for a job that exists",
@@ -203,7 +195,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: job_arn("AgentRFT", "empty-run"),
             payload: b"",
             stage: Stage::WellFormed,
-            job_resolves: true,
         },
         RefusedRow {
             case: "a payload past the per-turn retained bound",
@@ -211,7 +202,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             arn: job_arn("AgentRFT", "big-run"),
             payload: &oversized,
             stage: Stage::WellFormed,
-            job_resolves: true,
         },
     ];
 
@@ -221,7 +211,6 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
         arn,
         payload,
         stage,
-        job_resolves,
     } in rows
     {
         for path in [SAMPLE_PATH, SAMPLE_STREAM_PATH] {
@@ -293,16 +282,17 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
                 rewarded.message()
             );
 
-            // The seal, which ESTABLISHES a trajectory, is served wherever the ARN resolves
-            // to a job — and what it establishes holds no turn, because the sampling call
-            // captured none.
-            let sealed = complete_rollout(&router, &arn, "traj-1", "ready").await;
-            if job_resolves {
+            // The `failed` mark, which ESTABLISHES a trajectory, is served for any ARN
+            // this data plane can serve a call for — the lifecycle pair routes no turn to a
+            // model session, so the job directory is no precondition of it — and what it
+            // establishes holds no turn, because the sampling call captured none.
+            let sealed = complete_rollout(&router, &arn, "traj-1", "failed").await;
+            if matches!(stage, Stage::WellFormed) {
                 assert_eq!(
                     sealed.status,
                     200,
-                    "case {case:?}/CompleteRollout: expected the seal to be served for a job \
-                     that resolves, got {} {:?} / {}",
+                    "case {case:?}/CompleteRollout: expected the mark to be served, got {} {:?} \
+                     / {}",
                     sealed.status,
                     sealed.error_type,
                     sealed.text()
@@ -322,8 +312,8 @@ async fn a_refused_sampling_call_leaves_no_trajectory_for_the_rollout_operations
             assert_eq!(
                 (sealed.status, sealed.error_code().as_str()),
                 expected,
-                "case {case:?}/CompleteRollout: expected {expected:?} for an ARN that resolves \
-                 to no job, got {} {:?} / {}",
+                "case {case:?}/CompleteRollout: expected {expected:?} for an ARN the \
+                 `@pattern` declines, got {} {:?} / {}",
                 sealed.status,
                 sealed.error_type,
                 sealed.text()

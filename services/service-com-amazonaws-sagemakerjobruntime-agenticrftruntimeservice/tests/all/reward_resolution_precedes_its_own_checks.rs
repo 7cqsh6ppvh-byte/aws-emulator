@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `UpdateReward` resolves the job BEFORE any check or write about the trajectory.
+//! `UpdateReward` is answered by the TRAJECTORY, not by the job directory.
 //!
-//! RULE: an operation that mutates a child resource named by a parent identifier in the
-//! request resolves that parent against the resources the control plane created before it
-//! inspects or writes the child, so while the parent identifier resolves to nothing the
-//! call is refused with the operation's own not-found error — whatever state the child is
-//! in and whatever the request would otherwise be answered with — and the call changes
-//! nothing; once the parent resolves again, the same request is answered by the child's own
-//! state. Here the parent is the job (`JobArn`: `@required`, `@length` 1..256, pattern
+//! RULE: an operation that only moves the lifecycle of a child resource its own service
+//! owns is served from that service's own records: it routes nothing to the parent the
+//! request names, so every answer it owes — the refusal of a transition the child's status
+//! does not admit, the refusals its own request values earn, and the successful write —
+//! comes from the child's state and from the request, and what the control plane still
+//! holds for the parent cannot change it. Here the child is the trajectory and the parent
+//! is the job (`JobArn`: `@required`, `@length` 1..256, pattern
 //! `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:job/[a-zA-Z0-9_\-]+/[a-zA-Z0-9](-*[a-zA-Z0-9]){0,62}$`
-//! — `smithy_query(query="operation",operation="UpdateReward")`), which this model binds no
-//! operation to create, list or delete, so the shared directory the SageMaker control plane
-//! writes is the only place an ARN resolves; the child is the trajectory, which lives only
-//! inside that job, so an unresolvable ARN is answered `404 ResourceNotFoundException` with
-//! the sentence an id nothing ever sampled gets.
+//! — `smithy_query(query="operation",operation="UpdateReward")`), whose directory the
+//! SageMaker control plane writes; the only absence this operation reports is the
+//! trajectory's, `404 ResourceNotFoundException` with the sentence an id nothing ever
+//! sampled gets, naming the trajectory and the ACCOUNT the call is served for.
 //!
-//! What this suite pins that the job-resolution suites do not: the resolution comes before
-//! EVERY answer this operation owes from the trajectory's own state — the conflict of an
-//! unsealed or `failed` trajectory, the conflict of scores already recorded, the per-turn
-//! cardinality refusal, and the successful recording itself, including the idempotent
-//! replay of an identical submission. Each row drives ONE request twice: once while the ARN
-//! resolves to no job (it must be the not-found refusal, with the store untouched) and once
-//! after the control plane re-creates the job (it must be the answer the trajectory's state
-//! owes it). The one request check that precedes resolution is a submission carrying no
-//! score at all, which carries nothing to record whatever the ARN resolves to; it is a row
-//! too, with its own expectation, so the ordering is stated rather than assumed.
+//! What this suite pins: EVERY answer this operation owes from the trajectory's own state
+//! — the conflict of an unsealed or `failed` trajectory, the conflict of scores already
+//! recorded, the per-turn cardinality refusal, the pair that names no trajectory, the
+//! scoreless submission its own request check refuses, and the successful recording itself
+//! — is the SAME whether the job the ARN names is still held or the control plane has taken
+//! it away. Each row is therefore driven twice, on two engines, and the two answers are
+//! compared to each other as well as to what the row expects.
 //!
 //! The rows span what the rule generalises over: how far the trajectory got (never sampled,
 //! sampled and unsealed, sealed `ready`, sealed `failed`, already rewarded), the number of
@@ -248,11 +244,9 @@ struct Row {
     prior_rewards: Option<Vec<f64>>,
     /// The scores the probe submits, twice.
     rewards: Vec<f64>,
-    /// What the probe is answered with once the job resolves again.
-    resolved: Expect,
-    /// What the probe is answered with while the ARN resolves to no job. Every row but the
-    /// scoreless submission is the shared not-found refusal.
-    unresolved: Expect,
+    /// What the probe is answered with — by the trajectory's own state, which is the only
+    /// thing this operation's answer depends on.
+    answer: Expect,
 }
 
 /// The sentence this service reports a `(JobArn, TrajectoryId)` pair it holds no trajectory
@@ -293,12 +287,7 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: None,
             rewards: vec![0.5],
-            resolved: Expect::served(),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-1"),
-            ),
+            answer: Expect::served(),
         },
         Row {
             case: "a replay of the scores already recorded",
@@ -316,15 +305,10 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: Some(vec![0.1, -0.2, 7.5]),
             rewards: vec![0.1, -0.2, 7.5],
-            resolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 transition_sentence(&at_max_id, "reward_received"),
-            ),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence(&at_max_id),
             ),
         },
         Row {
@@ -343,15 +327,10 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: Some(vec![1.0, 1.0]),
             rewards: vec![1.0, 2.0],
-            resolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 transition_sentence("traj-replace", "reward_received"),
-            ),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-replace"),
             ),
         },
         Row {
@@ -364,15 +343,10 @@ fn rows() -> Vec<Row> {
             seal: None,
             prior_rewards: None,
             rewards: vec![1.0, 2.0],
-            resolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 transition_sentence("traj-open", "in_progress"),
-            ),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-open"),
             ),
         },
         Row {
@@ -391,15 +365,10 @@ fn rows() -> Vec<Row> {
             seal: Some("failed"),
             prior_rewards: None,
             rewards: vec![3.25],
-            resolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 transition_sentence("traj-failed", "failed"),
-            ),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-failed"),
             ),
         },
         Row {
@@ -412,15 +381,10 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: None,
             rewards: vec![1.0, 2.0],
-            resolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 count_sentence("traj-short", 3, 2),
-            ),
-            unresolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-short"),
             ),
         },
         Row {
@@ -433,8 +397,7 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: None,
             rewards: vec![1.0, 2.0, 3.0],
-            resolved: Expect::refused(400, "ValidationException", count_sentence("t", 1, 3)),
-            unresolved: Expect::refused(404, "ResourceNotFoundException", not_found_sentence("t")),
+            answer: Expect::refused(400, "ValidationException", count_sentence("t", 1, 3)),
         },
         Row {
             case: "a pair no sampling call ever captured",
@@ -446,12 +409,7 @@ fn rows() -> Vec<Row> {
             seal: None,
             prior_rewards: None,
             rewards: vec![1.0],
-            resolved: Expect::refused(
-                404,
-                "ResourceNotFoundException",
-                not_found_sentence("traj-absent"),
-            ),
-            unresolved: Expect::refused(
+            answer: Expect::refused(
                 404,
                 "ResourceNotFoundException",
                 not_found_sentence("traj-absent"),
@@ -477,12 +435,7 @@ fn rows() -> Vec<Row> {
             seal: Some("ready"),
             prior_rewards: None,
             rewards: vec![],
-            resolved: Expect::refused(
-                400,
-                "ValidationException",
-                EMPTY_REWARDS_SENTENCE.to_string(),
-            ),
-            unresolved: Expect::refused(
+            answer: Expect::refused(
                 400,
                 "ValidationException",
                 EMPTY_REWARDS_SENTENCE.to_string(),
@@ -491,101 +444,110 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: `UpdateReward` resolves the `JobArn` against the jobs the control plane created
-/// before it inspects or writes the trajectory, so while the ARN resolves to nothing every
-/// one of its answers is replaced by the not-found refusal and the store is untouched; once
-/// the job resolves again the same request gets the answer the trajectory's own state owes
-/// it.
+/// RULE: `UpdateReward`'s answer comes from the trajectory's own state and from the
+/// request's own values, and from nothing else — it routes no turn to a model session, so
+/// what the control plane's job directory holds is no precondition of it: the SAME request
+/// against the SAME trajectory is answered identically whether or not the job its `JobArn`
+/// names is still held, and writes the same thing either way.
 #[tokio::test]
-async fn update_reward_resolves_the_job_before_every_answer_it_owes() {
+async fn update_reward_is_answered_by_the_trajectory_and_not_by_the_job_directory() {
     for row in rows() {
         let case = row.case;
-        let (engine, router) = mounted_service();
-        register_job(&engine, row.category, row.job_name, &row.arn);
+        // The same row driven twice, each on its OWN engine: once with the job the ARN
+        // names still held by the control plane, once after it took the job away.
+        let mut answers: Vec<(&str, Reply)> = Vec::new();
+        for (phase, delete_the_job) in [("the job is held", false), ("the job is gone", true)] {
+            let (engine, router) = mounted_service();
+            register_job(&engine, row.category, row.job_name, &row.arn);
 
-        // Bring the trajectory to the point of its lifecycle the row describes, alternating
-        // the two sampling operations so a row's turns are not all served by one of them.
-        for turn in 0..row.turns {
-            let path = if turn % 2 == 0 {
-                SAMPLE_PATH
+            // Bring the trajectory to the point of its lifecycle the row describes,
+            // alternating the two sampling operations so a row's turns are not all served
+            // by one of them.
+            for turn in 0..row.turns {
+                let path = if turn % 2 == 0 {
+                    SAMPLE_PATH
+                } else {
+                    SAMPLE_STREAM_PATH
+                };
+                let served = sample(
+                    &router,
+                    path,
+                    &row.arn,
+                    &row.trajectory_id,
+                    &chat_payload("go"),
+                )
+                .await;
+                assert_eq!(
+                    served.status,
+                    200,
+                    "case {case:?} (seeding turn {turn}): expected 200, got {} / {}",
+                    served.status,
+                    served.text()
+                );
+            }
+            if let Some(status) = row.seal {
+                let sealed = complete_rollout(&router, &row.arn, &row.trajectory_id, status).await;
+                assert_eq!(
+                    sealed.status,
+                    200,
+                    "case {case:?} (seeding CompleteRollout): expected 200, got {} / {}",
+                    sealed.status,
+                    sealed.text()
+                );
+            }
+            if let Some(prior) = &row.prior_rewards {
+                let rewarded = update_reward(&router, &row.arn, &row.trajectory_id, prior).await;
+                assert_eq!(
+                    rewarded.status,
+                    200,
+                    "case {case:?} (seeding UpdateReward): expected 200, got {} / {}",
+                    rewarded.status,
+                    rewarded.text()
+                );
+            }
+            let before = snapshot(&engine, &row.arn, &row.trajectory_id);
+
+            if delete_the_job {
+                delete_job(&engine, row.category, row.job_name);
+            }
+            let answered = update_reward(&router, &row.arn, &row.trajectory_id, &row.rewards).await;
+            assert_answer(case, phase, &row.answer, &answered);
+
+            // And the store holds what that answer implies: the submitted scores when it
+            // was served, and exactly what it held before when it was refused.
+            let expected = if row.answer.status == 200 {
+                Some(Snapshot {
+                    status: "reward_received",
+                    turns: row.turns,
+                    completion_status: row.seal,
+                    rewards: Some(row.rewards.clone()),
+                    reward_token: Some(REWARD_TOKEN.to_string()),
+                    sealing_token: Some(SEALING_TOKEN.to_string()),
+                })
             } else {
-                SAMPLE_STREAM_PATH
+                before.clone()
             };
-            let served = sample(
-                &router,
-                path,
-                &row.arn,
-                &row.trajectory_id,
-                &chat_payload("go"),
-            )
-            .await;
+            let after = snapshot(&engine, &row.arn, &row.trajectory_id);
             assert_eq!(
-                served.status,
-                200,
-                "case {case:?} (seeding turn {turn}): expected 200, got {} / {}",
-                served.status,
-                served.text()
+                after, expected,
+                "case {case:?} ({phase}): expected the store to hold {expected:?}, got {after:?}"
             );
+            answers.push((phase, answered));
         }
-        if let Some(status) = row.seal {
-            let sealed = complete_rollout(&router, &row.arn, &row.trajectory_id, status).await;
-            assert_eq!(
-                sealed.status,
-                200,
-                "case {case:?} (seeding CompleteRollout): expected 200, got {} / {}",
-                sealed.status,
-                sealed.text()
-            );
-        }
-        if let Some(prior) = &row.prior_rewards {
-            let rewarded = update_reward(&router, &row.arn, &row.trajectory_id, prior).await;
-            assert_eq!(
-                rewarded.status,
-                200,
-                "case {case:?} (seeding UpdateReward): expected 200, got {} / {}",
-                rewarded.status,
-                rewarded.text()
-            );
-        }
-        let before = snapshot(&engine, &row.arn, &row.trajectory_id);
 
-        // The control plane takes the job away: the ARN is well formed and resolves to
-        // nothing.
-        delete_job(&engine, row.category, row.job_name);
-        let refused = update_reward(&router, &row.arn, &row.trajectory_id, &row.rewards).await;
-        assert_answer(case, "job does not resolve", &row.unresolved, &refused);
-        let after_refusal = snapshot(&engine, &row.arn, &row.trajectory_id);
+        let (first_phase, first) = &answers[0];
+        let (second_phase, second) = &answers[1];
         assert_eq!(
-            after_refusal, before,
-            "case {case:?}: expected the refused submission to leave the store untouched, got \
-             {after_refusal:?} after {before:?}"
-        );
-
-        // The control plane re-creates it: the SAME request now reaches the trajectory and
-        // is answered by its state.
-        register_job(&engine, row.category, row.job_name, &row.arn);
-        let answered = update_reward(&router, &row.arn, &row.trajectory_id, &row.rewards).await;
-        assert_answer(case, "job resolves", &row.resolved, &answered);
-
-        // And the store holds what that answer implies: the submitted scores when it was
-        // served, and exactly what it held before when it was refused.
-        let expected = if row.resolved.status == 200 {
-            Some(Snapshot {
-                status: "reward_received",
-                turns: row.turns,
-                completion_status: row.seal,
-                rewards: Some(row.rewards.clone()),
-                reward_token: Some(REWARD_TOKEN.to_string()),
-                sealing_token: Some(SEALING_TOKEN.to_string()),
-            })
-        } else {
-            before.clone()
-        };
-        let after = snapshot(&engine, &row.arn, &row.trajectory_id);
-        assert_eq!(
-            after, expected,
-            "case {case:?}: expected the store to hold {expected:?} once the job resolved \
-             again, got {after:?}"
+            (first.status, first.error_code(), first.message()),
+            (second.status, second.error_code(), second.message()),
+            "case {case:?}: expected the answer with {first_phase} and with {second_phase} to \
+             be identical, got {} {:?}/{:?} and {} {:?}/{:?}",
+            first.status,
+            first.error_code(),
+            first.message(),
+            second.status,
+            second.error_code(),
+            second.message()
         );
     }
 }
