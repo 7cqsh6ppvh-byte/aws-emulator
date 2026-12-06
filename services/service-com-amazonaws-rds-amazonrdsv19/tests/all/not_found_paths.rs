@@ -13,9 +13,9 @@
 //! "nothing named" and "nothing stored" are different answers.
 //!
 //! `ApplyPendingMaintenanceAction` is here for one part of that rule — a resource is
-//! addressable only in its own region, which for that operation is the modelled not-found
-//! fault for the ARN its `ResourceIdentifier` carries — while the shapes that identifier
-//! can take are covered by the sibling suite
+//! addressable only in its own region, which for that operation is the parameter refusal its
+//! `ResourceIdentifier` earns when the ARN it carries resolves to nothing — while the shapes
+//! that identifier can take are covered by the sibling suite
 //! `all/maintenance_action_resource_guard.rs`.
 //!
 //! the certificate catalog `DescribeCertificates` publishes is covered by the sibling
@@ -483,10 +483,10 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
     }
 
     // And the instance's own ARN resolves to no resource in the other region either: the
-    // maintenance-action front door resolves a `ResourceIdentifier` that addresses one of the
-    // resources carrying maintenance actions (see `all/maintenance_action_resource_guard.rs` for
-    // the rule), so the answer there is its modelled not-found fault — still a statement about
-    // the REGION and not about the name.
+    // maintenance-action front door judges a `ResourceIdentifier` that resolves to nothing as a
+    // parameter VALUE (see `all/maintenance_action_resource_guard.rs` for the rule), so the answer
+    // there is that refusal, echoing the ARN the request carried — still a statement about the
+    // REGION and not about the name.
     expect_error(
         "ApplyPendingMaintenanceAction from another region",
         call_in(
@@ -503,8 +503,8 @@ async fn a_resource_is_addressable_only_in_the_region_it_was_created_in() {
             ],
         )
         .await,
-        404,
-        "ResourceNotFoundFault",
+        400,
+        "InvalidParameterValue",
     );
 
     // In its own region the same name resolves, which is what makes the rows above a

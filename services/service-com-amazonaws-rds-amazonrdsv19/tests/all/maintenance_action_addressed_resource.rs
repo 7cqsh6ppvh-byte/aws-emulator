@@ -1,28 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Which resource a `ResourceIdentifier` ADDRESSES, and so which of the two answers
+//! Which form a `ResourceIdentifier` takes, and that it does NOT move the answer
 //! `ApplyPendingMaintenanceAction` gives a value that resolves to nothing.
 //!
-//! RULE: the operation resolves its `ResourceIdentifier` as a RESOURCE when the value is an ARN of
-//! this service naming one of the resource types that carry pending maintenance actions (`db` for
-//! a DB instance, `cluster` for a DB cluster), and a value of that form this store holds no
-//! resource for is reported ABSENT: HTTP 404 with the operation's own modelled
-//! `ResourceNotFoundFault` (`smithy_query(query="operation",
-//! operation="ApplyPendingMaintenanceAction")` lists it at httpError 404 with awsQueryError code
-//! `ResourceNotFoundFault`, "The specified resource ID was not found") and the fixed text
-//! `Resource not found: ` followed by the resource identifier the ARN carries. A value of any other
-//! form addresses no resource this operation resolves, and is the Query API's
-//! `InvalidParameterValue` at HTTP 400 with the fixed text `Unknown resource: ` followed by that
-//! value, whole.
+//! RULE: the operation judges its `ResourceIdentifier` as a parameter VALUE rather than resolving
+//! it as a resource, so a value this store holds no resource for is refused with the Query API's
+//! `InvalidParameterValue` at HTTP 400 and the fixed text `Unknown resource: ` followed by that
+//! value, whole — whether it is an ARN of this service naming one of the resource types that carry
+//! pending maintenance actions (`db` for a DB instance, `cluster` for a DB cluster), an ARN of any
+//! other type or vendor, or no ARN at all. The operation's modelled `ResourceNotFoundFault`
+//! (`smithy_query(query="operation", operation="ApplyPendingMaintenanceAction")` lists it at
+//! httpError 404 with awsQueryError code `ResourceNotFoundFault`, "The specified resource ID was
+//! not found") is not what a miss on this member is reported with.
 //!
-//! What the table varies is the DIVIDING LINE: each row takes one absent resource identifier and
-//! asks for it under BOTH maintained resource types — and, for each, in several partitions,
-//! Regions and accounts, since the type is what decides the class and those fields do not — then
-//! asks for the SAME identifier in the forms that address no maintained resource at all (a
-//! resource type that carries none, another vendor's ARN, the bare identifier). So the two classes
-//! are asserted over one identifier and only the form of the value moves. The rows span both
-//! resource kinds, an identifier at each end of the length the member admits, and a store that
-//! holds a resource of each kind, which the controls at the end resolve through.
+//! What the table varies is the FORM of the value: each row takes one absent resource identifier
+//! and asks for it under BOTH maintained resource types — and, for each, in several partitions,
+//! Regions and accounts — then asks for the SAME identifier in the forms that address no
+//! maintained resource at all (a resource type that carries none, another vendor's ARN, the bare
+//! identifier). So one identifier is asked for in every form and the answer does not move. The
+//! rows span both resource kinds, an identifier at each end of the length the member admits, and a
+//! store that holds a resource of each kind, which the controls at the end resolve through.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -32,9 +29,9 @@ use crate::db_instances::{call, emulator, expect_error, expect_ok, text, wait_fo
 /// service mints belongs to.
 const ACCOUNT: &str = "000000000000";
 
-/// The two answers, written out here rather than read off the crate under test.
+/// The one answer, written out here rather than read off the crate under test, beside the code
+/// the operation's modelled not-found fault renders with, which no row may answer with.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
-const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 const UNKNOWN_RESOURCE: &str = "Unknown resource: ";
 
@@ -71,31 +68,32 @@ async fn apply(router: &MultiServiceRouter, resource: &str) -> (u16, String) {
     .await
 }
 
-/// Assert the ABSENT answer for `resource`: HTTP 404, the modelled fault, and the sentence naming
-/// `identifier` rather than the ARN.
-async fn expect_absent(
-    router: &MultiServiceRouter,
-    case: &str,
-    resource: &str,
-    identifier: &str,
-) {
+/// Assert the answer for an ARN of a MAINTAINED resource type that names nothing: the same
+/// parameter refusal, echoing the whole ARN rather than the `identifier` inside it, and never the
+/// modelled not-found fault.
+async fn expect_absent(router: &MultiServiceRouter, case: &str, resource: &str, identifier: &str) {
     let body = expect_error(
         case,
         apply(router, resource).await,
-        404,
-        RESOURCE_NOT_FOUND_FAULT,
+        400,
+        INVALID_PARAMETER_VALUE,
     );
     let message = text(&body, "Message");
-    let expected = format!("{RESOURCE_NOT_FOUND}{identifier}");
+    let expected = format!("{UNKNOWN_RESOURCE}{resource}");
     assert_eq!(
         message, expected,
         "case {case:?}: expected {expected:?}, got {message:?}"
     );
     assert_ne!(
         message,
-        format!("{RESOURCE_NOT_FOUND}{resource}"),
-        "case {case:?}: expected the resource the ARN addresses and not the whole value, got \
+        format!("{UNKNOWN_RESOURCE}{identifier}"),
+        "case {case:?}: expected the whole value and not the identifier the ARN carries, got \
          {message:?}"
+    );
+    assert!(
+        !body.contains(RESOURCE_NOT_FOUND_FAULT),
+        "case {case:?}: expected the parameter refusal and not the modelled not-found fault, got \
+         {body}"
     );
 }
 
@@ -126,11 +124,10 @@ fn longest_identifier() -> String {
     identifier
 }
 
-/// RULE: for one and the same absent resource identifier, every ARN naming a maintained resource
-/// type reports it absent, while every form that addresses no maintained resource is refused as
-/// the value it carried.
+/// RULE: for one and the same absent resource identifier, every form of the value — the ARNs
+/// naming a maintained resource type included — is refused as the value it carried.
 #[tokio::test]
-async fn the_resource_type_an_arn_names_decides_which_answer_it_earns() {
+async fn no_resource_type_an_arn_names_moves_the_answer_it_earns() {
     let router = emulator();
     expect_ok(
         "the instance the controls resolve against",
@@ -179,10 +176,9 @@ async fn the_resource_type_an_arn_names_decides_which_answer_it_earns() {
     ];
 
     for (case, identifier) in &rows {
-        // Every ARN naming a maintained resource type: this operation could have resolved it, so
-        // the resource is reported absent and the sentence names the resource rather than the
-        // ARN. The Region, the account and the partition do not move the class, so each is
-        // varied here.
+        // Every ARN naming a maintained resource type: this operation could have resolved it, and
+        // still judges the member as a value, so the sentence carries the whole ARN. The Region,
+        // the account and the partition do not move the answer either, so each is varied here.
         for (form, resource) in [
             (
                 "as a DB instance of this Region and account",
@@ -227,9 +223,9 @@ async fn the_resource_type_an_arn_names_decides_which_answer_it_earns() {
         }
     }
 
-    // Each stored resource's identifier under the OTHER kind's resource type: the type is what
-    // the lookup follows, so the identifier of a resource this account DOES hold names nothing
-    // under the other type and is reported absent just the same.
+    // Each stored resource's identifier under the OTHER kind's resource type: the identifier of a
+    // resource this account DOES hold names nothing under the other type, and is refused as the
+    // value it carried just the same.
     for (case, resource, identifier) in [
         (
             "the stored instance's identifier under the cluster resource type",

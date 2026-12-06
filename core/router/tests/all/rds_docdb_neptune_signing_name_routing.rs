@@ -345,15 +345,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                 },
                 Call {
                     // The identifier is an ARN the CALLER composes for the resource the
-                    // action is applied to. RDS resolves it where the value ADDRESSES a
-                    // resource of the endpoint it was sent to — an ARN of this service, in
-                    // the Region the request was signed for and the account it serves,
-                    // naming a DB instance or a DB cluster — so one naming no DB instance of
-                    // the account reports that resource absent: the modelled
-                    // `ResourceNotFoundFault` at HTTP 404, naming the resource the ARN
-                    // addresses. (What this row pins is that the answer came from RDS; the
-                    // class and the wording are that front door's own, asserted in its
-                    // crate's suites.)
+                    // action is applied to. RDS judges that value as a PARAMETER VALUE rather
+                    // than resolving it as a resource, so one naming no DB instance of the
+                    // account is refused at HTTP 400 with `InvalidParameterValue` and the
+                    // value echoed whole. (What this row pins is that the answer came from
+                    // RDS; the class and the wording are that front door's own, asserted in
+                    // its crate's suites.)
                     case: "rds ApplyPendingMaintenanceAction on a missing resource ARN",
                     addressed: Addressed::Signed("rds"),
                     action: "ApplyPendingMaintenanceAction",
@@ -365,12 +362,12 @@ fn rds_docdb_and_neptune_route_apart_under_one_signing_name() {
                         ("ApplyAction", "system-update"),
                         ("OptInType", "immediate"),
                     ],
-                    expected_status: Some(404),
-                    expected_code: Some("ResourceNotFoundFault"),
+                    expected_status: Some(400),
+                    expected_code: Some("InvalidParameterValue"),
                     expected_body_contains: &[
                         "<ErrorResponse",
                         "<RequestId>",
-                        "Resource not found: no-such-instance",
+                        "Unknown resource: arn:aws:rds:us-east-1:000000000000:db:no-such-instance",
                     ],
                     expected_body_excludes: &[],
                 },
