@@ -80,7 +80,8 @@ use crate::ops::types::{ConflictException, ValidationException};
 /// reading of it.
 pub const RESOURCE_CHANGE_STATUS: Status = CHANGE_ADMITTING_STATUS;
 
-/// A kind of resource a plan family requires every one of its subscriptions to cover.
+/// A kind of resource a plan family requires every one of its subscriptions to cover
+/// [`REQUIRED_KIND_MULTIPLICITY`] of.
 ///
 /// The CloudFront family names two: "the associated resources must always include exactly
 /// one Amazon CloudFront distribution and exactly one WAF web ACL". Which ARN names which
@@ -104,7 +105,8 @@ fn required_kind(resource_arn: &str) -> Option<RequiredKind> {
     names_a_web_acl(resource_arn).then_some(RequiredKind::WebAcl)
 }
 
-/// The kinds of resource `plan_family` requires a subscription to cover at all times.
+/// The kinds of resource `plan_family` requires a subscription to cover exactly
+/// [`REQUIRED_KIND_MULTIPLICITY`] of at all times.
 ///
 /// Only the CloudFront family documents a composition; a family with no documented one
 /// requires no particular kind, and a subscription of it is held only to the rule that it
@@ -581,6 +583,95 @@ mod tests {
                 actual, expected,
                 "case {case:?}: expected is_required_resource == {expected}, got {actual}"
             );
+        }
+    }
+
+    /// RULE: a family that documents a composition admits only a set providing EXACTLY ONE
+    /// resource of each kind it names — none and two are both refused — while a family the
+    /// model documents no composition for admits any count.
+    ///
+    /// The rows walk the count of each required kind from zero past the required one, in
+    /// either kind and in both at once, with and without the optional resources the same doc
+    /// names around them.
+    #[test]
+    fn a_family_with_a_composition_admits_only_one_resource_of_each_required_kind() {
+        // (case, plan family, the set, admitted)
+        let rows: [(&str, &str, &[&str], bool); 12] = [
+            ("no required kind at all", "CloudFront", &[HOSTED_ZONE], false),
+            ("one of each", "CloudFront", &[DISTRIBUTION, WEB_ACL], true),
+            (
+                "one of each with the optional resources around them",
+                "CloudFront",
+                &[HOSTED_ZONE, DISTRIBUTION, KEY_VALUE_STORE, WEB_ACL],
+                true,
+            ),
+            ("the distribution alone", "CloudFront", &[DISTRIBUTION], false),
+            ("the web ACL alone", "CloudFront", &[WEB_ACL], false),
+            (
+                "two distributions and one web ACL",
+                "CloudFront",
+                &[DISTRIBUTION, SECOND_DISTRIBUTION, WEB_ACL],
+                false,
+            ),
+            (
+                "one distribution and two web ACLs",
+                "CloudFront",
+                &[DISTRIBUTION, WEB_ACL, SECOND_WEB_ACL],
+                false,
+            ),
+            (
+                "two of each",
+                "CloudFront",
+                &[DISTRIBUTION, SECOND_DISTRIBUTION, WEB_ACL, SECOND_WEB_ACL],
+                false,
+            ),
+            (
+                "two distributions behind an optional resource",
+                "CloudFront",
+                &[HOSTED_ZONE, DISTRIBUTION, SECOND_DISTRIBUTION, WEB_ACL],
+                false,
+            ),
+            (
+                "two distributions with no web ACL",
+                "CloudFront",
+                &[DISTRIBUTION, SECOND_DISTRIBUTION],
+                false,
+            ),
+            (
+                "two distributions of a family with no composition",
+                "Route53",
+                &[DISTRIBUTION, SECOND_DISTRIBUTION],
+                true,
+            ),
+            (
+                "one hosted zone of a family with no composition",
+                "Route53",
+                &[HOSTED_ZONE],
+                true,
+            ),
+        ];
+        for (case, plan_family, named, admitted) in rows {
+            let resource_arns: Vec<String> =
+                named.iter().map(|arn| (*arn).to_string()).collect();
+            let refusal = composition_refusal(plan_family, TIER, &resource_arns);
+            assert_eq!(
+                refusal.is_none(),
+                admitted,
+                "case {case:?}: expected admitted == {admitted}, got {refusal:?}"
+            );
+            if let Some(refusal) = refusal {
+                assert_eq!(
+                    refusal.message,
+                    resources_incompatible_with_plan_tier_message(TIER),
+                    "case {case:?}: expected the plan-tier sentence, got {:?}",
+                    refusal.message
+                );
+                assert_eq!(
+                    refusal.resource_id, None,
+                    "case {case:?}: a refusal about the set identifies no resource, got {:?}",
+                    refusal.resource_id
+                );
+            }
         }
     }
 

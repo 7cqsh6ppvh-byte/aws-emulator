@@ -22,8 +22,8 @@
 //! created.
 //!
 //! The rows differ along what the rule generalises over: which required kind the set names the
-//! wrong number of and whether that number is none or two, which other kinds it provides
-//! instead, how many resources it names and in what
+//! wrong number of and whether that number is none, two or three, which other kinds it
+//! provides instead, how many resources it names and in what
 //! order, the plan family (both the catalogue's, and the documented one in another case) and
 //! the plan tier. The kinds themselves come from the `resourceArns` doc quoted above; the
 //! rows include resource kinds and families beyond the ones that were reported.
@@ -181,6 +181,19 @@ async fn a_create_is_refused_over_a_set_the_family_composition_does_not_admit() 
             family: "cloudfront",
             tier: "FREE",
             named: vec![distribution("E5COMPOSE")],
+        },
+        Case {
+            label: "three distributions and one web ACL, the optional resources between them",
+            family: "CloudFront",
+            tier: "BUSINESS",
+            named: vec![
+                distribution("E11COMPOSE"),
+                hosted_zone("Z10COMPOSE"),
+                distribution("E12COMPOSE"),
+                key_value_store("kvs-compose-4"),
+                distribution("E13COMPOSE"),
+                web_acl("acl-compose-8"),
+            ],
         },
     ];
 
