@@ -67,6 +67,18 @@ const PASSWORD_EXTRA_CHARACTERS: &str = "@._+=-!#$%&*";
 /// characters" (same source).
 const MAX_BASIC_AUTH_FIELD_CHARACTERS: usize = 256;
 
+/// The fixed text every refusal of certificate material opens with, before the clause that says
+/// what the material is not: setting the session's certificate up is the step that failed, and
+/// the certificate CONFIG is what the caller has to go back to.
+const CERTIFICATE_SETUP_REFUSAL: &str =
+    "Failed to set up certificate. Validate your certificate config: ";
+
+/// Likewise for proxy credentials: the step that failed is setting the browser's proxy up —
+/// `proxyConfiguration` is a member of the browser start alone (source: smithy_query
+/// query="operation" operation="StartBrowserSession,StartCodeInterpreterSession"), so no other
+/// session plane reaches this text.
+const PROXY_SETUP_REFUSAL: &str = "Failed to set up browser proxy: ";
+
 /// The certificate authorities a session installs, in the order its `certificates` referenced
 /// them: the PEM message of each certificate the referenced secrets held.
 pub type InstalledAuthorities = Vec<String>;
@@ -170,7 +182,7 @@ pub async fn session_secret_material(
         if let Err(fault) = basic_auth_in(&value) {
             return Err(UnusableSecretMaterial {
                 member: basic_auth_member_path(position),
-                message: basic_auth_refusal(&secret_arn, fault),
+                message: basic_auth_refusal(fault),
             });
         }
     }
@@ -343,47 +355,87 @@ fn basic_auth_member_path(position: usize) -> String {
     )
 }
 
-/// How a start refuses certificate material: what the material is not, and the secret it was
-/// read from — nothing of the material itself, which is a secret's content.
+/// How a start refuses certificate material: the fixed text of the setup step that failed
+/// ([`CERTIFICATE_SETUP_REFUSAL`]), then the clause for what the material is not, carrying the
+/// request's own secret ARN and — where the fault IS a validity bound — the bound the stored
+/// certificate holds. Nothing of the material itself, which is a secret's content.
 ///
-/// The secret is the resource the refusal is ABOUT, so the sentence names it and ends with it;
-/// which request member referenced it is the `fieldList` entry's business
+/// A window fault quotes the bound the caller has to act on, because it is what says WHEN the
+/// material becomes (or stopped being) usable: a closed window quotes its `notAfter` and asks
+/// for a renewal, an unopened one quotes its `notBefore`. A fault that is not about the window
+/// quotes no instant, since there is no certificate to read one off. Which request member
+/// referenced the secret is the `fieldList` entry's business
 /// ([`UnusableSecretMaterial::member`]), which is where a client reads it programmatically.
 fn certificate_refusal(secret_arn: &str, fault: CertificateMaterialFault) -> String {
-    match fault {
+    let said = match fault {
         CertificateMaterialFault::NotACertificate => format!(
-            "Certificate is not a PEM-encoded X.509 certificate for secret {secret_arn}"
+            "Certificate content is not valid PEM/X.509 format: {secret_arn}. Check your \
+             certificate format in Secrets Manager."
         ),
-        CertificateMaterialFault::NotYetValid(_not_before) => {
-            format!("Certificate is not yet valid for secret {secret_arn}")
-        }
-        CertificateMaterialFault::Expired(_not_after) => {
-            format!("Certificate is expired for secret {secret_arn}")
-        }
-    }
+        CertificateMaterialFault::NotYetValid(not_before) => format!(
+            "Certificate is not yet valid. Valid from: {}. Certificate: {secret_arn}",
+            certificate_instant(not_before)
+        ),
+        CertificateMaterialFault::Expired(not_after) => format!(
+            "Certificate has expired on: {}. Renew your certificate and retry: {secret_arn}",
+            certificate_instant(not_after)
+        ),
+    };
+    format!("{CERTIFICATE_SETUP_REFUSAL}{said}")
 }
 
-/// How a start refuses proxy credentials, the same way: the layout the member publishes, or the
-/// field whose value it does not publish, and the secret the material was read from.
-fn basic_auth_refusal(secret_arn: &str, fault: BasicAuthMaterialFault) -> String {
-    match fault {
-        // One sentence for every way the layout is not the published one, because the remedy
-        // is the same: "The secret must be a JSON object with username and password string
-        // fields that meet validation requirements" (source: smithy_query query="shape"
-        // shape="BasicAuth").
-        BasicAuthMaterialFault::NotAJsonObject
-        | BasicAuthMaterialFault::NoUsername
-        | BasicAuthMaterialFault::NoPassword => format!(
-            "Proxy credentials must be a JSON object with username and password string fields \
-             for secret {secret_arn}"
-        ),
-        BasicAuthMaterialFault::UsernameRefused => {
-            format!("Proxy credentials username is not valid for secret {secret_arn}")
+/// A validity bound as a refusal quotes it: the instant to the second, `YYYY-MM-DDThh:mm:ssZ`.
+///
+/// Rendered through the one timestamp rendering this workspace has (`aws_smithy_types`' calendar
+/// arithmetic) rather than computed here, off WHOLE seconds, so no fraction is ever printed —
+/// an X.509 validity bound carries none anyway.
+fn certificate_instant(at: SystemTime) -> String {
+    let seconds = match at.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(since) => i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => {
+            i64::try_from(before.duration().as_secs()).map_or(i64::MIN, i64::wrapping_neg)
         }
-        BasicAuthMaterialFault::PasswordRefused => {
-            format!("Proxy credentials password is not valid for secret {secret_arn}")
+    };
+    ::aws_smithy_types::DateTime::from_secs(seconds)
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
+}
+
+/// How a start refuses proxy credentials, the same way: the fixed text of the setup step that
+/// failed ([`PROXY_SETUP_REFUSAL`]), then the clause for the FIELD of the credentials the
+/// caller has to correct.
+///
+/// The whole sentence is fixed text but the field's name: the secret is not named at all,
+/// because what a caller has to act on is which field of the credentials it must add or
+/// respell, and the secret it keeps them in is the `fieldList` entry's business
+/// ([`UnusableSecretMaterial::member`]). Material that is no JSON object at all states neither
+/// published field, so it is reported as the first one missing — the same sentence, rather than
+/// a second one for a caller to match.
+fn basic_auth_refusal(fault: BasicAuthMaterialFault) -> String {
+    let said = match fault {
+        BasicAuthMaterialFault::NotAJsonObject | BasicAuthMaterialFault::NoUsername => {
+            missing_basic_auth_field("username")
         }
-    }
+        BasicAuthMaterialFault::NoPassword => missing_basic_auth_field("password"),
+        // Present, but spelled outside what the member publishes: "a JSON object with username
+        // and password string fields that meet validation requirements" (source: smithy_query
+        // query="shape" shape="BasicAuth").
+        BasicAuthMaterialFault::UsernameRefused => refused_basic_auth_field("username"),
+        BasicAuthMaterialFault::PasswordRefused => refused_basic_auth_field("password"),
+    };
+    format!("{PROXY_SETUP_REFUSAL}{said}")
+}
+
+/// The clause for a published `BasicAuth` field the credentials do not state as a non-empty
+/// string.
+fn missing_basic_auth_field(field: &str) -> String {
+    format!("Field '{field}' is missing or empty in secret")
+}
+
+/// The clause for one the credentials state outside the characters or the length the member
+/// publishes.
+fn refused_basic_auth_field(field: &str) -> String {
+    format!("Field '{field}' in secret does not meet validation requirements")
 }
 
 #[cfg(test)]
@@ -628,74 +680,113 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal is fixed text naming what the material is not, ending with the SECRET it
-    /// was read from — because the secret is what a caller has to correct — while the request
-    /// member that referenced it is what the `fieldList` entry names; neither carries anything
-    /// of the material itself, which is a secret's content.
-    #[test]
-    fn a_refusal_names_the_secret_it_read() {
-        let secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:ca-AbCdEf";
-        let now = SystemTime::now();
-        let day = Duration::from_secs(86_400);
+    /// `at` as `YYYY-MM-DDThh:mm:ssZ`: rendered from the instant's OWN calendar components by
+    /// the date-time library rather than by the module under test.
+    fn rendered(at: SystemTime) -> String {
+        let at = ::time::OffsetDateTime::from(at);
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+            at.year(),
+            u8::from(at.month()),
+            at.day(),
+            at.hour(),
+            at.minute(),
+            at.second()
+        )
+    }
 
-        for (case, said, expected) in [
+    /// RULE: a refusal is the fixed text of the SETUP STEP that failed, then the clause for what
+    /// the material is not — naming the secret the request referenced where the step quotes it,
+    /// and quoting the validity bound the stored certificate holds where the fault IS that bound
+    /// — while the request member that referenced the secret is what the `fieldList` entry
+    /// names; neither carries anything of the material itself, which is a secret's content.
+    #[test]
+    fn a_refusal_states_the_setup_step_that_failed() {
+        let secret = "arn:aws:secretsmanager:us-east-1:000000000000:secret:ca-AbCdEf";
+        let day = Duration::from_secs(86_400);
+        // Whole seconds, which is the precision an X.509 validity bound carries. Two instants
+        // either side of one another, so a quoted bound is this case's own and not the clock's.
+        let closed = SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+        let unopened = closed + day * 3;
+
+        // (case, the refusal, the whole sentence it must be, whether it names the secret)
+        for (case, said, expected, names_secret) in [
             (
                 "material that is no certificate",
                 certificate_refusal(secret, CertificateMaterialFault::NotACertificate),
-                format!("Certificate is not a PEM-encoded X.509 certificate for secret {secret}"),
+                format!(
+                    "Failed to set up certificate. Validate your certificate config: \
+                     Certificate content is not valid PEM/X.509 format: {secret}. Check your \
+                     certificate format in Secrets Manager."
+                ),
+                true,
             ),
             (
                 "a window that has closed",
-                certificate_refusal(secret, CertificateMaterialFault::Expired(now - day)),
-                format!("Certificate is expired for secret {secret}"),
+                certificate_refusal(secret, CertificateMaterialFault::Expired(closed)),
+                format!(
+                    "Failed to set up certificate. Validate your certificate config: \
+                     Certificate has expired on: {}. Renew your certificate and retry: {secret}",
+                    rendered(closed)
+                ),
+                true,
             ),
             (
                 "a window that has not opened",
-                certificate_refusal(secret, CertificateMaterialFault::NotYetValid(now + day)),
-                format!("Certificate is not yet valid for secret {secret}"),
+                certificate_refusal(secret, CertificateMaterialFault::NotYetValid(unopened)),
+                format!(
+                    "Failed to set up certificate. Validate your certificate config: \
+                     Certificate is not yet valid. Valid from: {}. Certificate: {secret}",
+                    rendered(unopened)
+                ),
+                true,
             ),
             (
                 "credentials that are no JSON object",
-                basic_auth_refusal(secret, BasicAuthMaterialFault::NotAJsonObject),
-                format!(
-                    "Proxy credentials must be a JSON object with username and password string \
-                     fields for secret {secret}"
-                ),
+                basic_auth_refusal(BasicAuthMaterialFault::NotAJsonObject),
+                "Failed to set up browser proxy: Field 'username' is missing or empty in secret"
+                    .to_string(),
+                false,
             ),
             (
                 "credentials stating no password",
-                basic_auth_refusal(secret, BasicAuthMaterialFault::NoPassword),
-                format!(
-                    "Proxy credentials must be a JSON object with username and password string \
-                     fields for secret {secret}"
-                ),
+                basic_auth_refusal(BasicAuthMaterialFault::NoPassword),
+                "Failed to set up browser proxy: Field 'password' is missing or empty in secret"
+                    .to_string(),
+                false,
             ),
             (
                 "credentials stating no username",
-                basic_auth_refusal(secret, BasicAuthMaterialFault::NoUsername),
-                format!(
-                    "Proxy credentials must be a JSON object with username and password string \
-                     fields for secret {secret}"
-                ),
+                basic_auth_refusal(BasicAuthMaterialFault::NoUsername),
+                "Failed to set up browser proxy: Field 'username' is missing or empty in secret"
+                    .to_string(),
+                false,
             ),
             (
                 "a username outside what the member publishes",
-                basic_auth_refusal(secret, BasicAuthMaterialFault::UsernameRefused),
-                format!("Proxy credentials username is not valid for secret {secret}"),
+                basic_auth_refusal(BasicAuthMaterialFault::UsernameRefused),
+                "Failed to set up browser proxy: Field 'username' in secret does not meet \
+                 validation requirements"
+                    .to_string(),
+                false,
             ),
             (
                 "a password outside what the member publishes",
-                basic_auth_refusal(secret, BasicAuthMaterialFault::PasswordRefused),
-                format!("Proxy credentials password is not valid for secret {secret}"),
+                basic_auth_refusal(BasicAuthMaterialFault::PasswordRefused),
+                "Failed to set up browser proxy: Field 'password' in secret does not meet \
+                 validation requirements"
+                    .to_string(),
+                false,
             ),
         ] {
             assert_eq!(
                 said, expected,
                 "case {case:?}: expected {expected:?}, got {said:?}"
             );
-            assert!(
-                said.ends_with(secret),
-                "case {case:?}: expected the refusal to end with the secret, got {said:?}"
+            assert_eq!(
+                said.contains(secret),
+                names_secret,
+                "case {case:?}: expected naming the secret to be {names_secret}, got {said:?}"
             );
         }
 

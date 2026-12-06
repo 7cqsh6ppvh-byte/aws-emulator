@@ -16,7 +16,10 @@
 //! 2. the certificate authorities a usable secret held are the ones the session TRUSTS: code
 //!    running in a code interpreter session sees every one of them in its trust store, both
 //!    as the default certificates of its TLS layer and as the CA store of the environment it
-//!    runs in, and a session started with no certificate trusts none of its own.
+//!    runs in, and a session started with no certificate trusts none of its own;
+//! 3. a refusal is the fixed text of the SETUP STEP that failed, then the clause for what the
+//!    material is not — and where the fault is a validity bound, that clause quotes the bound
+//!    the stored certificate holds, rendered to the second.
 //!
 //! The rows span what rule 1 generalises over: which start operation is called, which member
 //! carries the reference, the position of the unusable reference among several, which side of
@@ -231,6 +234,77 @@ fn offset_date_time(at: SystemTime) -> time::OffsetDateTime {
     time::OffsetDateTime::from(at)
 }
 
+/// `at` with its sub-second part dropped: the precision an X.509 validity bound carries, so a
+/// window minted from it is held — and quoted back — exactly.
+fn whole_seconds(at: SystemTime) -> SystemTime {
+    let since = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch");
+    SystemTime::UNIX_EPOCH + Duration::from_secs(since.as_secs())
+}
+
+/// `at` as a refusal quotes a certificate's validity bound, `YYYY-MM-DDThh:mm:ssZ`, rendered
+/// from the instant's own calendar components by the date-time library.
+fn quoted_instant(at: SystemTime) -> String {
+    let at = offset_date_time(at);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute(),
+        at.second()
+    )
+}
+
+/// The fixed text a refusal of certificate material opens with, before the clause for what the
+/// material is not.
+const CERTIFICATE_SETUP_REFUSAL: &str =
+    "Failed to set up certificate. Validate your certificate config: ";
+
+/// The fixed text a refusal of proxy credentials opens with.
+const PROXY_SETUP_REFUSAL: &str = "Failed to set up browser proxy: ";
+
+/// The whole sentence a start refuses a certificate whose window has CLOSED with: the setup
+/// step, the bound the stored certificate holds, and the secret the request named.
+fn expired_said(not_after: SystemTime, secret: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Certificate has expired on: {}. Renew your certificate and \
+         retry: {secret}",
+        quoted_instant(not_after)
+    )
+}
+
+/// Likewise for one whose window has NOT OPENED.
+fn not_yet_said(not_before: SystemTime, secret: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Certificate is not yet valid. Valid from: {}. Certificate: \
+         {secret}",
+        quoted_instant(not_before)
+    )
+}
+
+/// Likewise for material that is no PEM X.509 certificate: no instant to quote, because there
+/// is no certificate to read one off.
+fn not_a_certificate_said(secret: &str) -> String {
+    format!(
+        "{CERTIFICATE_SETUP_REFUSAL}Certificate content is not valid PEM/X.509 format: \
+         {secret}. Check your certificate format in Secrets Manager."
+    )
+}
+
+/// Likewise for credentials that do not state `field` as a non-empty string — fixed text but
+/// the field's name, and naming no secret.
+fn missing_proxy_field_said(field: &str) -> String {
+    format!("{PROXY_SETUP_REFUSAL}Field '{field}' is missing or empty in secret")
+}
+
+/// Likewise for one stated outside the characters or the length the member publishes.
+fn refused_proxy_field_said(field: &str) -> String {
+    format!("{PROXY_SETUP_REFUSAL}Field '{field}' in secret does not meet validation requirements")
+}
+
 /// The modelled error code an answer carries, with the shape namespace stripped.
 fn error_code(body: &Value) -> String {
     body.get("__type")
@@ -265,7 +339,8 @@ type Refusal = (String, String);
 #[tokio::test]
 async fn a_start_refuses_secret_material_it_cannot_stand_on() {
     let (router, engine) = emulator();
-    let now = SystemTime::now();
+    // Whole seconds, so every window below is one the minted certificates hold exactly.
+    let now = whole_seconds(SystemTime::now());
 
     let (usable, _usable_print) = usable_authority("usable-ca");
     let (second_usable, _second_print) = usable_authority("second-usable-ca");
@@ -339,25 +414,16 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
     );
 
     // Which member each reference is, and the SENTENCE a refusal of it carries. Spelled out
-    // here rather than read off the emulator, so the rows state the expectation: fixed text
-    // naming what the material is not, ending with the secret ARN the request carried.
+    // here rather than read off the emulator, so the rows state the expectation: the fixed text
+    // of the setup step that failed, the bound the stored certificate holds where the fault is
+    // that bound, and the secret ARN the request carried where the step names it.
     let certificate_member =
         |position: usize| format!("certificates[{position}].location.secretsManager.secretArn");
     let proxy_member =
         "proxyConfiguration.proxies[0].externalProxy.credentials.basicAuth.secretArn".to_string();
-    let expired_said = |secret: &str| format!("Certificate is expired for secret {secret}");
-    let not_yet_said = |secret: &str| format!("Certificate is not yet valid for secret {secret}");
-    let not_a_certificate_said = |secret: &str| {
-        format!("Certificate is not a PEM-encoded X.509 certificate for secret {secret}")
-    };
-    let proxy_layout_said = |secret: &str| {
-        format!(
-            "Proxy credentials must be a JSON object with username and password string fields \
-             for secret {secret}"
-        )
-    };
-    let proxy_password_said =
-        |secret: &str| format!("Proxy credentials password is not valid for secret {secret}");
+    // The bounds the two unusable windows above were minted with.
+    let expired_not_after = now - DAY;
+    let not_yet_not_before = now + DAY;
 
     // (case, which start, the request body, the member and the sentence the refusal must carry
     // — or None when the start must be served)
@@ -411,25 +477,37 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
             "a browser session on an expired certificate",
             Start::Browser,
             json!({"certificates": [certificate(&expired_secret)]}),
-            Some((certificate_member(0), expired_said(&expired_secret))),
+            Some((
+                certificate_member(0),
+                expired_said(expired_not_after, &expired_secret),
+            )),
         ),
         (
             "a code interpreter session on an expired certificate",
             Start::CodeInterpreter,
             json!({"certificates": [certificate(&expired_secret)]}),
-            Some((certificate_member(0), expired_said(&expired_secret))),
+            Some((
+                certificate_member(0),
+                expired_said(expired_not_after, &expired_secret),
+            )),
         ),
         (
             "a browser session on a certificate that is not valid yet",
             Start::Browser,
             json!({"certificates": [certificate(&not_yet_secret)]}),
-            Some((certificate_member(0), not_yet_said(&not_yet_secret))),
+            Some((
+                certificate_member(0),
+                not_yet_said(not_yet_not_before, &not_yet_secret),
+            )),
         ),
         (
             "a code interpreter session on a certificate that is not valid yet",
             Start::CodeInterpreter,
             json!({"certificates": [certificate(&not_yet_secret)]}),
-            Some((certificate_member(0), not_yet_said(&not_yet_secret))),
+            Some((
+                certificate_member(0),
+                not_yet_said(not_yet_not_before, &not_yet_secret),
+            )),
         ),
         (
             "a second certificate that is no PEM at all",
@@ -479,34 +557,31 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
             "a proxy secret with a username and no password",
             Start::Browser,
             json!({"proxyConfiguration": proxy_configuration(&no_password)}),
-            Some((proxy_member.clone(), proxy_layout_said(&no_password))),
+            Some((proxy_member.clone(), missing_proxy_field_said("password"))),
         ),
         (
             "a proxy secret whose password is empty",
             Start::Browser,
             json!({"proxyConfiguration": proxy_configuration(&empty_password)}),
-            Some((proxy_member.clone(), proxy_layout_said(&empty_password))),
+            Some((proxy_member.clone(), missing_proxy_field_said("password"))),
         ),
         (
             "a proxy secret with no username",
             Start::Browser,
             json!({"proxyConfiguration": proxy_configuration(&no_username)}),
-            Some((proxy_member.clone(), proxy_layout_said(&no_username))),
+            Some((proxy_member.clone(), missing_proxy_field_said("username"))),
         ),
         (
             "a proxy secret that is no JSON object",
             Start::Browser,
             json!({"proxyConfiguration": proxy_configuration(&not_json)}),
-            Some((proxy_member.clone(), proxy_layout_said(&not_json))),
+            Some((proxy_member.clone(), missing_proxy_field_said("username"))),
         ),
         (
             "a proxy password outside the published characters",
             Start::Browser,
             json!({"proxyConfiguration": proxy_configuration(&password_outside_pattern)}),
-            Some((
-                proxy_member.clone(),
-                proxy_password_said(&password_outside_pattern),
-            )),
+            Some((proxy_member.clone(), refused_proxy_field_said("password"))),
         ),
         (
             "an unusable certificate beside a usable proxy secret",
@@ -515,7 +590,10 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
                 "certificates": [certificate(&expired_secret)],
                 "proxyConfiguration": proxy_configuration(&both_proxy_fields),
             }),
-            Some((certificate_member(0), expired_said(&expired_secret))),
+            Some((
+                certificate_member(0),
+                expired_said(expired_not_after, &expired_secret),
+            )),
         ),
     ];
 
@@ -552,20 +630,26 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
                     "ValidationException",
                     "case {case:?}: expected the modelled input failure, got {answer}"
                 );
-                // The sentence is ABOUT the secret whose material could not be used: fixed text
-                // for what the material is not, ending with the ARN the REQUEST carried, so a
-                // client is told which secret to correct.
+                // The sentence states the SETUP STEP that failed and then what the material is
+                // not, so a client is told which step to go back to and what to correct.
                 let said = message(&answer);
                 assert_eq!(
                     said, expected_said,
                     "case {case:?}: expected {expected_said:?}, got {said:?}"
                 );
-                let named = said.rsplit(' ').next().unwrap_or_default();
-                assert!(
-                    requested.contains(named),
-                    "case {case:?}: expected the secret the request referenced, got {named:?} \
-                     for {requested}"
-                );
+                // A refusal that names a secret at all names the one the REQUEST referenced,
+                // never another the emulator happens to hold.
+                for named in said
+                    .split_whitespace()
+                    .filter(|word| word.starts_with("arn:"))
+                {
+                    let named = named.trim_end_matches('.');
+                    assert!(
+                        requested.contains(named),
+                        "case {case:?}: expected the secret the request referenced, got \
+                         {named:?} for {requested}"
+                    );
+                }
                 assert_eq!(
                     answer["fieldList"][0]["name"].as_str(),
                     Some(member.as_str()),
@@ -593,6 +677,165 @@ async fn a_start_refuses_secret_material_it_cannot_stand_on() {
                 );
             }
         }
+    }
+}
+
+/// RULE: the refusal a start answers is the fixed text of the setup step that failed, then the
+/// clause for what the material is not — and where the fault IS a validity bound, that clause
+/// quotes the bound the STORED certificate holds, to the second, so a caller learns when the
+/// material stopped being (or starts being) usable.
+///
+/// The rows differ along what the rule generalises over: which start operation is called, which
+/// side of the validity window the clock is on, the calendar instant the bound falls on (a
+/// historic one, one just behind now, one far ahead, one days ahead), how the material fails to
+/// be a certificate, the position of the offending reference, and which credential field the
+/// proxy secret is missing.
+#[tokio::test]
+async fn a_refusal_quotes_the_bound_the_stored_certificate_holds() {
+    let (router, engine) = emulator();
+    // Whole seconds, so the window a certificate holds is the one the row states.
+    let now = whole_seconds(SystemTime::now());
+    let epoch = |seconds: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+
+    // Four windows, each on its own calendar instant: one wholly in the past with a
+    // time-of-day, one that closed just behind now, one that opens far ahead, one that opens in
+    // a few days.
+    let historic = (epoch(1_433_116_800), epoch(1_464_739_200 + 45_296));
+    let just_closed = (now - DAY * 2, now - Duration::from_secs(90));
+    let far_ahead = (epoch(2_215_000_000), epoch(2_246_000_000));
+    let days_ahead = (now + DAY * 3, now + DAY * 30);
+
+    let (historic_pem, _) = authority("historic-ca", historic.0, historic.1);
+    let (just_closed_pem, _) = authority("just-closed-ca", just_closed.0, just_closed.1);
+    let (far_ahead_pem, _) = authority("far-ahead-ca", far_ahead.0, far_ahead.1);
+    let (days_ahead_pem, _) = authority("days-ahead-ca", days_ahead.0, days_ahead.1);
+    let (usable_pem, _) = usable_authority("wording-usable-ca");
+
+    let historic_secret = given_secret(&router, "wording-ca-historic", &historic_pem).await;
+    let just_closed_secret = given_secret(&router, "wording-ca-just-closed", &just_closed_pem).await;
+    let far_ahead_secret = given_secret(&router, "wording-ca-far-ahead", &far_ahead_pem).await;
+    let days_ahead_secret = given_secret(&router, "wording-ca-days-ahead", &days_ahead_pem).await;
+    let usable_secret = given_secret(&router, "wording-ca-usable", &usable_pem).await;
+    let plain_text_secret = given_secret(
+        &router,
+        "wording-ca-plain-text",
+        "this is not a certificate, it is a note",
+    )
+    .await;
+    let no_password_secret = given_secret(
+        &router,
+        "wording-proxy-no-password",
+        &json!({"username": "proxy.user"}).to_string(),
+    )
+    .await;
+    let no_username_secret = given_secret(
+        &router,
+        "wording-proxy-no-username",
+        &json!({"password": "s3cure!pass"}).to_string(),
+    )
+    .await;
+
+    // (case, which start, the request, the whole sentence the refusal must be, text that must
+    // NOT appear in it — the bound the fault is not about, and a sibling secret the refusal has
+    // no business naming)
+    let cases: Vec<(&str, Start, Value, String, Vec<String>)> = vec![
+        (
+            "a window that closed on a historic instant",
+            Start::Browser,
+            json!({"certificates": [certificate(&historic_secret)]}),
+            expired_said(historic.1, &historic_secret),
+            vec![quoted_instant(historic.0)],
+        ),
+        (
+            "a window that closed just behind now, on the other start",
+            Start::CodeInterpreter,
+            json!({"certificates": [certificate(&just_closed_secret)]}),
+            expired_said(just_closed.1, &just_closed_secret),
+            vec![quoted_instant(just_closed.0)],
+        ),
+        (
+            "a window that opens far ahead",
+            Start::CodeInterpreter,
+            json!({"certificates": [certificate(&far_ahead_secret)]}),
+            not_yet_said(far_ahead.0, &far_ahead_secret),
+            vec![quoted_instant(far_ahead.1)],
+        ),
+        (
+            "a window that opens in a few days, on the other start",
+            Start::Browser,
+            json!({"certificates": [certificate(&days_ahead_secret)]}),
+            not_yet_said(days_ahead.0, &days_ahead_secret),
+            vec![quoted_instant(days_ahead.1)],
+        ),
+        (
+            "material that is plain text",
+            Start::CodeInterpreter,
+            json!({"certificates": [certificate(&plain_text_secret)]}),
+            not_a_certificate_said(&plain_text_secret),
+            Vec::new(),
+        ),
+        (
+            // Only the offending entry is named: the sibling whose secret holds a usable
+            // authority is not.
+            "a second entry that is no certificate, beside a usable first",
+            Start::Browser,
+            json!({
+                "certificates": [
+                    certificate(&usable_secret),
+                    certificate(&plain_text_secret),
+                ],
+            }),
+            not_a_certificate_said(&plain_text_secret),
+            vec![usable_secret.clone()],
+        ),
+        (
+            "proxy credentials stating no password",
+            Start::Browser,
+            json!({"proxyConfiguration": proxy_configuration(&no_password_secret)}),
+            missing_proxy_field_said("password"),
+            // The secret is the `fieldList` entry's business, not the sentence's.
+            vec![no_password_secret.clone(), "username".to_string()],
+        ),
+        (
+            "proxy credentials stating no username",
+            Start::Browser,
+            json!({"proxyConfiguration": proxy_configuration(&no_username_secret)}),
+            missing_proxy_field_said("username"),
+            vec![no_username_secret.clone(), "password".to_string()],
+        ),
+    ];
+
+    for (case, start, body, expected_said, forbidden) in cases {
+        let held_before = session_count(&engine);
+        let (status, answer) = match start {
+            Start::Browser => start_browser_session(&router, body).await,
+            Start::CodeInterpreter => start_code_interpreter_session(&router, body).await,
+        };
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {answer}"
+        );
+        assert_eq!(
+            error_code(&answer),
+            "ValidationException",
+            "case {case:?}: expected the modelled input failure, got {answer}"
+        );
+        let said = message(&answer);
+        assert_eq!(
+            said, expected_said,
+            "case {case:?}: expected {expected_said:?}, got {said:?}"
+        );
+        for unwanted in forbidden {
+            assert!(
+                !said.contains(&unwanted),
+                "case {case:?}: expected the refusal not to carry {unwanted:?}, got {said:?}"
+            );
+        }
+        assert_eq!(
+            session_count(&engine),
+            held_before,
+            "case {case:?}: a refused start must create no session"
+        );
     }
 }
 

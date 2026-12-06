@@ -26,7 +26,7 @@ use service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol 
 
 use crate::ops::types::{
     AutomationStream, BrowserEnterprisePolicy, BrowserExtension, BrowserProfileConfiguration,
-    BrowserSessionStream, Certificate, LiveViewStream, ProxyConfiguration,
+    BrowserSessionStream, BrowserSessionSummary, Certificate, LiveViewStream, ProxyConfiguration,
     StartBrowserSessionInput, ToolsFileSystemConfiguration, ViewPort,
 };
 
@@ -324,6 +324,22 @@ impl BrowserSessionRecord {
         }
     }
 
+    /// This session as a LISTING reports it: the identity it was started with, its status at
+    /// `now` and the two instants a summary carries.
+    ///
+    /// `BrowserSessionSummary` is a strict subset of what [`Self::status_as_of`] and the read
+    /// report, so a listing and a read of the same session cannot disagree about either.
+    pub fn summary(&self, now: SystemTime) -> BrowserSessionSummary {
+        BrowserSessionSummary {
+            browser_identifier: self.browser_identifier.clone(),
+            session_id: self.session_id.clone(),
+            name: self.name.clone(),
+            status: self.status_as_of(now).to_string(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
+        }
+    }
+
     /// This session's streams, as every operation that reports them reports them: the
     /// endpoints the start materialised, and the automation stream's status as the start
     /// enabled it and `UpdateBrowserStream` last set it.
@@ -456,6 +472,22 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         let browser = self.browsers.get(browser_identifier)?;
         let session_id = &browser.idempotency.get(client_token)?.session_id;
         browser.sessions.get(session_id)
+    }
+
+    /// Every session this emulator holds on one browser, NEWEST FIRST — the order the
+    /// store's own sequence puts them in ([`BrowserSessionRecord::seq`]), so a listing of
+    /// several sessions is stable across calls and does not depend on how the map happens
+    /// to be laid out. A browser this emulator holds no session on has none to list.
+    pub fn browser_sessions_newest_first(
+        &self,
+        browser_identifier: &str,
+    ) -> Vec<&BrowserSessionRecord> {
+        let Some(browser) = self.browsers.get(browser_identifier) else {
+            return Vec::new();
+        };
+        let mut sessions: Vec<&BrowserSessionRecord> = browser.sessions.values().collect();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.seq));
+        sessions
     }
 
     /// Persist one browser session — registering its browser on the way — and hold every

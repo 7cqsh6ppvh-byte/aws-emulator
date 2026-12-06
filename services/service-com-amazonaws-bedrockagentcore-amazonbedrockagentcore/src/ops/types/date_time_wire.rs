@@ -50,7 +50,9 @@
 //! the `createdAt` / `updatedAt` member lives, not on the response that carries it. Those
 //! three carry a `DeserializableStruct` impl as well, which the operation outputs that
 //! nest them require of every member type the derive builds them from; nothing in this
-//! emulator reads such a response back.
+//! emulator reads such a response back. The `BrowserSessionSummary` and
+//! `CodeInterpreterSessionSummary` the two session listings report are nested shapes of the
+//! same kind, with the same two `DateTimestamp` members.
 
 use ::aws_smithy_schema::serde::{
     SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer,
@@ -60,10 +62,10 @@ use ::aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use ::aws_smithy_schema_server::{missing_member, DeserializableStruct};
 
 use super::{
-    Amount, AvailableLimits, GetBrowserSessionOutput, GetCodeInterpreterSessionOutput,
-    PaymentSession, PaymentSessionSummary, SessionLimits, StartBrowserSessionOutput,
-    StartCodeInterpreterSessionOutput, StopBrowserSessionOutput, StopCodeInterpreterSessionOutput,
-    UpdateBrowserStreamOutput,
+    Amount, AvailableLimits, BrowserSessionSummary, CodeInterpreterSessionSummary,
+    GetBrowserSessionOutput, GetCodeInterpreterSessionOutput, PaymentSession, PaymentSessionSummary,
+    SessionLimits, StartBrowserSessionOutput, StartCodeInterpreterSessionOutput,
+    StopBrowserSessionOutput, StopCodeInterpreterSessionOutput, UpdateBrowserStreamOutput,
 };
 
 /// The namespace every shape of this service lives in.
@@ -1246,6 +1248,297 @@ impl DeserializableStruct for PaymentSessionSummary {
                 .ok_or_else(|| missing_member("expiryTimeInMinutes"))?,
             created_at: created_at.ok_or_else(|| missing_member("createdAt"))?,
             updated_at: updated_at.ok_or_else(|| missing_member("updatedAt"))?,
+        })
+    }
+}
+
+impl BrowserSessionSummary {
+    pub const M_BROWSER_IDENTIFIER: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$browserIdentifier",
+            NS,
+            "browserIdentifier",
+        ),
+        ShapeType::String,
+        "browserIdentifier",
+        0,
+    );
+
+    pub const M_SESSION_ID: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$sessionId",
+            NS,
+            "sessionId",
+        ),
+        ShapeType::String,
+        "sessionId",
+        1,
+    );
+
+    pub const M_NAME: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$name",
+            NS,
+            "name",
+        ),
+        ShapeType::String,
+        "name",
+        2,
+    );
+
+    pub const M_STATUS: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$status",
+            NS,
+            "status",
+        ),
+        ShapeType::String,
+        "status",
+        3,
+    );
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_CREATED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$createdAt",
+            NS,
+            "createdAt",
+        ),
+        ShapeType::Timestamp,
+        "createdAt",
+        4,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_LAST_UPDATED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary$lastUpdatedAt",
+            NS,
+            "lastUpdatedAt",
+        ),
+        ShapeType::Timestamp,
+        "lastUpdatedAt",
+        5,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#BrowserSessionSummary",
+            NS,
+            "BrowserSessionSummary",
+        ),
+        ShapeType::Structure,
+        &[
+            &Self::M_BROWSER_IDENTIFIER,
+            &Self::M_SESSION_ID,
+            &Self::M_NAME,
+            &Self::M_STATUS,
+            &Self::M_CREATED_AT,
+            &Self::M_LAST_UPDATED_AT,
+        ],
+    );
+}
+
+pub static BROWSER_SESSION_SUMMARY_SCHEMA: &Schema = &BrowserSessionSummary::SCHEMA;
+
+impl SerializableStruct for BrowserSessionSummary {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&Self::M_BROWSER_IDENTIFIER, self.browser_identifier.as_str())?;
+        s.write_string(&Self::M_SESSION_ID, self.session_id.as_str())?;
+        if let Some(name) = self.name.as_ref() {
+            s.write_string(&Self::M_NAME, name.as_str())?;
+        }
+        s.write_string(&Self::M_STATUS, self.status.as_str())?;
+        s.write_timestamp(&Self::M_CREATED_AT, &self.created_at)?;
+        if let Some(last_updated_at) = self.last_updated_at.as_ref() {
+            s.write_timestamp(&Self::M_LAST_UPDATED_AT, last_updated_at)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeserializableStruct for BrowserSessionSummary {
+    fn deserialize(d: &mut dyn ShapeDeserializer) -> Result<Self, SerdeError> {
+        let mut browser_identifier = None;
+        let mut session_id = None;
+        let mut name = None;
+        let mut status = None;
+        let mut created_at = None;
+        let mut last_updated_at = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => {
+                    browser_identifier = Some(d.read_string(&Self::M_BROWSER_IDENTIFIER)?);
+                }
+                Some(1) => session_id = Some(d.read_string(&Self::M_SESSION_ID)?),
+                Some(2) => name = Some(d.read_string(&Self::M_NAME)?),
+                Some(3) => status = Some(d.read_string(&Self::M_STATUS)?),
+                Some(4) => created_at = Some(d.read_timestamp(&Self::M_CREATED_AT)?),
+                Some(5) => {
+                    last_updated_at = Some(d.read_timestamp(&Self::M_LAST_UPDATED_AT)?);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            browser_identifier: browser_identifier
+                .ok_or_else(|| missing_member("browserIdentifier"))?,
+            session_id: session_id.ok_or_else(|| missing_member("sessionId"))?,
+            name,
+            status: status.ok_or_else(|| missing_member("status"))?,
+            created_at: created_at.ok_or_else(|| missing_member("createdAt"))?,
+            last_updated_at,
+        })
+    }
+}
+
+impl CodeInterpreterSessionSummary {
+    pub const M_CODE_INTERPRETER_IDENTIFIER: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$codeInterpreterIdentifier",
+            NS,
+            "codeInterpreterIdentifier",
+        ),
+        ShapeType::String,
+        "codeInterpreterIdentifier",
+        0,
+    );
+
+    pub const M_SESSION_ID: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$sessionId",
+            NS,
+            "sessionId",
+        ),
+        ShapeType::String,
+        "sessionId",
+        1,
+    );
+
+    pub const M_NAME: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$name",
+            NS,
+            "name",
+        ),
+        ShapeType::String,
+        "name",
+        2,
+    );
+
+    pub const M_STATUS: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$status",
+            NS,
+            "status",
+        ),
+        ShapeType::String,
+        "status",
+        3,
+    );
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_CREATED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$createdAt",
+            NS,
+            "createdAt",
+        ),
+        ShapeType::Timestamp,
+        "createdAt",
+        4,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    /// Targets `DateTimestamp`, hence the format the derive cannot attach.
+    pub const M_LAST_UPDATED_AT: Schema = Schema::new_member(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary$lastUpdatedAt",
+            NS,
+            "lastUpdatedAt",
+        ),
+        ShapeType::Timestamp,
+        "lastUpdatedAt",
+        5,
+    )
+    .with_timestamp_format(TimestampFormat::DateTime);
+
+    pub const SCHEMA: Schema = Schema::new_struct(
+        ShapeId::from_static(
+            "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary",
+            NS,
+            "CodeInterpreterSessionSummary",
+        ),
+        ShapeType::Structure,
+        &[
+            &Self::M_CODE_INTERPRETER_IDENTIFIER,
+            &Self::M_SESSION_ID,
+            &Self::M_NAME,
+            &Self::M_STATUS,
+            &Self::M_CREATED_AT,
+            &Self::M_LAST_UPDATED_AT,
+        ],
+    );
+}
+
+pub static CODE_INTERPRETER_SESSION_SUMMARY_SCHEMA: &Schema =
+    &CodeInterpreterSessionSummary::SCHEMA;
+
+impl SerializableStruct for CodeInterpreterSessionSummary {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(
+            &Self::M_CODE_INTERPRETER_IDENTIFIER,
+            self.code_interpreter_identifier.as_str(),
+        )?;
+        s.write_string(&Self::M_SESSION_ID, self.session_id.as_str())?;
+        if let Some(name) = self.name.as_ref() {
+            s.write_string(&Self::M_NAME, name.as_str())?;
+        }
+        s.write_string(&Self::M_STATUS, self.status.as_str())?;
+        s.write_timestamp(&Self::M_CREATED_AT, &self.created_at)?;
+        if let Some(last_updated_at) = self.last_updated_at.as_ref() {
+            s.write_timestamp(&Self::M_LAST_UPDATED_AT, last_updated_at)?;
+        }
+        Ok(())
+    }
+}
+
+impl DeserializableStruct for CodeInterpreterSessionSummary {
+    fn deserialize(d: &mut dyn ShapeDeserializer) -> Result<Self, SerdeError> {
+        let mut code_interpreter_identifier = None;
+        let mut session_id = None;
+        let mut name = None;
+        let mut status = None;
+        let mut created_at = None;
+        let mut last_updated_at = None;
+        d.read_struct(&Self::SCHEMA, &mut |member, d| {
+            match member.member_index() {
+                Some(0) => {
+                    code_interpreter_identifier =
+                        Some(d.read_string(&Self::M_CODE_INTERPRETER_IDENTIFIER)?);
+                }
+                Some(1) => session_id = Some(d.read_string(&Self::M_SESSION_ID)?),
+                Some(2) => name = Some(d.read_string(&Self::M_NAME)?),
+                Some(3) => status = Some(d.read_string(&Self::M_STATUS)?),
+                Some(4) => created_at = Some(d.read_timestamp(&Self::M_CREATED_AT)?),
+                Some(5) => {
+                    last_updated_at = Some(d.read_timestamp(&Self::M_LAST_UPDATED_AT)?);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(Self {
+            code_interpreter_identifier: code_interpreter_identifier
+                .ok_or_else(|| missing_member("codeInterpreterIdentifier"))?,
+            session_id: session_id.ok_or_else(|| missing_member("sessionId"))?,
+            name,
+            status: status.ok_or_else(|| missing_member("status"))?,
+            created_at: created_at.ok_or_else(|| missing_member("createdAt"))?,
+            last_updated_at,
         })
     }
 }

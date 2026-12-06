@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCodeInterpreterSessions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCodeInterpreterSessions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCodeInterpreterSessions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the sessions one code interpreter holds, newest first: every session
+//! `StartCodeInterpreterSession` persisted on it
+//! ([`crate::state::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::code_interpreter_sessions_newest_first`]),
+//! as the summary a listing carries ([`crate::state::CodeInterpreterSessionRecord::summary`])
+//! — so a listing and `GetCodeInterpreterSession` read the same record and cannot disagree
+//! about a session's status or its instants. `@readonly`: nothing is written, and a
+//! termination the clock already made due is reported off stored state.
 //!
 //! ## Shape of an operation
 //!
@@ -104,6 +103,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The list this operation's `nextToken` belongs to, so a token minted by another
+/// paginated operation does not silently resume this one.
+const PAGE_KIND: &str = "code-interpreter-sessions";
+
+/// The page size a request that names no `maxResults` takes: "The default value is 10"
+/// (source: smithy_query query="operation" operation="ListCodeInterpreterSessions",
+/// `maxResults`).
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -176,18 +184,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCodeInterpreterSessions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCodeInterpreterSessionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCodeInterpreterSessions"))
+        // Request metadata is not read by this operation: every member it needs is
+        // bound into `input` by the centralized request walk.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListCodeInterpreterSessionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the shared engine does not carry this service's state".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // Sessions are listed ON a code interpreter, which (apart from the one the service
+        // provides to every account) is created through the CONTROL plane: an identifier
+        // naming none names nothing, so there is no list to report for it — the same
+        // resolution `StartCodeInterpreterSession` does, against the component that owns the
+        // inventory, read and released before this service's own store is taken.
+        let held = crate::state::holds_code_interpreter(
+            &*self.engine,
+            &input.code_interpreter_identifier,
+        )
+        .ok_or_else(|| {
+            ListCodeInterpreterSessionsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "the shared engine does not carry the AgentCore resource inventory"
+                            .to_string(),
+                    ),
+                },
+            )
+        })?;
+        if !held {
+            return Err(
+                ListCodeInterpreterSessionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::resource_not_found_message(
+                            crate::state::NotFoundResource::CodeInterpreter,
+                            &input.code_interpreter_identifier,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let offset = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => crate::state::decode_next_token(PAGE_KIND, token).ok_or_else(|| {
+                ListCodeInterpreterSessionsErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this operation issued".to_string(),
+                    reason: "CannotParse".to_string(),
+                    field_list: None,
+                })
+            })?,
+        };
+        // `@range(1..100)` is refused at the boundary; the clamp keeps this arithmetic
+        // total rather than restating that refusal.
+        let max_results = input
+            .max_results
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, 100) as usize;
+        // The status each summary carries is the one the clock implies at this instant, so
+        // one page cannot report two readings of the same termination — and it is also what
+        // a `status` filter selects on, so the filter and the reported status agree.
+        let now = ::std::time::SystemTime::now();
+
+        let store = state.lock();
+        let sessions: Vec<&crate::state::CodeInterpreterSessionRecord> = store
+            .code_interpreter_sessions_newest_first(&input.code_interpreter_identifier)
+            .into_iter()
+            // "If not specified, sessions with any status are returned": the filter is the
+            // session's status as of now, so a session whose time-to-live has run out is
+            // listed as the TERMINATED one it already is.
+            .filter(|session| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|wanted| session.status_as_of(now) == wanted)
+            })
+            .collect();
+        // Rendered page-first: only the summaries of this page are built, however many
+        // sessions the code interpreter holds.
+        let (items, next_token) = crate::state::paginate_with(
+            &sessions,
+            PAGE_KIND,
+            offset,
+            max_results,
+            |session| session.summary(now),
+        );
+
+        Ok(ListCodeInterpreterSessionsOutput { items, next_token })
     }
 }

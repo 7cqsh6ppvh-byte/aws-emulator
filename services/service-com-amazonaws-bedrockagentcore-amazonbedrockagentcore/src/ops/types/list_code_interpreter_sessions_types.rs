@@ -27,7 +27,10 @@ pub struct ListCodeInterpreterSessionsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#CodeInterpreterSessionSummary")]
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` and
+/// `lastUpdatedAt` target `DateTimestamp` (`@timestampFormat("date-time")`), which the
+/// derive drops, so this shape's schema and serializer are hand-written in
+/// [`super::date_time_wire`].
 #[derive(Debug, Clone)]
 pub struct CodeInterpreterSessionSummary {
     pub code_interpreter_identifier: String,

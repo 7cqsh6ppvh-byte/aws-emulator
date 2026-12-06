@@ -355,9 +355,9 @@ mod session_metrics;
 pub use session_metrics::*;
 
 use crate::ops::types::{
-    Branch, Certificate, Event, ExtractionConfig, IngestPayloadType, MemoryContent, MemoryRecord,
-    MemoryRecordMetadataValue, MemoryRecordOutput, MetadataValue, PayloadType, SessionSummary,
-    ToolsFileSystemConfiguration,
+    Branch, Certificate, CodeInterpreterSessionSummary, Event, ExtractionConfig, IngestPayloadType,
+    MemoryContent, MemoryRecord, MemoryRecordMetadataValue, MemoryRecordOutput, MetadataValue,
+    PayloadType, SessionSummary, ToolsFileSystemConfiguration,
 };
 
 /// The most memory containers this emulator retains; the least recently written one
@@ -1312,6 +1312,24 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
         interpreter.sessions.get(session_id)
     }
 
+    /// Every session this emulator holds on one code interpreter, NEWEST FIRST — the order
+    /// the store's own sequence puts them in ([`CodeInterpreterSessionRecord::seq`]), so a
+    /// listing of several sessions is stable across calls and does not depend on how the map
+    /// happens to be laid out. A code interpreter this emulator holds no session on has none
+    /// to list.
+    pub fn code_interpreter_sessions_newest_first(
+        &self,
+        code_interpreter_identifier: &str,
+    ) -> Vec<&CodeInterpreterSessionRecord> {
+        let Some(interpreter) = self.code_interpreters.get(code_interpreter_identifier) else {
+            return Vec::new();
+        };
+        let mut sessions: Vec<&CodeInterpreterSessionRecord> =
+            interpreter.sessions.values().collect();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session.seq));
+        sessions
+    }
+
     /// What every code interpreter session OTHER than `(code_interpreter_identifier,
     /// session_id)` holds, [as the whole-store accounting charges
     /// it](CodeInterpreterSessionRecord::accounted_bytes).
@@ -2059,6 +2077,23 @@ impl CodeInterpreterSessionRecord {
         match self.expires_at() {
             Some(expiry) if now >= expiry => CODE_INTERPRETER_SESSION_TERMINATED,
             _ => CODE_INTERPRETER_SESSION_READY,
+        }
+    }
+
+    /// This session as a LISTING reports it: the identity it was started with, its status at
+    /// `now` and the two instants a summary carries.
+    ///
+    /// `CodeInterpreterSessionSummary` is a strict subset of what [`Self::status_as_of`] and
+    /// the read report, so a listing and a read of the same session cannot disagree about
+    /// either.
+    pub fn summary(&self, now: SystemTime) -> CodeInterpreterSessionSummary {
+        CodeInterpreterSessionSummary {
+            code_interpreter_identifier: self.code_interpreter_identifier.clone(),
+            session_id: self.session_id.clone(),
+            name: self.name.clone(),
+            status: self.status_as_of(now).to_string(),
+            created_at: ::aws_smithy_types::DateTime::from(self.created_at),
+            last_updated_at: Some(::aws_smithy_types::DateTime::from(self.last_updated_at)),
         }
     }
 
