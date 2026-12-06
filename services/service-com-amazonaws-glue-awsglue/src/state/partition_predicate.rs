@@ -298,8 +298,12 @@ impl Condition {
 }
 
 /// Which orderings a comparison operator admits.
+///
+/// Shared with the other SQL filter this service reads, the one a preview read of an entity's
+/// records carries ([`super::entity_record_query`]): the operators a `WHERE`-clause comparison
+/// is made with are the same whichever row the comparison is made against.
 #[derive(Debug, Clone, Copy)]
-enum Comparison {
+pub(super) enum Comparison {
     Equal,
     NotEqual,
     Less,
@@ -311,7 +315,7 @@ enum Comparison {
 impl Comparison {
     /// The operator this module reads a SQL binary operator as, or `None` when the
     /// operator is not one the member documents.
-    fn of(operator: &BinaryOperator) -> Option<Self> {
+    pub(super) fn of(operator: &BinaryOperator) -> Option<Self> {
         match operator {
             BinaryOperator::Eq => Some(Self::Equal),
             BinaryOperator::NotEq => Some(Self::NotEqual),
@@ -325,7 +329,7 @@ impl Comparison {
 
     /// The operator with its operands swapped, so `'2024' = year` reads as
     /// `year = '2024'`.
-    fn mirrored(self) -> Self {
+    pub(super) fn mirrored(self) -> Self {
         match self {
             Self::Equal => Self::Equal,
             Self::NotEqual => Self::NotEqual,
@@ -338,7 +342,7 @@ impl Comparison {
 
     /// Whether this operator holds for the ordering of the stored value against the
     /// literal.
-    fn holds(self, ordering: Ordering) -> bool {
+    pub(super) fn holds(self, ordering: Ordering) -> bool {
         match self {
             Self::Equal => ordering.is_eq(),
             Self::NotEqual => ordering.is_ne(),
@@ -421,8 +425,11 @@ impl KeyRef {
 
 /// One comparable value: a stored partition value or a literal from the expression, read
 /// in the class its partition key is compared in.
+///
+/// Shared with [`super::entity_record_query`], where the class a value is compared in is the
+/// one the value itself carries rather than one a column declared.
 #[derive(Debug, Clone, PartialEq)]
-enum Scalar {
+pub(super) enum Scalar {
     Text(String),
     /// A number that is whole, kept exactly so a `bigint` beyond the range a float holds
     /// exactly still compares exactly.
@@ -436,7 +443,10 @@ enum Scalar {
 
 /// The ordering of two values of the same class, or `None` when they are of two classes
 /// and so are not comparable at all.
-fn compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
+//
+// Shared with [`super::entity_record_query`]: one reading of how two values of a SQL filter
+// compare, over both kinds of row this service filters.
+pub(super) fn compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
     match (left, right) {
         (Scalar::Text(left), Scalar::Text(right)) => Some(left.as_str().cmp(right.as_str())),
         (Scalar::Integer(left), Scalar::Integer(right)) => Some(left.cmp(right)),
@@ -450,7 +460,7 @@ fn compare(left: &Scalar, right: &Scalar) -> Option<Ordering> {
 
 /// `text` read as a number: whole where it spells a whole number, so the comparison of a
 /// `bigint` is exact, and otherwise as the real number it spells.
-fn read_number(text: &str) -> Option<Scalar> {
+pub(super) fn read_number(text: &str) -> Option<Scalar> {
     let trimmed = text.trim();
     if let Ok(whole) = trimmed.parse::<i128>() {
         return Some(Scalar::Integer(whole));
@@ -557,7 +567,7 @@ fn read_calendar_day(components: &[i64; INSTANT_COMPONENTS]) -> Option<::chrono:
 /// exactly one, every other character stands for itself, and the pattern selects the value
 /// as a WHOLE. `escape` is the `ESCAPE` clause's character when the pattern carries one,
 /// which makes the character after it stand for itself.
-fn like_matcher(pattern: &str, escape: Option<char>) -> Option<::regex::Regex> {
+pub(super) fn like_matcher(pattern: &str, escape: Option<char>) -> Option<::regex::Regex> {
     let mut translated = String::with_capacity(pattern.len());
     let mut escaped = false;
     for character in pattern.chars() {
@@ -747,7 +757,7 @@ fn resolve_key(
 /// A qualified name (`t.year`) names the column its LAST part spells, the parts ahead of
 /// it being the relation that column belongs to — and a filter over one table's partitions
 /// reads the columns of that one table.
-fn column_of(expression: &Expr) -> Option<String> {
+pub(super) fn column_of(expression: &Expr) -> Option<String> {
     match expression {
         Expr::Identifier(identifier) => Some(identifier.value.clone()),
         Expr::CompoundIdentifier(identifiers) => identifiers

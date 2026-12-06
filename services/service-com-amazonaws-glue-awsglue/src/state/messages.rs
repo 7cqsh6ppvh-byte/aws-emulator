@@ -1741,6 +1741,31 @@ pub fn source_entity_not_found(entity_name: &str) -> String {
     format!("Entity {entity_name} not found.")
 }
 
+/// A preview read of an entity's records (`GetEntityRecords`) whose `FilterPredicate` is no
+/// filter the service can apply to those records — text that is no `WHERE`-clause expression,
+/// one carrying text beyond the expression, one nesting deeper than the reading admits, and
+/// one built from an operator a filter predicate is not made of
+/// ([`super::EntityRecordFilter::parse`]).
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `InvalidInputException`, the class a value the SERVICE judged is refused in — and the
+/// sentence states the rule the value broke, carrying nothing of the predicate itself (a
+/// filter predicate is up to 100,000 characters of caller text and the records it selects are
+/// sensitive).
+pub const INVALID_ENTITY_FILTER_PREDICATE: &str =
+    "FilterPredicate is not a filter over the fields of the entity; a filter predicate is a \
+     SQL WHERE-clause expression comparing a field against a literal.";
+
+/// The same read whose `OrderBy` is no ordering of the preview data
+/// ([`super::EntityRecordOrdering::parse`]).
+///
+/// NOT recorded, and worded like the filter's above: the behaviour is the operation's modelled
+/// `InvalidInputException`, and the sentence states the form an ordering is written in and
+/// carries nothing of the value.
+pub const INVALID_ENTITY_ORDER_BY: &str =
+    "OrderBy is not an ordering of the preview data; an ordering names the fields to order \
+     the records by, separated by commas, each optionally followed by ASC or DESC.";
+
 /// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name the
 /// service holds no connection type under — whichever namespace that name is in: a name in
 /// the CUSTOM namespace (one carrying the prefix a registration must name its type with,
