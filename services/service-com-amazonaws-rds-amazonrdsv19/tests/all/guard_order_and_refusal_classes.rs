@@ -29,9 +29,7 @@
 //!    instance identifier that is no identifier TOKEN of its member at all.
 
 use service_com_amazonaws_rds_amazonrdsv19::ops::types::SOURCE_TYPE_VALUES;
-use service_com_amazonaws_rds_amazonrdsv19::state::{
-    EVENT_SUBSCRIPTION_SOURCE_TYPES, PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES,
-};
+use service_com_amazonaws_rds_amazonrdsv19::state::EVENT_SUBSCRIPTION_SOURCE_TYPES;
 
 use crate::db_instances::{call, call_in, emulator, expect_error, expect_ok, text, REGION};
 
@@ -70,10 +68,10 @@ const SOURCE_IDS_NEED_A_SOURCE_TYPE: &str =
     "If SourceIds are supplied, SourceType must also be provided.";
 
 /// The sentence Amazon RDS refuses a `SourceType` no subscription may name with: fixed
-/// text, every PUBLISHED type single-quoted, in the order the service names them. The set
-/// this sentence publishes is narrower than the set a subscription may NAME — the modelled
-/// `SourceType` enum carries four types the sentence is silent about — which the test below
-/// pins in both directions.
+/// text, every valid type single-quoted, in the order the service names them. The set this
+/// sentence names IS the set a subscription may name, which the test below pins in both
+/// directions: every named type is served, and a value the sentence does not name — including
+/// one the model's wider `SourceType` enum declares for a `DescribeEvents` read — is refused.
 const INVALID_EVENT_SOURCE_TYPE: &str = "Invalid event source type. Valid types are \
                                          'db-instance', 'db-security-group', \
                                          'db-parameter-group', 'db-snapshot', 'db-cluster', \
@@ -771,55 +769,52 @@ async fn subscription_categories_and_sources_are_refused_without_their_source_ty
 async fn an_unpublished_event_source_type_is_refused_with_the_published_list() {
     let router = emulator();
 
-    // The set the refusal PUBLISHES and the set a subscription may NAME are two facts: the
-    // sentence names the source types Amazon RDS publishes for a subscription, and the
-    // service admits every value the model's `SourceType` enum declares, which is wider.
-    // Both halves are pinned, so neither can drift: every published type is admitted, and
-    // the four the enum has grown since are admitted without being named.
-    let mut admitted: Vec<&str> = EVENT_SUBSCRIPTION_SOURCE_TYPES.to_vec();
-    admitted.sort_unstable();
-    let mut modelled: Vec<&str> = SOURCE_TYPE_VALUES.to_vec();
-    modelled.sort_unstable();
-    assert_eq!(
-        admitted, modelled,
-        "expected the admitted source types to be exactly the model's SourceType values, \
-         got {admitted:?} against {modelled:?}"
-    );
-    for source_type in PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES {
+    // The sentence's list and the gate are ONE set: every type the refusal names is served,
+    // and the refusal names nothing the service would not serve. Both halves are pinned, so
+    // neither can drift apart from the other.
+    for source_type in EVENT_SUBSCRIPTION_SOURCE_TYPES {
         assert!(
             INVALID_EVENT_SOURCE_TYPE.contains(&format!("'{source_type}'")),
             "expected the refusal to name {source_type:?}, got {INVALID_EVENT_SOURCE_TYPE:?}"
         );
-        assert!(
-            EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(&source_type),
-            "expected the published type {source_type:?} to be admitted, got \
-             {EVENT_SUBSCRIPTION_SOURCE_TYPES:?}"
-        );
     }
-    for source_type in EVENT_SUBSCRIPTION_SOURCE_TYPES {
-        if PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(&source_type) {
-            continue;
-        }
-        assert!(
-            !INVALID_EVENT_SOURCE_TYPE.contains(&format!("'{source_type}'")),
-            "expected the refusal to name only the published types, found {source_type:?} in \
-             {INVALID_EVENT_SOURCE_TYPE:?}"
-        );
-    }
+    let named = INVALID_EVENT_SOURCE_TYPE.matches('\'').count() / 2;
+    assert_eq!(
+        named,
+        EVENT_SUBSCRIPTION_SOURCE_TYPES.len(),
+        "expected the refusal to name exactly the types a subscription may name \
+         ({EVENT_SUBSCRIPTION_SOURCE_TYPES:?}), got {INVALID_EVENT_SOURCE_TYPE:?}"
+    );
 
-    // A value outside that set, each differing from it in another way: a type of the wider
-    // enum `DescribeEvents` carries, a plural, a published type in the wrong case, a
+    // The model's `SourceType` enum is the set a `DescribeEvents` READ narrows by, and it
+    // carries types no subscription may name: each of those is refused here, like any other
+    // value outside the sentence's list.
+    let unsubscribable: Vec<&str> = SOURCE_TYPE_VALUES
+        .iter()
+        .copied()
+        .filter(|value| !EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(value))
+        .collect();
+    assert!(
+        !unsubscribable.is_empty(),
+        "expected the model's SourceType enum to carry values no subscription may name, \
+         got {SOURCE_TYPE_VALUES:?}"
+    );
+
+    // A value outside that set, each differing from it in another way: every type of the
+    // wider enum `DescribeEvents` narrows by, a plural, a valid type in the wrong case, a
     // resource type that is no event source, and a value that is no type at all.
-    for (index, source_type) in [
-        "db-replica",
-        "db-instances",
-        "DB-Instance",
-        "db-subnet-group",
-        "not-a-source-type",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let probes: Vec<&str> = unsubscribable
+        .iter()
+        .copied()
+        .chain([
+            "db-replica",
+            "db-instances",
+            "DB-Instance",
+            "db-subnet-group",
+            "not-a-source-type",
+        ])
+        .collect();
+    for (index, source_type) in probes.into_iter().enumerate() {
         let name = format!("emu-guard-type-{index}");
         expect_refusal(
             source_type,
@@ -839,7 +834,8 @@ async fn an_unpublished_event_source_type_is_refused_with_the_published_list() {
         );
     }
 
-    // Every type the set DOES carry is served, including the one the member's prose omits.
+    // Every type the sentence DOES name is served, including the one the member's prose
+    // omits (`db-shard-group`).
     for (index, source_type) in EVENT_SUBSCRIPTION_SOURCE_TYPES.iter().enumerate() {
         let name = format!("emu-guard-published-{index}");
         expect_ok(

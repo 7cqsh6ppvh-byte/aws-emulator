@@ -36,50 +36,29 @@ pub fn event_categories_to_wire(source_type: &str, categories: &[&str]) -> Event
     }
 }
 
-/// The source types an event notification SUBSCRIPTION may name.
+/// The source types an event notification SUBSCRIPTION may name, in the order the refusal
+/// of a value outside them names them.
 ///
-/// The set is the one the model's `SourceType` enum carries
-/// (`crate::ops::types::SOURCE_TYPE_VALUES`), which is wider than the list
-/// `CreateEventSubscriptionMessage$SourceType`'s prose spells out — by `db-shard-group` and
-/// by the DB cluster group, DB cluster group snapshot, data group and Amazon S3 Tables
-/// integration types the enum declares after it. A value the model declares is accepted
-/// whether or not the refusal sentence names it, which is why the list that sentence
-/// publishes is held apart ([`PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES`]).
+/// ONE set: it both decides acceptance ([`check_event_subscription_source_type`]) and is
+/// what the refusal sentence publishes ([`invalid_event_subscription_source_type_message`]),
+/// because that sentence is how this front door states which source types a subscription
+/// may name — a type it does not name is one the subscription operations do not take.
+///
+/// `CreateEventSubscriptionMessage$SourceType` is modelled as a plain string, so the
+/// admissible values are the ones that member's own documentation spells out ("Valid
+/// Values: db-instance | db-cluster | db-parameter-group | db-security-group | db-snapshot
+/// | db-cluster-snapshot | db-proxy | zero-etl | custom-engine-version |
+/// blue-green-deployment") plus the `db-shard-group` the refusal itself names. The wider
+/// `SourceType` ENUM the model declares types a `DescribeEvents` READ narrows by
+/// ([`super::DESCRIBE_EVENTS_SOURCE_TYPES`]) and does not type this member, so the source
+/// types it has grown beyond this list are not subscribable here.
 ///
 /// Wider than the source types [`EVENT_CATEGORIES`] carries a category map for, which is
 /// the narrower list `DescribeEventCategories`'s own member documents: a subscription may
 /// be created for a source type whose published categories this emulator does not have,
 /// and [`check_event_categories`] says what that means for the categories such a
 /// subscription may name.
-pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 15] = [
-    "db-instance",
-    "db-security-group",
-    "db-parameter-group",
-    "db-snapshot",
-    "db-cluster",
-    "db-cluster-snapshot",
-    "custom-engine-version",
-    "db-proxy",
-    "blue-green-deployment",
-    "db-shard-group",
-    "zero-etl",
-    "db-cluster-group",
-    "integration-s3tables",
-    "db-cluster-group-snapshot",
-    "data-group",
-];
-
-/// The source types the refusal of a subscription's `SourceType` NAMES as valid, in the
-/// order it names them.
-///
-/// It is what that sentence PUBLISHES, not the gate: acceptance is decided by
-/// [`EVENT_SUBSCRIPTION_SOURCE_TYPES`], the set the model's `SourceType` enum declares,
-/// which is wider — the sentence names the source types Amazon RDS documents a subscription
-/// for and is silent about the ones the enum has grown since, exactly as the sibling
-/// refusal a `DescribeEvents` source type gets publishes its own list
-/// ([`invalid_event_source_type_message`]). Held separately for that reason: a published
-/// list that doubled as the gate would refuse values the model admits.
-pub const PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
+pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
     "db-instance",
     "db-security-group",
     "db-parameter-group",
@@ -99,12 +78,12 @@ pub const PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
 /// source type is not valid and then names the types that ARE valid — it echoes nothing
 /// from the request, so neither does this. Each type is named in single quotes, the way the
 /// service writes a list of literal values inside a sentence, in the order
-/// [`PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES`] carries them, and the sentence ends with
+/// [`EVENT_SUBSCRIPTION_SOURCE_TYPES`] carries them, and the sentence ends with
 /// that list (no trailing period). The sibling refusal a `DescribeEvents` source type gets
 /// is worded with one more clause ([`invalid_event_source_type_message`]) and over a
 /// different set.
 pub fn invalid_event_subscription_source_type_message() -> String {
-    let quoted: Vec<String> = PUBLISHED_EVENT_SUBSCRIPTION_SOURCE_TYPES
+    let quoted: Vec<String> = EVENT_SUBSCRIPTION_SOURCE_TYPES
         .iter()
         .map(|source_type| format!("'{source_type}'"))
         .collect();

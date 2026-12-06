@@ -502,9 +502,9 @@ async fn a_subscription_name_resolves_only_in_the_region_it_was_created_in() {
 async fn a_source_type_a_subscription_may_not_name_never_reaches_the_resolution() {
     let router = emulator();
 
-    // A value outside the set the model's `SourceType` enum carries names no event source
-    // at all, so no subscription of that type can exist for an add to resolve a source
-    // against. (`db-shard-group` IS one of them, so it is not the value to probe with.)
+    // A value outside the set a subscription may name names no event source at all, so no
+    // subscription of that type can exist for an add to resolve a source against.
+    // (`db-shard-group` IS one of them, so it is not the value to probe with.)
     let unpublished = "db-replica";
     assert!(
         !EVENT_SUBSCRIPTION_SOURCE_TYPES.contains(&unpublished),
@@ -596,26 +596,6 @@ const CATALOG_CASES: &[CatalogCase] = &[
     CatalogCase {
         source_type: "zero-etl",
         resolved: true,
-    },
-    // The source types of the resources this service keeps no records of at all: a data
-    // group, a DB cluster group and its snapshot, and an integration with an Amazon S3
-    // Tables target. There is nothing to resolve an identifier of one against, so an
-    // identifier of such a type is accepted exactly as one of the other unstored types is.
-    CatalogCase {
-        source_type: "db-cluster-group",
-        resolved: false,
-    },
-    CatalogCase {
-        source_type: "integration-s3tables",
-        resolved: false,
-    },
-    CatalogCase {
-        source_type: "db-cluster-group-snapshot",
-        resolved: false,
-    },
-    CatalogCase {
-        source_type: "data-group",
-        resolved: false,
     },
 ];
 

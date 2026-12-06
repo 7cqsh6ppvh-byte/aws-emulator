@@ -599,44 +599,54 @@ async fn the_members_of_a_resource_this_service_holds_none_of_are_refused() {
 }
 
 #[tokio::test]
-async fn the_event_source_types_the_model_declares_are_read_and_subscribed() {
+async fn the_event_source_types_the_model_declares_are_read_but_not_all_subscribed() {
     let router = emulator();
 
     // The values the model's `SourceType` enum declares for the resources this slice added,
-    // beside one it declared before, and a value it declares none of.
+    // beside one it declared before, and a value it declares none of. The enum types a
+    // `DescribeEvents` READ, so every one of them narrows that read; a SUBSCRIPTION takes
+    // only the source types `CreateEventSubscriptionMessage$SourceType` names, which the
+    // enum-only ones are not among, so a subscription on one of those is refused.
     let topic = format!("arn:aws:sns:{REGION}:{ACCOUNT}:dg-events");
     let declared = [
-        "db-cluster-group",
-        "db-cluster-group-snapshot",
-        "data-group",
-        "integration-s3tables",
-        "db-cluster",
+        ("db-cluster-group", false),
+        ("db-cluster-group-snapshot", false),
+        ("data-group", false),
+        ("integration-s3tables", false),
+        ("db-cluster", true),
     ];
-    for (index, source_type) in declared.iter().enumerate() {
+    for (index, (source_type, subscribable)) in declared.iter().enumerate() {
         expect_ok(
             source_type,
             call(&router, "DescribeEvents", &[("SourceType", source_type)]).await,
         );
         let name = format!("dg-source-type-{index}");
-        let created = expect_ok(
-            source_type,
-            call(
-                &router,
-                "CreateEventSubscription",
-                &[
-                    ("SubscriptionName", name.as_str()),
-                    ("SnsTopicArn", topic.as_str()),
-                    ("SourceType", source_type),
-                ],
-            )
-            .await,
-        );
-        assert_eq!(
-            text(&created, "SourceType"),
-            *source_type,
-            "case {source_type:?}: expected the subscription to carry the source type it \
-             was created with, got {created}"
-        );
+        let answer = call(
+            &router,
+            "CreateEventSubscription",
+            &[
+                ("SubscriptionName", name.as_str()),
+                ("SnsTopicArn", topic.as_str()),
+                ("SourceType", source_type),
+            ],
+        )
+        .await;
+        if *subscribable {
+            let created = expect_ok(source_type, answer);
+            assert_eq!(
+                text(&created, "SourceType"),
+                *source_type,
+                "case {source_type:?}: expected the subscription to carry the source type it \
+                 was created with, got {created}"
+            );
+        } else {
+            expect_error(
+                &format!("a source type only a read may narrow by ({source_type})"),
+                answer,
+                400,
+                INVALID_PARAMETER_VALUE,
+            );
+        }
     }
 
     let outside = "data-widget";
