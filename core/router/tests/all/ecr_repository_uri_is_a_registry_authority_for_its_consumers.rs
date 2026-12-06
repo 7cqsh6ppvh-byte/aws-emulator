@@ -24,7 +24,7 @@
 //! reported BESIDE it by `registryId` and the ARN, read off the
 //! stored record. That is the rule the owning crate states and its own suites pin
 //! (`services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`:
-//! `src/state/registry_socket.rs`, `tests/all/repository_uri_registry_layout.rs`,
+//! `src/state/registry_address.rs`, `tests/all/repository_uri_registry_layout.rs`,
 //! `tests/all/published_registry_address.rs`), and this suite reads it where three crates
 //! have to agree on it.
 //!
@@ -303,8 +303,9 @@ const REGISTRY_LABELS: [&str; 2] = ["dkr", "ecr"];
 const LOOPBACK_ZONE: &str = "localhost";
 
 /// The authority this emulator, served at `served_base`, is reached at: the base URL without
-/// its scheme. No repository is published at it — each registry has a socket of its own — which
-/// is what [`assert_registry_uri`] holds a published authority against.
+/// its scheme. No repository is published at it — a repository is published at its own
+/// registry's authority — which is what [`assert_registry_uri`] holds a published authority
+/// against.
 fn served_authority(served_base: &str) -> &str {
     served_base
         .split_once("://")
@@ -407,9 +408,11 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     // the Region out of.
     let [dkr, ecr] = REGISTRY_LABELS;
     assert!(
-        authority.contains(&format!(".{dkr}.{ecr}.")),
-        "case {case:?}: expected the authority of {uri:?} to carry the registry labels \
-         .{dkr}.{ecr}., got {authority:?}"
+        authority.starts_with(&format!("{ACCOUNT}.{dkr}.{ecr}.{}.", row.region)),
+        "case {case:?}: expected the authority of {uri:?} to name the registry {ACCOUNT:?} owns \
+         in {:?} by the labels {ACCOUNT}.{dkr}.{ecr}.{}.<zone>, got {authority:?}",
+        row.region,
+        row.region
     );
     // An authority a client on this machine resolves and opens a connection to, as it stands:
     // the zone RFC 6761 reserves for the interface the core binds its listeners on, and the port
@@ -435,7 +438,7 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
+        "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
          resolves at genuine AWS infrastructure"
     );
     assert_eq!(
@@ -444,9 +447,9 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     );
 }
 
-/// Every address a client picks the repository up at — the stack's published attribute, the
+/// Every authority a client picks the repository up at — the stack's published attribute, the
 /// registry's own read, and the image of the revision the stack registered — names the registry
-/// that HOLDS the repository, which is also what is reported beside the address.
+/// that HOLDS the repository, which is also what is reported beside it.
 #[tokio::test]
 async fn a_published_repository_uri_names_the_registry_that_holds_it() {
     // The registry id reported beside the address is an account id: "the 12-digit ID of the

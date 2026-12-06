@@ -16,13 +16,15 @@
 //!   reach. This suite is what varies that endpoint.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is read by splitting it on the first `/`:
-//!   a container client DIALS what is ahead of it and asks it for the repository the path
-//!   names. So the authority is the address this emulator serves that repository's own
-//!   REGISTRY at — the socket the core opened for it, host and port — which is the same
-//!   address whichever endpoint the reader reached this emulator on, and never a name in a
+//!   a container client reads the REGISTRY off what is ahead of it, resolves it and asks it for
+//!   the
+//!   repository the path names. So the authority is the one this emulator publishes that
+//!   repository's own REGISTRY at — its documented labels over the zone and the port of the
+//!   socket answering for it — which is the same
+//!   authority whichever endpoint the reader reached this emulator on, and never a name in a
 //!   zone AWS serves its own registries in, which resolves nowhere near this process. WHICH
-//!   registry holds the repository is said by that address, one per registry, and reported
-//!   beside it by `registryId` and the ARN, read off the stored record.
+//!   registry holds the repository is said by those labels and reported
+//!   beside them by `registryId` and the ARN, read off the stored record.
 //!
 //! The class the rule generalises over is the endpoint the call arrived on crossed with the
 //! repository name and the operation reporting it, so the rows span the endpoint forms a
@@ -36,17 +38,17 @@
 //! repository-name forms `RepositoryName`'s pattern allows. No row is the recorded request;
 //! the recorded case is one name at one endpoint. The last tests cross those endpoints with
 //! the REGION whose registry holds the repository ([`HOLDING_REGIONS`]) as well, because each
-//! Region's registry has an address of its own while the endpoint a `docker login` is pointed
-//! at is the one the caller reached.
+//! Region's registry is published at an authority of its own while the endpoint a `docker
+//! login` is pointed at is the one the caller reached.
 //!
 //! The last tests follow the reported URI the way a container client does: they pull the
-//! manifest at the very address the `repositoryUri` named, with the credential
+//! manifest at the very authority the `repositoryUri` named, with the credential
 //! `GetAuthorizationToken` issued, so the URI is proved to address the repository in this
 //! registry rather than merely to carry the right shape, and they require the URL a
 //! `docker login` is pointed at to be dialable — and never a name in a zone AWS publishes
 //! its own endpoints in — whatever zone the call arrived from. The last one takes one
 //! repository name in several Regions and reads what the published value carries: each
-//! Region's registry is reached at its own address, with the credential that Region's token
+//! Region's registry is named by its own authority, with the credential that Region's token
 //! carries saying which registry a request addresses.
 
 use std::sync::Arc;
@@ -315,7 +317,7 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
             )
             .await;
             let created_uri = text(&case, &created, "/repository/repositoryUri");
-            // The address this emulator serves this Region's registry at — opened by the
+            // The name this emulator publishes this Region's registry under — recorded by the
             // create above — plus the repository's own name.
             let expected = published_repository_uri(&engine, REGION, name);
             assert_eq!(
@@ -673,8 +675,8 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                 )
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
-                // The address this emulator serves THAT Region's registry at, opened by the
-                // create above, plus the repository's own name.
+                // The name this emulator publishes THAT Region's registry under, recorded by
+                // the create above, plus the repository's own name.
                 let expected = published_repository_uri(&engine, region, name);
                 assert_eq!(
                     created_uri, expected,

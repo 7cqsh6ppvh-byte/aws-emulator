@@ -25,13 +25,15 @@
 //! the requested list — its length, its order against the store's, and how often one name
 //! appears in it — rather than the names themselves.
 //!
-//! **`Repository$repositoryUri` is the ADDRESS this emulator serves the registry holding the
-//! repository at — the `host:port` of that registry's own socket — followed by `/` and the
+//! **`Repository$repositoryUri` is the AUTHORITY this emulator publishes the registry holding
+//! the repository at — that registry's own documented labels over the zone and the port of the
+//! socket answering for it — followed by `/` and the
 //! repository's own name.** The member says what the value is for ("The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations"), and a client reads
-//! it by splitting it on the first `/` and DIALLING what is ahead of that `/`. This suite
-//! asserts that out of the very response that carries the value: the authority is the address
-//! recorded for the registry of the Region the response's own ARN names, the path is the
+//! it by splitting it on the first `/`, READING the registry off what is ahead of that `/` and
+//! DIALLING it.
+//! This suite asserts that out of the very response that carries the value: the authority is the
+//! one recorded for the registry of the Region the response's own ARN names, the path is the
 //! repository's own name, and the authority is never a name in a zone AWS publishes its own
 //! endpoints in — a name there resolves at the real Amazon ECR rather than at the machine this
 //! emulator runs on.

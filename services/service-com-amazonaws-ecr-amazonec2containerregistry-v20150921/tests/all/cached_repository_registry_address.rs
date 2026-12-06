@@ -4,15 +4,15 @@
 //! through cache rule creates on the first read under its prefix — driven end to end over the
 //! wire.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the ADDRESS a client reaches the
-//! repository at — the address this emulator serves that repository's own REGISTRY at,
+//! The rule under test: **`Repository$repositoryUri` is the AUTHORITY a client reaches the
+//! repository through — the name this emulator publishes that repository's own REGISTRY under,
 //! followed by `/` and the repository's own name.** "The URI for the repository. You can use
-//! this URI for container image `push` and `pull` operations" is a value a client DIALS, by
-//! splitting it on the first `/`, so the authority is an address a connection opened to it
-//! reaches rather than a name the client would first have to resolve: a name in a zone AWS
-//! serves its own registries in resolves at Amazon ECR rather than at the machine this
+//! this URI for container image `push` and `pull` operations" is a value a client splits on the
+//! first `/` and reads the registry off, so the authority carries that registry's own account
+//! and Region labels, in the zone this emulator answers in rather than a zone AWS
+//! serves its own registries in, which resolves at Amazon ECR rather than at the machine this
 //! emulator runs on. The identity of the registry holding the repository is reported beside
-//! the address — `registryId` and the ARN, off the stored record — which is where a client
+//! the authority — `registryId` and the ARN, off the stored record — which is where a client
 //! recovers the registry id and the Region it builds the `ecr:` resource of a grant, a
 //! `docker login` and an image reference from.
 //!
@@ -23,14 +23,14 @@
 //! images from an upstream registry source in your Amazon ECR private registry"
 //! (`CreatePullThroughCacheRule`), so the mirror the registry creates on the first covered
 //! read is published by the same rule as any other repository, and the path that MINTED it
-//! changes nothing about its address.
+//! changes nothing about its authority.
 //!
 //! The class the rule generalises over is the Region the mirror is held in (and so the
 //! partition), crossed with how deep the rule's prefix and the cached path are and the tag
 //! the read asks for, and — in the second test — the endpoint the READ arrived on, which the
-//! published address does not move with. The first
+//! published authority does not move with. The first
 //! test then follows the value the way a container client does: it splits the reported URI,
-//! dials the authority with the credential that Region's `docker login` token carries, and
+//! addresses the authority with the credential that Region's `docker login` token carries, and
 //! asks for the manifest at the repository path, which must answer the very document the
 //! import cached.
 

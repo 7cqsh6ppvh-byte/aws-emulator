@@ -3,14 +3,15 @@
 //! What a consumer RECOVERS about the registry a repository is published at, and what it can
 //! do with what it recovered.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is the ADDRESS this
-//! emulator serves the holding registry at — one socket per registry, host and port, never the
-//! address the emulator's own API is served at — and the identity of that registry is reported
+//! The rule under test: **the authority of `Repository$repositoryUri` NAMES the holding
+//! registry — its own documented labels over the zone and the port of the socket answering for
+//! it, never the address the emulator's own API is served at — and the identity of that
+//! registry is reported
 //! BESIDE it on the same response, so a read ADDRESSED to the registry so recovered reaches
 //! that same repository and is answered with that same URI.** The member states what the value
 //! is for ("The URI for the repository. You can use this URI for container image `push` and
 //! `pull` operations"), so the authority ahead of the first `/` is what a container client
-//! DIALS:
+//! reads the registry off, resolves and DIALS:
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -35,8 +36,8 @@
 //! emulators served at four different addresses, and the identity reported for it has to be the
 //! same single `(account, Region)` pair every time — so an artifact a consumer derives from the
 //! API's own answer (a task definition's `image`, a function's `ImageUri`, a push target) names
-//! the same registry whichever port this emulator happened to bind its API on. The address
-//! published is that registry's own socket, which is never the socket the API answered on.
+//! the same registry whichever port this emulator happened to bind its API on. The authority
+//! published names that registry itself, which is never the socket the API answered on.
 //!
 //! The rows differ along what the rule generalises over: the address the emulator is served at
 //! (an IPv4 socket, a second port on it, an IPv6 socket, a name of an operator's own), the
@@ -164,18 +165,18 @@ fn published_identity(
     );
     let region = arn_region(case, &text(case, body, &format!("{pointer}/repositoryArn")));
 
-    // The address is that registry's OWN socket — the one the engine recorded for it — and so
+    // The authority is that registry's OWN name — the one the engine recorded for it — and so
     // never the address the emulator's API answered this call on.
     assert_eq!(
         authority,
         published_registry_authority(engine, &region),
-        "case {case:?}: expected {uri:?} to be published at the address serving the registry of \
+        "case {case:?}: expected {uri:?} to be published under the name of the registry of \
          {region:?}, got {authority:?}"
     );
     assert_ne!(
         authority,
         served_authority(served_base),
-        "case {case:?}: expected the registry's own socket rather than the address this \
+        "case {case:?}: expected the registry's own name rather than the address this \
          emulator's API is served at, got {authority:?}"
     );
 

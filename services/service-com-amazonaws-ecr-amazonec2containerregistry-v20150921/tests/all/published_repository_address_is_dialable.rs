@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The address a repository is published at is one a client OPENS A CONNECTION TO — driven by
-//! dialling it, over a real socket, with nothing but the value the API handed back.
+//! connecting to it, with nothing but the value the API handed back.
 //!
 //! The rule under test: **an address this service publishes for a client to use —
 //! `Repository$repositoryUri`, "The URI for the repository. You can use this URI for container
@@ -23,10 +23,10 @@
 //! to reach the socket, so a value that leads nowhere fails to connect at all.
 //!
 //! The rows differ along what the rule generalises over: the Region whose registry holds the
-//! repository — crossed, in the last test, with a second Region, because each registry has an
-//! address of its OWN and a pull at one must answer that registry's image rather than the
-//! other's — and the repository-name forms `RepositoryName`'s pattern admits, which become the
-//! path a client asks for.
+//! repository — crossed, in the last test, with a second Region, because each registry is
+//! published at an authority of its OWN and a pull at one must answer that registry's image
+//! rather than the other's — and the repository-name forms `RepositoryName`'s pattern admits,
+//! which become the path a client asks for.
 
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -70,15 +70,15 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// One answer read off a connection a client DIALLED: the status line's status and the body
+/// One answer read off a connection a client OPENED: the status line's status and the body
 /// after the fields.
 struct Dialled {
     status: u16,
     body: String,
 }
 
-/// DIAL `authority` — the address a published `repositoryUri` carries — and speak ONE HTTP/1.1
-/// request on the connection, presenting `token` the way a container client presents a
+/// OPEN A CONNECTION to `authority` — the address a published `repositoryUri` carries — and
+/// speak ONE HTTP/1.1 request on it, presenting `token` the way a container client presents a
 /// `docker login` credential (HTTP Basic, which is what an authorization token decodes to).
 ///
 /// The authority is RESOLVED the way a container client resolves one, through the machine's own
@@ -219,12 +219,12 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
                 "case {case:?}: expected the path of {uri:?} to be the repository's own name, \
                  got {path:?}"
             );
-            // The published authority is this registry's own socket, as the engine recorded it.
+            // The published authority is this registry's own, as the engine recorded it.
             assert_eq!(
                 authority,
                 published_registry_authority(&engine, region),
-                "case {case:?}: expected the address serving the registry holding {name:?}, got \
-                 {authority:?}"
+                "case {case:?}: expected the authority publishing the registry holding {name:?}, \
+                 got {authority:?}"
             );
             assert_published_registry_authority(&case, authority);
 
@@ -232,7 +232,7 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
             let token = login_token(&router, &case, region).await;
 
             // The version check every registry client makes before anything else, dialled at
-            // the published address itself.
+            // the published authority itself.
             let version = dial_registry(&case, authority, "/v2/", &token).await;
             assert_eq!(
                 version.status, 200,
@@ -261,8 +261,8 @@ async fn a_client_dials_the_published_repository_address_and_is_served_the_regis
     }
 }
 
-/// RULE: each registry is published at an address of its OWN, so one repository name held in
-/// two Regions is published at two addresses, and a client that dials each is served THAT
+/// RULE: each registry is published at an authority of its OWN, so one repository name held in
+/// two Regions is published at two authorities, and a client that dials each is served THAT
 /// registry's image.
 #[tokio::test]
 async fn one_name_in_two_registries_is_dialled_at_two_addresses_serving_two_images() {
@@ -302,7 +302,7 @@ async fn one_name_in_two_registries_is_dialled_at_two_addresses_serving_two_imag
         assert_ne!(
             addresses[0], addresses[1],
             "case {what:?}: expected one name in two registries to be published at each \
-             registry's own address, got {:?} for both",
+             registry's own authority, got {:?} for both",
             addresses[0]
         );
 
@@ -314,7 +314,7 @@ async fn one_name_in_two_registries_is_dialled_at_two_addresses_serving_two_imag
             assert_eq!(
                 authority,
                 published_registry_authority(&engine, region),
-                "case {case:?}: expected the address serving {region:?}'s registry, got \
+                "case {case:?}: expected the authority publishing {region:?}'s registry, got \
                  {authority:?}"
             );
             let token = login_token(&router, &case, region).await;

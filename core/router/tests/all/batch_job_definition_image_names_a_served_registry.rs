@@ -5,11 +5,11 @@
 //! repository is reached at, and AWS Batch, which HOLDS that address as the image of a
 //! registered revision and reports it back.
 //!
-//! The rule under test: **an address this emulator publishes for a caller to reach is an
-//! address this emulator SERVES, and a service reports an address a caller handed it
+//! The rule under test: **a name this emulator publishes for a caller to reach is one this
+//! emulator SERVES, and a service reports an address a caller handed it
 //! unchanged — so the image a job definition is read back with is the URI Amazon ECR
 //! published for the repository it was registered against, and a client that splits that
-//! value on the first `/`, dials the authority and asks for the path reaches the very
+//! value on the first `/`, resolves the authority and asks for the path reaches the very
 //! repository in this emulator.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations", so the authority
 //! has to lead back to this process: it carries that registry's own documented labels — the
@@ -23,7 +23,7 @@
 //! an address published there that addresses no repository of this registry takes the pull
 //! nowhere while every other member of the definition looks healthy. The image itself is a
 //! value the REGISTRATION supplied, so AWS Batch owes it back verbatim; what has to name this
-//! registry's repository is the address Amazon ECR authored for it. The URL a `docker login`
+//! registry's repository is the authority Amazon ECR authored for it. The URL a `docker login`
 //! is pointed at is the other half — an address this process is REACHED at — and each row
 //! reads that it names no zone AWS publishes its own endpoints in.
 //!
@@ -48,9 +48,9 @@
 //! namespaced, and the punctuation
 //! `RepositoryName`'s pattern allows), how the registration ADDRESSES the image (the bare URI,
 //! which is the untagged form, a tag, a digest) and the `assignPublicIp` the Fargate
-//! registration names. Every row DIALS the published authority, and the last test follows the
-//! described image the way a container runtime does — it pulls the manifest at the address the
-//! read handed it.
+//! registration names. Every row RESOLVES the published authority, and the last test follows
+//! the described image the way a container runtime does — it pulls the manifest at the address
+//! the read handed it.
 
 use std::sync::Arc;
 
@@ -322,10 +322,10 @@ fn authorization(service: &str, region: &str) -> String {
 }
 
 /// The `host[:port]` this emulator is reached at while it is served at `served_base`: the
-/// served base without its scheme. No repository is published at it — each registry has a
-/// socket of its own — which is what [`assert_dialable_authority`] holds a published address
-/// against. Read off the served base itself rather than imported, so an address taken from it
-/// fails these rows.
+/// served base without its scheme. No repository is published at it — a repository is published
+/// under its registry's own name — which is what [`assert_dialable_authority`] holds a
+/// published address against. Read off the served base itself rather than imported, so an
+/// address taken from it fails these rows.
 fn served_authority(served_base: &str) -> &str {
     served_base
         .split_once("://")
@@ -341,8 +341,8 @@ fn string_at(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// The `host[:port]` and the remainder of `value`, split on the FIRST `/` — exactly how a
-/// container client splits a registry address: the authority is what it dials and the
+/// The `host` and the remainder of `value`, split on the FIRST `/` — exactly how a
+/// container client splits a registry address: the authority is the registry it resolves and the
 /// remainder names the repository, which may carry `/` as a namespace path of its own.
 fn authority_and_path<'value>(case: &str, value: &'value str) -> (&'value str, &'value str) {
     value.split_once('/').unwrap_or_else(|| {
@@ -416,7 +416,7 @@ fn assert_dialable_authority(
     assert_ne!(
         authority,
         served_authority(served_base),
-        "case {case:?}: expected the socket serving {region:?}'s registry rather than the \
+        "case {case:?}: expected the authority publishing {region:?}'s registry rather than the \
          address this emulator's own API is served at, got {authority:?}"
     );
     authority.to_string()

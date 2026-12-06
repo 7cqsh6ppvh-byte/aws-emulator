@@ -3,16 +3,17 @@
 //! The addresses a repository and a `docker login` are published at where BOTH endpoints move:
 //! the one a caller REACHED this emulator on and the one this emulator is SERVED at.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the ADDRESS this emulator serves the
-//! registry holding the repository at — that registry's own socket, host and port — followed
-//! by `/` and the repository's own name, whichever endpoint the caller reached and whatever
-//! address this emulator's own API is served at; the URL a `docker login` is pointed at is the
+//! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
+//! the registry holding the repository at — that registry's own documented labels over the zone
+//! and the port of the socket answering for it — followed
+//! by `/` and the repository's own name, whichever endpoint the caller reached; the URL a
+//! `docker login` is pointed at is the
 //! endpoint this emulator answers THAT caller's registry requests at (the endpoint the caller
 //! reached, whenever a `/v2` request addressed there reaches this registry, and otherwise the
 //! address this emulator is served at).** The member states what the value is
 //! for ("The URI for the repository. You can use this URI for container image `push` and `pull`
-//! operations"), so a container client splits it on the first `/` and DIALS what is ahead of
-//! that `/` to ask it for the repository.
+//! operations"), so a container client splits it on the first `/`, reads the registry off
+//! what is ahead of that `/` and DIALS it for the repository.
 //!
 //! What this suite adds to its siblings is the CROSS of the two axes they hold fixed, each on
 //! its own: `crate::published_registry_address` drives the endpoint a CALL arrived on against
@@ -22,10 +23,10 @@
 //! a name of an operator's own, or a caller that reached a host naming another service, or one
 //! registry, while the served address answers for them all. Each row below pairs a served
 //! address with an arrival host and states which of the two the LOGIN endpoint is taken
-//! from, while the repository's own address is its registry's and moves with neither, then
-//! reads that back through every
+//! from, while the repository's own authority is its registry's and moves with neither arrival
+//! host, then reads that back through every
 //! operation that serializes a `Repository` — the three the fix this suite guards covers — and
-//! DIALS both the published repository address and that endpoint with the credential
+//! ADDRESSES both the published repository authority and that endpoint with the credential
 //! `GetAuthorizationToken` issued that same caller, so each is shown to reach this registry
 //! rather than merely to carry the right shape.
 
@@ -165,9 +166,10 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: every operation that serializes a Repository publishes it at the address serving the
-// registry that holds it — that registry's own socket, which neither endpoint above moves —
-// with the repository's own name as the path, and that address answers this registry's Docker
+// RULE: every operation that serializes a Repository publishes it under the name of the
+// registry that holds it — that registry's own labels in the zone this emulator is served in,
+// which the endpoint a call arrived on does not move —
+// with the repository's own name as the path, and that authority answers this registry's Docker
 // Registry v2 requests, as does the endpoint the login URL names.
 // ---------------------------------------------------------------------------
 

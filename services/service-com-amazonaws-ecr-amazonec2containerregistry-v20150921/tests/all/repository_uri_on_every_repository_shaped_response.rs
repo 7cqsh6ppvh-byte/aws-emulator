@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The address every Repository-shaped response publishes, across the RESPONSE SHAPES that
+//! The authority every Repository-shaped response publishes, across the RESPONSE SHAPES that
 //! carry one.
 //!
 //! The rule under test: **every response that carries a `Repository` publishes
-//! `Repository$repositoryUri` as the ADDRESS this emulator serves the registry holding it at —
-//! the `host:port` of that registry's own socket — followed by `/` and the repository's own
+//! `Repository$repositoryUri` as the AUTHORITY this emulator publishes the registry holding it
+//! at — that registry's own documented labels over the zone and the port of the socket
+//! answering for it — followed by `/` and the repository's own
 //! name; the value is composed in ONE place,
 //! so the single-repository bodies, every element of a multi-repository page and the echo a
 //! delete answers with carry one and the same authority.** The member says what the value is
@@ -16,14 +17,14 @@
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
-//! so a container client splits it on the first `/` and DIALS what is ahead of it as the
-//! REGISTRY, which is why that authority has to be an address a connection opened to it
-//! reaches, port included. It is never a name in a zone AWS publishes its own endpoints in —
-//! such a name resolves at genuine Amazon ECR, nowhere near the machine this emulator runs on —
-//! nor a name in a zone of this emulator's own, which resolves to nothing on the machine a
-//! client runs on. WHICH registry holds the repository is said twice over: each registry has an
-//! address of its own, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and the
-//! Region `Repository$repositoryArn` names are reported BESIDE the address, both off the stored
+//! so a container client splits it on the first `/` and reads what is ahead of it as the
+//! REGISTRY, which is why that authority has to name the registry holding the repository and
+//! resolve to something that answers, port included. It is never a name in a zone AWS publishes
+//! its own endpoints in —
+//! such a name resolves at genuine Amazon ECR, nowhere near the machine this emulator runs on.
+//! WHICH registry holds the repository is said twice over: the authority carries that
+//! registry's own labels, and `Repository$registryId` (the owning account, `^[0-9]{12}$`) and
+//! the Region `Repository$repositoryArn` names are reported BESIDE it, both off the stored
 //! record.
 //!
 //! What this suite adds to its siblings — which drive the endpoint a call arrived on
@@ -38,10 +39,10 @@
 //! the repository-name forms `RepositoryName`'s pattern allows.
 //!
 //! Nothing here composes the expected authority from a constant of its own: every row reads it
-//! out of the engine's own record of the socket this registry was given, and the identity it
-//! holds that against off the SAME response. The last test then does what the value is FOR: a
-//! client holding only a page's entry splits it, dials the authority with the credential that
-//! same registry issued, and is served the manifest the repository holds.
+//! out of the engine's own record of the authority this registry is published at, and the
+//! identity it holds that against off the SAME response. The last test then does what the value
+//! is FOR: a client holding only a page's entry splits it, addresses the authority with the
+//! credential that same registry issued, and is served the manifest the repository holds.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;

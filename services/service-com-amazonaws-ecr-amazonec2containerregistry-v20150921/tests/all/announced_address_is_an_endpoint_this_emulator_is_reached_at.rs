@@ -3,10 +3,10 @@
 //! What the address this registry announces is COMPOSED of — nothing of the CALLER's.
 //!
 //! RULE under test: **every address this registry hands a caller leads back to an address this
-//! emulator really answers on — the socket the core opened for the repository's own registry,
-//! or one of the two endpoints the emulator itself is reached at — and nothing of what it
-//! carries is taken from the host that caller happened to address.** Both members are read as
-//! addresses, and that is what each is composed of:
+//! emulator really answers on — the name it publishes the repository's own registry under, in
+//! the zone this emulator is served in, or one of the two endpoints the emulator itself is
+//! reached at — and nothing of what it carries is taken from the host that caller happened to
+//! address.** That is what each is composed of:
 //!
 //! * `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization token
 //!   in a `docker login` command") is a URL a client DIALS as it was handed it, with no name to
@@ -228,8 +228,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// The authority of the URI `uri` the repository `name` of `region`'s registry was published
-/// at, asserted to be the address this emulator serves THAT registry at — and to take nothing
-/// from the host the caller addressed.
+/// at, asserted to be the authority serving THAT registry — and to take
+/// nothing from the host the caller addressed.
 ///
 /// Three readings, each of them what makes the value usable by whoever was handed it:
 ///

@@ -47,13 +47,12 @@
 //! the whole-registry form of the read, where the walk is handed every repository of the
 //! registry at once rather than the one it asked for by name.
 //!
-//! Nothing here composes the expected authority from a constant: every row reads the address
+//! Nothing here composes the expected authority from a constant: every row reads the authority
 //! off the value and the identity off the SAME response (`registryId` and the Region
-//! `repositoryArn` names), holds the two against the account the Amazon ECS record it walked
-//! from is in, and requires the published address to be the one this emulator reports for
-//! itself. The zones an announced address must stay out of are spelled out below from the
-//! documented sources named on them, so a value that agrees with another suite's copy of a
-//! mistake still fails here.
+//! `repositoryArn` names), holds the two against each other and against the account the Amazon
+//! ECS record it walked from is in. The zones an announced name must stay out of are spelled out
+//! below from the documented sources named on them, so a value that agrees with another suite's
+//! copy of a mistake still fails here.
 
 use std::sync::Arc;
 
@@ -160,8 +159,8 @@ fn assert_served_authority(case: &str, authority: &str) {
     );
     assert!(
         !authority.contains(unserved_authority()),
-        "case {case:?}: expected an address this emulator answers on rather than the name it \
-         reports while it is served on no port, got {authority:?}"
+        "case {case:?}: expected a name in a zone this emulator answers in rather than the name \
+         it reports while it is served on no port, got {authority:?}"
     );
 }
 
@@ -410,18 +409,19 @@ struct Resolved {
     account: String,
     region: String,
     repository: String,
-    /// The whole authority ahead of the first `/`, so two values can be compared as addresses.
+    /// The whole authority ahead of the first `/`, so two values can be compared as authorities.
     authority: String,
 }
 
 /// Resolve the URI `uri` the way a consumer of the member does — split it on the FIRST `/`,
-/// take the authority as the address to dial and the path as the repository name — beside the
-/// identity `account` and `region` the response reported for that repository.
+/// take the authority as the registry it resolves and the path as the repository name — beside
+/// the identity `account` and `region` the response reported for that repository.
 ///
 /// Every structural requirement of the value is asserted here: a repository name behind the
-/// first `/`, an authority that is an address this emulator answers on
-/// ([`assert_served_authority`]), and never one in a zone AWS publishes its own endpoints in —
-/// so a caller is handed only what a reader can actually derive from the value.
+/// first `/`, an authority a client on this machine resolves and dials, carrying that very
+/// registry's labels ([`assert_served_authority`]), and never one in a zone AWS publishes its
+/// own endpoints in — so a caller is handed only what a reader can actually derive from the
+/// value.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     let (authority, path) = uri
         .split_once('/')
@@ -437,8 +437,8 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| lowered.ends_with(suffix)),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
-         AWS publishes its own endpoints in"
+        "case {case:?}: expected a name in a zone this emulator answers in, got {authority:?}, \
+         which AWS publishes its own endpoints in"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

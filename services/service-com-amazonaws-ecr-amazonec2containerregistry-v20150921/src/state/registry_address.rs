@@ -8,11 +8,15 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations": the value is read by splitting it on the
 //! first `/` — a container client takes the authority ahead of that `/` as the REGISTRY,
-//! OPENS A CONNECTION to it and asks it for the repository the path names. AWS publishes the
-//! registry's own DNS name there (the registry URL format `AuthorizationData$proxyEndpoint`
-//! documents, `aws_account_id.dkr.ecr.region.amazonaws.com`), which on AWS is both an
-//! identity and a dialable address: it names the registry that holds the repository and a
-//! client that resolves it reaches that registry.
+//! OPENS A CONNECTION to it and asks it for the repository the path names. Amazon ECR
+//! publishes the registry's own DNS name there (the registry URL format
+//! `AuthorizationData$proxyEndpoint` documents,
+//! `aws_account_id.dkr.ecr.region.amazonaws.com`): the owning account's registry id, the two
+//! fixed labels `dkr` and `ecr` ([`REGISTRY_HOST_LABELS`]), the registry's Region and then
+//! the zone that registry is SERVED in, with the path after the first `/`
+//! exactly the repository's own name. The labels ahead of the zone are what a client READS:
+//! they say which account's and which Region's registry holds the repository, which is what a
+//! client joining a container reference to a registry decides on.
 //!
 //! Both halves hold here at once, because the two live in different parts of the authority
 //! ([`published_registry_authority_over`]): the registry's LABELS are the layout AWS publishes
@@ -86,8 +90,8 @@
 //! An Amazon ECR registry is one account's in ONE Region, which is why a repository is keyed
 //! by Region (`super::repository_key`) and why its ARN names that Region: a `/v2` request
 //! names the repository in the path and the registry through the address it was sent to —
-//! that registry's own socket, the host AWS publishes read back by
-//! ([`dialled_registry_region`]) or, for an address naming no one registry, the credential it
+//! the authority that registry is published at, or the host AWS publishes, both read back by
+//! ([`dialled_registry_region`]) — or, for an address naming no one registry, the credential it
 //! presents (`super::registry_v2::RegistryCredential::region`), which is the registry the
 //! token was issued for.
 //!
@@ -236,8 +240,8 @@ pub fn repository_uri(authority: &str, name: &str) -> String {
 /// ([`registry_host_parts`]), so a reference written in that spelling reads back as the
 /// registry it names.
 ///
-/// It is the host every repository of that registry is addressed under ON AWS, so it is the
-/// spelling a client's own reference may be written in, and this is the INVERSE of the one
+/// It is the host every repository of that registry is addressed under ON AWS, and the
+/// spelling a client's own reference may be written in, so this is the INVERSE of the one
 /// reading of such a host ([`registry_host_parts`]): it exists for READING a reference a
 /// client wrote in AWS's spelling, and for composing one in it (a compute service's image
 /// reference). It is NOT what this registry PUBLISHES: a published authority carries the same
@@ -441,18 +445,18 @@ pub const PARTITION_DNS_SUFFIXES: [(&str, &str); 6] = [
 /// `AuthorizationData$proxyEndpoint` states the shape — "The Amazon ECR registry URL
 /// format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`" — a scheme followed by the
 /// registry's address. Here that is the ADDRESS this emulator answered the caller at rather
-/// than the address a particular registry's own socket answers at
+/// than the NAME one registry is published under
 /// (`super::registry_socket::published_registry_authority`), because the two members answer
 /// different questions: this URL is handed to `docker login` by a client that has read no
 /// repository yet, so it has to be an address this emulator certainly answers that caller at,
-/// while a repository's URI is the address of the registry holding THAT repository.
+/// port included, while a repository's URI names the registry holding THAT repository.
 /// Nothing is lost by the difference: the credential this URL was issued with is honoured
 /// whichever of the two a client addresses, because this registry's `/v2` plane claims a
 /// request whatever host it arrived on (`crate::service::registry_v2`), and the registry a
-/// request is answered for is read off the address it arrived at — one registry's own socket
-/// (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`), a
-/// registry host AWS publishes ([`dialled_registry_region`]) — or, for an address serving
-/// every registry, off the credential presented.
+/// request is answered for is read off the address it arrived at — a registry host this
+/// service publishes or AWS does ([`dialled_registry_region`]), one registry's own socket
+/// (`super::ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`) — or,
+/// for an address serving every registry, off the credential presented.
 pub fn registry_login_url(announced_endpoint: &str) -> String {
     format!("https://{announced_endpoint}")
 }
@@ -468,53 +472,74 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_uri_is_its_registrys_address_followed_by_the_repository_name() {
-        // RULE: a repository's URI is the ADDRESS its registry is served at, exactly as that
-        // address was reported, followed by `/` and exactly the repository's own name — so a
-        // client splits the value on the first `/`, dials the authority as it stands and asks
-        // it for the name the path carries. The rows cross the address forms the core reports a
-        // socket as dialable at (the loopback address it binds by default, another port of it,
-        // the reserved loopback name, a bracketed IPv6 literal, an address an operator exposed
-        // the port on, and one written with a trailing `/`) with the repository-name forms
-        // `RepositoryName`'s pattern admits, namespaced names among them.
-        let addresses = [
-            ("the interface the core binds by default", "127.0.0.1:38189", "127.0.0.1:38189"),
-            ("another port of that address", "127.0.0.1:9297", "127.0.0.1:9297"),
-            ("the reserved loopback name", "localhost:39355", "localhost:39355"),
-            ("an IPv6 loopback", "[::1]:38190", "[::1]:38190"),
-            ("an address the port was exposed on", "10.4.1.9:8443", "10.4.1.9:8443"),
-            ("an address written with a trailing slash", "127.0.0.1:38189/", "127.0.0.1:38189"),
+    fn a_repository_uri_is_its_registrys_name_followed_by_the_repository_name() {
+        // RULE: a repository's URI is the authority its registry is PUBLISHED at, exactly as
+        // that authority was reported, followed by `/` and exactly the repository's own name —
+        // so a client splits the value on the first `/`, reads which registry the labels name
+        // and asks it for the name the path carries. The rows cross the authorities this
+        // service publishes a registry at (the registry's own labels over the loopback zone and
+        // the port of the socket serving it, the same labels with no port, an operator's own
+        // zone, another Region, another partition's Region, and one written with a trailing
+        // `/`) with the repository-name forms `RepositoryName`'s pattern admits, namespaced
+        // names among them.
+        let registry_id = registry_id();
+        let loopback = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
+        let in_loopback_zone = registry_host_in_zone(&registry_id, "us-east-1", loopback);
+        let over_a_socket = format!("{in_loopback_zone}:38189");
+        let in_operator_zone =
+            registry_host_in_zone(&registry_id, "us-east-1", "emulator.internal");
+        let another_region = registry_host_in_zone(&registry_id, "eu-west-1", loopback);
+        let another_partition = registry_host_in_zone(&registry_id, "cn-north-1", loopback);
+        let authorities = [
+            ("over the socket serving it", over_a_socket.clone(), over_a_socket),
+            ("the loopback zone", in_loopback_zone.clone(), in_loopback_zone.clone()),
+            ("an operator's own zone", in_operator_zone.clone(), in_operator_zone),
+            ("another Region", another_region.clone(), another_region),
+            ("another partition's Region", another_partition.clone(), another_partition),
+            (
+                "a name written with a trailing slash",
+                format!("{in_loopback_zone}/"),
+                in_loopback_zone.clone(),
+            ),
         ];
         let names = ["ab", "app", "team/app", "a.b_c--d", "project-a/nginx-web-app"];
-        for (case, reported, authority) in addresses {
+        for (case, reported, authority) in authorities {
             for name in names {
                 let case = format!("{case} ({reported}), repository {name}");
-                let uri = repository_uri(reported, name);
+                let uri = repository_uri(&reported, name);
                 assert_eq!(
                     uri,
                     format!("{authority}/{name}"),
-                    "case {case:?}: expected the registry's address and the repository's name, \
-                     got {uri:?}"
+                    "case {case:?}: expected the registry's authority and the repository's \
+                     name, got {uri:?}"
                 );
-                // What a container client reads off the value: the authority it dials, and the
-                // repository name it asks that registry for.
+                // What a container client reads off the value: the authority it resolves, and
+                // the repository name it asks that registry for.
                 let (split, path) = uri.split_once('/').unwrap_or_else(|| {
                     panic!("case {case:?}: expected an authority and a path in {uri:?}")
                 });
                 assert_eq!(
                     (split, path),
-                    (authority, name),
-                    "case {case:?}: expected {authority:?} to be dialled for {name:?}, got \
+                    (authority.as_str(), name),
+                    "case {case:?}: expected {authority:?} to be addressed for {name:?}, got \
                      {uri:?}"
                 );
-                // The address a client dials is one of this emulator's own, port included, and
-                // never a name in a zone AWS serves its own registries in.
+                // The authority a client reads names this account's registry in its Region, and
+                // never sits in a zone AWS serves its own registries in.
+                let parts = registry_host_parts(split).unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {split:?} to name a registry")
+                });
+                assert_eq!(
+                    parts.registry_id, registry_id,
+                    "case {case:?}: expected this account's registry id in {split:?}"
+                );
                 assert!(
                     ::service_common::data_plane_addressing::is_host_shaped(split)
                         && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
                             split
                         ),
-                    "case {case:?}: expected an address a client can dial, got {split:?}"
+                    "case {case:?}: expected an authority this emulator answers at, got \
+                     {split:?}"
                 );
             }
         }

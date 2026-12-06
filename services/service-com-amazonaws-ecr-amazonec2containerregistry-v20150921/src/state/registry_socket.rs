@@ -97,6 +97,9 @@ pub struct RegistrySocket {
     address: String,
     /// The socket itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
+    /// The record of this plane as the one answering at the addresses above, held because
+    /// dropping it withdraws them exactly as dropping the listener closes the port.
+    _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
 }
 
 /// Written by hand rather than derived: a core `ResourceListener` is not `Debug`. The socket is
@@ -129,8 +132,8 @@ impl RegistrySocket {
 ///
 /// The one composer of the value `Repository$repositoryUri` carries
 /// (`super::Repo::to_repository`, over [`super::repository_uri`]), so no operation that reports
-/// a repository spells the address a second way: the create, the delete that echoes the removed
-/// record and every read report the same authority for one registry.
+/// a repository spells the authority a second way: the create, the delete that echoes the
+/// removed record and every read report the same authority for one registry.
 ///
 /// An engine that vends no listener at all leaves a registry with no socket to publish, and
 /// then the labels are written over the endpoint the CALLER reached this emulator on
@@ -213,9 +216,10 @@ pub const MAX_PUBLISHED_REGISTRY_SOCKETS: usize = 64;
 /// yet, or `None` for an engine that vends no listener at all and for a Region past
 /// [`MAX_PUBLISHED_REGISTRY_SOCKETS`].
 ///
-/// Idempotent: the first socket is kept, so a published address never changes under a client
-/// holding a URI composed on it. The store guard is taken and released around the bind rather
-/// than held across it, because a lock held across an await would make this future non-`Send`.
+/// Idempotent: the first socket and the name recorded with it are kept, so a published authority
+/// never changes under a client holding a URI composed on it. The store guard is taken and
+/// released around the bind rather than held across it, because a lock held across an await
+/// would make this future non-`Send`.
 pub async fn ensure_registry_socket<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsEcrAmazonec2containerregistryV20150921State>,
@@ -237,18 +241,24 @@ pub async fn ensure_registry_socket<Eng: Send + Sync + 'static>(
     }
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
-    let handler = RegistryFrontDoor {
+    // Behind an `Arc`, because the same handler answers at both ends of this plane: the socket
+    // the core accepts connections on, and the connections an in-process client opens to the
+    // address this registry is published at ([`::service_common::dialable_data_planes`]).
+    let handler = Arc::new(RegistryFrontDoor {
         callback: callback.clone(),
         // The core's own TLS server, lent to this plaintext socket so the `https://` a
         // container client dials this address with is terminated by the core rather than here.
         // An emulator that could prepare none serves the request made in the clear alone.
         upgrader: listeners.tls_upgrader().ok(),
-    };
+    });
+    let shared_handler =
+        ::service_common::dialable_data_planes::SharedHandler(Arc::clone(&handler));
     // Opened on a task of its OWN, so a runtime that cannot bind a socket at all — one built
     // with no IO driver, which is what a host driving this emulator in process may hand a
     // request — leaves this call without an address of its own instead of taking the request
     // down with it: the join answers `Err` and this answers `None`.
-    let opened = ::tokio::spawn(async move { listeners.tcp_plaintext(handler).await.ok() }).await;
+    let opened =
+        ::tokio::spawn(async move { listeners.tcp_plaintext(shared_handler).await.ok() }).await;
     let listener = opened.ok().flatten()?;
     let address = ::service_common::data_plane_addressing::listener_authority(&listener);
     // The name a client is handed for this socket: this registry's own labels over the zone and
@@ -258,8 +268,8 @@ pub async fn ensure_registry_socket<Eng: Send + Sync + 'static>(
 
     let mut store = state.lock();
     // Another request may have opened one for this registry while this one was binding, or
-    // filled the last slot the ceiling admits; keep what is there, so a published address never
-    // changes under a client. Dropping the loser closes its port.
+    // filled the last slot the ceiling admits; keep what is there, so a published authority
+    // never changes under a client. Dropping the loser closes its port.
     if let Some(open) = store.registry_authority(&region) {
         return Some(open.to_string());
     }
@@ -272,12 +282,22 @@ pub async fn ensure_registry_socket<Eng: Send + Sync + 'static>(
         planes.publish(&authority, SIGNING_NAME);
         planes.publish(&address, SIGNING_NAME);
     }
+    // The two addresses this plane answers at: the authority this registry is published at and
+    // the `host:port` the core bound its socket on — so a client of this process that opens a
+    // connection to either is served this registry's own registry API, with no socket in
+    // between.
+    let dialable =
+        ::service_common::dialable_data_planes::DialablePlanes::of(shared).map(|planes| {
+            let plane = ::service_common::dialable_data_planes::served_in_process(handler, None);
+            planes.opening([authority.clone(), address.clone()], SIGNING_NAME, &plane)
+        });
     store.registry_sockets.insert(
         region,
         RegistrySocket {
             authority: authority.clone(),
             address,
             _listener: listener,
+            _dialable: dialable,
         },
     );
     Some(authority)

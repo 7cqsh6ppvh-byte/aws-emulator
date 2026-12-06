@@ -4,8 +4,8 @@
 //! across every path such a repository comes to EXIST by.
 //!
 //! The rule under test: **`Repository$repositoryUri` is composed off the repository's own
-//! stored record and the address this emulator serves that repository's REGISTRY at — that
-//! address, followed by `/` and the repository's name exactly as it was submitted — so
+//! stored record and the name this emulator publishes that repository's REGISTRY under — that
+//! authority, followed by `/` and the repository's name exactly as it was submitted — so
 //! nothing about how the repository came to exist and nothing about the cache rule covering
 //! its name enters the value.** "The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"
@@ -14,10 +14,11 @@
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
-//! is a value a container client splits on the first `/`: it DIALS the authority ahead of that
-//! `/` and asks for the repository the path names, so that authority has to be an address a
-//! connection opened to it reaches. The registry HOLDING the repository is read beside the
-//! address instead — the account `registryId` reports and the Region the `repositoryArn`
+//! is a value a container client splits on the first `/`: it READS the registry off the
+//! authority ahead of that `/` and asks it for the repository the path names, so that authority
+//! has to name the registry holding it and lead back here. The registry HOLDING the repository
+//! is read beside the
+//! authority as well — the account `registryId` reports and the Region the `repositoryArn`
 //! names — which is how a consumer derives a task definition's `image`, a function's
 //! `ImageUri` or a `docker login` target from it, and both readings come off the same stored
 //! record.
@@ -262,8 +263,8 @@ fn assert_published_uri(
         .unwrap_or_else(|| panic!("case {case:?}: {arn:?} names no Region"))
         .to_string();
 
-    // The value, in full: the address this emulator serves the registry holding the repository
-    // at, and the repository's own name as the path.
+    // The value, in full: the name this emulator publishes the registry holding the repository
+    // under, and the repository's own name as the path.
     let expected = published_repository_uri(engine, &region, &repository);
     assert_eq!(
         uri, expected,

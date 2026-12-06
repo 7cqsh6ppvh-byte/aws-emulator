@@ -370,7 +370,7 @@ struct Resolved {
     region: String,
     /// The repository the URI addresses: the path behind the first `/`.
     repository: String,
-    /// The authority ahead of that `/`: the address a client dials.
+    /// The authority ahead of that `/`: the registry the client resolves.
     authority: String,
 }
 
@@ -397,8 +397,8 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| lowered.ends_with(suffix)),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which is \
-         in a zone AWS publishes its own endpoints in"
+        "case {case:?}: expected a name in a zone this emulator answers in, got {authority:?}, \
+         which is in a zone AWS publishes its own endpoints in"
     );
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
@@ -772,8 +772,8 @@ async fn walk(reached: &Reached, row: &Row, seeded: &Deployed, served_base: &str
          repository {names:?} the URI resolves to"
     );
 
-    // And the endpoint the read arrived on moves none of it: the authority is the registry's own
-    // socket, never the socket this emulator's API was dialled at, and it is the same value the
+    // And the endpoint the read arrived on moves none of it: the authority names the registry
+    // itself, never the socket this emulator's API was dialled at, and it is the same value the
     // create announced and the revision's reference was composed on.
     assert_ne!(
         read.authority, reached.socket,

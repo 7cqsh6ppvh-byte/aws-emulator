@@ -100,8 +100,8 @@ pub fn registry_host_in(region: &str) -> String {
 /// answered the caller at ([`announced_registry_url`]).
 ///
 /// Read from the store rather than composed, because the port is the core's to assign; a
-/// registry this emulator has opened no socket for panics, since every repository of these
-/// suites is created through the wire, which is what opens it.
+/// registry this emulator has published nothing for panics, since every repository of these
+/// suites is created through the wire, which is what records it.
 pub fn published_registry_authority(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -113,7 +113,7 @@ pub fn published_registry_authority(
     guard
         .registry_authority(region)
         .map(str::to_string)
-        .unwrap_or_else(|| panic!("the registry of {region} must have an address of its own"))
+        .unwrap_or_else(|| panic!("the registry of {region} must be published at an authority"))
 }
 
 /// RULE: the authority a repository is published at carries the registry's own documented
@@ -128,7 +128,7 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
 
     assert!(
         !authority.contains("://") && !authority.contains('/'),
-        "case {case:?}: a published authority is an address, not a URL, got {authority:?}"
+        "case {case:?}: a published authority is a host, not a URL, got {authority:?}"
     );
     for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
@@ -158,8 +158,8 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
     let port = service_common::data_plane_addressing::addressed_port(Some(authority));
     assert!(
         port.is_some_and(|port| (1..=65_535).contains(&port)),
-        "case {case:?}: a published authority carries the port its socket answers on, so a \
-         client can dial it as it stands, got {port:?} in {authority:?}"
+        "case {case:?}: a published authority carries the port the socket serving that registry \
+         answers on, so a client can dial it as it stands, got {port:?} in {authority:?}"
     );
 }
 
@@ -394,6 +394,74 @@ pub async fn registry_get(
     let status = response.status().as_u16();
     let body = String::from_utf8_lossy(&response.into_body()).to_string();
     (status, body)
+}
+
+/// The same `GET <path>` as [`registry_get`], spoken on a connection an IN-PROCESS client OPENS
+/// to the published authority `authority` — the way code this emulator itself runs reaches an
+/// address the control plane handed it: the authority is resolved through the register the
+/// owning service recorded the plane answering there in
+/// (`service_common::dialable_data_planes`), so nothing but the published value decides where
+/// the request goes and nothing leaves this process.
+///
+/// The HTTP status and the body, as [`registry_get`] answers them, so a suite that reaches a
+/// published authority this way asserts on the same thing as one that drives the router.
+/// `Connection: close` makes the answer readable to end of stream rather than framed here.
+pub async fn registry_connect_and_get(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    authority: &str,
+    path: &str,
+    token: &str,
+    accept: Option<&str>,
+) -> (u16, String) {
+    use ::tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let host = service_common::data_plane_addressing::host_only(authority);
+    let port = service_common::data_plane_addressing::addressed_port(Some(authority))
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a published authority carrying a port, got {authority:?}")
+        });
+    let planes = service_common::dialable_data_planes::DialablePlanes::of(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the engine vends the dialable-plane records"));
+    let dialled = planes.dialable(host, port).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected this emulator to answer at the published authority \
+             {authority:?}, which nothing is recorded at"
+        )
+    });
+    let mut stream = dialled.plane.dial(None).await.unwrap_or_else(|error| {
+        panic!("case {case:?}: no connection to {authority:?} was opened: {error}")
+    });
+    let offered = accept
+        .map(|media_type| format!("Accept: {media_type}\r\n"))
+        .unwrap_or_default();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Basic {token}\r\n\
+         {offered}Connection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: cannot write to {authority:?}: {error}"));
+    let mut answered = Vec::new();
+    stream
+        .read_to_end(&mut answered)
+        .await
+        .unwrap_or_else(|error| panic!("case {case:?}: cannot read from {authority:?}: {error}"));
+    let answered = String::from_utf8_lossy(&answered).into_owned();
+    let (head, body) = answered
+        .split_once("\r\n\r\n")
+        .unwrap_or((answered.as_str(), ""));
+    let status = head
+        .split("\r\n")
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: no status line in the answer from {authority:?}: {answered:?}")
+        });
+    (status, body.to_string())
 }
 
 /// How long [`ok_until`] keeps looking before it gives up.

@@ -29,14 +29,14 @@
 //!
 //! * the registry the image belongs to is the one Amazon ECR reports beside the repository —
 //!   the account `Repository$registryId` names and the Region `Repository$repositoryArn` names,
-//!   at the very address the repository is published at — so a cross-account or cross-Region
+//!   at the very authority the repository is published at — so a cross-account or cross-Region
 //!   decision made on the image agrees with the registry's own records;
 //! * that authority is one this registry's Docker Registry v2 plane answers at: the manifest
 //!   pushed to the repository is served at the very address the image names, for the
 //!   credential `GetAuthorizationToken` issued;
 //! * and nothing of the address the emulator's own API is served at is in it: the same template
 //!   deployed in the same Region on two emulators served on two different sockets reports the
-//!   same repository and tag, each behind the address its own registry answers on.
+//!   same repository and tag, each behind the name its own registry is published under.
 //!
 //! The rows differ along what the rule generalises over: the Region (and so the partition) the
 //! stack deploys in, whether the template NAMES the repository or leaves the name to
@@ -455,7 +455,7 @@ fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
     );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
+        "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
          resolves at genuine Amazon ECR"
     );
 }
@@ -489,7 +489,7 @@ async fn a_stack_derived_task_definition_image_names_the_registry_that_holds_the
         );
 
         // What the image's authority says about the registry is what Amazon ECR reports beside
-        // the repository: it is the very address that registry publishes the repository at, and
+        // the repository: it is the very name that registry publishes the repository under, and
         // the owning account and the Region are reported beside it.
         let held = ecr(
             &router,
@@ -593,10 +593,10 @@ async fn a_pull_at_the_described_images_registry_serves_the_repositorys_manifest
     );
 }
 
-/// RULE: nothing of the per-run SERVING socket is in the published value — the address is the
-/// registry's own socket — so one template deployed in one Region on two emulators served on
-/// two different sockets reports one and the same repository and tag behind an address each
-/// emulator answers on, which is what makes a task definition derived from a repository
+/// RULE: nothing of the per-run SERVING socket is in the published value — the authority names
+/// the registry itself — so one template deployed in one Region on two emulators served on
+/// two different sockets reports one and the same repository and tag behind a name each
+/// emulator answers for, which is what makes a task definition derived from a repository
 /// readable whichever emulator answered.
 #[tokio::test]
 async fn two_emulators_on_different_sockets_report_one_image_for_one_template() {

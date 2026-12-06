@@ -3071,15 +3071,15 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// `state/replication_backfill.rs`.
     pub replication_backfills: BTreeMap<String, replication_backfill::ReplicationBackfill>,
     /// The socket this emulator serves each of this account's registries at, by the Region
-    /// whose registry it answers for — the address every repository of that registry is
-    /// PUBLISHED at (`state/registry_socket.rs`).
+    /// whose registry it answers for — holding the authority that registry is PUBLISHED at,
+    /// which is the authority every repository of it carries (`state/registry_socket.rs`).
     ///
     /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
-    /// Region, so the Region identifies one. An entry is added the first time a registry has
-    /// an address to publish and never replaced, so a URI a client is holding keeps naming the
-    /// address that serves it; dropping the store closes those ports. A Region absent from here
-    /// has no socket of its own yet, and a repository of it is published at the endpoint the
-    /// caller reached this emulator on instead
+    /// Region, so the Region identifies one. An entry is added the first time a registry has an
+    /// authority to publish and never replaced, so a URI a client is holding keeps naming the
+    /// registry that serves it; dropping the store closes those ports. A Region absent from here
+    /// has no socket of its own yet, and its labels are written over the endpoint the caller
+    /// reached this emulator on instead
     /// ([`registry_socket::published_registry_authority`]).
     pub registry_sockets: BTreeMap<String, registry_socket::RegistrySocket>,
 }
@@ -3090,8 +3090,8 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// socket of its own.
     ///
     /// The ONE reading of the record (`state/registry_socket.rs` writes it), so what a
-    /// repository is published at and what a request arriving at such an address addresses are
-    /// read off the same entry.
+    /// repository is published at is read off the same entry by every operation that reports
+    /// one.
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)

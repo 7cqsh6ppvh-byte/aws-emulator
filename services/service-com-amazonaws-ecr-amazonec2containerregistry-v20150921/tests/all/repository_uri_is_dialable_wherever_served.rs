@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The repository address this registry publishes, read across the address the EMULATOR
+//! The repository authority this registry publishes, read across the address the EMULATOR
 //! ITSELF is served at.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the ADDRESS this emulator serves the
-//! registry holding the repository at — the `host:port` of that registry's own socket —
+//! The rule under test: **`Repository$repositoryUri` is the AUTHORITY this emulator publishes
+//! the registry holding the repository at — that registry's own documented labels over the zone
+//! and the port of the socket answering for it —
 //! followed by `/` and the repository's own name.** The
 //! member states what the value is for ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations"), so a container client splits it on the first
-//! `/` and DIALS what is ahead of that `/`: the value is usable only if that authority is an
-//! address a connection reaches, port included. It is never a name in a zone AWS publishes its
+//! `/`, READS the registry off what is ahead of that `/` and DIALS it: the value is usable only
+//! if that authority names the registry holding the repository and resolves to something that
+//! answers, port included. It is never a name in a zone AWS publishes its
 //! own endpoints in — the
 //! registry host AWS serves (`<registryId>.dkr.ecr.<region>.amazonaws.com`) resolves at the
-//! real Amazon ECR, nowhere near this process — and never a name in a zone of this emulator's
-//! own, which resolves to nothing on the machine a client runs on. The
-//! registry HOLDING the repository is reported BESIDE the address too, by `registryId` and
+//! real Amazon ECR, nowhere near this process. The
+//! registry HOLDING the repository is reported BESIDE the authority too, by `registryId` and
 //! `repositoryArn`, off the stored record.
 //!
 //! What this suite adds to its siblings is the axis they hold fixed: they drive the endpoint a
@@ -24,7 +25,7 @@
 //! an IPv6 socket, a host of this service an operator serves it at with and without a port,
 //! and a host of an operator's own — crossed with the Region whose registry holds the
 //! repository (three partitions) and the repository name forms `RepositoryName`'s pattern
-//! allows. A repository is published at the address serving its own registry whichever of
+//! allows. A repository is published at its own registry's authority whichever of
 //! those the emulator's own API is reached at, so the rows pin that the two do not move
 //! together.
 //!

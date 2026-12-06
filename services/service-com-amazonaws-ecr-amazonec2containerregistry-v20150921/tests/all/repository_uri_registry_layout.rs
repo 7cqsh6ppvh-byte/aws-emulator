@@ -1,28 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a repository is reported at, read off the response that carries it.
+//! The AUTHORITY a repository is reported at, read off the response that carries it.
 //!
-//! The rule under test: **`Repository$repositoryUri` is the address this emulator serves the
-//! registry holding the repository at — the `host:port` of the socket the core opened for that
-//! registry — followed by `/` and the repository's name as its only path component.** The
-//! member says what the value is for ("The URI for the repository. You can use this URI for
-//! container image `push` and `pull` operations"), so a client splits it on the first `/`,
-//! OPENS A CONNECTION to the authority and asks it for the repository the path names: the value
-//! is usable only if that authority is an address the client can dial, port included.
+//! The rule under test: **`Repository$repositoryUri` is the authority this emulator publishes
+//! the registry holding the repository at — `<registry id>.dkr.ecr.<region>.<zone>:<port>`, that
+//! registry's own documented labels over the zone and the port of the socket answering for it —
+//! followed by
+//! `/` and the repository's name as its only path component.** The member says what the value
+//! is for ("The URI for the repository. You can use this URI for container image `push` and
+//! `pull` operations"), so a client splits it on the first `/`, READS which registry those
+//! labels name and OPENS A CONNECTION to it for the repository the path names: the value is
+//! usable only if that authority names the registry holding it and resolves to something that
+//! answers, port included.
 //!
-//! The fixed part of the value is therefore that composition — an address of this emulator's
-//! own, and the repository's own name as the path — while the interface, the port and the name
-//! come from the core's bind and from state. No name in a zone AWS publishes its own endpoints
-//! in is ever reported
+//! The fixed part of the value is therefore that composition — the account's registry id, the
+//! labels `dkr` and `ecr`, the Region, the zone and port this emulator answers that registry
+//! at, and the repository's
+//! own name as the path — while the registry id, the Region, the zone, the port and the name
+//! come from state and from where the core bound that registry's socket. No name in a zone AWS
+//! publishes its own endpoints in is ever reported
 //! (`service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES`): such a name resolves
 //! at genuine Amazon ECR rather than at the machine this emulator runs on, so a client handed
 //! one would leave the emulated environment carrying the credential its `docker login` was
-//! issued. Neither is a name in a zone of this emulator's own, which resolves to nothing at all
-//! on the machine a client runs on.
+//! issued.
 //!
-//! WHICH registry holds the repository is said twice over: each registry has an address of its
-//! OWN, so the authority a client splits off identifies it, and `registryId` and
-//! `repositoryArn` report the owning account and the Region BESIDE the address on the same
+//! WHICH registry holds the repository is said twice over: the authority a client splits off
+//! carries that registry's own account and Region labels, and `registryId` and
+//! `repositoryArn` report the owning account and the Region BESIDE it on the same
 //! response. That is what a consumer deriving a task definition's `image`, a function's
 //! `ImageUri` or a push target reads, and what a check that the image belongs to this account
 //! is made on.
@@ -128,13 +132,13 @@ fn assert_published_address(
         "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
-    // The authority is the address this emulator serves the registry of that Region at — the
-    // socket the core opened for it, host and port — which is what a client dials as it
-    // stands.
+    // The authority is the name this emulator publishes the registry of that Region under — its
+    // own account and Region labels in the zone this emulator answers in — which is what a
+    // client reads the registry off and connects to.
     let expected = published_registry_authority(engine, &region);
     assert_eq!(
         authority, expected,
-        "case {case:?}: expected {uri:?} to be published at the address serving the registry \
+        "case {case:?}: expected {uri:?} to be published under the name of the registry \
          holding it, {expected:?}, got {authority:?}"
     );
     assert_published_registry_authority(case, authority);
@@ -144,7 +148,7 @@ fn assert_published_address(
         !AWS_ENDPOINT_DNS_SUFFIXES
             .iter()
             .any(|suffix| authority.ends_with(suffix)),
-        "case {case:?}: expected an address this emulator answers on, got {authority:?}, which \
+        "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
          AWS publishes its own endpoints in"
     );
 
