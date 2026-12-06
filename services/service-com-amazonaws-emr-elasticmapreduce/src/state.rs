@@ -912,7 +912,10 @@ pub fn malformed_cluster_id_message(cluster_id: &str) -> String {
 ///
 /// Recorded behavior for the text, shared by every `Marker`-paged listing of this
 /// service — one template in one place, so two listings cannot come to word the same
-/// refusal differently.
+/// refusal differently. The ENVELOPE it travels in is the refusing listing's own: the
+/// cluster, account and catalog listings answer the service's resource refusal
+/// ([`malformed_marker`]), and the notebook-execution listing the request-validation one it
+/// judges its page token through.
 pub fn malformed_marker_message(marker: &str) -> String {
     format!("Marker {}", not_valid_message(marker))
 }
@@ -921,7 +924,10 @@ pub fn malformed_marker_message(marker: &str) -> String {
 /// the continuation-token discriminator ([`error_code::MALFORMED_MARKER`]).
 ///
 /// The code is paired with the wording HERE, in the one place the wording is built, so
-/// no listing can answer the marker sentence without the marker code.
+/// no listing answering THIS refusal can answer the marker sentence without the marker
+/// code — the listing that is recorded judging its token as request input states the same
+/// sentence through the request-validation envelope instead
+/// ([`malformed_marker_message`]).
 pub fn malformed_marker(marker: &str) -> InvalidRequestException {
     InvalidRequestException {
         error_code: Some(error_code::MALFORMED_MARKER.to_string()),

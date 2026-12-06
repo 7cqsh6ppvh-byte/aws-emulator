@@ -20,7 +20,7 @@
 //! it decides to stop (a read a second apart, and reads several seconds apart, which is what
 //! a client waiting on an AWS status does), how many reads it takes before the stop, and what
 //! the notebook it stopped would have come to (cells that would all have run, a cell that
-//! raises, a key Amazon S3 holds nothing under). The sibling suite
+//! raises, an object that is no notebook anything could run). The sibling suite
 //! [`crate::zz_probe_notebook_lifecycle`] pins the same rule for a caller that reads as fast
 //! as it can; this one pins it for a caller that reads as a client does.
 //!
@@ -58,8 +58,9 @@ struct Row {
     /// How many reads of a status past `START_PENDING` this client takes before it asks for
     /// the stop: a client that acts on the first one it sees, and one that looks again first.
     reads_before_stopping: usize,
-    /// The notebook object written under this row's key, or `None` for a key the bucket
-    /// holds nothing under.
+    /// The notebook object written under this row's key: every row writes one, since a
+    /// location the store holds no object at is refused before an execution of it exists
+    /// (`tests/all/notebook_start_missing_object.rs`).
     object: Option<Vec<u8>>,
 }
 
@@ -93,10 +94,10 @@ fn rows() -> Vec<Row> {
             )),
         },
         Row {
-            case: "a key Amazon S3 holds nothing under",
+            case: "a notebook the object store holds no cells of",
             cadence: Duration::from_secs(5),
             reads_before_stopping: 1,
-            object: None,
+            object: Some(b"this is not a notebook".to_vec()),
         },
     ]
 }

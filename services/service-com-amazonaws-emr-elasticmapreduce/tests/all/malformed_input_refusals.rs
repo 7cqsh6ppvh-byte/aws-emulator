@@ -24,7 +24,9 @@
 //!    `__type` `InvalidRequestException` carrying `ErrorCode`, the discriminator for
 //!    that class, beside `Message`, the sentence for it. An omitted member is stated by
 //!    the same sentence a value it cannot use gets, with `null` where the value would
-//!    be.
+//!    be. The notebook-execution listing is the one surface recorded judging its page token
+//!    as request input rather than as a value it cannot use, so it answers that class in
+//!    envelope 1 (`tests/all/notebook_execution_marker.rs`).
 //! 3. Values outside a modelled enum on an operation's own input member are the
 //!    service's own refusal too, and its `ErrorCode` names the member whose values were
 //!    rejected.
@@ -444,6 +446,10 @@ async fn an_omitted_cluster_id_is_refused_by_its_operations_surface() {
 /// the listings of this service — cluster-scoped, account-scoped and catalog — and the
 /// marker forms a client sends: one shaped like the ids that listing pages on, one that
 /// is no id at all, and the empty string.
+///
+/// The notebook-execution listing is not a row: it is recorded judging its page token as
+/// request INPUT, so it states the same sentence through the request-validation envelope
+/// (`tests/all/notebook_execution_marker.rs`).
 #[tokio::test]
 async fn every_listing_refuses_a_marker_it_did_not_mint_with_the_marker_code() {
     let emr = Emr::new();
@@ -476,7 +482,6 @@ async fn every_listing_refuses_a_marker_it_did_not_mint_with_the_marker_code() {
         ("ListSteps", json!({ "ClusterId": &cluster })),
         ("ListInstanceGroups", json!({ "ClusterId": &cluster })),
         ("ListInstanceFleets", json!({ "ClusterId": &fleet_cluster })),
-        ("ListNotebookExecutions", json!({})),
         ("ListStudios", json!({})),
         ("ListSecurityConfigurations", json!({})),
         ("ListStudioSessionMappings", json!({})),

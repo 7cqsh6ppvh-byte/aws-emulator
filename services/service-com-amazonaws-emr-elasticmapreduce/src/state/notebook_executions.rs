@@ -202,6 +202,23 @@ pub const NOTEBOOK_NOT_EXECUTED_REASON: &str =
     "This emulator records notebook executions but runs no notebook, so the execution \
      ended without running.";
 
+/// How `StartNotebookExecution` refuses a `NotebookS3Location` the object store holds no
+/// object at: the two halves of the address the request named, then that no such object is
+/// there.
+///
+/// Recorded behavior for the text: the bucket and the key as the request spelled them,
+/// separated by `/`, inside the wrapper the backend behind EMR Notebooks words every refusal
+/// it raises in ([`editors_refusal_message`]) — so the sentence is this class's and the
+/// parenthesised detail is the one every other refusal of that backend carries.
+///
+/// The notebook is "the Amazon S3 location that stores the notebook execution input"
+/// (`NotebookS3LocationFromInput` doc), which is what makes its absence a bad REQUEST: the
+/// execution has nothing to run, and a caller relies on this refusal as the existence check
+/// for the notebook it is about to run.
+pub fn missing_notebook_object_message(bucket: &str, key: &str) -> String {
+    editors_refusal_message(&format!("{bucket}/{key} does not exist in S3."))
+}
+
 /// `NotebookExecution$LastStateChangeReason` for an execution whose own run never reported
 /// what it came to.
 ///

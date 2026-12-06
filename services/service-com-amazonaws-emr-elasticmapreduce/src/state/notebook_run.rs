@@ -542,6 +542,49 @@ async fn notebook_object(
     (!over_the_cap(document.len())).then_some(document)
 }
 
+/// Whether this emulator's own Amazon S3 ANSWERED that it holds no object at the location
+/// `location` names.
+///
+/// The notebook a `StartNotebookExecution` names is read before the execution is recorded, so
+/// the call that names an object the store does not hold is refused rather than recorded
+/// ([`super::missing_notebook_object_message`]). The question is asked with a `HEAD`, so
+/// nothing of the object is transferred on the request path: the run itself still fetches the
+/// document ([`notebook_object`]), over the same in-process callback, which opens no socket
+/// and reaches no service but this emulator's own Amazon S3.
+///
+/// Only the store's OWN answer that it holds nothing there counts
+/// ([`::service_common::s3_object_read::ObjectRead::Absent`]) — the one reading of what an
+/// object store's answer meant, shared with every other service that follows a reference into
+/// one. An answer that establishes nothing about the object (no object store answered at all,
+/// or it answered something else about it) is not the caller's request being wrong, so it
+/// refuses nothing; and an address missing a half names no object this check could resolve,
+/// which the run reports as a notebook nothing ran.
+pub async fn notebook_object_absent(
+    callback: &EmbeddedEmulator,
+    region: &str,
+    location: &NotebookS3LocationFromInput,
+) -> bool {
+    let Some(bucket) = location.bucket.as_deref().filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let Some(key) = location.key.as_deref().filter(|key| !key.is_empty()) else {
+        return false;
+    };
+    let answered = ::service_common::s3_client::s3_client(callback, region)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await;
+    match answered {
+        Ok(_) => false,
+        Err(error) => {
+            ::service_common::s3_object_read::answered_refusal(&error)
+                == ::service_common::s3_object_read::ObjectRead::Absent
+        }
+    }
+}
+
 /// Run `cells` in the contained interpreter and report what they came to.
 ///
 /// Three bounds hold this, beside the ones the interpreter enforces inside the run

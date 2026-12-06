@@ -10,8 +10,9 @@
 //! criteria such as status, time range, and editor id"), newest first, "a maximum of 50
 //! notebook executions and a marker to track the paging of a longer notebook execution
 //! list" (`ListNotebookExecutions` doc). An engine id naming no cluster is refused with
-//! the operation's modelled `InvalidRequestException` and records nothing, and so is a
-//! marker that names no execution of the filtered list.
+//! the request-validation envelope and records nothing, and so is a
+//! marker that names no execution of the filtered list
+//! (`tests/all/notebook_execution_marker.rs`).
 //!
 //! Nothing here reaches into the service's state struct: an execution is only ever read
 //! back through `DescribeNotebookExecution` and `ListNotebookExecutions`, which is what
@@ -57,7 +58,9 @@ const PAGE_SIZE: usize = 50;
 /// The error code `ListNotebookExecutions` and `StartNotebookExecution` both model for
 /// bad user input (`smithy_query(query="operation",
 /// operation="ListNotebookExecutions,StartNotebookExecution")`).
-const MODELED_CLIENT_ERROR: &str = "InvalidRequestException";
+///
+/// `pub(crate)` so a sibling suite asserts the same code through one constant.
+pub(crate) const MODELED_CLIENT_ERROR: &str = "InvalidRequestException";
 
 /// The error code the request-validation envelope carries, for a request Amazon EMR
 /// judges on its own input before any resource is resolved.
@@ -551,12 +554,13 @@ async fn the_listing_pages_at_the_documented_maximum_and_refuses_an_unknown_mark
     );
 
     // A marker naming no execution of the filtered list is refused rather than silently
-    // treated as the start of the list.
+    // treated as the start of the list — through the request-validation envelope, which is
+    // where this listing judges its page token (`tests/all/notebook_execution_marker.rs`).
     for marker in ["ex-NOTAMARKER", ""] {
         let (status, payload) = emr
             .call("ListNotebookExecutions", json!({ "Marker": marker }))
             .await;
-        assert_refused(marker, status, &payload, MODELED_CLIENT_ERROR);
+        assert_refused(marker, status, &payload, REQUEST_VALIDATION);
     }
 }
 

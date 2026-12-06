@@ -11,7 +11,9 @@
 //! `DescribeNotebookExecution` and `ListNotebookExecutions` report the record this
 //! handler wrote. An `ExecutionEngine.Id` naming no cluster this service holds is
 //! refused as a bad REQUEST — the request-validation envelope, HTTP 400, naming no
-//! cluster — before anything is written.
+//! cluster — before anything is written, and so is a `NotebookS3Location` the object store
+//! answers as holding no object: the notebook an execution runs has to be there before the
+//! execution is recorded ([`crate::state::missing_notebook_object_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -194,12 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let (id, notebook) = {
+        {
             let mut store = state.lock();
 
             // Every transition the clock already made due is materialised before the store
-            // is read, so the cluster resolved below is in the state it is owed and the
-            // count taken against the bound counts no execution twice.
+            // is read, so the cluster resolved below is in the state it is owed.
             store.advance_all(now);
 
             // "Specifies the execution engine (cluster) to run the notebook and perform the
@@ -217,6 +218,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::engine_not_available_message(),
                 ));
             }
+        }
+
+        // The NOTEBOOK the request names has to be there before an execution of it is
+        // recorded: `NotebookS3Location` is "the Amazon S3 location that stores the notebook
+        // execution input" (`NotebookS3LocationFromInput` doc), so a location the object
+        // store holds no object at names nothing this execution could ever run. It is
+        // resolved against this emulator's own Amazon S3 — with no store guard held, since
+        // the read is a hop into another service — and a location the store itself answers
+        // as holding nothing is refused with the sentence that names the address, writing no
+        // execution at all: a caller uses this refusal as the existence check for the
+        // notebook it is about to run.
+        if let Some(location) = input.notebook_s3_location.as_ref() {
+            if crate::state::notebook_object_absent(ctx.callback(), &region, location).await {
+                return Err(StartNotebookExecutionErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        error_code: None,
+                        message: Some(crate::state::missing_notebook_object_message(
+                            location.bucket.as_deref().unwrap_or_default(),
+                            location.key.as_deref().unwrap_or_default(),
+                        )),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let (id, notebook) = {
+            let mut store = state.lock();
+
+            // The count taken against the bound is taken over the executions the clock
+            // already owes, so it counts no execution twice.
+            store.advance_all(now);
 
             if store.notebook_executions.len() >= MAX_NOTEBOOK_EXECUTIONS {
                 return Err(StartNotebookExecutionErrorModeled::InvalidRequestException(

@@ -17,13 +17,15 @@
 //! still ended by the clock rather than left `RUNNING`.
 //!
 //! The rows span what the rule generalises over: whether the notebook is there at all (an
-//! object, a key the bucket holds nothing under, no Amazon S3 location in the request), what
+//! object, no Amazon S3 location in the request), what
 //! the object is (a notebook, bytes that are no notebook, a notebook whose kernel is not a
 //! Python one), how a cell's source is spelled (one string, the list of its lines), how many
 //! code cells there are (none, one, several sharing a namespace), what the cells do (compute,
 //! import the standard library, reach for the host, run a program of the environment, raise),
 //! where and in which format the
-//! output notebook is asked for, and whether the caller stops the execution.
+//! output notebook is asked for, and whether the caller stops the execution. A location whose
+//! object the store holds none of is no row: such a call is refused before an execution of it
+//! exists (`tests/all/notebook_start_missing_object.rs`).
 //!
 //! Amazon S3 is mounted BESIDE Amazon EMR on one engine, and every notebook is written
 //! through S3's own `CreateBucket`/`PutObject` — so the cells that run are the ones that
@@ -80,7 +82,10 @@ pub(crate) fn emulator() -> MultiServiceRouter {
 }
 
 /// One `awsJson1_1` Amazon EMR call.
-async fn emr(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+///
+/// `pub(crate)` so a sibling suite drives a refusal through the same wire harness rather
+/// than growing its own copy.
+pub(crate) async fn emr(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
     let host = format!("elasticmapreduce.{REGION}.amazonaws.com");
     let request = ::http::Request::builder()
         .method("POST")
@@ -593,16 +598,13 @@ async fn an_execution_whose_notebook_raised_stores_no_output_notebook() {
     let cluster_id = notebook_cluster(&router).await;
     s3_ok(&router, "bucket", &format!("/{BUCKET}"), &[]).await;
 
-    let rows: Vec<(&str, Option<Vec<u8>>)> = vec![
-        (
-            "a cell that raises",
-            Some(notebook(
-                json!([code_cell("raise ValueError('no output for this')")]),
-                None,
-            )),
-        ),
-        ("a key the bucket holds nothing under", None),
-    ];
+    let rows: Vec<(&str, Option<Vec<u8>>)> = vec![(
+        "a cell that raises",
+        Some(notebook(
+            json!([code_cell("raise ValueError('no output for this')")]),
+            None,
+        )),
+    )];
     for (index, (label, object)) in rows.iter().enumerate() {
         let key = format!("unstored-{index}.ipynb");
         if let Some(object) = object.as_ref() {
@@ -825,12 +827,6 @@ fn cases() -> Vec<Case> {
             ends: Ends::NotRun,
         },
         Case {
-            label: "a key the bucket holds nothing under",
-            object: None,
-            names_location: true,
-            ends: Ends::NotRun,
-        },
-        Case {
             label: "a request naming no Amazon S3 notebook",
             object: None,
             names_location: false,
@@ -1040,13 +1036,17 @@ async fn an_execution_the_caller_stops_reaches_stopped() {
     let cluster_id = notebook_cluster(&router).await;
     s3_ok(&router, "bucket", &format!("/{BUCKET}"), &[]).await;
 
-    // Two rows: a notebook that would have finished, and one nothing could run. Both stop.
+    // Two rows: a notebook that would have finished, and one whose cells nothing could run
+    // (an object that is no notebook at all). Both stop.
     let rows: Vec<(&str, Option<Vec<u8>>)> = vec![
         (
             "a notebook that would have finished",
             Some(notebook(json!([code_cell("total = sum(range(10))")]), None)),
         ),
-        ("a notebook nothing could run", None),
+        (
+            "a notebook nothing could run",
+            Some(b"this is not a notebook".to_vec()),
+        ),
     ];
 
     for (index, (label, object)) in rows.iter().enumerate() {

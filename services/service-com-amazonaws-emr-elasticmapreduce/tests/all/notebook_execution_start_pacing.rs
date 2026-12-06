@@ -14,7 +14,8 @@
 //! and two consecutive listings of the same filter report the same order.
 //!
 //! The rows span what the rule generalises over: what the notebook comes to (every cell ran,
-//! a cell raised, the run was stopped by its own bounds, nothing could be fetched to run),
+//! a cell raised, the run was stopped by its own bounds, the object was no notebook anything
+//! could run),
 //! how many cells it has (one, several sharing a namespace), and how long its run takes (a
 //! cell that computes at once, a cell that never stops). The status filter is asserted over
 //! every value `com.amazonaws.emr#NotebookExecutionStatus` declares, so the statuses no
@@ -81,8 +82,9 @@ const FAILING_WALK: &[&str] = &["START_PENDING", "STARTING", "RUNNING", "FAILING
 /// must reach its end through, and what its reason must say.
 struct Row {
     label: &'static str,
-    /// The object written under this row's own key, or `None` for a key the bucket holds
-    /// nothing under.
+    /// The object written under this row's own key: every row writes one, since a location
+    /// the store holds no object at is refused before an execution of it exists
+    /// (`tests/all/notebook_start_missing_object.rs`).
     object: Option<Vec<u8>>,
     walk: &'static [&'static str],
     /// A part of `LastStateChangeReason` the ended execution must carry, or `None` where it
@@ -129,8 +131,8 @@ fn rows() -> Vec<Row> {
             reason: Some("The notebook was stopped".to_string()),
         },
         Row {
-            label: "a key the bucket holds nothing under",
-            object: None,
+            label: "an object that is no notebook at all",
+            object: Some(b"this is not a notebook".to_vec()),
             walk: FAILING_WALK,
             reason: Some(NOTEBOOK_NOT_EXECUTED_REASON.to_string()),
         },

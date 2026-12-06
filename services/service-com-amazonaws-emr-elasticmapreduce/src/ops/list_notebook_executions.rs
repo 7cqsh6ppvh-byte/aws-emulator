@@ -5,7 +5,9 @@
 //! the editor, execution engine, status and time range the request names, and paged at
 //! [`crate::state::LIST_NOTEBOOK_EXECUTIONS_PAGE_SIZE`]. Every summary is a projection
 //! of the record `StartNotebookExecution` wrote
-//! ([`crate::state::NotebookExecutionRecord::to_summary`]).
+//! ([`crate::state::NotebookExecutionRecord::to_summary`]). A `Marker` this listing did not
+//! mint is refused as a bad REQUEST — the request-validation envelope, HTTP 400, carrying
+//! this service's marker sentence ([`crate::state::malformed_marker_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -238,10 +240,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }) {
                 Some(at) => at,
                 None => {
-                    return Err(ListNotebookExecutionsErrorModeled::InvalidRequestException(
-                        crate::state::malformed_marker(marker),
-                    )
-                    .into())
+                    // A `Marker` this listing did not mint is judged on the request's own
+                    // input — nothing is looked up for it, whether no call ever minted it or
+                    // another operation did — so it is refused through the
+                    // request-validation envelope (HTTP 400, `ValidationException`) rather
+                    // than through the service's own resource refusal, carrying the one
+                    // marker sentence this service words that class with.
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        crate::state::malformed_marker_message(marker),
+                    ))
                 }
             },
             None => 0,

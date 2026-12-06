@@ -11,9 +11,9 @@
 //! status the clock has already moved the execution to and only then asks for the stop,
 //! which is how a client that polls an execution before deciding to stop it behaves.
 //!
-//! The rows differ along what the rule generalises over: whether the notebook the execution
-//! names could have been run at all (one whose cells would all have run, and one Amazon S3
-//! holds nothing for).
+//! The rows differ along what the rule generalises over: what the notebook the execution
+//! names was going to come to (one whose cells would all have run, and one whose cell would
+//! have raised).
 //!
 //! The harness is `notebook_execution_run`'s — Amazon EMR and Amazon S3 on one engine, every
 //! notebook written through S3's own `PutObject`, and the same `walked` poll and bounds it
@@ -59,7 +59,13 @@ async fn an_execution_stopped_after_it_has_begun_reaches_stopped() {
             "a notebook whose cells would all have run",
             Some(notebook(json!([code_cell("total = sum(range(10))")]), None)),
         ),
-        ("a notebook Amazon S3 holds nothing for", None),
+        (
+            "a notebook whose cell would have raised",
+            Some(notebook(
+                json!([code_cell("raise ValueError('stopped before this mattered')")]),
+                None,
+            )),
+        ),
     ];
 
     for (index, (label, object)) in rows.iter().enumerate() {
