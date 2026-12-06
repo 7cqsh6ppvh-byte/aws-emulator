@@ -692,10 +692,9 @@ pub fn instance_matched_not_exactly_one_schema(matched: usize, alternatives: usi
 /// names no member. `attribute` is the attribute as the schema spells it (`"double"`,
 /// `"int32"`, `"password"`), which follows the TYPE a member is modelled with.
 ///
-/// `services/service-com-amazonaws-connectcontactlens-amazonconnectcontactlens/src/service/invalid_request.rs`
-/// and `services/service-com-amazonaws-deadline-deadline/src/state.rs` carry their own
-/// inlined copies of this sentence, written before this module had it, and are to be
-/// migrated onto this one rather than copied again.
+/// `services/service-com-amazonaws-deadline-deadline/src/state.rs` carries its own inlined
+/// copy of this sentence, written before this module had it, and is to be migrated onto this
+/// one rather than copied again.
 #[must_use]
 pub fn format_attribute_not_supported(attribute: &str) -> String {
     format!("format attribute \"{attribute}\" not supported")

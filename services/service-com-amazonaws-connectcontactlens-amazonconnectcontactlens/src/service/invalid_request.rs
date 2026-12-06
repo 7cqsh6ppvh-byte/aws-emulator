@@ -14,26 +14,28 @@
 //!
 //! The message is a FINDING LIST rather than one sentence: the fixed text
 //! `Invalid request body: [` … `]` around the findings the request's body validator
-//! collected, comma-separated, in the order the members are declared in. Every sentence in
-//! it, and the bracketed list itself, is the SHARED rendering that layer states for its
-//! clause class ([`::service_common::validation_message`]) over the shared fixed text
+//! collected, comma-separated. Every sentence in it, and the bracketed list itself, is the
+//! SHARED rendering that layer states for its clause class
+//! ([`::service_common::validation_message`]) over the shared fixed text
 //! ([`::service_common::front_door::INVALID_REQUEST_BODY`]), so nothing here words a finding
 //! differently from another service handed the same violation. Two kinds of finding go in
-//! the list:
+//! the list, and the kind is what decides the ORDER — everything the validator found WRONG
+//! first, everything it states about ITSELF after:
 //!
 //! * one per violated member, worded as the validator words that clause class
 //!   ([`finding_for`]) — the `@pattern` clause quotes the expression the WHOLE value has to
 //!   satisfy ([`::service_common::validation::whole_value_expression`]) and the value the
 //!   caller submitted;
 //! * one per member the request CARRIES whose JSON Schema declares a numeric `format` the
-//!   validator does not implement ([`unsupported_format`]). It is a statement about the
-//!   validator rather than about the value, so it is listed whatever the value is — but it
-//!   refuses nothing on its own: a request whose only finding is this one is served. It is
-//!   stated beside the findings about that same member's VALUE where the member has any, and
-//!   after every member's value findings where it has none, because it is then a statement
-//!   about a member nothing is wrong with. This is the one sentence of the list the shared
-//!   module does not hold, because nothing else in the tree has recorded it yet; it belongs
-//!   beside the others once a second service does.
+//!   validator does not implement ([`message::format_attribute_not_supported`], for the
+//!   attribute the member's modelled type owes — [`unsupported_format`]). It is a statement
+//!   about the validator rather than about the value, so it is listed whatever the value is —
+//!   but it refuses nothing on its own: a request whose only finding is this one is served. It
+//!   is stated beside the findings about that same member's VALUE where the member has any,
+//!   and after every member's value findings where it has none, because it is then a statement
+//!   about a member nothing is wrong with — so the finding the list opens with is always
+//!   something the caller has to fix, whatever position the violated member holds among the
+//!   declared members.
 //!
 //! # Why this cannot live in `Service::override_refusal` alone
 //!
@@ -131,10 +133,14 @@ fn envelope(findings: &[String]) -> String {
     )
 }
 
-/// Every finding of one refusal, in the order the input shape declares its members, or
-/// `None` when the request is not refused (no violation at all).
+/// Every finding of one refusal — what the validator found WRONG with the request, and what
+/// it states about ITSELF for the members nothing is wrong with — or `None` when the request
+/// is not refused (no violation at all).
 ///
-/// `members` is what the request's body carried, where that is still in hand
+/// The violated members' findings come in the order the input shape declares its members, each
+/// with that member's own unsupported-`format` statement beside it.
+///
+/// `carried` is what the request's body carried, where that is still in hand
 /// ([`super::front_door::body_members`]), which is what lets a member's
 /// unsupported-`format` finding be listed for the members the request CARRIES; without it
 /// the list is the violated members' findings alone.
@@ -143,7 +149,9 @@ fn envelope(findings: &[String]) -> String {
 /// statement at the END of the list rather than in its own place in member order: the list
 /// states what is wrong with the request first — every violated member's findings, each with
 /// that member's own `format` statement beside them — and what the validator does not
-/// implement about the members nothing is wrong with after them.
+/// implement about the members nothing is wrong with after them. So the finding the list opens
+/// with is always one the caller has to act on, whatever position the violated member holds
+/// among the declared members.
 fn findings_for(
     violations: &[Violation],
     input_schema: &Schema,
@@ -169,7 +177,10 @@ fn findings_for(
         }
         if let (Some(format), Some(carried)) = (unsupported_format(member), carried) {
             if carried.contains_key(wire_name(member, name)) {
-                let statement = format!("format attribute \"{format}\" not supported");
+                // The SHARED sentence that layer states about the validator itself, so this
+                // service cannot word it differently from another service whose validator
+                // declines the same attribute.
+                let statement = message::format_attribute_not_supported(format);
                 if violated {
                     findings.push(statement);
                 } else {
@@ -348,8 +359,9 @@ mod tests {
         }
     }
 
-    /// RULE: the findings are listed in the order the input shape declares its members, and
-    /// several findings are comma-separated inside the one bracketed list.
+    /// RULE: several findings about values are comma-separated inside the one bracketed list,
+    /// in the order the input shape declares the members they are about, whatever order the
+    /// walk reported them in.
     #[test]
     fn several_findings_are_listed_in_member_order() {
         let refused = refused_for(
@@ -377,6 +389,109 @@ mod tests {
             ),
             "expected ContactId's finding before MaxResults's, got {:?}",
             refused.message
+        );
+    }
+
+    /// RULE: the statement the validator makes about ITSELF for a carried member nothing is
+    /// wrong with is stated after every finding about what IS wrong with the request, while the
+    /// statement for a member that IS violated is stated beside that member's own findings. So
+    /// the finding the list opens with is always one the caller has to act on, whatever
+    /// position the violated member holds among the declared members.
+    #[test]
+    fn the_statement_for_an_unviolated_member_is_stated_last() {
+        let pattern = |member: &str, value: &str| {
+            violation(member, ViolationKind::Pattern("\\S".to_string()), Some(value))
+        };
+        let note = r#"format attribute "int32" not supported"#;
+        // (case, the violations the walk reported, the body the request carried, the whole
+        // message expected)
+        let rows: [(&str, Vec<Violation>, ::serde_json::Value, String); 5] = [
+            (
+                // NextToken is declared AFTER MaxResults, so a walk that stated each member's
+                // findings in declared order would open with the validator's own statement.
+                "a violated member declared behind the carried int32 member",
+                vec![pattern("nextToken", " ")],
+                ::serde_json::json!({ "MaxResults": 10, "NextToken": " " }),
+                format!(
+                    r#"Invalid request body: [ECMA 262 regex ".*\S.*" does not match input string " ", {note}]"#
+                ),
+            ),
+            (
+                // ContactId is declared BEFORE MaxResults.
+                "a violated member declared ahead of the carried int32 member",
+                vec![pattern("contactId", "  ")],
+                ::serde_json::json!({ "ContactId": "  ", "MaxResults": 100 }),
+                format!(
+                    r#"Invalid request body: [ECMA 262 regex ".*\S.*" does not match input string "  ", {note}]"#
+                ),
+            ),
+            (
+                "violated members on either side of the carried int32 member",
+                vec![pattern("nextToken", "\t"), pattern("contactId", " ")],
+                ::serde_json::json!({ "ContactId": " ", "MaxResults": 1, "NextToken": "\t" }),
+                format!(
+                    "Invalid request body: [ECMA 262 regex \".*\\S.*\" does not match input \
+                     string \" \", ECMA 262 regex \".*\\S.*\" does not match input string \
+                     \"\t\", {note}]"
+                ),
+            ),
+            (
+                // The int32 member is violated here, so the statement about it is a statement
+                // about a member something IS wrong with: it stays beside that member's own
+                // finding instead of moving to the end.
+                "the int32 member violated as well",
+                vec![
+                    violation("maxResults", ViolationKind::MaxValue("100".to_string()), Some("101")),
+                    pattern("nextToken", " "),
+                ],
+                ::serde_json::json!({ "MaxResults": 101, "NextToken": " " }),
+                format!(
+                    "Invalid request body: [numeric instance is greater than the required \
+                     maximum (maximum: 100, found: 101), {note}, ECMA 262 regex \".*\\S.*\" \
+                     does not match input string \" \"]"
+                ),
+            ),
+            (
+                "no int32 member carried at all",
+                vec![pattern("nextToken", " ")],
+                ::serde_json::json!({ "ContactId": "abc", "NextToken": " " }),
+                r#"Invalid request body: [ECMA 262 regex ".*\S.*" does not match input string " "]"#
+                    .to_string(),
+            ),
+        ];
+
+        for (case, violations, body, expected) in rows {
+            let carried = body
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: the body is an object"));
+            let refusal = refusal_for(&violations, input_schema(), Some(carried))
+                .unwrap_or_else(|| panic!("case {case:?}: must be refused"));
+            let message = refusal.message.unwrap_or_default();
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
+    }
+
+    /// RULE: a statement about the validator is made only for a member the request CARRIES, so
+    /// a refusal worded without the request in hand states the value findings alone.
+    #[test]
+    fn a_refusal_without_the_request_states_no_validator_statement() {
+        let findings = findings_for(
+            &[violation(
+                "nextToken",
+                ViolationKind::Pattern("\\S".to_string()),
+                Some(" "),
+            )],
+            input_schema(),
+            None,
+        )
+        .expect("one violation is a refusal");
+        assert_eq!(
+            findings.len(),
+            1,
+            "expected the violated member's finding alone, got {findings:?}"
         );
     }
 

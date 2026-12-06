@@ -18,8 +18,9 @@
 //!    (HTTP 403) and a privileged caller issuing the identical request reaches the lookup;
 //! 3. a request that fails a MODELLED input constraint is refused with the operation's own
 //!    `InvalidRequestException` (HTTP 400) carrying the body validator's finding list —
-//!    `Invalid request body: [<finding>, <finding>]` — and never a `ValidationException`,
-//!    which this service's model does not declare.
+//!    `Invalid request body: [<finding>, <finding>]`, what is WRONG with the request ahead of
+//!    what the validator does not implement about the members nothing is wrong with — and
+//!    never a `ValidationException`, which this service's model does not declare.
 //!
 //! The tables span what each rule generalises over: the form, case and length of the
 //! identifier; which member breaks which clause class; whether the request carries
@@ -565,8 +566,9 @@ async fn naming_no_instance_at_all_is_the_body_stages_refusal() {
 
 /// RULE: a request that breaks a MODELLED input constraint is refused with the operation's own
 /// `InvalidRequestException` on HTTP 400, carrying the body validator's finding list inside
-/// the fixed `Invalid request body: [...]` text — one finding per broken clause, plus one for
-/// each `int32` member the request carries, in the order the input shape declares its members.
+/// the fixed `Invalid request body: [...]` text — one finding per broken clause, in the order
+/// the input shape declares its members, each with the statement the validator makes about an
+/// `int32` member the request carries.
 ///
 /// The rows span the clause classes a member of this input can break (pattern, length
 /// minimum/maximum, absent required member, range minimum/maximum), WHICH member breaks it
@@ -694,6 +696,109 @@ async fn a_broken_next_token_clause_is_stated_the_same_way() {
         "case \"a whitespace-only next token\": got {:?}",
         reply.message()
     );
+}
+
+/// RULE: the statement the validator makes about ITSELF for a carried member nothing is wrong
+/// with is stated after every finding about what IS wrong with the request — so the finding the
+/// list opens with is always a problem the caller has to fix, whatever position the violated
+/// member holds among the declared members and however many members the request breaks. Where
+/// that member IS violated, the statement stays beside its own findings.
+///
+/// The rows span where the violated member sits relative to the `int32` member whose statement
+/// the list also carries (`ContactId` ahead of `MaxResults`, `NextToken` behind it), how many
+/// members the request breaks, which clause class breaks, whether the `int32` member is itself
+/// violated, and whether the request carries an `int32` member at all.
+#[tokio::test]
+async fn the_statement_for_an_unviolated_member_is_stated_last() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    // The findings, as the validator words each (`service_common::validation_message`).
+    let pattern = |value: &str| {
+        format!(r#"ECMA 262 regex ".*\S.*" does not match input string "{value}""#)
+    };
+    let int32 = "format attribute \"int32\" not supported".to_string();
+    let over_maximum =
+        "numeric instance is greater than the required maximum (maximum: 100, found: 101)"
+            .to_string();
+    // (case, the request body, the findings expected in this order)
+    let rows: [(&str, Value, Vec<String>); 6] = [
+        (
+            // `NextToken` is declared AFTER `MaxResults`, so a walk that stated each member's
+            // findings in declared order would open with the validator's own statement.
+            "a one-space next token beside a page size",
+            json!({
+                "InstanceId": INSTANCE,
+                "ContactId": CONTACT,
+                "MaxResults": 10,
+                "NextToken": " ",
+            }),
+            vec![pattern(" "), int32.clone()],
+        ),
+        (
+            "a tab-only next token beside the largest page size",
+            json!({
+                "InstanceId": INSTANCE,
+                "ContactId": CONTACT,
+                "MaxResults": 100,
+                "NextToken": "\t",
+            }),
+            vec![pattern("\t"), int32.clone()],
+        ),
+        (
+            // `ContactId` is declared BEFORE `MaxResults`: the same list, the same order.
+            "a whitespace-only contact id beside the smallest page size",
+            json!({ "InstanceId": INSTANCE, "ContactId": "  ", "MaxResults": 1 }),
+            vec![pattern("  "), int32.clone()],
+        ),
+        (
+            "a broken contact id and a broken token beside a page size",
+            json!({
+                "InstanceId": INSTANCE,
+                "ContactId": " ",
+                "MaxResults": 50,
+                "NextToken": "   ",
+            }),
+            vec![pattern(" "), pattern("   "), int32.clone()],
+        ),
+        (
+            "a broken token with no page size carried at all",
+            json!({ "InstanceId": INSTANCE, "ContactId": CONTACT, "NextToken": " " }),
+            vec![pattern(" ")],
+        ),
+        (
+            // Here the `int32` member is itself violated, so the statement about it is a
+            // statement about a member something IS wrong with: it stays beside that member's
+            // own finding instead of moving to the end.
+            "a page size past its maximum beside a broken token",
+            json!({
+                "InstanceId": INSTANCE,
+                "ContactId": CONTACT,
+                "MaxResults": 101,
+                "NextToken": " ",
+            }),
+            vec![over_maximum, int32.clone(), pattern(" ")],
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        let reply = emulator.list(ACCOUNT_KEY, &body).await;
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?}: expected 400 InvalidRequestException, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        let whole = format!("Invalid request body: [{}]", expected.join(", "));
+        assert_eq!(
+            reply.message(),
+            whole,
+            "case {case:?}: expected {whole:?}, got {:?}",
+            reply.message()
+        );
+        assert_no_segments(case, &reply);
+    }
 }
 
 /// RULE: the `int32` finding is a statement about the validator rather than about the value,
