@@ -49,6 +49,10 @@ const DEADLINE: Duration = Duration::from_secs(30);
 /// How long it waits between looks.
 const LOOK_AGAIN: Duration = Duration::from_millis(10);
 
+/// The class a read past the rate `GetMedia` publishes per stream is refused with, which the
+/// reads below wait out rather than assert on.
+const CLIENT_LIMIT_EXCEEDED: &str = "ClientLimitExceededException";
+
 /// The producer's clock at the start of every session here, in epoch milliseconds: a
 /// fixed instant well behind this machine's clock, so no fragment is captured at a moment
 /// the service has not reached, and the instant a `RELATIVE` timecode is an offset from is
@@ -485,16 +489,27 @@ async fn archived_fragments(
     panic!("case {stream:?}: expected {count} archived fragment(s), got {last:?}");
 }
 
-/// `GetMedia` on the announced `GET_MEDIA` origin for `stream`, under `selector`.
+/// `GetMedia` on the announced `GET_MEDIA` origin for `stream`, under `selector`, read as a
+/// client that waits for the rate the operation publishes per stream.
+///
+/// "A client can call `GetMedia` up to five times per second per stream", and a case that
+/// reads one stream's every fragment back asks for more than that — exactly as a client would
+/// — so the throttled read is a LOOK AGAIN: it waits for the rate to REFILL by looking until
+/// the stream serves it or [`DEADLINE`] passes, never for a duration the case measures. Every
+/// other answer is handed straight back for the case to assert on.
 async fn get_media(router: &MultiServiceRouter, stream: &str, selector: Value) -> Answer {
     let authority = data_authority(router, stream, "GET_MEDIA").await;
-    call(
-        router,
-        &authority,
-        "/getMedia",
-        &json!({ "StreamName": stream, "StartSelector": selector }),
-    )
-    .await
+    let body = json!({ "StreamName": stream, "StartSelector": selector });
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let answer = call(router, &authority, "/getMedia", &body).await;
+        let throttled = answer.status == 400
+            && answer.json()["__type"].as_str() == Some(CLIENT_LIMIT_EXCEEDED);
+        if !throttled || Instant::now() >= deadline {
+            return answer;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// `GetMediaForFragmentList` on the announced origin for `stream`, for `fragments`.

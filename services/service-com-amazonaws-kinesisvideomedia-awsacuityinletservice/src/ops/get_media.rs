@@ -26,13 +26,23 @@
 //! addresses, and a caller they do not allow is refused `AccessDeniedException` (HTTP 403)
 //! with nothing resolved and no media served.
 //!
+//! The call is METERED next, on the rate this operation publishes for itself: "A client can
+//! call `GetMedia` up to five times per second per stream", a rate per STREAM, so it is
+//! accounted on the stream the read addresses ([`crate::state::read_rate`]) once that stream
+//! is resolved and before any media is served. A read past the capacity that rate refills is
+//! refused with the class declared for exceeded client calls
+//! (`ClientLimitExceededException`, 400), and one that arrives while the stream is already
+//! answering as many sessions as it serves at once with the class declared for exceeded
+//! client connections (`ConnectionLimitExceededException`, 400) — the two readings of that
+//! one published figure. A refused read serves no media, mints no cursor and spends no
+//! capacity.
+//!
 //! Where this emulator stops short of the real service, it stops honestly: a real
 //! `GetMedia` holds the connection open and keeps streaming new fragments, while this
 //! one ends the session at the newest fragment persisted when the call arrived and
-//! hands back the token that resumes there. The throttling
-//! (`ClientLimitExceededException`, `ConnectionLimitExceededException`) behaviours, and the
-//! stream-level/expired-token refusal the modelled `NotAuthorizedException` (401) carries,
-//! are not modelled here and are filed as their own gap issues.
+//! hands back the token that resumes there. The
+//! stream-level/expired-token refusal the modelled `NotAuthorizedException` (401) carries
+//! is not modelled here and is filed as its own gap issue.
 //!
 //! A session that STOPS on an error reports it where `GetMediaOutput$Payload` says such an
 //! error is reported — in the payload, as the `AWS_KINESISVIDEO_ERROR_CODE` /
@@ -252,6 +262,96 @@ fn invalid_endpoint() -> GetMediaError {
         message: Some(crate::service::wrong_endpoint::MESSAGE.to_string()),
     })
     .into()
+}
+
+/// The sentence a read past the stream's published CALL rate is refused with: the class's
+/// own, which carries the remedy a throttled client follows.
+///
+/// Fixed text end to end. The rate is PUBLISHED for the operation rather than stated per
+/// call, so the sentence carries no name, identifier or value from the request and nothing
+/// from this store: what a throttled caller has to know is that the request was throttled
+/// and that the call can be made later.
+pub const CLIENT_CALL_LIMIT_MESSAGE: &str =
+    "Kinesis Video Streams has throttled the request because you have exceeded the limit of \
+     allowed client calls. Try making the call later.";
+
+/// The sentence a read that arrived while the stream was already answering as many sessions
+/// as it serves at once is refused with: the other class's own, fixed text for the same
+/// reason.
+pub const CLIENT_CONNECTION_LIMIT_MESSAGE: &str =
+    "Kinesis Video Streams has throttled the request because you have exceeded the limit of \
+     allowed client connections.";
+
+/// `ClientLimitExceededException` (HTTP 400) — the modelled refusal of a read past the
+/// capacity the stream's published call rate refills ([`crate::state::read_rate`]).
+fn client_limit_exceeded() -> GetMediaError {
+    GetMediaErrorModeled::ClientLimitExceededException(ClientLimitExceededException {
+        message: Some(CLIENT_CALL_LIMIT_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// `ConnectionLimitExceededException` (HTTP 400) — the modelled refusal of a read that
+/// arrived while the stream was already answering as many `GetMedia` sessions as it serves
+/// at once ([`crate::state::read_rate`]).
+fn connection_limit_exceeded() -> GetMediaError {
+    GetMediaErrorModeled::ConnectionLimitExceededException(ConnectionLimitExceededException {
+        message: Some(CLIENT_CONNECTION_LIMIT_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The connection one admitted `GetMedia` holds on its stream while the session is being
+/// served, given back once it has been answered.
+///
+/// A `GetMedia` call holds its connection for the session it serves, so what the stream is
+/// serving together is what this endpoint has not answered yet — and a count left raised by a
+/// path that returned early would have the stream refuse connections for ever. So the
+/// connection is given back by a GUARD, which every path out of the handler releases: the one
+/// that stops a session with an error in its payload, the one that serves it, and an
+/// unwinding one.
+///
+/// Constructed holding NO connection and armed by the read the stream admitted
+/// ([`Self::opened`]), because the stream a call addresses is only known once it has been
+/// resolved. It takes this service's store on release, so the handler constructs it BEFORE it
+/// locks that store: locals are dropped in reverse order, so the session's lock is released
+/// before this guard takes it.
+struct OpenReadSession {
+    /// This service's store, where the stream's rate is held.
+    state: ::engine::ServiceState<
+        crate::state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState,
+    >,
+    /// The `StreamARN` of the stream whose connection is held, once a read has been admitted
+    /// on it; `None` for a call that was never admitted, which holds nothing to give back.
+    stream_arn: Option<String>,
+}
+
+impl OpenReadSession {
+    /// A guard holding no connection yet: what a call that has not been metered holds.
+    fn none(
+        state: ::engine::ServiceState<
+            crate::state::ComAmazonawsKinesisvideomediaAwsacuityinletserviceState,
+        >,
+    ) -> Self {
+        Self {
+            state,
+            stream_arn: None,
+        }
+    }
+
+    /// Record that the stream `stream_arn` names admitted this read, so the connection it
+    /// took is given back when the session ends.
+    fn opened(&mut self, stream_arn: &str) {
+        self.stream_arn = Some(stream_arn.to_string());
+    }
+}
+
+impl Drop for OpenReadSession {
+    fn drop(&mut self) {
+        if let Some(stream_arn) = self.stream_arn.take() {
+            self.state.lock().finished_read(&stream_arn);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -876,6 +976,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The connection an admitted read holds on its stream while the session is served.
+        // Constructed BEFORE the store is locked, so the store's own guard is released first
+        // and this one can take the store to give the connection back ([`OpenReadSession`]).
+        let mut session = OpenReadSession::none(state.clone());
+
         let mut store = state.lock();
 
         // Resolve the stream, the cursor the selector names, and how much of the
@@ -1053,6 +1158,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 order,
             }
         };
+
+        // The stream's own published read rate, metered now that the call has resolved the
+        // one stream it addresses — the identity that rate is stated per — and before any
+        // media is served or any cursor minted: "A client can call GetMedia up to five times
+        // per second per stream" ([`crate::state::read_rate`] states that rule and both
+        // readings of it). A read the stream does not serve spends no capacity and holds no
+        // connection, and the connection an admitted one takes is given back by the guard
+        // above when this session ends, however it ends.
+        match store.arriving_read(&stream_arn, ::std::time::Instant::now()) {
+            crate::state::ReadAdmission::Admitted => session.opened(&stream_arn),
+            refused => {
+                let refusal = match refused {
+                    crate::state::ReadAdmission::PastTheConnectionLimit => {
+                        connection_limit_exceeded()
+                    }
+                    _ => client_limit_exceeded(),
+                };
+                drop(store);
+                tracing::debug!(
+                    operation = Self::NAME,
+                    stream = %stream_name,
+                    stream_arn = %stream_arn,
+                    start_selector_type = selector_type,
+                    refused = ?refused,
+                    request_uri = ?ctx.parts().uri,
+                    "throttled a media read"
+                );
+                return Err(refusal);
+            }
+        }
 
         // A session an error stopped carries that error where the payload contract
         // states it, and no media: the response was already answered 200, so the

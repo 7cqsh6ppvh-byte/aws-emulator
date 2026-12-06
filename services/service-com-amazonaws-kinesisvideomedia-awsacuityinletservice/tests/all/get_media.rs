@@ -243,7 +243,9 @@ async fn get_media(
     router: &MultiServiceRouter,
     body: &serde_json::Value,
 ) -> http::Response<Bytes> {
-    post(router, "/getMedia", body).await
+    // Waits for the stream's published read rate when a case's table asks for more than it
+    // serves at once ([`read_past_the_published_rate`]).
+    read_past_the_published_rate(|| post(router, "/getMedia", body)).await
 }
 
 /// A `GetMedia` body naming a stream by name, with the given selector.
@@ -354,6 +356,53 @@ fn error_code(response: &http::Response<Bytes>) -> String {
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
         .to_string()
+}
+
+/// The modelled class a read past the stream's published call rate is refused with.
+pub(crate) const CLIENT_LIMIT_EXCEEDED: &str = "ClientLimitExceededException";
+
+/// How long a suite waits before looking again at a stream whose published read rate refused
+/// the last read. Short against the rate it is waiting for, so the look-again costs a case no
+/// more of the rate's own refill than it has to.
+pub(crate) const BETWEEN_LOOKS: Duration = Duration::from_millis(25);
+
+/// How long a suite keeps looking before it reports the throttle as the answer the case got.
+/// Far longer than the published rate needs to refill one call, so a loaded host cannot turn
+/// a served read into a failure.
+pub(crate) const READ_POLL_DEADLINE: Duration = Duration::from_secs(60);
+
+/// Issue `read` again while the stream's published read rate refuses it, and answer the first
+/// response that is not that refusal.
+///
+/// "A client can call `GetMedia` up to five times per second per stream", so a case walking a
+/// TABLE of reads against one stream asks for more than that — exactly as a client would —
+/// and the throttled read is a LOOK AGAIN: it waits for the rate to REFILL, by looking until
+/// the stream serves it or a generous deadline passes, never for a duration the case measures.
+/// Every other answer, served or refused, is handed straight back for the case to assert on.
+///
+/// This is the waiting client as a suite that reads through the ROUTER alone can be it. A
+/// suite holding the engine reads the same client's reads without pausing at all, by putting
+/// the capacity back the way the rate does
+/// ([`crate::control_plane_stream_reads::Harness::refill_read_rates`]). The rate itself is the
+/// subject of [`crate::get_media_published_read_rate`], which does neither.
+///
+/// `pub(crate)` so every suite of this target that waits for one stream's rate waits the one
+/// way.
+pub(crate) async fn read_past_the_published_rate<F, Fut>(read: F) -> http::Response<Bytes>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = http::Response<Bytes>>,
+{
+    let deadline = std::time::Instant::now() + READ_POLL_DEADLINE;
+    loop {
+        let response = read().await;
+        if error_code(&response) != CLIENT_LIMIT_EXCEEDED
+            || std::time::Instant::now() >= deadline
+        {
+            return response;
+        }
+        tokio::time::sleep(BETWEEN_LOOKS).await;
+    }
 }
 
 /// EARLIEST delivers every persisted chunk, in fragment order, with the stream's

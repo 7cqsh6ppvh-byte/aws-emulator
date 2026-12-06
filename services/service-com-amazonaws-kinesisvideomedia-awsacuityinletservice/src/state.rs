@@ -30,9 +30,17 @@
 //! [`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::put_fragment`] is the
 //! media-log half of it, which a test seeding only this plane calls. `GetMedia` itself
 //! never appends a fragment and never creates a stream.
+//!
+//! One concern of that state lives in its own file beside this one, because it is a rule of
+//! its own rather than a thing produced to a stream: the per-stream rate a `GetMedia` caller
+//! is served at, which this operation publishes for itself ([`read_rate`]).
+
+mod read_rate;
+
+pub use read_rate::*;
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state as control_plane;
 use ::service_com_amazonaws_kinesisvideoarchivedmedia_awsacuityreader::state as archive;
@@ -306,6 +314,18 @@ pub const MAX_STORED_STREAM_LOGS: usize = 64;
 /// incarnation that is gone.
 pub const MAX_REMEMBERED_FRAGMENT_NUMBER_MARKS: usize = control_plane::MAX_STREAMS;
 
+/// The most streams this store meters a `GetMedia` read rate for at once
+/// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::read_rates`]).
+///
+/// A budget is a stream's ARN, a capacity and a count rather than any of its media, so this
+/// ceiling sits where [`MAX_REMEMBERED_FRAGMENT_NUMBER_MARKS`] does and for the same reason:
+/// it is the most streams the Kinesis Video Streams control plane holds at once, hence the
+/// most streams a client can be reading, so every stream that can be read keeps its own rate.
+/// At the ceiling the budgets that decide nothing go first — a stream whose capacity has
+/// refilled whole and which holds no open session is in exactly the position a stream nothing
+/// has read is ([`MediaReadRate::is_idle`]).
+pub const MAX_METERED_READ_STREAMS: usize = control_plane::MAX_STREAMS;
+
 /// One fragment as a producer submitted it: the bytes and the facts an ingest records
 /// about them, which the two read planes then report.
 ///
@@ -376,6 +396,18 @@ pub struct ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// The last write sequence number handed out ([`MediaStream::written_at`]), which
     /// orders the logs by how recently each was written.
     next_write_sequence: u64,
+    /// What each stream has left of the rate its `GetMedia` calls are served at, keyed by the
+    /// `StreamARN` the control plane minted for the stream — the identity this operation's
+    /// published rate is stated per ([`MediaReadRate`]).
+    ///
+    /// Held beside the media logs rather than on one, because a rate is metered for every
+    /// registered stream a client reads and a log exists only for a stream something has been
+    /// produced to: a read of a stream with no media is metered like any other, and a read
+    /// never creates a log.
+    ///
+    /// Bounded by [`MAX_METERED_READ_STREAMS`], as every other thing this store grows per
+    /// stream is bounded.
+    read_rates: HashMap<String, MediaReadRate>,
 }
 
 impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
@@ -765,6 +797,63 @@ impl ComAmazonawsKinesisvideomediaAwsacuityinletserviceState {
     /// [`cursor_names_a_dropped_fragment`](Self::cursor_names_a_dropped_fragment) answers.
     pub fn continuation(&self, token: &str, stream_arn: &str) -> Option<usize> {
         self.streams.get(stream_arn)?.cursor_index(token)
+    }
+
+    /// Meter one `GetMedia` call of the stream `stream_arn` identifies, arriving at `at`:
+    /// whether that stream serves it, taking the connection and the call's capacity for it
+    /// when it does ([`MediaReadRate::arriving`]).
+    ///
+    /// Keyed by the stream's ARN, which is what this operation's published rate is stated per
+    /// ("per stream"), and resolved in the registry before it is metered — so the rate is
+    /// accounted on the stream's one identity whichever identifier the request named, and a
+    /// read of a stream nothing has been produced to is metered like any other.
+    ///
+    /// Every call this ADMITS must give its connection back with
+    /// [`finished_read`](Self::finished_read) once the session has been answered, or the
+    /// stream is held to be serving it for ever.
+    pub fn arriving_read(&mut self, stream_arn: &str, at: Instant) -> ReadAdmission {
+        if let Some(metered) = self.read_rates.get_mut(stream_arn) {
+            return metered.arriving(at);
+        }
+        if self.read_rates.len() >= MAX_METERED_READ_STREAMS {
+            // Only the budgets still being spent decide anything; see
+            // [`MAX_METERED_READ_STREAMS`].
+            self.read_rates.retain(|_, metered| !metered.is_idle(at));
+        }
+        let mut metered = MediaReadRate::fresh(at);
+        let admission = metered.arriving(at);
+        if self.read_rates.len() < MAX_METERED_READ_STREAMS {
+            self.read_rates.insert(stream_arn.to_string(), metered);
+        }
+        admission
+    }
+
+    /// Give back the connection an admitted read held on the stream `stream_arn` identifies:
+    /// its session has been answered, so it is no longer one of the sessions a later read is
+    /// served beside ([`MediaReadRate::finished`]).
+    ///
+    /// A stream whose budget the ceiling has since dropped holds no connection to give back,
+    /// which is the position a stream nothing has read is in.
+    pub fn finished_read(&mut self, stream_arn: &str) {
+        if let Some(metered) = self.read_rates.get_mut(stream_arn) {
+            metered.finished();
+        }
+    }
+
+    /// Refill every metered stream's read capacity as of `at`, as the published rate refills
+    /// it on the clock ([`MediaReadRate::refilled`]).
+    ///
+    /// The capacity a stream has is computed from the time since its last admitted read and
+    /// nothing here sleeps for it, so this is the state a client that paused between two
+    /// reads would have found, reached without pausing — which is what lets a case walk a
+    /// TABLE of reads against one stream as that client would, instead of sleeping through
+    /// the rate. It spends nothing and serves nothing: a read is metered by
+    /// [`arriving_read`](Self::arriving_read) alone, and the sessions each stream is
+    /// answering stay where they are.
+    pub fn refill_read_rates(&mut self, at: Instant) {
+        for metered in self.read_rates.values_mut() {
+            metered.refilled(at);
+        }
     }
 }
 

@@ -206,15 +206,33 @@ impl Harness {
             .collect()
     }
 
-    /// `GetMedia` for the given addressing members and selector.
+    /// `GetMedia` for the given addressing members and selector, read as a client that
+    /// waited for the stream's published rate: the cases built on this harness walk TABLES of
+    /// reads against one stream, and the published rate serves five calls a second per
+    /// stream, so every stream's capacity is refilled first
+    /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::refill_read_rates`]) —
+    /// the state a client that paused between two reads would have found, reached without
+    /// pausing. The rate itself is the subject of
+    /// [`crate::get_media_published_read_rate`], which refills nothing.
     pub(crate) async fn get_media(
         &self,
         addressing: &serde_json::Value,
         selector: serde_json::Value,
     ) -> http::Response<Bytes> {
+        self.refill_read_rates();
         let mut body = addressing.as_object().cloned().unwrap_or_default();
         body.insert("StartSelector".to_string(), selector);
         self.call("/getMedia", &serde_json::Value::Object(body)).await
+    }
+
+    /// Put every stream's `GetMedia` capacity back, as the published rate does once a client
+    /// has paused for it.
+    ///
+    /// `pub(crate)` so a suite that reads through its own request builder waits for the rate
+    /// the same way.
+    pub(crate) fn refill_read_rates(&self) {
+        let state = media::state::service_state(&*self.engine).expect("the media store");
+        state.lock().refill_read_rates(Instant::now());
     }
 
     /// Bring forward the removal the control plane already scheduled for `name`.

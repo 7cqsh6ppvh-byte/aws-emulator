@@ -30,7 +30,7 @@ use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as control_plane;
 use service_com_amazonaws_kinesisvideomedia_awsacuityinletservice as media;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::get_media::split_payload;
+use crate::get_media::{read_past_the_published_rate, split_payload};
 use crate::put_media_ingest::{cluster, ingest_headers, Container};
 
 /// The signing region every request in this suite uses.
@@ -177,17 +177,17 @@ impl Harness {
             .unwrap_or_default()
     }
 
-    /// `GetMedia` with `selector`, naming the stream by name.
+    /// `GetMedia` with `selector`, naming the stream by name. A read the stream's published
+    /// rate refuses is a look-again
+    /// ([`crate::get_media::read_past_the_published_rate`]), because a case here walks a
+    /// table of instants against ONE stream.
     async fn get_media(
         &self,
         stream_name: &str,
         selector: serde_json::Value,
     ) -> http::Response<Bytes> {
-        self.call(
-            "/getMedia",
-            &serde_json::json!({ "StreamName": stream_name, "StartSelector": selector }),
-        )
-        .await
+        let body = serde_json::json!({ "StreamName": stream_name, "StartSelector": selector });
+        read_past_the_published_rate(|| self.call("/getMedia", &body)).await
     }
 }
 

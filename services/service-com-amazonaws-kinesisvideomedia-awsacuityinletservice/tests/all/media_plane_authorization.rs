@@ -131,7 +131,9 @@ impl Harness {
     }
 
     /// `GetMedia` from the earliest chunk of the stream `addressing` names, signed with
-    /// `access_key_id`.
+    /// `access_key_id`. A read the stream's published rate refuses is a look-again
+    /// ([`crate::get_media::read_past_the_published_rate`]), because the cases built on this
+    /// harness walk tables of reads against ONE stream.
     pub(crate) async fn get_media(
         &self,
         access_key_id: &str,
@@ -142,8 +144,11 @@ impl Harness {
             "StartSelector".to_string(),
             json!({ "StartSelectorType": "EARLIEST" }),
         );
-        self.call(access_key_id, "/getMedia", &Value::Object(body))
-            .await
+        let body = Value::Object(body);
+        crate::get_media::read_past_the_published_rate(|| {
+            self.call(access_key_id, "/getMedia", &body)
+        })
+        .await
     }
 
     /// POST one ingest session for `stream_name`, signed with `access_key_id`: one Cluster
