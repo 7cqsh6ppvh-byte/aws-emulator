@@ -386,6 +386,42 @@ pub(crate) fn assert_served_endpoint_pair(case: &str, writer: &str, reader: &str
     );
 }
 
+/// The address of the listener this emulator opened for the DB cluster `identifier` in
+/// [`REGION`], read from this service's own store: the host the core says that listener is
+/// dialable at and the port it assigned it — the address every endpoint member in front of that
+/// plane has to publish ([`assert_served_endpoint_pair`]).
+///
+/// `pub(crate)` so a suite that holds a published pair to the listener behind it reads the
+/// listener through this one lookup. The suites still carrying a copy of their own predate it
+/// (`served_cluster_endpoint_address`, `minted_cluster_endpoints_are_dialable`,
+/// `cluster_endpoint_is_an_own_address`, `served_endpoint_authority_is_an_own_address`) and are
+/// to be migrated onto it by the changes that next touch them; nothing new writes the lookup
+/// again.
+pub(crate) fn cluster_listener_address(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    case: &str,
+    identifier: &str,
+) -> (String, u16) {
+    let state = service_com_amazonaws_rds_amazonrdsv19::state::service_state(&**engine)
+        .expect("this service's store");
+    let store = state.lock();
+    let endpoint = store
+        .cluster_engine_endpoint(&(REGION.to_string(), identifier.to_string()))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the cluster {identifier:?} must hold the listener this emulator \
+                 opened for its engine"
+            )
+        });
+    let port = u16::try_from(endpoint.endpoint.port).unwrap_or_else(|_| {
+        panic!(
+            "case {case:?}: expected the listener's port, got {}",
+            endpoint.endpoint.port
+        )
+    });
+    (endpoint.endpoint.host.clone(), port)
+}
+
 /// RULE: an endpoint member of a SERVED cluster is an address a client of this emulator can
 /// resolve and dial — a spelling of the interface the core bound its listeners on, which is
 /// what the core reports a listener is dialable at — and never a name announced beneath it or

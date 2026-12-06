@@ -119,7 +119,10 @@ async fn must_run(case: &str, session: &mut MySqlSession, sql: &str) {
 /// The instant a client notes between two writes, in the form `BacktrackTo` takes ("must
 /// contain a valid ISO 8601 timestamp"), carried out to the subsecond so two writes a moment
 /// apart are told apart.
-fn now_as_iso8601() -> String {
+///
+/// `pub(crate)` so a sibling suite that backtracks a cluster reads the instant the same way
+/// rather than writing the form again.
+pub(crate) fn now_as_iso8601() -> String {
     ::aws_smithy_types::DateTime::from(std::time::SystemTime::now())
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("the current instant is an ISO 8601 timestamp")
