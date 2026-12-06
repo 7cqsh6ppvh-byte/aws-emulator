@@ -8,7 +8,7 @@
 //! for that type — each property as a descriptor carrying its name, its label, what it is,
 //! whether it is required, how it is supplied, the type of its value, the validations of
 //! that value and the shape tag; the capabilities as the supported lists plus exactly the
-//! three capability flags the catalog publishes, which follow from those lists and from what
+//! capability flags a read of ONE type reports, which follow from those lists and from what
 //! this service can do with such a connection; and the type's publication (display name,
 //! vendor, categories and the address of the logo asset published for it) beside them — and
 //! never a subset of those members, nor a flag the catalog does not publish. A read of a
@@ -75,16 +75,18 @@ struct Row {
     stores_credentials: bool,
 }
 
-/// The capability flags the catalog publishes, and the only ones either read reports.
+/// The capability flags a READ of one connection type reports, and the only ones it carries.
 ///
 /// Source: the `Capabilities` members the recorded catalog carries
 /// (`smithy_query shape=Capabilities` declares the three supported-* lists; the flags are
 /// recorded behaviour), which this crate declares in its overlay model
-/// (`smithy-model/local-additions.json`).
-const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
+/// (`smithy-model/local-additions.json`). The first three are also the ones a LISTING's brief
+/// carries; the resource-retrieval flag belongs to the read of the one type a client picked.
+const PUBLISHED_CAPABILITY_FLAGS: [&str; 4] = [
     "SupportsCatalogFederation",
     "SupportsCustomHttpProxy",
     "SupportsServiceManagedAuthorization",
+    "SupportsResourceRetrieval",
 ];
 
 /// The asset every type the catalog publishes no logo of its own for resolves to.
@@ -392,11 +394,12 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
     }
 }
 
-/// The capability document carries exactly the three flags the catalog publishes beside the
+/// The capability document carries exactly the flags a read of ONE type reports beside the
 /// supported lists, each following from what the service records about the type: catalog
 /// federation from the compute environments it is usable from, service-managed authorization
-/// from the credentials it takes, and a custom HTTP proxy from nothing, which is why no type
-/// supports one. No other flag is reported, because the catalog publishes no other.
+/// from the credentials it takes, and a custom HTTP proxy and resource retrieval from
+/// nothing, which is why no type supports either. No other flag is reported, because the
+/// catalog publishes no other.
 #[tokio::test]
 async fn the_capability_flags_follow_the_types_own_capabilities() {
     let router = emulator();
@@ -416,6 +419,7 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
                 row.service_managed_authorization,
             ),
             ("SupportsCustomHttpProxy", false),
+            ("SupportsResourceRetrieval", false),
         ] {
             assert_eq!(
                 capabilities.get(member).and_then(Value::as_bool),
@@ -562,9 +566,9 @@ const LABEL_ROWS: &[LabelRow] = &[
     LabelRow {
         case: "a camel-cased name",
         connection_type: "MYSQL",
-        member: "PhysicalConnectionRequirements",
-        key: "SecurityGroupIdList",
-        display_name: "Security Group Id List",
+        member: "AuthenticationConfiguration",
+        key: "AuthenticationType",
+        display_name: "Authentication Type",
         data_type: "STRING",
     },
     LabelRow {
@@ -762,8 +766,8 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
     );
     assert_eq!(
         string_list(&read, "Categories"),
-        vec!["SAAS".to_string()],
-        "case {case}: a REST connector is categorised by the way its source is reached, got \
-         {read}"
+        vec!["REST".to_string()],
+        "case {case}: a registered connector is categorised by the protocol its registration \
+         declared, got {read}"
     );
 }

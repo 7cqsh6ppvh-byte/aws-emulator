@@ -24,7 +24,8 @@ here is a stub, because the value is written by its own generated type.
 
 `GlueTable$__type`, `DataQualityGlueTable$__type`, `Property$__type`,
 `AuthConfiguration$__type`, `Capabilities$__type`, `RestConfiguration$__type`,
-`PrincipalPermissions$__type`, `ErrorDetail$__type`
+`ConnectorAuthenticationConfiguration$__type`, `PrincipalPermissions$__type`,
+`ErrorDetail$__type`
 
 - **What AWS does**: the Data Catalog's awsJson1.1 serializer tags the nested structures it
   answers with a `__type` member whose value is that structure's own Smithy shape name,
@@ -60,15 +61,19 @@ here is a stub, because the value is written by its own generated type.
 ## The capability flags of a connection type
 
 `Capabilities$SupportsCatalogFederation`, `Capabilities$SupportsCustomHttpProxy`,
-`Capabilities$SupportsServiceManagedAuthorization`
+`Capabilities$SupportsServiceManagedAuthorization`, `Capabilities$SupportsResourceRetrieval`
 
 - **What AWS does**: both connection-type reads answer the supported authentication types,
-  data operations and compute environments beside three flags, which a client reads to learn
-  whether a connection of the type can be queried through a federated catalog, routed
-  through a proxy of the caller's, or authorized by the service itself. The recorded
-  catalog carries exactly these three and no other flag, so nothing else is declared here.
-- **Where they are filled**: `crate::state::reported_capabilities`, from the three lists and
-  from what this service can do with such a connection — see its own documentation.
+  data operations and compute environments beside the first three flags, which a client reads
+  to learn whether a connection of the type can be queried through a federated catalog,
+  routed through a proxy of the caller's, or authorized by the service itself. A read of ONE
+  type answers a fourth beside them — whether the connector retrieves the resources of its
+  source — which the brief a LISTING answers does not carry. The recorded catalog carries
+  exactly these four and no other flag, so nothing else is declared here.
+- **Where they are filled**: `crate::state::reported_capabilities` for the three a brief and
+  a read share, from the three lists and from what this service can do with such a
+  connection, and `crate::state::described_capabilities` for the fourth, which only the read
+  of one type goes through — see their own documentation.
 
 ## The publication of a connection type on a read of ONE type
 
@@ -131,8 +136,10 @@ to those shapes.
 
 `tests/all/data_quality_run_reported_members.rs` pins the data-source tag (and the resolved
 `CatalogId` beside it) on the wire, `tests/all/connection_type_registration.rs` the
-connection-type document of a registered type, and
+connection-type document of a registered type,
 `tests/all/connection_type_descriptor_document.rs` the descriptor envelope, the capability
-flags and the publication of both kinds of type. If the snapshot is ever refreshed with
+flags and the publication of both kinds of type, and
+`tests/all/connection_type_published_descriptors.rs` the published prose, labels, value forms
+and shape tags of that document. If the snapshot is ever refreshed with
 these members, the overlay declaration should give way to the modelled shape and each derive
 should go back to naming the snapshot alone.

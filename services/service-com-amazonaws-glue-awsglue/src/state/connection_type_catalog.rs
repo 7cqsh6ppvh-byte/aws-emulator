@@ -68,6 +68,12 @@ const CAPABILITIES_TYPE_TAG: &str = "Capabilities";
 /// [`PROPERTY_TYPE_TAG`].
 pub const REST_CONFIGURATION_TYPE_TAG: &str = "RestConfiguration";
 
+/// The `__type` tag it writes onto the nested `ConnectorAuthenticationConfiguration` a read
+/// of a REGISTERED type reports the registration's own declaration as. See
+/// [`PROPERTY_TYPE_TAG`].
+pub const CONNECTOR_AUTHENTICATION_CONFIGURATION_TYPE_TAG: &str =
+    "ConnectorAuthenticationConfiguration";
+
 /// The phase of a connection's life at which a property's value is supplied: when the
 /// connection is CREATED, which is when every property the connection ITSELF carries is
 /// stated — the properties of its own configuration and the credentials it is reached with.
@@ -107,9 +113,10 @@ pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 /// * authorization is managed by the service where the connection carries no credentials of
 ///   its own, i.e. where it is reached with the caller's own IAM identity.
 ///
-/// These THREE are the flags the catalog publishes, and no other is reported: the document
+/// These THREE are the flags BOTH reads report, and no other is filled in here: the document
 /// is reference data a client branches on, so a flag the service does not publish is not
-/// filled in here under a value of this emulator's own.
+/// written under a value of this emulator's own. A read of ONE type reports one flag more,
+/// beside the options it answers for that type ([`described_capabilities`]).
 #[must_use]
 pub fn reported_capabilities(
     supported_authentication_types: Vec<String>,
@@ -129,10 +136,28 @@ pub fn reported_capabilities(
         supports_catalog_federation: Some(federated),
         supports_custom_http_proxy: Some(false),
         supports_service_managed_authorization: Some(service_managed),
+        supports_resource_retrieval: None,
         __type: Some(CAPABILITIES_TYPE_TAG.to_string()),
     }
 }
 
+/// The same capabilities as a read of ONE connection type reports them: the flags of the
+/// summary ([`reported_capabilities`]) and, beside them, whether the connector RETRIEVES the
+/// resources of its source — enumerates the entities reachable through it, rather than
+/// reading the one entity a job names. This service holds a route to no connector's
+/// resources, so nothing is reported as retrieving them, for the same reason nothing is
+/// reported as supporting a proxy of the caller's.
+///
+/// The flag belongs to the READ of one type and not to the summary a listing answers: the
+/// brief is what a client filters the types by, where this is one of the options a read of
+/// the one type it picked reports.
+#[must_use]
+pub fn described_capabilities(capabilities: Capabilities) -> Capabilities {
+    Capabilities {
+        supports_resource_retrieval: Some(false),
+        ..capabilities
+    }
+}
 
 /// The Glue Spark runtime, one of the modelled `ComputeEnvironment` values
 /// ([`crate::ops::types::COMPUTE_ENVIRONMENT_VALUES`]).
@@ -281,15 +306,17 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
     let connection_options = family.connection_options();
     let compute_environment_configurations =
         family.compute_environment_configurations(&capabilities, &connection_options);
+    let authentication_configuration =
+        authentication_configuration(entry.authentication_types, family);
     Some(ConnectionTypeDetails {
         connection_type: summary.connection_type,
         description: summary.description,
-        capabilities,
+        capabilities: described_capabilities(capabilities),
         connection_properties: at_connection_creation(
             family.connection_properties(takes_stored_credentials(entry.authentication_types)),
         ),
         connection_options,
-        authentication_configuration: authentication_configuration(entry.authentication_types),
+        authentication_configuration,
         compute_environment_configurations,
         physical_connection_requirements: family.physical_connection_requirements(),
         // A connector the service ships is reached by the driver it ships with, not by a
@@ -531,11 +558,7 @@ impl ConnectionFamily {
                     "The Region the service is reached in, when it is not the Region the job \
                      runs in.",
                 ),
-                optional_input(
-                    "ROLE_ARN",
-                    "The role a job assumes to reach the service, when it is not the job's own \
-                     role.",
-                ),
+                role_arn_property(),
             ],
             Self::Network => Vec::new(),
             Self::Connector => vec![
@@ -640,9 +663,13 @@ impl ConnectionFamily {
                 "The path on the endpoint that is read or written.",
             )],
             Self::AwsService | Self::RestSource => vec![
-                required_input(
-                    "ENTITY_NAME",
-                    "The entity of the data source that is read or written.",
+                scoped(
+                    required_input(ENTITY_NAME_OPTION, ENTITY_NAME_DESCRIPTION),
+                    &self
+                        .supported_data_operations()
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<&str>>(),
                 ),
                 optional_input(
                     "API_VERSION",
@@ -709,6 +736,14 @@ impl ConnectionFamily {
             .collect()
     }
 
+    /// Whether a connection of this family reaches its source by REST requests the connector
+    /// itself writes, which is what makes WHERE a property sits in such a request, and the
+    /// key it is sent under there, something the catalog states about it at all (the modelled
+    /// `PropertyLocation`: "where this property should be included in REST requests").
+    pub fn reached_by_rest_requests(self) -> bool {
+        matches!(self, Self::RestSource)
+    }
+
     /// Whether a create of this family MUST state where in a VPC the connection sits. A VPC
     /// path is nothing BUT its placement, where a source that can also be reached over the
     /// public API of its own endpoint leaves it optional.
@@ -723,22 +758,25 @@ impl ConnectionFamily {
     pub fn physical_connection_requirements(self) -> HashMap<String, Property> {
         let required = self.physical_placement_required();
         let describe = |name: &str, description: &str| {
-            if required {
+            let placement = if required {
                 required_input(name, description)
             } else {
                 optional_input(name, description)
-            }
+            };
+            // The catalog publishes no label of its own for a placement: what the value is,
+            // is the member of the modelled `PhysicalConnectionRequirements` structure it is
+            // keyed by, so the label is that member's own name.
+            labelled(placement, name)
         };
+        // What each placement IS, as that member's own documentation states it
+        // (`smithy_query shape=PhysicalConnectionRequirements`).
         property_map(vec![
-            describe("SubnetId", "The subnet the connection is reached through."),
+            describe("SubnetId", "The subnet ID used by the connection."),
             describe(
                 "SecurityGroupIdList",
-                "The security groups the connection is reached through.",
+                "The security group ID list used by the connection.",
             ),
-            describe(
-                "AvailabilityZone",
-                "The Availability Zone the connection is reached in.",
-            ),
+            describe("AvailabilityZone", "The connection's Availability Zone."),
         ])
     }
 
@@ -852,7 +890,10 @@ pub fn takes_stored_credentials(authentication_types: &[&str]) -> bool {
 /// The descriptors reported are exactly the ones the supported types call for: the
 /// authentication type itself admits those types and nothing else, and each kind's own
 /// properties are reported only where that kind is one of them.
-pub fn authentication_configuration(authentication_types: &[&str]) -> Option<AuthConfiguration> {
+pub fn authentication_configuration(
+    authentication_types: &[&str],
+    family: ConnectionFamily,
+) -> Option<AuthConfiguration> {
     if authentication_types.is_empty() {
         return None;
     }
@@ -876,7 +917,7 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
         o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2)
             .then(|| at_connection_creation(oauth2_properties())),
         basic_authentication_properties: supports(AUTHENTICATION_TYPE_BASIC)
-            .then(|| at_connection_creation(basic_authentication_properties())),
+            .then(|| at_connection_creation(basic_authentication_properties(family))),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
             .then(|| at_connection_creation(custom_authentication_properties())),
         __type: Some(AUTH_CONFIGURATION_TYPE_TAG.to_string()),
@@ -886,36 +927,39 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
 /// The descriptor of the Secrets Manager secret a connection's credentials may be held in
 /// instead of on the connection itself: the one property of the configuration whose value
 /// has a FORM, so it is the one that carries a validation.
-///
-/// The form is an ARN of a Secrets Manager secret, written out as the model's own ARN
-/// patterns spell one (`GlueResourceArn`'s `^arn:aws(-(cn|us-gov|iso(-[bef])?))?:glue:`,
-/// with this service's name replaced by the one holding the secret).
 fn secret_arn_property() -> Property {
-    let mut property = created_with(optional_input(
-        "SecretArn",
-        "The ARN of the Secrets Manager secret holding this connection's credentials.",
+    let mut property = created_with(labelled(
+        optional_input("SecretArn", SECRET_ARN_DESCRIPTION),
+        SECRET_ARN_DISPLAY_NAME,
     ));
-    property.display_name = Some(SECRET_ARN_DISPLAY_NAME.to_string());
     property.validations = Some(vec![Validation {
         validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
         patterns: Some(vec![SECRET_ARN_PATTERN.to_string()]),
-        description: Some(SECRET_ARN_VALIDATION_DESCRIPTION.to_string()),
+        description: Some(ARN_VALIDATION_DESCRIPTION.to_string()),
     }]);
     property
 }
+
+/// What the `SecretArn` property IS, as the catalog publishes the descriptor: the secret of
+/// this cloud the credentials are chosen from, and why a caller would rather name one than
+/// write the credentials onto the connection.
+const SECRET_ARN_DESCRIPTION: &str = "Choose a secret from AWS Secrets Manager. AWS secrets \
+                                      eliminate hardcoding sensitive information.";
 
 /// The label of the `SecretArn` property: what the value IS rather than the words of its
 /// own name — the secret of this cloud the connection's credentials are held in.
 const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
 
 /// What the `SecretArn` validation requires of the value: an ARN, which is the form every
-/// ARN-valued property of this surface is written in.
-const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+/// ARN-valued property of this surface is written in — one requirement for every such
+/// property, the role a connection is reached as included ([`role_arn_property`]).
+const ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
 
-/// The pattern a `SecretArn` is matched against: a Secrets Manager secret ARN in any
-/// partition the model's own ARN patterns name.
-const SECRET_ARN_PATTERN: &str =
-    r"^arn:aws(-(cn|us-gov|iso(-[bef])?))?:secretsmanager:[a-z0-9-]*:[0-9]{12}:secret:.+$";
+/// The pattern the catalog publishes for a `SecretArn`: the ARN of a Secrets Manager secret
+/// in any partition the catalog admits, whose account field may be empty or an account id,
+/// and whose resource field is the secret's name followed by the suffix Secrets Manager
+/// appends to it and by whatever stage or version the caller addressed.
+const SECRET_ARN_PATTERN: &str = r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):secretsmanager:[\w\d-]*:\d{0,12}:secret:[\w\d-]*\/?[\w\d-]*)(\/.*)?.*$";
 
 /// What the `AuthenticationType` property of a connection type IS, as the service publishes
 /// the descriptor: one sentence, the same for every connection type, because the property is
@@ -1016,14 +1060,58 @@ fn oauth2_properties() -> HashMap<String, Property> {
     ])
 }
 
-/// The basic-authentication configuration of a family that authenticates that way, keyed by
-/// the members of the modelled `BasicAuthenticationCredentials`.
-fn basic_authentication_properties() -> HashMap<String, Property> {
-    property_map(vec![
-        required_input("Username", "The user name the data source is reached as."),
-        secret_property("Password", "The password of that user."),
-    ])
+/// The basic-authentication configuration of a family that authenticates that way: the user
+/// name and the password a connection of it is created with, keyed by the values of the
+/// modelled `ConnectionPropertyKey` enum a create states them under ([`USERNAME_PROPERTY`]
+/// and [`PASSWORD_PROPERTY`]) rather than by the member names of the credential structure
+/// that carries them.
+///
+/// Both are halves of ONE credential (`BasicAuthenticationCredentials`), so each is reported
+/// as a secret and as NOTHING else: these are the keys a create states the credential itself
+/// under, where the alternative of naming a secret that holds it is its own property of the
+/// configuration ([`secret_arn_property`]) rather than a second type on these two — so
+/// neither carries [`PROPERTY_TYPE_SECRET_OR_USER_INPUT`], which is the type of a property
+/// that is EITHER a credential or a plain value.
+///
+/// Where the source is reached by REST requests the connector writes, each is reported with
+/// the place in such a request it is sent in and the key it is sent under there
+/// ([`ConnectionFamily::reached_by_rest_requests`]); a store reached by a driver of this
+/// service's own writes no request for a property to sit in, so for one of those neither is
+/// reported.
+fn basic_authentication_properties(family: ConnectionFamily) -> HashMap<String, Property> {
+    property_map(
+        [
+            (USERNAME_PROPERTY, "The username to connect to the data source."),
+            (PASSWORD_PROPERTY, "The password to connect to the data source."),
+        ]
+        .into_iter()
+        .map(|(name, description)| {
+            let mut credential = property(name, description, true, PROPERTY_TYPE_SECRET);
+            if family.reached_by_rest_requests() {
+                credential.key_override = Some(name.to_lowercase());
+                credential.property_location = Some(PROPERTY_LOCATION_HEADER.to_string());
+            }
+            credential
+        })
+        .collect(),
+    )
 }
+
+/// The key a create states the user name of a basic credential under: the value of the
+/// modelled `ConnectionPropertyKey` enum for it, which is the key the credential descriptor
+/// is reported under too, so the key a create sends the value under and the key the
+/// descriptor is addressed by cannot disagree.
+pub const USERNAME_PROPERTY: &str = "USERNAME";
+
+/// The key a create states the password of a basic credential under; see
+/// [`USERNAME_PROPERTY`].
+pub const PASSWORD_PROPERTY: &str = "PASSWORD";
+
+/// Where a property of a REST-reached connector travels in the request it writes: the
+/// request HEADER, one of the modelled `PropertyLocation` values
+/// ([`crate::ops::types::PROPERTY_LOCATION_VALUES`]), which is where HTTP credentials are
+/// carried.
+const PROPERTY_LOCATION_HEADER: &str = "HEADER";
 
 /// The custom-authentication configuration of a family that authenticates that way: the
 /// credential map the connector itself defines the keys of
@@ -1068,6 +1156,107 @@ fn optional_secret(name: &str, description: &str) -> Property {
 /// ([`PROPERTY_TYPE_READ_ONLY`]).
 fn read_only_property(name: &str, description: &str) -> Property {
     property(name, description, false, PROPERTY_TYPE_READ_ONLY)
+}
+
+/// The same property under the label the catalog PUBLISHES for it, where that label names
+/// what the value is rather than the words of the property's own name ([`display_label`],
+/// which is the label of every property the catalog publishes no other for).
+fn labelled(mut property: Property, label: &str) -> Property {
+    property.display_name = Some(label.to_string());
+    property
+}
+
+/// The key a create names the role a connection reaches its source as under: the value of
+/// the modelled `ConnectionPropertyKey` enum for a role, which is the key every connection
+/// of this surface names one under.
+pub const ROLE_ARN_PROPERTY: &str = "ROLE_ARN";
+
+/// The descriptor of that role, as the catalog publishes it: a property the caller may
+/// supply, since a connection naming none is reached as the role of the job that uses it.
+/// One descriptor for the one key, so a connector the service ships and a type an account
+/// registered describe the role the same way.
+#[must_use]
+pub fn role_arn_property() -> Property {
+    let mut role = labelled(
+        optional_input(ROLE_ARN_PROPERTY, ROLE_ARN_DESCRIPTION),
+        ROLE_ARN_DISPLAY_NAME,
+    );
+    // The value is an ARN, which is a FORM, so the descriptor states it the way the secret's
+    // own descriptor states the form of a secret ARN ([`secret_arn_property`]).
+    role.validations = Some(vec![Validation {
+        validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
+        patterns: Some(vec![ROLE_ARN_PATTERN.to_string()]),
+        description: Some(ARN_VALIDATION_DESCRIPTION.to_string()),
+    }]);
+    role
+}
+
+/// The pattern the catalog publishes for a role: the ARN of an IAM role, in any partition
+/// the catalog admits, whose account field may be empty or an account id, followed by the
+/// path and the name the role was created under.
+const ROLE_ARN_PATTERN: &str =
+    r"^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc|aws-iso-e):iam::\d{0,12}:role\/[\w+=,.@\-\/]+)$";
+
+/// What the role property IS, as the catalog publishes the descriptor: the role of the
+/// caller's own account the service reaches the source, the secret holding its credentials
+/// and the placement of the connection as.
+const ROLE_ARN_DESCRIPTION: &str = "Specify an IAM role from your account that will be used \
+                                    to access AWS Secret Manager and assign IP if VPC is \
+                                    specified.";
+
+/// The label of the role property: the kind of role it names.
+const ROLE_ARN_DISPLAY_NAME: &str = "IAM service role";
+
+/// The key a Spark script names the entity it reads or writes under, and the descriptor's
+/// own name.
+const ENTITY_NAME_OPTION: &str = "ENTITY_NAME";
+
+/// What the entity option IS, as the catalog publishes the descriptor: the entity of the
+/// source a job works on, which the caller picks from the ones the source holds.
+const ENTITY_NAME_DESCRIPTION: &str = "Select your datastore entity";
+
+/// The key a create of a connection of a REST-reached type states its BASE URL under: one
+/// key for every such type, whatever the registration called its declaration, because the
+/// declaration is the member `ConnectionPropertiesConfiguration$Url`.
+pub const BASE_URL_PROPERTY: &str = "URL";
+
+/// What the base URL property IS, as that member's own documentation states it
+/// (`smithy_query shape=ConnectionPropertiesConfiguration member=Url`): a declaration states
+/// no prose of its own (`ConnectorProperty` has no such member), so the prose is the
+/// catalog's.
+const BASE_URL_DESCRIPTION: &str =
+    "The base instance URL for the endpoint that this connection type will connect to.";
+
+/// What the base URL validation requires of the value: a URL, stated the way the catalog
+/// states the form of an ARN-valued property ([`ARN_VALIDATION_DESCRIPTION`]).
+const BASE_URL_VALIDATION_DESCRIPTION: &str = "Entry must be in URL format";
+
+/// The pattern the base URL is matched against: the address of an endpoint reached over
+/// HTTPS, which is what a REST source's API is reached over.
+const BASE_URL_PATTERN: &str = r"^https:\/\/[^\s]+$";
+
+/// The base URL descriptor of a REST-reached type, carrying the published key, prose and
+/// value form over `declared` — the declaration a registration stated, which says whether the
+/// value is required, how it is supplied, the key it is sent under, the values it admits and,
+/// as its own `Name`, the label the property is rendered under (`ConnectorProperty$KeyOverride`
+/// is the key to send the property under "if different from the display name", so the name a
+/// declaration gives a property IS its display name). The catalog publishes the key a create
+/// states the value under, what the value is and the form it takes; the registration states
+/// the rest.
+#[must_use]
+pub fn published_base_url(declared: Property) -> Property {
+    let declared_name = declared.name.clone();
+    Property {
+        name: BASE_URL_PROPERTY.to_string(),
+        description: BASE_URL_DESCRIPTION.to_string(),
+        display_name: Some(declared_name),
+        validations: Some(vec![Validation {
+            validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
+            patterns: Some(vec![BASE_URL_PATTERN.to_string()]),
+            description: Some(BASE_URL_VALIDATION_DESCRIPTION.to_string()),
+        }]),
+        ..declared
+    }
 }
 
 /// The `JDBC_ENFORCE_SSL` property, which both JDBC-reached families carry.

@@ -125,7 +125,12 @@ impl RegisteredConnectionTypeEntry {
             // service publishes none of its own for an account's own connector.
             display_name: Some(self.connection_type.clone()),
             vendor: None,
-            categories: family.categories(),
+            // What the account's own connector IS, as a caller filters the types by: the
+            // protocol its registration declared (`RegisterConnectionTypeRequest$IntegrationType`,
+            // whose modelled values are the protocols a custom connector speaks). A
+            // connector the SERVICE ships is categorised by the catalog instead, which
+            // records what kind of source each of them reaches.
+            categories: vec![self.integration_type.clone()],
         }
     }
 
@@ -144,7 +149,7 @@ impl RegisteredConnectionTypeEntry {
         ConnectionTypeDetails {
             connection_type: summary.connection_type,
             description: summary.description,
-            capabilities,
+            capabilities: described_capabilities(capabilities),
             connection_properties: at_connection_creation(self.connection_property_descriptors()),
             connection_options,
             authentication_configuration: self.authentication_descriptors(),
@@ -155,11 +160,12 @@ impl RegisteredConnectionTypeEntry {
                 ..self.rest_configuration.clone()
             }),
             // The declaration the credential descriptors are composed from, reported as the
-            // registration stated it: a read of a registered type answers what was
-            // registered.
-            connector_authentication_configuration: Some(
-                self.connector_authentication_configuration.clone(),
-            ),
+            // registration stated it, under this structure's own shape tag: a read of a
+            // registered type answers what was registered.
+            connector_authentication_configuration: Some(ConnectorAuthenticationConfiguration {
+                __type: Some(CONNECTOR_AUTHENTICATION_CONFIGURATION_TYPE_TAG.to_string()),
+                ..self.connector_authentication_configuration.clone()
+            }),
             display_name: summary.display_name,
             vendor: summary.vendor,
             categories: summary.categories,
@@ -191,20 +197,13 @@ impl RegisteredConnectionTypeEntry {
         if let Some(url) = &self.connection_properties.url {
             descriptors.insert(
                 BASE_URL_PROPERTY.to_string(),
-                Property {
-                    name: BASE_URL_PROPERTY.to_string(),
-                    display_name: Some(display_label(BASE_URL_PROPERTY)),
-                    ..descriptor_of(url)
-                },
+                published_base_url(descriptor_of(url)),
             );
         }
         // The role a job assumes to reach the source is a property of the create for every
         // REST-based type, whatever the registration declared: the connector reaches the
         // source and the secret holding its credentials as a role, not as the caller.
-        descriptors.insert(
-            ROLE_ARN_PROPERTY.to_string(),
-            role_arn_descriptor(),
-        );
+        descriptors.insert(ROLE_ARN_PROPERTY.to_string(), role_arn_property());
         descriptors
     }
 
@@ -227,7 +226,7 @@ impl RegisteredConnectionTypeEntry {
             .iter()
             .map(String::as_str)
             .collect();
-        let mut descriptors = authentication_configuration(&types)?;
+        let mut descriptors = authentication_configuration(&types, CUSTOM_CONNECTION_FAMILY)?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
             descriptors.basic_authentication_properties =
                 Some(at_connection_creation(basic_descriptors(basic)));
@@ -316,28 +315,6 @@ fn grant_type_descriptor(grant: &str) -> Property {
 /// access token is obtained by, which is the key the grant property is reported under.
 const OAUTH2_GRANT_TYPE_PROPERTY: &str = "OAuth2GrantType";
 
-/// The key a create of a connection of a custom type states its BASE URL under: the member
-/// of `ConnectionPropertiesConfiguration` that declares it (`Url`), which is one key for
-/// every custom type, since "the base instance URL for the endpoint that this connection
-/// type will connect to" is one property of the create whatever display name the
-/// registration gave its declaration.
-const BASE_URL_PROPERTY: &str = "URL";
-
-/// The key a create of a connection of a custom type names the role it reaches its source
-/// as under: the value of the modelled `ConnectionPropertyKey` enum for a role
-/// (`ROLE_ARN`), which is the key every connection of this surface names one under.
-const ROLE_ARN_PROPERTY: &str = "ROLE_ARN";
-
-/// The descriptor of that role: a property the caller may supply, since a connection that
-/// names none is reached as the role of the job that uses it.
-fn role_arn_descriptor() -> Property {
-    created_with(optional_connection_property(
-        ROLE_ARN_PROPERTY,
-        "The role a job assumes to reach the data source and the secret holding its \
-         credentials, when it is not the job's own role.",
-    ))
-}
-
 /// A property the caller supplies, one of the modelled `PropertyType` values — the type a
 /// registered property carries when its own declaration states none.
 const PROPERTY_TYPE_USER_INPUT: &str = "USER_INPUT";
@@ -362,14 +339,6 @@ fn required_connection_property(name: &str, description: &str) -> Property {
         phase: None,
         validations: Some(Vec::new()),
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
-    }
-}
-
-/// The same property, where the caller may supply it rather than must.
-fn optional_connection_property(name: &str, description: &str) -> Property {
-    Property {
-        required: false,
-        ..required_connection_property(name, description)
     }
 }
 

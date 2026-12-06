@@ -2996,8 +2996,8 @@ pub struct ConditionCheckFailureException {
 }
 
 /// Declared from this crate's overlay model (`smithy-model/local-additions.json`): the
-/// connection-type catalog answers with the three capability flags the snapshot does not
-/// bind, beside the type discriminator it writes onto this nested structure.
+/// connection-type catalog answers with the capability flags the snapshot does not bind,
+/// beside the type discriminator it writes onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Capabilities",
     model = "smithy-model/local-additions.json"
@@ -3010,6 +3010,11 @@ pub struct Capabilities {
     pub supports_catalog_federation: Option<bool>,
     pub supports_custom_http_proxy: Option<bool>,
     pub supports_service_managed_authorization: Option<bool>,
+    /// Whether the connector retrieves the resources of its source, which a read of ONE
+    /// connection type reports beside the three flags a listing's brief carries. Filled by
+    /// `crate::state::described_capabilities`, so the brief and the read cannot report it
+    /// differently.
+    pub supports_resource_retrieval: Option<bool>,
     pub __type: Option<String>,
 }
 
@@ -3151,13 +3156,24 @@ pub struct FilterOverrides {
     pub date_time_format: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorAuthenticationConfiguration")]
+/// `ConnectorAuthenticationConfiguration` as a read of a REGISTERED connection type answers
+/// one, declared from this crate's overlay model for the same reason as [`Capabilities`]: the
+/// catalog writes the awsJson1.1 type discriminator onto this nested structure too.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#ConnectorAuthenticationConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ConnectorAuthenticationConfiguration {
     pub authentication_types: Vec<String>,
     pub o_auth2_properties: Option<ConnectorOAuth2Properties>,
     pub basic_authentication_properties: Option<BasicAuthenticationProperties>,
     pub custom_authentication_properties: Option<CustomAuthenticationProperties>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. Stamped by
+    /// `crate::state::RegisteredConnectionTypeEntry::details`, so the declaration a read
+    /// reports is tagged like every other structure of that document.
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorOAuth2Properties")]

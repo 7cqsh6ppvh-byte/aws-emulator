@@ -143,6 +143,28 @@
     },
     "com.amazonaws.glue#ConnectorAuthenticationConfiguration": {
       "type": "structure",
+      "members": {
+        "AuthenticationTypes": {
+          "target": "com.amazonaws.glue#AuthenticationTypes",
+          "traits": { "smithy.api#required": {} }
+        },
+        "OAuth2Properties": { "target": "com.amazonaws.glue#ConnectorOAuth2Properties" },
+        "BasicAuthenticationProperties": {
+          "target": "com.amazonaws.glue#BasicAuthenticationProperties"
+        },
+        "CustomAuthenticationProperties": {
+          "target": "com.amazonaws.glue#CustomAuthenticationProperties"
+        },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#ConnectorOAuth2Properties": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#BasicAuthenticationProperties": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.glue#CustomAuthenticationProperties": {
+      "type": "structure",
       "members": {}
     },
     "com.amazonaws.glue#Description": {
@@ -190,6 +212,7 @@
         "SupportsCatalogFederation": { "target": "com.amazonaws.glue#Bool" },
         "SupportsCustomHttpProxy": { "target": "com.amazonaws.glue#Bool" },
         "SupportsServiceManagedAuthorization": { "target": "com.amazonaws.glue#Bool" },
+        "SupportsResourceRetrieval": { "target": "com.amazonaws.glue#Bool" },
         "__type": { "target": "smithy.api#String" }
       }
     },
