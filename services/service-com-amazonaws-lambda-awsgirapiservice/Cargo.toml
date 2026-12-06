@@ -495,6 +495,10 @@ simple-dns = "0.13"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
+# The one DEFLATE stream the interpreter's standard-library sources are held as: the same
+# implementation `state::execution::python_library` inflates them with, already a dependency
+# of this crate above, so the build and the read stand on one codec.
+flate2 = "1"
 # The same interpreter standard library the dependency above freezes into the build, taken
 # here as TEXT: `build.rs` reads the modules of it that the frozen code objects were compiled
 # from, so a traceback frame inside one of them carries its source line

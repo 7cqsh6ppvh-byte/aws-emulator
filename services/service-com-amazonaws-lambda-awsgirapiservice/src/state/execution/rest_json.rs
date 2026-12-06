@@ -46,7 +46,7 @@ pub struct RestApi {
     /// The service's Smithy model, as this crate embeds it. It is the SAME file the service's
     /// own crate is generated from, so the wire facts a call is built from cannot drift from
     /// the wire the service serves.
-    pub model: &'static str,
+    pub model: super::model_text::ModelText,
     /// The namespace the model's shape ids are read under.
     pub namespace: &'static str,
     /// The parsed model, built once per process on the first call to the service.
@@ -56,7 +56,8 @@ pub struct RestApi {
 impl RestApi {
     /// The parsed model, parsing it on first use.
     pub fn model(&self) -> &Model {
-        self.parsed.get_or_init(|| Model::parse(self.model, self.namespace))
+        self.parsed
+            .get_or_init(|| Model::parse(self.model.as_str(), self.namespace))
     }
 }
 
@@ -769,7 +770,7 @@ mod tests {
     /// The model above, as a service a call is bound against.
     fn api() -> RestApi {
         RestApi {
-            model: MODEL,
+            model: super::super::model_text::ModelText::compressed(MODEL),
             namespace: "probe",
             parsed: OnceLock::new(),
         }

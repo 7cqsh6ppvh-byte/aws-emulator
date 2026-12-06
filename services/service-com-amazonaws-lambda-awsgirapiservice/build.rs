@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -153,26 +154,36 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
 /// consults into the emulator.
 fn embed_service_models() {
     let dropped = smithy_model_embed::dropped_for_wire_facts();
-    let mut rendered = String::new();
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let mut rendered = String::from("use super::model_text::ModelText;\n");
     for (constant, service) in SERVICE_MODELS {
         let model = PathBuf::from(format!("../service-{service}/smithy-model/{service}.json"));
         let embedded = smithy_model_embed::embed(&model, &dropped);
+        let facts = std::fs::read(&embedded).expect("the facts-only copy must be readable");
+        let blob = out_dir.join(format!("{service}.deflate"));
+        std::fs::write(&blob, deflated(&facts)).expect("the compressed model must be written");
         writeln!(
             rendered,
-            "/// The wire facts of `{service}`'s own Smithy model.\n\
-             pub(super) const {constant}: &str = include_str!({:?});",
-            embedded.display().to_string()
+            "/// Where `{service}`'s inflated model is kept, for every read after the first.\n\
+             static {constant}_TEXT: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();\n\
+             /// The wire facts of `{service}`'s own Smithy model, held compressed.\n\
+             pub(super) const {constant}: ModelText =\n    \
+             ModelText::new(include_bytes!({:?}), &{constant}_TEXT, {});",
+            blob.display().to_string(),
+            facts.len()
         )
         .expect("the table renders into a string");
     }
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
-        .join(SERVICE_MODELS_FILE);
-    std::fs::write(&out, rendered).expect("the model table must be written");
+    std::fs::write(out_dir.join(SERVICE_MODELS_FILE), rendered)
+        .expect("the model table must be written");
 }
 
 /// Where the generated lookup table of the Python standard library's own sources is written,
 /// and the name `state::execution::python_library` includes it under.
 const LIBRARY_SOURCES_FILE: &str = "python_library_sources.rs";
+
+/// Where the library's own sources are written, compressed, for that table to hold.
+const LIBRARY_SOURCES_BLOB: &str = "python_library_sources.deflate";
 
 /// Put the SOURCE of every module of the Python standard library the interpreter ships into
 /// this crate, keyed by that module's path inside the library.
@@ -192,6 +203,11 @@ const LIBRARY_SOURCES_FILE: &str = "python_library_sources.rs";
 /// dependency freezes the whole of it, module for module — so the table is the library the
 /// interpreter imports and nothing besides; a file of it that is not a module (its licence,
 /// its readme) is left out by taking only `.py` entries.
+///
+/// What goes into the binary is that text COMPRESSED, as one DEFLATE stream the whole table
+/// indexes into, because it is read only where a traceback frame stands inside the library:
+/// an expanded copy would spend megabytes of read-only data per binary this crate is linked
+/// into on text no served request consults.
 fn embed_library_sources() {
     let root = Path::new(rustpython_pylib::LIB_PATH);
     let mut held: Vec<(String, PathBuf)> = Vec::new();
@@ -203,24 +219,62 @@ fn embed_library_sources() {
         root.display()
     );
     held.sort();
+    // The library is read as a whole, so the build reruns when the directory it is read from
+    // changes: nothing under it is included by name any more.
+    println!("cargo:rerun-if-changed={}", root.display());
+
+    let mut sources = String::new();
     let mut rendered = String::from(
         "/// Every module of the standard library the interpreter ships, as (the module's path\n\
-         /// inside the library, that module's own source). Sorted by path, which is what\n\
+         /// inside the library, where that module's own source starts inside the inflated\n\
+         /// text, and how many bytes of it that source is). Sorted by path, which is what\n\
          /// [`library_source`] resolves a frame's module through.\n\
-         static LIBRARY_SOURCES: &[(&str, &str)] = &[\n",
+         static LIBRARY_SOURCE_INDEX: &[(&str, usize, usize)] = &[\n",
     );
     for (path, file) in &held {
-        writeln!(
-            rendered,
-            "    ({path:?}, include_str!({:?})),",
-            file.display().to_string()
-        )
-        .expect("the table renders into a string");
+        let source = std::fs::read_to_string(file).unwrap_or_else(|error| {
+            panic!(
+                "a module of the interpreter's own library must be readable at {}: {error}",
+                file.display()
+            )
+        });
+        writeln!(rendered, "    ({path:?}, {}, {}),", sources.len(), source.len())
+            .expect("the table renders into a string");
+        sources.push_str(&source);
     }
     rendered.push_str("];\n");
-    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
-        .join(LIBRARY_SOURCES_FILE);
-    std::fs::write(&out, rendered).expect("the library source table must be written");
+
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let blob = out_dir.join(LIBRARY_SOURCES_BLOB);
+    std::fs::write(&blob, deflated(sources.as_bytes()))
+        .expect("the library's sources must be written");
+    let table = format!(
+        "/// The sources of every module above, concatenated in the table's order and held\n\
+         /// DEFLATE-compressed: this is text a traceback frame inside the library reads, and\n\
+         /// a build that held it expanded would put megabytes of it into the read-only data\n\
+         /// of every binary this crate is linked into.\n\
+         static LIBRARY_SOURCES_DEFLATED: &[u8] = include_bytes!({:?});\n\
+         \n\
+         /// How many bytes the text above inflates to, so the one inflation allocates once.\n\
+         const LIBRARY_SOURCES_LENGTH: usize = {};\n\
+         \n\
+         {rendered}",
+        blob.display().to_string(),
+        sources.len()
+    );
+    std::fs::write(out_dir.join(LIBRARY_SOURCES_FILE), table)
+        .expect("the library source table must be written");
+}
+
+/// `bytes` as one DEFLATE stream, compressed as small as the implementation goes: this runs
+/// once per build of this crate, and what it saves is paid back on every link of it.
+fn deflated(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    encoder
+        .write_all(bytes)
+        .expect("the compressor takes the whole text");
+    encoder.finish().expect("the compressed stream completes")
 }
 
 /// Every `.py` file under `directory`, each with its path relative to `root` — the path a
@@ -237,15 +291,25 @@ fn collect_modules(root: &Path, directory: &Path, held: &mut Vec<(String, PathBu
         )
     });
     for entry in entries {
-        let path = entry
+        let entry = entry.unwrap_or_else(|error| {
+            panic!(
+                "the interpreter's own library must be readable at {}: {error}",
+                directory.display()
+            )
+        });
+        // The entry's OWN kind, which does not follow a link: a symlinked directory is left
+        // alone rather than descended, so the walk cannot be sent round a cycle.
+        let is_directory = entry
+            .file_type()
             .unwrap_or_else(|error| {
                 panic!(
                     "the interpreter's own library must be readable at {}: {error}",
                     directory.display()
                 )
             })
-            .path();
-        if path.is_dir() {
+            .is_dir();
+        let path = entry.path();
+        if is_directory {
             collect_modules(root, &path, held);
             continue;
         }

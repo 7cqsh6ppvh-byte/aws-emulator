@@ -99,6 +99,9 @@ mod python_release;
 /// one of its modules carries the line of.
 mod python_library;
 
+/// A Smithy model this crate embeds, held compressed until a call bound by it reads it.
+mod model_text;
+
 /// The execution ENVIRONMENTS this process keeps standing, which an invocation of an
 /// already-initialized one is served by.
 pub mod warm_pool;

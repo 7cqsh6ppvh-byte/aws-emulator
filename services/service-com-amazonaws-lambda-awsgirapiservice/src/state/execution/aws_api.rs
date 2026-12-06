@@ -146,7 +146,7 @@ pub struct Api {
     /// It is held on the ENTRY rather than in a table keyed by one spelling of the service's
     /// token, so that every token that names ONE service answers with the same model: a call
     /// made as `logs` reads the model a call made as `cloudwatchlogs` reads.
-    pub model: Option<&'static str>,
+    pub model: Option<super::model_text::ModelText>,
     /// The service's own model, read for the ANSWER: WHICH of its values carry bytes rather
     /// than text ([`super::blob_members`]), which only that model says. `None` for a service
     /// whose answers this seam reads some other way — Amazon S3, whose own client parses them
@@ -1446,11 +1446,12 @@ fn api_for(service: &str) -> Option<&'static Api> {
 // drift from the surface that service serves. The include is a COMPILE-TIME read: a model
 // that moves fails this crate's build rather than changing what a call does.
 //
-// What is embedded is each model's WIRE FACTS: `build.rs` holds the table of which service
-// is read under which constant, and drops from every copy the entries this seam has no
-// reader for — the documentation prose, the examples, and the endpoint and smoke test cases
-// a code generator is given — rather than putting tens of megabytes of text no call consults
-// into the emulator's binary.
+// What is embedded is each model's WIRE FACTS, held COMPRESSED: `build.rs` holds the table of
+// which service is read under which constant, drops from every copy the entries this seam has
+// no reader for — the documentation prose, the examples, and the endpoint and smoke test cases
+// a code generator is given — and writes what is left as one DEFLATE stream per service, which
+// `super::model_text` inflates on the first call bound by it. Neither that prose nor the
+// expanded text of a model no call reaches goes into the emulator's binary.
 //
 // Which service each belongs to is stated on that service's own `APIS` entry
 // (`Api::model`); what is read out of them is the names the service's own SDK package
@@ -1480,7 +1481,7 @@ pub(super) fn held_model(token: &str) -> Option<(usize, &'static str)> {
     APIS.iter()
         .enumerate()
         .find(|(_at, api)| same_service_token(api.sdk_token, token))
-        .and_then(|(at, api)| api.model.map(|model| (at, model)))
+        .and_then(|(at, api)| api.model.map(|model| (at, model.as_str())))
 }
 
 /// WHICH values of one service's answers carry BYTES, read out of that service's own model on
@@ -1889,7 +1890,8 @@ const MAX_ENDPOINT_CHARS: usize = 2048;
 /// built with an explicit endpoint to THAT endpoint, and for an API whose resource is named
 /// only by its endpoint the address IS part of the request. API Gateway's `@connections`
 /// surface is one — its operations take no api and no stage member
-/// (`smithy_query(query="operation", operation="PostToConnection", model_path="services/service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi/smithy-model/com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi.json")`),
+/// (as the `PostToConnection` operation of the API Gateway Management API's own Smithy model
+/// declares it),
 /// and AWS publishes them on the owning api's own invoke endpoint, the URL a backend's client
 /// is configured with — so WHICH api's stage a call addresses, and therefore the `execute-api`
 /// resource it is authorized on, is readable nowhere else in the request. A call dispatched at

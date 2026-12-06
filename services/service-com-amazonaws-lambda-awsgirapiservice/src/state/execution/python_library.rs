@@ -16,8 +16,37 @@
 //! the unit such a module is compiled under is its module NAME and not a path, which is also
 //! what a traceback frame inside it states ([`super::bootstrap`]'s `_frame_origin`, which
 //! renders that name as the frozen module the frame stands in).
+//!
+//! The text itself is held COMPRESSED and inflated once, on the first frame that reads a line
+//! out of it, through the same handle each embedded model is read through
+//! ([`super::model_text`]): a library of this size kept expanded is megabytes of read-only data
+//! in every binary this crate is linked into, and no request that does not raise inside the
+//! library reads a byte of it.
+
+use std::sync::OnceLock;
+
+use super::model_text::ModelText;
 
 include!(concat!(env!("OUT_DIR"), "/python_library_sources.rs"));
+
+/// Where the inflated library is kept, for every read after the first.
+static LIBRARY_HELD: OnceLock<String> = OnceLock::new();
+
+/// The sources the table above indexes, as one handle onto the stream the build wrote.
+///
+/// The whole library is one stream rather than one per module, because a module's source is
+/// only a slice of it: what a frame reads is the text between the offsets its entry states.
+const LIBRARY: ModelText =
+    ModelText::new(LIBRARY_SOURCES_DEFLATED, &LIBRARY_HELD, LIBRARY_SOURCES_LENGTH);
+
+/// Every module the library holds, as (its path inside the library, that module's own
+/// source), in the order the table is read by.
+#[cfg(test)]
+fn modules() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LIBRARY_SOURCE_INDEX
+        .iter()
+        .filter_map(|(path, at, length)| held_at(*at, *length).map(|source| (*path, source)))
+}
 
 /// What a module's own source file is named by, inside the library and in the frame that names
 /// it.
@@ -48,10 +77,18 @@ pub fn library_source(named: &str) -> Option<&'static str> {
 /// The source held under one path inside the library, read off the sorted table the build
 /// wrote.
 fn held(path: &str) -> Option<&'static str> {
-    LIBRARY_SOURCES
-        .binary_search_by_key(&path, |(held, _source)| *held)
-        .ok()
-        .map(|at| LIBRARY_SOURCES[at].1)
+    let entry = LIBRARY_SOURCE_INDEX
+        .binary_search_by_key(&path, |(held, _at, _length)| *held)
+        .ok()?;
+    let (_held, at, length) = LIBRARY_SOURCE_INDEX[entry];
+    held_at(at, length)
+}
+
+/// The `length` bytes of the inflated library at `at`, and `None` where the table and the
+/// stream do not agree — a frame rendered without its source line, rather than a read off
+/// text the build did not put there.
+fn held_at(at: usize, length: usize) -> Option<&'static str> {
+    LIBRARY.as_str().get(at..at.checked_add(length)?)
 }
 
 #[cfg(test)]
@@ -64,17 +101,19 @@ mod tests {
     #[test]
     fn every_held_entry_is_a_module_of_the_library_and_resolves_back() {
         assert!(
-            !LIBRARY_SOURCES.is_empty(),
+            !LIBRARY_SOURCE_INDEX.is_empty(),
             "expected the standard library the interpreter ships, got no modules at all"
         );
         let mut previous = "";
-        for (path, source) in LIBRARY_SOURCES {
+        let mut read = 0usize;
+        for (path, source) in modules() {
+            read += 1;
             assert!(
                 path.ends_with(MODULE_SUFFIX),
                 "case {path:?}: every held entry is a module file, got {path:?}"
             );
             assert!(
-                previous < *path,
+                previous < path,
                 "case {path:?}: the table is read by binary search, so it must be ordered; \
                  {previous:?} is not before {path:?}"
             );
@@ -91,11 +130,20 @@ mod tests {
             let resolved = library_source(&named);
             assert_eq!(
                 resolved,
-                Some(*source),
+                Some(source),
                 "case {named:?}: expected the source held at {path:?}, got {:?}",
                 resolved.map(str::len)
             );
         }
+        // `modules` leaves out an entry the stream does not hold, so a table and a stream that
+        // disagree would read as a SHORT library rather than as a failing row above.
+        assert_eq!(
+            read,
+            LIBRARY_SOURCE_INDEX.len(),
+            "expected every entry of the table to be held by the stream the build wrote, read \
+             {read} of {}",
+            LIBRARY_SOURCE_INDEX.len()
+        );
     }
 
     /// A name the library holds no module under resolves to no source, so a frame of something

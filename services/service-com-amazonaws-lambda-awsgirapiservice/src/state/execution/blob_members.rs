@@ -100,7 +100,7 @@ const PAYLOAD: &str = "smithy.api#httpPayload";
 #[derive(Debug)]
 pub struct ServiceModel {
     /// The model document.
-    pub source: &'static str,
+    pub source: super::model_text::ModelText,
     /// The plan read out of it.
     pub plan: OnceLock<AnswerPlan>,
 }
@@ -109,7 +109,7 @@ impl ServiceModel {
     /// The plan, reading it on first use.
     pub fn plan(&self) -> &AnswerPlan {
         self.plan
-            .get_or_init(|| AnswerPlan::of(self.source, Materialised::Bytes))
+            .get_or_init(|| AnswerPlan::of(self.source.as_str(), Materialised::Bytes))
     }
 
     /// Where the answer of `operation` carries BYTES, in this service.
@@ -838,7 +838,10 @@ mod tests {
     /// `SecretString`, so one is reported and the other is not.
     #[test]
     fn a_blob_member_of_an_embedded_services_model_is_reported() {
-        let plan = AnswerPlan::of(super::super::aws_api::SECRETSMANAGER_MODEL, Materialised::Bytes);
+        let plan = AnswerPlan::of(
+            super::super::aws_api::SECRETSMANAGER_MODEL.as_str(),
+            Materialised::Bytes,
+        );
         let paths = plan.answer_paths(
             "GetSecretValue",
             &json!({"SecretBinary": "AAE=", "SecretString": "text", "Name": "a-secret"}),
@@ -856,7 +859,10 @@ mod tests {
     /// put them.
     #[test]
     fn a_blob_nested_in_an_embedded_services_model_is_reported_at_its_depth() {
-        let plan = AnswerPlan::of(super::super::aws_api::DYNAMODB_MODEL, Materialised::Bytes);
+        let plan = AnswerPlan::of(
+            super::super::aws_api::DYNAMODB_MODEL.as_str(),
+            Materialised::Bytes,
+        );
         let paths = plan.answer_paths(
             "GetItem",
             &json!({
@@ -953,7 +959,10 @@ mod tests {
     /// attribute values have no timestamp type.
     #[test]
     fn a_timestamp_member_of_an_embedded_services_model_is_reported_at_its_depth() {
-        let plan = AnswerPlan::of(super::super::aws_api::DYNAMODB_MODEL, Materialised::Instant);
+        let plan = AnswerPlan::of(
+            super::super::aws_api::DYNAMODB_MODEL.as_str(),
+            Materialised::Instant,
+        );
         let paths = plan.answer_paths(
             "ListBackups",
             &json!({
@@ -989,7 +998,10 @@ mod tests {
     /// invalidation a create or a read answers, and one per summary of a listing's page.
     #[test]
     fn a_timestamp_inside_an_answers_structure_payload_is_reported_at_its_depth() {
-        let plan = AnswerPlan::of(super::super::aws_api::CLOUDFRONT_MODEL, Materialised::Instant);
+        let plan = AnswerPlan::of(
+            super::super::aws_api::CLOUDFRONT_MODEL.as_str(),
+            Materialised::Instant,
+        );
         for operation in ["CreateInvalidation", "GetInvalidation"] {
             let paths = plan.answer_paths(
                 operation,
