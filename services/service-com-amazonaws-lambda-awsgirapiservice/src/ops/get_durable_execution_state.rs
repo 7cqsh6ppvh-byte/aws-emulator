@@ -199,6 +199,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // The token "identifies the current state of the execution": it is OPAQUE, so a value
+        // that is not the encoding of a token this service mints identifies no state of any
+        // execution, whatever the request's `DurableExecutionArn` names. Settled on the
+        // REQUEST, so it is answered before the execution is resolved — the same reading
+        // `CheckpointDurableExecution` makes of the same member
+        // (`crate::state::checkpoint_token_has_minted_form`).
+        if !crate::state::checkpoint_token_has_minted_form(&input.checkpoint_token) {
+            return Err(invalid_parameter(
+                crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE.to_string(),
+            ));
+        }
+
         // The payloads an operation carries are the execution's data, and reporting them
         // decrypts them under the key the function's `DurableConfig` names: so the key is
         // asked about at the point of use, with no store guard held, and a key the key service
@@ -262,10 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             now,
         )
-        .map_err(|failure| match failure {
-            crate::state::ResolveFailure::Malformed(message)
-            | crate::state::ResolveFailure::NotFound(message) => invalid_parameter(message),
-        })?;
+        .map_err(|failure| invalid_parameter(failure.into_message()))?;
         let record = &*record;
         let Some(execution) = record.durable_executions.get(&name) else {
             return Err(invalid_parameter(

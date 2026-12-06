@@ -283,6 +283,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // function, the version and the execution's name and id; resolving it is also what
         // brings the record up to whatever the clock already made due, so an execution
         // whose `ExecutionTimeout` has fallen due reports the status that timeout owed.
+        // The identifier is read as a REQUEST before it is looked up, so a value that
+        // addresses no execution of this endpoint is the parameter violation it is, and a
+        // function this account does not hold is reported as the missing FUNCTION rather
+        // than as a missing execution (`crate::state::DurableExecutionFailure`).
         let (record, name) = crate::state::resolve_durable_execution(
             &mut store,
             &input.durable_execution_arn,
@@ -290,7 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(|failure| match failure {
-            crate::state::ResolveFailure::Malformed(message) => {
+            crate::state::DurableExecutionFailure::InvalidArn(message) => {
                 GetDurableExecutionErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         r#type: None,
@@ -298,7 +302,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::ResolveFailure::NotFound(message) => {
+            crate::state::DurableExecutionFailure::FunctionAbsent(message)
+            | crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
                 GetDurableExecutionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,

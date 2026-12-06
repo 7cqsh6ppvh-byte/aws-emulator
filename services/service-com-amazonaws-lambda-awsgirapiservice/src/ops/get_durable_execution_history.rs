@@ -271,8 +271,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(|failure| match failure {
-            crate::state::ResolveFailure::Malformed(message) => invalid_parameter(message),
-            crate::state::ResolveFailure::NotFound(message) => not_found(message),
+            crate::state::DurableExecutionFailure::InvalidArn(message) => {
+                invalid_parameter(message)
+            }
+            crate::state::DurableExecutionFailure::FunctionAbsent(message)
+            | crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
+                not_found(message)
+            }
         })?;
         let record = &*record;
         let Some(execution) = record.durable_executions.get(&name) else {

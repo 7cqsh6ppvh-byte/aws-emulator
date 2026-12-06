@@ -216,16 +216,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.function_name
                 ))
             })?;
-        if let Some(qualifier) = reference
+        if reference
             .qualifier
             .as_deref()
-            .filter(|qualifier| *qualifier != crate::state::VERSION_LATEST)
+            .is_some_and(|qualifier| qualifier != crate::state::VERSION_LATEST)
         {
-            return Err(invalid_parameter(format!(
-                "An alias belongs to a function and invokes the version named by \
-                 'FunctionVersion', and the qualifier '{qualifier}' in 'functionName' names \
-                 a published version or an alias"
-            )));
+            // An alias invokes the version `FunctionVersion` names, and this operation
+            // resolves the function itself — its unpublished version — so a qualifier in the
+            // name names a version other than the one the request asked for. That is the
+            // condition AWS words as the derived qualifier not matching the specified one
+            // (`crate::state::DERIVED_QUALIFIER_MISMATCH_MESSAGE`), in fixed text that
+            // carries nothing of the request: both halves came from the caller.
+            return Err(invalid_parameter(
+                crate::state::DERIVED_QUALIFIER_MISMATCH_MESSAGE.to_string(),
+            ));
         }
 
         // A Lambda function is a REGIONAL resource, so a `FunctionName` given as an ARN of

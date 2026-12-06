@@ -325,10 +325,9 @@ pub fn resolve_resource_tags<'a>(
             // A mapping whose removal the clock already made due is gone, so it holds no
             // tag set either: what the clock owes is applied in ONE place.
             store.materialize_all(now);
-            let record = store
-                .event_source_mappings
-                .get_mut(&uuid)
-                .ok_or_else(no_such_taggable_resource)?;
+            let record = store.event_source_mappings.get_mut(&uuid).ok_or_else(|| {
+                TagResolveFailure::NotFound(event_source_mapping_not_found_message(resource))
+            })?;
             Ok(&mut record.tags)
         }
         TaggableResourceRef::CodeSigningConfig(arn) => {
@@ -346,8 +345,29 @@ pub fn resolve_resource_tags<'a>(
 /// gets: the canonical [`RESOURCE_NOT_FOUND_MESSAGE`], naming neither the resource kind
 /// nor the ARN the request addressed.
 ///
-/// A FUNCTION is the exception, because AWS gives it its own sentence; that branch above
-/// carries [`resolve_function`]'s refusal through unchanged.
+/// The resource kinds AWS gives their OWN sentence to are the exceptions, and each branch
+/// above answers that sentence instead: a FUNCTION carries [`resolve_function`]'s refusal
+/// through unchanged, and an EVENT SOURCE MAPPING is named by
+/// [`event_source_mapping_not_found_message`].
 fn no_such_taggable_resource() -> TagResolveFailure {
     TagResolveFailure::NotFound(RESOURCE_NOT_FOUND_MESSAGE.to_string())
+}
+
+/// The sentence a tag operation refuses an `event-source-mapping` ARN this account holds no
+/// mapping for with: the fixed prefix and the ARN the REQUEST addressed, echoed as it was
+/// sent — a mapping that does not exist has no stored ARN to report.
+///
+/// The tag operations address a mapping by its ARN, and AWS names the resource kind that ARN
+/// pointed at: for a call that may be about any of several resource types, the sentence is
+/// what tells the caller WHICH resource was missing. The operations that address a mapping by
+/// its `UUID` keep the canonical [`RESOURCE_NOT_FOUND_MESSAGE`] (`refusal_message_rules.rs`
+/// pins those).
+///
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `lambda-esm-sqs-tag-mutation-and-deletion`, step `task#15`, where `ListTags` on the ARN of
+/// a mapping that has been deleted is answered `404 ResourceNotFoundException` with `Message`
+/// exactly this.
+#[must_use]
+pub fn event_source_mapping_not_found_message(resource: &str) -> String {
+    format!("Event source mapping not found: {resource}")
 }

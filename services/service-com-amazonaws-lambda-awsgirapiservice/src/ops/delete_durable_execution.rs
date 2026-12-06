@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )
         .map_err(|failure| match failure {
-            crate::state::ResolveFailure::Malformed(message) => {
+            crate::state::DurableExecutionFailure::InvalidArn(message) => {
                 DeleteDurableExecutionErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {
                         r#type: None,
@@ -194,7 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::ResolveFailure::NotFound(message) => {
+            crate::state::DurableExecutionFailure::FunctionAbsent(message)
+            | crate::state::DurableExecutionFailure::ExecutionAbsent(message) => {
                 DeleteDurableExecutionErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,

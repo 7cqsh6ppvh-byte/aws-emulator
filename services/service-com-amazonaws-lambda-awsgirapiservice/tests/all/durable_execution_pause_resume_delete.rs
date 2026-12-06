@@ -105,11 +105,17 @@ const PAUSE_BACKDATE: Duration = Duration::from_secs(600);
 /// timeout is an exact span rather than one that depends on how fast the host runs.
 const PAUSED_FOR: Duration = Duration::from_secs(120);
 
-/// The refusal sentence a `DurableExecutionArn` naming no execution gets, as this service
-/// words every resource-shaped refusal.
+/// The refusal sentence a `DurableExecutionArn` naming no execution OF A FUNCTION THIS
+/// EMULATOR HOLDS gets, as this service words every resource-shaped refusal.
 fn not_found_sentence(arn: &str) -> String {
     format!("Durable execution not found: {arn}")
 }
+
+/// The WHOLE sentence the durable-execution API date answers when the FUNCTION the
+/// identifier names is not one this account holds at the version it names: the identifier is
+/// read function-first, so the missing resource is the function and the sentence names
+/// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
+const FUNCTION_NOT_FOUND: &str = "Function not found";
 
 /// The refusal sentence a move asked of an execution whose status does not admit it gets.
 fn status_conflict_sentence(arn: &str, status: &str, admitted: &str) -> String {
@@ -1081,18 +1087,24 @@ async fn a_move_of_an_execution_nothing_started_is_refused() {
     let handle = start_execution(&router, &engine, function, "", "live-execution").await;
 
     // Each component of the handle swapped for one that names nothing this emulator holds.
-    let arns: Vec<(&str, String)> = vec![
+    // The identifier is read FUNCTION FIRST, so a swap of the function or of the version it
+    // names reports the missing FUNCTION, and only a handle whose function resolves reports
+    // the missing execution.
+    let arns: Vec<(&str, String, String)> = vec![
         (
             "a function this emulator does not hold",
             handle.replace(function, "no-such-function"),
+            FUNCTION_NOT_FOUND.to_string(),
         ),
         (
             "a version the execution does not run under",
             handle.replace(":$LATEST/", ":7/"),
+            FUNCTION_NOT_FOUND.to_string(),
         ),
         (
             "an execution name nothing started",
             handle.replace("/live-execution/", "/no-such-execution/"),
+            not_found_sentence(&handle.replace("/live-execution/", "/no-such-execution/")),
         ),
         (
             "the right execution under another id",
@@ -1100,10 +1112,14 @@ async fn a_move_of_an_execution_nothing_started_is_refused() {
                 "{}/0123456789abcdef0123456789abcdef",
                 handle.rsplit_once('/').map_or("", |(head, _)| head)
             ),
+            not_found_sentence(&format!(
+                "{}/0123456789abcdef0123456789abcdef",
+                handle.rsplit_once('/').map_or("", |(head, _)| head)
+            )),
         ),
     ];
 
-    for (case, arn) in arns {
+    for (case, arn, expected) in arns {
         assert_ne!(
             arn, handle,
             "case {case:?}: the row must name something other than the live execution"
@@ -1120,8 +1136,9 @@ async fn a_move_of_an_execution_nothing_started_is_refused() {
                     answer.error_code().contains("ResourceNotFoundException"),
                     answer.string("message").or_else(|| answer.string("Message")),
                 ),
-                (404, true, Some(not_found_sentence(&arn))),
-                "case {case:?}: expected the modelled 404 from {operation} for {arn}, got {} {}",
+                (404, true, Some(expected.clone())),
+                "case {case:?}: expected the modelled 404 {expected:?} from {operation} for \
+                 {arn}, got {} {}",
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
             );

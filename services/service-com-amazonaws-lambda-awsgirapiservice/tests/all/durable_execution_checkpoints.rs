@@ -1260,11 +1260,15 @@ async fn a_checkpoint_of_an_execution_nothing_started_is_refused() {
     let held = start_execution(&engine, function, "held", b"{}");
     // The same ARN with another execution id, which names an execution nothing started.
     let unheld = format!("{held}-elsewhere");
+    // A token of the FORM this service mints, so the refusal under test is the ARN's own:
+    // the token's own form is settled ahead of the execution it would be applied to.
+    let minted = current_token(&engine, function, "held")
+        .expect("a running execution holds a token");
 
     let refused = checkpoint(
         &router,
         &unheld,
-        &json!({ "CheckpointToken": invented_token("any-token"), "Updates": [] }),
+        &json!({ "CheckpointToken": minted, "Updates": [] }),
     )
     .await;
     assert_eq!(

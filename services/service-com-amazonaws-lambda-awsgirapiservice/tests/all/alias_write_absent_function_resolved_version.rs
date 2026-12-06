@@ -7,13 +7,14 @@
 //! before it touches the alias, so the resource it could not resolve is the function AT that
 //! version — the modelled `ResourceNotFoundException` (HTTP 404) whose message is the fixed
 //! `Function not found: ` followed by the function's own ARN qualified by exactly the version
-//! the request named. That spelling does not depend on WHY the version could not be
+//! the request named, the unpublished version's own label included. That spelling does not
+//! depend on WHY the version could not be
 //! resolved: a function this service holds without that version
 //! (`crate::alias_version_not_found_sentence` pins that leg) and a function this service
 //! does not hold at all are refused with the same ARN, because a function that is not there
 //! has the requested version no more than one that is there without it. A write that names
-//! NO version resolves the unpublished version, which this service spells as the unqualified
-//! function ARN, so that request keeps the function's own ARN.
+//! NO version resolves the function itself, so that request keeps the function's own
+//! unqualified ARN.
 //!
 //! The rows differ along what the rule generalises over: the version named (the first
 //! published number, a far number, zero, the largest 64-bit number, one wider than 64 bits,
@@ -23,7 +24,9 @@
 //! name, function ARN, partial ARN), and how the function came to be absent (never created,
 //! or created, published, aliased and then deleted). `GetFunction` with the same
 //! `Qualifier` on the same absent function is asserted beside each write, because both name
-//! the version the call resolved and so must name one ARN.
+//! the version the call resolved — the READ spelling the unpublished version as the
+//! unqualified ARN, which is how this service names the RESOURCE that version is
+//! (`crate::state::qualified_arn`).
 
 use std::sync::Arc;
 
@@ -51,10 +54,20 @@ fn function_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}")
 }
 
-/// The ARN a call that resolved `version` of `function` names: the function's own ARN with
-/// the version appended, and the unqualified ARN for the unpublished version — the one
-/// spelling this service gives the version a call resolved.
-fn resolved_arn(function: &str, version: Option<&str>) -> String {
+/// The ARN an alias WRITE that resolved `version` of `function` names: the function's own
+/// ARN with the version appended exactly as the request named it, and the unqualified ARN
+/// only for a request that named no version at all.
+fn written_arn(function: &str, version: Option<&str>) -> String {
+    match version {
+        Some(version) => format!("{}:{version}", function_arn(function)),
+        None => function_arn(function),
+    }
+}
+
+/// The ARN the READ of the same pair names: the function's own ARN at that version, with the
+/// unpublished version spelled as the unqualified ARN — the one spelling this service gives
+/// the RESOURCE a version is.
+fn read_arn(function: &str, version: Option<&str>) -> String {
     match version {
         Some(version) if version != LATEST => format!("{}:{version}", function_arn(function)),
         _ => function_arn(function),
@@ -112,8 +125,8 @@ fn references(function: &str) -> Vec<(String, String)> {
     ]
 }
 
-/// Assert one answer is the modelled 404 naming `version` of `function`.
-fn assert_resolved_refusal(case: &str, function: &str, version: Option<&str>, answer: &Answer) {
+/// Assert one answer is the modelled 404 naming `expected_arn`.
+fn assert_resolved_refusal(case: &str, expected_arn: &str, answer: &Answer) {
     assert_eq!(
         (answer.status, answer.error_code()),
         (404, RESOURCE_NOT_FOUND.to_string()),
@@ -121,7 +134,7 @@ fn assert_resolved_refusal(case: &str, function: &str, version: Option<&str>, an
         answer.status,
         answer.text()
     );
-    let expected = format!("{NOT_FOUND_PREFIX}{}", resolved_arn(function, version));
+    let expected = format!("{NOT_FOUND_PREFIX}{expected_arn}");
     assert_eq!(
         answer.message(),
         expected,
@@ -177,12 +190,17 @@ async fn update_alias_on_an_absent_function_names_the_version_it_resolved() {
                 None => json!({ "Description": "retarget nothing" }),
             };
             let answer = update_alias(&router, &reference, "live", &body).await;
-            assert_resolved_refusal(&case, function, version.as_deref(), &answer);
+            assert_resolved_refusal(&case, &written_arn(function, version.as_deref()), &answer);
 
-            // The read of the same version of the same absent function names the same ARN,
-            // which is what pins the spelling: both calls resolved the same resource.
+            // The read of the same version of the same absent function names the same
+            // function at the same version, each in its own surface's spelling: both calls
+            // resolved the same resource.
             let read = get_function(&router, &reference, version.as_deref()).await;
-            assert_resolved_refusal(&format!("{case}, read back"), function, version.as_deref(), &read);
+            assert_resolved_refusal(
+                &format!("{case}, read back"),
+                &read_arn(function, version.as_deref()),
+                &read,
+            );
         }
     }
 
@@ -218,7 +236,7 @@ async fn create_alias_on_an_absent_function_names_the_version_it_resolved() {
                 &json!({ "Name": "live", "FunctionVersion": version }),
             )
             .await;
-            assert_resolved_refusal(&case, function, Some(&version), &answer);
+            assert_resolved_refusal(&case, &written_arn(function, Some(&version)), &answer);
         }
     }
 
@@ -304,12 +322,16 @@ async fn an_alias_write_after_the_function_was_deleted_names_the_version_it_reso
             None => json!({ "Description": "retarget nothing" }),
         };
         let update = update_alias(&router, function, "live", &body).await;
-        assert_resolved_refusal(&case, function, version.as_deref(), &update);
+        assert_resolved_refusal(&case, &written_arn(function, version.as_deref()), &update);
 
         // The versions the function DID publish are gone with it, so a number that used to
         // resolve is refused as the absent version too — and the read agrees.
         let read = get_function(&router, function, version.as_deref()).await;
-        assert_resolved_refusal(&format!("{case}, read back"), function, version.as_deref(), &read);
+        assert_resolved_refusal(
+            &format!("{case}, read back"),
+            &read_arn(function, version.as_deref()),
+            &read,
+        );
 
         if let Some(version) = version.as_deref() {
             let create = create_alias(
@@ -318,7 +340,11 @@ async fn an_alias_write_after_the_function_was_deleted_names_the_version_it_reso
                 &json!({ "Name": "live", "FunctionVersion": version }),
             )
             .await;
-            assert_resolved_refusal(&format!("{case}, created"), function, Some(version), &create);
+            assert_resolved_refusal(
+                &format!("{case}, created"),
+                &written_arn(function, Some(version)),
+                &create,
+            );
         }
     }
 

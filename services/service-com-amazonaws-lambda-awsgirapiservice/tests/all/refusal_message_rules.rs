@@ -9,10 +9,12 @@
 //!
 //! * a resource that does not exist is refused with ONE canonical sentence,
 //!   [`CANONICAL_NOT_FOUND`], with nothing appended to it — whatever the resource kind
-//!   (layer version, event source mapping, function URL, a resource addressed by its tags,
+//!   (layer version, an event source mapping addressed by its own `UUID`, function URL, a
+//!   code signing configuration addressed by its tags,
 //!   or a function carrying no resource-based policy) and whichever operation asked. The
 //!   exception is an operation whose OWN resource is the one missing where AWS words that
 //!   case itself: a function, an alias, a capacity provider, a code signing configuration,
+//!   an event source mapping addressed by its ARN on the TAG operations,
 //!   and a layer version addressed through its policy (`missing_policy_refusal.rs` pins
 //!   that last distinction);
 //! * a CODE SIGNING CONFIGURATION the operation's own `CodeSigningConfigArn` named keeps
@@ -90,6 +92,11 @@ const ALIAS_NOT_FOUND_PREFIX: &str = "Cannot find alias arn: ";
 /// The lead-in of Lambda's sentence for a FUNCTION (or a version of one) that does not
 /// exist, which is a different phrase from [`ALIAS_NOT_FOUND_PREFIX`].
 const FUNCTION_NOT_FOUND_PREFIX: &str = "Function not found: ";
+
+/// The lead-in of the sentence the TAG operations word for an event source mapping this
+/// account holds none of, which the ARN the request addressed follows: a call that may be
+/// about any of several resource types names the resource kind that was missing.
+const EVENT_SOURCE_MAPPING_NOT_FOUND_PREFIX: &str = "Event source mapping not found: ";
 
 /// The refusal a REMOVAL on a resource-based policy gets when there is no policy for it
 /// to act on, which answers for the missing POLICY rather than for the resource.
@@ -525,13 +532,6 @@ async fn every_resource_that_does_not_exist_is_refused_with_the_one_canonical_se
             body: Value::Null,
             identifier: UNHELD_CODE_SIGNING_CONFIG.to_string(),
         },
-        NotFoundCase {
-            label: "TagResource on an event source mapping ARN nothing holds",
-            method: "POST",
-            uri: format!("{TAGS_URI}/{unheld_mapping_arn}"),
-            body: json!({ "Tags": { "team": "orders" } }),
-            identifier: unheld_mapping_arn.clone(),
-        },
     ];
 
     for case in &cases {
@@ -557,6 +557,57 @@ async fn every_resource_that_does_not_exist_is_refused_with_the_one_canonical_se
             case.identifier
         );
     }
+
+    // The TAG operations are the exception for an EVENT SOURCE MAPPING: they address one by
+    // its ARN, and AWS names the resource kind that ARN pointed at — the one thing that tells
+    // a caller of a call about several resource types WHICH resource was missing. All three
+    // tag operations word it, and the ARN it carries is the one the request sent.
+    for (label, method, body) in [
+        ("ListTags", "GET", Value::Null),
+        (
+            "TagResource",
+            "POST",
+            json!({ "Tags": { "team": "orders" } }),
+        ),
+        ("UntagResource", "DELETE", Value::Null),
+    ] {
+        let uri = match method {
+            "DELETE" => format!("{TAGS_URI}/{unheld_mapping_arn}?tagKeys=team"),
+            _ => format!("{TAGS_URI}/{unheld_mapping_arn}"),
+        };
+        let answer = call(&router, method, &uri, &body).await;
+        let reported = message(&answer);
+        let expected = format!("{EVENT_SOURCE_MAPPING_NOT_FOUND_PREFIX}{unheld_mapping_arn}");
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().contains("ResourceNotFoundException"),
+                reported,
+            ),
+            (404, true, expected.clone()),
+            "case {label:?} on a mapping ARN nothing holds: expected 404 {expected:?}, got {} {}",
+            answer.status,
+            answer.text()
+        );
+    }
+
+    // And a mapping addressed by its own `UUID` keeps the canonical sentence, which is what
+    // makes the rows above the TAG surface's own wording rather than the mapping's.
+    let by_uuid = call(
+        &router,
+        "GET",
+        &format!("{MAPPINGS_URI}/{UNHELD_UUID}"),
+        &Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (by_uuid.status, message(&by_uuid)),
+        (404, CANONICAL_NOT_FOUND.to_string()),
+        "case \"GetEventSourceMapping on the same mapping\": expected 404 \
+         {CANONICAL_NOT_FOUND:?}, got {} {}",
+        by_uuid.status,
+        by_uuid.text()
+    );
 }
 
 /// One removal row: the call that finds no policy to act on.

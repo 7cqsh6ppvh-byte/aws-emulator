@@ -59,6 +59,12 @@ const KMS_KEY: &str = "arn:aws:kms:us-east-1:000000000000:key/durable-executions
 /// The unpublished version label, as the model's `Version` pattern spells it.
 const VERSION_LATEST: &str = "$LATEST";
 
+/// The WHOLE sentence the durable-execution API date answers when the FUNCTION the
+/// identifier names is not one this account holds at the version it names: the identifier is
+/// read function-first, so the missing resource is the function and the sentence names
+/// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
+const FUNCTION_NOT_FOUND: &str = "Function not found";
+
 /// The bounds the model puts on `DurableConfig$ExecutionTimeout` (`@range(min: 1, max:
 /// 31622400)`), from `smithy_query(query="shape", shape="DurableConfig")`.
 const EXECUTION_TIMEOUT_MIN: i64 = 1;
@@ -968,18 +974,26 @@ async fn the_history_refuses_an_execution_it_does_not_hold() {
 
     // The rows: each part of a well-formed `DurableExecutionArn` pointed at something this
     // emulator does not hold — the function, the version, the execution's name and its id.
+    // The identifier is read FUNCTION FIRST, so the first two rows report the missing
+    // FUNCTION and only the last two report the missing execution.
     let cases = vec![
         (
             "a function this emulator does not hold",
             held.replace(&format!("function:{function}:"), "function:no-such-function:"),
+            FUNCTION_NOT_FOUND.to_string(),
         ),
         (
             "a version of the function nobody published",
             held.replace(":$LATEST/", ":7/"),
+            FUNCTION_NOT_FOUND.to_string(),
         ),
         (
             "an execution name the function never started",
             held.replace("/held/", "/never-started/"),
+            format!(
+                "Durable execution not found: {}",
+                held.replace("/held/", "/never-started/")
+            ),
         ),
         (
             "an execution id this emulator never minted",
@@ -987,10 +1001,15 @@ async fn the_history_refuses_an_execution_it_does_not_hold() {
                 "arn:aws:lambda:{REGION}:{ACCOUNT}:function:{function}:{VERSION_LATEST}\
                  /durable-execution/held/0123456789abcdef0123456789abcdef"
             ),
+            format!(
+                "Durable execution not found: arn:aws:lambda:{REGION}:{ACCOUNT}:function:\
+                 {function}:{VERSION_LATEST}/durable-execution/held/\
+                 0123456789abcdef0123456789abcdef"
+            ),
         ),
     ];
 
-    for (case, arn) in cases {
+    for (case, arn, expected) in cases {
         let answer = history(&router, &arn, "").await;
         assert_eq!(
             answer.status,
@@ -1006,9 +1025,8 @@ async fn the_history_refuses_an_execution_it_does_not_hold() {
         );
         assert_eq!(
             message(&answer),
-            format!("Durable execution not found: {arn}"),
-            "case {case:?}: expected the refusal to name the execution the request asked \
-             about, got {:?}",
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
             message(&answer)
         );
         assert!(

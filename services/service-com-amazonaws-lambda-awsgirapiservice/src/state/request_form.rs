@@ -212,28 +212,33 @@ pub fn invalid_marker_value_message(marker: &str) -> String {
 /// One spelling for both, because a function that is not there has the requested version no
 /// more than one that is there without it.
 ///
-/// `version` is the version the request named, and `None` a request that named none: then
-/// the call resolves the function's unpublished version, which this service spells as the
-/// unqualified ARN wherever it names the RESOURCE a version is ([`super::qualified_arn`]) —
-/// so the sentence a request naming no version gets is the function's own ARN, the same ARN
-/// the shared resolution words for it ([`super::resolve_function`]).
+/// `version` is the version the request named, spelled into the ARN exactly as the request
+/// spelled it — the unpublished version's own label included, which such a refusal states
+/// rather than collapsing to the unqualified ARN, as every other refusal naming the version a
+/// call RESOLVED does ([`super::resolved_invocation_arn`], whose synchronous invocation names
+/// `:$LATEST` for a call that named no qualifier at all). `None` is a request that named no
+/// version, which resolves the function itself and so carries no qualifier in the sentence.
 ///
-/// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
+/// Recorded behaviour: corpus `simparity-wire-aws-v1`, fixture
+/// `create-alias-function-name-length-bound-at-140`, step `task#5`, where `CreateAlias` on a
+/// function nobody created is answered `404 ResourceNotFoundException` with the
+/// `:$LATEST`-qualified ARN after the fixed prefix; and corpus `simparity-behavioral-aws-v1`,
+/// trace
 /// `iam__lambda.cfnuf-unqualified-delete-function-ignores-the-alias-and-removes-versions-and-aliases`,
 /// where `UpdateAlias` naming a published version of a function that has been deleted is
-/// answered `404 ResourceNotFoundException` with the `:<FunctionVersion>`-qualified ARN after
-/// the fixed prefix — the same ARN `GetFunction` names for that version of the same deleted
-/// function.
+/// answered the same status with the `:<FunctionVersion>`-qualified ARN — the same ARN
+/// `GetFunction` names for that version of the same deleted function.
 #[must_use]
 pub fn function_version_not_found_message(
     region: &str,
     name: &str,
     version: Option<&str>,
 ) -> String {
-    let arn = super::qualified_arn(
-        &super::function_arn(region, name),
-        version.unwrap_or(super::VERSION_LATEST),
-    );
+    let arn = super::function_arn(region, name);
+    let arn = match version {
+        Some(version) => format!("{arn}:{version}"),
+        None => arn,
+    };
     format!("Function not found: {arn}")
 }
 
@@ -288,8 +293,8 @@ mod tests {
     }
 
     /// The sentence an operation that resolved a version states names the function's ARN at
-    /// exactly the version the request named, and the unqualified ARN for a request that
-    /// named none (and for the unpublished version, which is how this service spells it).
+    /// exactly the version the request named — the unpublished version's own label included —
+    /// and the unqualified ARN for a request that named none.
     #[test]
     fn a_resolved_version_is_named_in_the_arn_the_sentence_carries() {
         let region = "eu-west-1";
@@ -299,7 +304,7 @@ mod tests {
             (
                 "the unpublished version",
                 Some(crate::state::VERSION_LATEST),
-                "",
+                ":$LATEST",
             ),
             ("the first published version", Some("1"), ":1"),
             ("a far published version", Some("4096"), ":4096"),

@@ -569,7 +569,8 @@ pub use durable_steps::DurableStepJournal;
 /// token identifies.
 pub mod durable_checkpoint;
 pub use durable_checkpoint::{
-    mint_checkpoint_token, AnsweredCheckpoint, INVALID_CHECKPOINT_TOKEN_MESSAGE,
+    checkpoint_token_has_minted_form, mint_checkpoint_token, AnsweredCheckpoint,
+    INVALID_CHECKPOINT_TOKEN_MESSAGE,
 };
 
 /// The PAUSE, the RESUME and the DELETION a caller asks of one durable execution live in
@@ -1605,6 +1606,18 @@ pub const LAYER_VERSION_REVISION_PRECONDITION_MESSAGE: &str =
 /// operations answer it from here rather than each wording the same refusal its own way.
 pub const QUALIFIER_UNSUPPORTED_MESSAGE: &str =
     "This API only supports unqualified ARN or $LATEST.";
+
+/// The refusal `DeleteFunction` answers a qualifier that names an ALIAS with.
+///
+/// "To delete a specific function version, use the `Qualifier` parameter. Otherwise, all
+/// versions and aliases are deleted" (`DeleteFunction`): what a qualifier names here is a
+/// VERSION, and an alias — which shares the qualifier namespace with the version numbers —
+/// is removed through `DeleteAlias` instead. AWS states that as a restriction of this API in
+/// fixed text, naming neither the alias nor the function, so the refusal is decided on the
+/// request's own qualifier ([`is_alias_name`]) ahead of any lookup: the function the call
+/// addresses may well exist, and what cannot be served is the deletion asked of it.
+pub const ALIAS_DELETION_UNSUPPORTED_MESSAGE: &str =
+    "Deletion of aliases is not currently supported.";
 
 /// The qualifier a `FunctionName`/`Qualifier` pair NAMES, as opposed to the
 /// [`VERSION_LATEST`] an unqualified request resolves to. It may come from either, and
@@ -4123,58 +4136,6 @@ fn name_and_qualifier(
     })
 }
 
-/// The refusal a `DurableExecutionArn` that names no execution this emulator holds gets:
-/// the canonical sentence every Lambda resource-shaped refusal follows, naming the
-/// resource the request asked about so the caller recovers the ARN it sent by stripping
-/// the fixed prefix (compare the `Function not found: <arn>` [`resolve_function`] builds).
-#[must_use]
-pub fn durable_execution_not_found_message(arn: &str) -> String {
-    format!("Durable execution not found: {arn}")
-}
-
-/// Resolve a `DurableExecutionArn` to the function record that holds the execution and
-/// the name the execution is keyed by.
-///
-/// The ARN is the one form the model's `DurableExecutionArn` pattern admits —
-/// `<function-arn>:<version>/durable-execution/<execution-name>/<execution-id>` — so it
-/// is read as the function ARN it carries (resolved exactly the way every other operation
-/// resolves a `FunctionName`, which is also what brings the record up to whatever the
-/// clock made due) plus the execution's name and id. The id is CHECKED against the stored
-/// execution, because an ARN that names the right name under a different id names an
-/// execution this emulator never started.
-///
-/// The value is UNTRUSTED request text: it is only ever split and compared, so no input
-/// can make this panic.
-pub fn resolve_durable_execution<'a>(
-    store: &'a mut ComAmazonawsLambdaAwsgirapiserviceState,
-    execution_arn: &str,
-    region: &str,
-    now: SystemTime,
-) -> Result<(&'a mut FunctionRecord, String), ResolveFailure> {
-    let not_found =
-        || ResolveFailure::NotFound(durable_execution_not_found_message(execution_arn));
-    let infix = format!("/{DURABLE_EXECUTION_ARN_INFIX}/");
-    let Some((function_reference, execution)) = execution_arn.split_once(infix.as_str()) else {
-        return Err(not_found());
-    };
-    let Some((name, execution_id)) = execution.split_once('/') else {
-        return Err(not_found());
-    };
-    let (record, version) = resolve_function(store, function_reference, None, region, now)
-        // A function this emulator does not hold holds no execution either, and the
-        // refusal names the execution the request asked about rather than the function it
-        // was derived from.
-        .map_err(|_| not_found())?;
-    let held = record
-        .durable_executions
-        .get(name)
-        .filter(|held| held.execution_id == execution_id && held.version == version);
-    match held {
-        Some(_) => Ok((record, name.to_string())),
-        None => Err(not_found()),
-    }
-}
-
 /// The ARN one INVOCATION addresses: the function the `FunctionName`/`Qualifier` pair names,
 /// spelled with exactly the qualifier the REQUEST named.
 ///
@@ -4355,31 +4316,7 @@ pub fn resolve_function<'a>(
     region: &str,
     now: SystemTime,
 ) -> Result<(&'a mut FunctionRecord, String), ResolveFailure> {
-    let reference = parse_function_reference(function_name).ok_or_else(|| {
-        ResolveFailure::Malformed(format!(
-            "1 validation error detected: Value '{function_name}' at 'functionName' failed to \
-             satisfy constraint: Member must satisfy one of the documented name formats (name, \
-             name:qualifier, partial ARN or function ARN)"
-        ))
-    })?;
-
-    // Both the name's own qualifier and the `Qualifier` parameter name a version, so a
-    // request carrying two different ones names no single resource. The refusal states the
-    // requirement and nothing of the request: the two values are the caller's own, and the
-    // sentence says which of them disagree.
-    let version = match (reference.qualifier.as_deref(), qualifier) {
-        (Some(from_name), Some(from_query)) if from_name != from_query => {
-            // The sentence is AWS's fixed text for this condition and carries NOTHING of
-            // the request: the caller sent both halves, so naming them back says no more
-            // than that the two disagree.
-            return Err(ResolveFailure::Malformed(
-                DERIVED_QUALIFIER_MISMATCH_MESSAGE.to_string(),
-            ))
-        }
-        (Some(from_name), _) => from_name.to_string(),
-        (None, Some(from_query)) => from_query.to_string(),
-        (None, None) => VERSION_LATEST.to_string(),
-    };
+    let (reference, version) = addressed_function_version(function_name, qualifier)?;
 
     // A Lambda function is a REGIONAL resource: it lives in the Region it was created in
     // and is reachable only through that Region's endpoint. So a reference that NAMES a
@@ -4410,6 +4347,49 @@ pub fn resolve_function<'a>(
         return Err(ResolveFailure::NotFound(format!("Function not found: {arn}")));
     }
     Ok((record, version))
+}
+
+/// What a `FunctionName`/`Qualifier` pair ADDRESSES, read as a REQUEST and with no store
+/// touched: the reference the name is in one of its documented forms, and the version label
+/// the pair names — the name's own qualifier, else the `Qualifier` parameter's, else the
+/// unpublished version an unqualified request resolves to.
+///
+/// It is the first half of [`resolve_function`], split out so an operation that has to
+/// CLASSIFY the version a request names before it looks anything up — a delete, which
+/// serves a published version number and not an alias ([`crate::ops::delete_function`]) —
+/// asks exactly the same question, in exactly the same order, as the resolution that follows
+/// it: a name in none of the documented forms and a pair whose two halves disagree are both
+/// stated here, ahead of anything about the store.
+pub fn addressed_function_version(
+    function_name: &str,
+    qualifier: Option<&str>,
+) -> Result<(FunctionReference, String), ResolveFailure> {
+    let reference = parse_function_reference(function_name).ok_or_else(|| {
+        ResolveFailure::Malformed(format!(
+            "1 validation error detected: Value '{function_name}' at 'functionName' failed to \
+             satisfy constraint: Member must satisfy one of the documented name formats (name, \
+             name:qualifier, partial ARN or function ARN)"
+        ))
+    })?;
+
+    // Both the name's own qualifier and the `Qualifier` parameter name a version, so a
+    // request carrying two different ones names no single resource. The refusal states the
+    // requirement and nothing of the request: the two values are the caller's own, and the
+    // sentence says which of them disagree.
+    let version = match (reference.qualifier.as_deref(), qualifier) {
+        (Some(from_name), Some(from_query)) if from_name != from_query => {
+            // The sentence is AWS's fixed text for this condition and carries NOTHING of
+            // the request: the caller sent both halves, so naming them back says no more
+            // than that the two disagree.
+            return Err(ResolveFailure::Malformed(
+                DERIVED_QUALIFIER_MISMATCH_MESSAGE.to_string(),
+            ))
+        }
+        (Some(from_name), _) => from_name.to_string(),
+        (None, Some(from_query)) => from_query.to_string(),
+        (None, None) => VERSION_LATEST.to_string(),
+    };
+    Ok((reference, version))
 }
 
 /// Resolve a `PolicyResourceArn` — the `{ResourceArn}` label the resource-policy
@@ -4669,3 +4649,10 @@ pub use durable_execution_record::*;
 /// a handler names them as `crate::state::…`.
 mod function_configuration;
 pub use function_configuration::*;
+
+/// How a `DurableExecutionArn` is READ — the composite identifier one durable execution is
+/// addressed by, and the three answers a value that addresses none gets — lives in
+/// [`durable_execution_arn`]: see the module's own header. Every item is re-exported here, so
+/// a handler names them as `crate::state::…`.
+mod durable_execution_arn;
+pub use durable_execution_arn::*;

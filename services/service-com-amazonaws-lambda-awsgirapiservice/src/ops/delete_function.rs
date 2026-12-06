@@ -171,6 +171,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx);
+
+        // What the request ADDRESSES, read before anything is looked up: the identifier in
+        // one of its documented forms, and the version the pair names — the name's own
+        // qualifier, else the `Qualifier` parameter's, else the unpublished version
+        // (`crate::state::addressed_function_version`, the same reading the resolution below
+        // makes, so a pair whose two halves disagree is still stated first).
+        let (_, addressed_version) = crate::state::addressed_function_version(
+            &input.function_name,
+            input.qualifier.as_deref(),
+        )
+        .map_err(|failure| match failure {
+            crate::state::ResolveFailure::Malformed(message)
+            | crate::state::ResolveFailure::NotFound(message) => {
+                DeleteFunctionErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        r#type: None,
+                        message: Some(message),
+                    },
+                )
+            }
+        })?;
+
+        // A qualifier in the ALIAS namespace names an alias of the function, which this API
+        // does not delete: the restriction is AWS's own
+        // (`crate::state::ALIAS_DELETION_UNSUPPORTED_MESSAGE`), and it is about the REQUEST,
+        // so it is stated before the pair is resolved — a function that exists is not
+        // reported as missing because the alias the call named does not.
+        if crate::state::is_alias_name(&addressed_version) {
+            return Err(DeleteFunctionErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    r#type: None,
+                    message: Some(
+                        crate::state::ALIAS_DELETION_UNSUPPORTED_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         let (record, version) = crate::state::resolve_function(

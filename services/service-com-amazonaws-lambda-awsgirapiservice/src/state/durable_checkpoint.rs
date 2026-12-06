@@ -76,6 +76,26 @@ pub fn mint_checkpoint_token() -> String {
     )
 }
 
+/// Whether `token` has the FORM of a token this service minted: the base64 of the bytes
+/// [`mint_checkpoint_token`] encodes, which is what the inverse reading here decodes.
+///
+/// The member is OPAQUE to the caller — "a unique token that identifies the current
+/// checkpoint state", which a client only ever sends back as it was handed it — so a value
+/// outside that form identifies no checkpoint state of ANY execution, and saying so needs no
+/// execution: it is a fact about the request, which is why the operations taking the member
+/// ask it before they resolve the `DurableExecutionArn` beside it and refuse it with
+/// [`INVALID_CHECKPOINT_TOKEN_MESSAGE`]. Whether a well-formed token is the CURRENT one is
+/// the execution's own question ([`DurableExecutionRecord::checkpoint_token_is_current`]),
+/// answered with the same sentence.
+///
+/// The model's `@pattern` admits base64 text that decodes to any width, and the length it
+/// admits reaches 2048, so the pattern the boundary applies does not settle this.
+#[must_use]
+pub fn checkpoint_token_has_minted_form(token: &str) -> bool {
+    ::base64::Engine::decode(&::base64::engine::general_purpose::STANDARD, token)
+        .is_ok_and(|bytes| ::uuid::Uuid::from_slice(&bytes).is_ok())
+}
+
 impl DurableExecutionRecord {
     /// The token a checkpoint of this execution must carry right now, and `None` for an
     /// execution whose history is closed.

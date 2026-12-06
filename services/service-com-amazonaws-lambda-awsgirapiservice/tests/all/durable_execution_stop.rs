@@ -70,11 +70,17 @@ const EVENT_EXECUTION_TIMED_OUT: &str = "ExecutionTimedOut";
 /// The unpublished version label, as the model's `Version` pattern spells it.
 const VERSION_LATEST: &str = "$LATEST";
 
-/// The refusal sentence a `DurableExecutionArn` naming no execution gets, as this service
-/// words every resource-shaped refusal.
+/// The refusal sentence a `DurableExecutionArn` naming no execution OF A FUNCTION THIS
+/// EMULATOR HOLDS gets, as this service words every resource-shaped refusal.
 fn not_found_sentence(arn: &str) -> String {
     format!("Durable execution not found: {arn}")
 }
+
+/// The WHOLE sentence the durable-execution API date answers when the FUNCTION the
+/// identifier names is not one this account holds at the version it names: the identifier is
+/// read function-first, so the missing resource is the function and the sentence names
+/// nothing of the request (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`).
+const FUNCTION_NOT_FOUND: &str = "Function not found";
 
 /// `Invoke` on `reference` (with `query` appended), naming `execution` as the durable
 /// execution and carrying `payload`.
@@ -579,6 +585,10 @@ struct MissingCase {
     case: &'static str,
     /// Builds the ARN to stop out of the handle a real start answered.
     arn: fn(&str) -> String,
+    /// Whether the part swapped out is the FUNCTION the identifier names — then the missing
+    /// resource is the function, and the refusal is [`FUNCTION_NOT_FOUND`] rather than the
+    /// execution-keyed sentence.
+    names_no_function: bool,
 }
 
 /// The rows: each component of the handle swapped for one that names nothing — the
@@ -589,14 +599,17 @@ fn missing_cases() -> Vec<MissingCase> {
         MissingCase {
             case: "a function this emulator does not hold",
             arn: |handle| handle.replace("durable-missing", "no-such-function"),
+            names_no_function: true,
         },
         MissingCase {
             case: "a version the execution does not run under",
             arn: |handle| handle.replace(":$LATEST/", ":7/"),
+            names_no_function: true,
         },
         MissingCase {
             case: "an execution name nothing started",
             arn: |handle| handle.replace("/live-execution/", "/no-such-execution/"),
+            names_no_function: false,
         },
         MissingCase {
             case: "the right execution under another id",
@@ -606,6 +619,7 @@ fn missing_cases() -> Vec<MissingCase> {
                     .map_or(handle, |(head, _)| head);
                 format!("{prefix}/0123456789abcdef0123456789abcdef")
             },
+            names_no_function: false,
         },
     ]
 }
@@ -648,12 +662,17 @@ async fn a_stop_of_an_execution_nothing_started_is_refused() {
             case.case,
             answer.error_code()
         );
+        let expected = if case.names_no_function {
+            FUNCTION_NOT_FOUND.to_string()
+        } else {
+            not_found_sentence(&arn)
+        };
         assert_eq!(
             answer
                 .string("message")
                 .or_else(|| answer.string("Message")),
-            Some(not_found_sentence(&arn)),
-            "case {:?}: expected the refusal to name the execution asked about, got {}",
+            Some(expected.clone()),
+            "case {:?}: expected {expected:?}, got {}",
             case.case,
             String::from_utf8_lossy(&answer.body)
         );

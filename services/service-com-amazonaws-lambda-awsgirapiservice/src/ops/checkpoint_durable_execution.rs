@@ -189,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
 
+        // "A unique token that identifies the current checkpoint state": the token is OPAQUE
+        // — a caller only ever sends back one this service handed it — so a value that is not
+        // the encoding of a token this service mints identifies no checkpoint state of any
+        // execution, whatever the request's `DurableExecutionArn` names. That is settled on
+        // the REQUEST, so it is answered before the execution is resolved, and with the
+        // token's own refusal rather than with a not-found of the execution
+        // (`crate::state::checkpoint_token_has_minted_form`).
+        if !crate::state::checkpoint_token_has_minted_form(&input.checkpoint_token) {
+            return Err(invalid_parameter(
+                crate::state::INVALID_CHECKPOINT_TOKEN_MESSAGE.to_string(),
+            ));
+        }
+
         // The updates this checkpoint carries, BOUNDED before anything else is done: the
         // model puts no length on `OperationUpdates`, so the count is the caller's, and the
         // work of applying a checkpoint is one append per update. A request carrying more
@@ -268,12 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             now,
         )
-        .map_err(|failure| {
-            invalid_parameter(match failure {
-                crate::state::ResolveFailure::Malformed(message)
-                | crate::state::ResolveFailure::NotFound(message) => message,
-            })
-        })?;
+        .map_err(|failure| invalid_parameter(failure.into_message()))?;
         let Some(execution) = record.durable_executions.get_mut(&name) else {
             return Err(invalid_parameter(
                 crate::state::durable_execution_not_found_message(&input.durable_execution_arn),

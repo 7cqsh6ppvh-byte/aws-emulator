@@ -374,12 +374,12 @@ fn invalid_parameter(message: String) -> ListDurableExecutionsByFunctionError {
 /// It names the resource that is missing and nothing of the request: not the name the
 /// caller sent, and not the ARN this service resolved it to — unlike the sentence the
 /// function operations of the earlier Lambda API dates carry, which appends that ARN
-/// (`crate::state::resolve_function`'s `Function not found: <arn>`). Recorded behaviour:
-/// corpus `simparity-wire-aws-v1`, fixture
-/// `lambda-durable-execution-list-and-callback-errors`, step `task#1`, where this
-/// operation on a function nobody created is answered `404 ResourceNotFoundException` with
-/// `Message` exactly this.
-const FUNCTION_NOT_FOUND: &str = "Function not found";
+/// (`crate::state::resolve_function`'s `Function not found: <arn>`). It is the sentence the
+/// whole durable-execution API date answers for a function it cannot resolve, so it is
+/// stated once, beside the identifier that surface reads
+/// (`crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE`, whose own documentation records
+/// both operations it was observed on).
+const FUNCTION_NOT_FOUND: &str = crate::state::DURABLE_FUNCTION_NOT_FOUND_MESSAGE;
 
 /// The modelled 404 for a function this emulator does not hold, or for a version or alias
 /// of one it does not have: one resolution failure, one sentence.
