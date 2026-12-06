@@ -78,6 +78,11 @@ const ENGINE_FAMILY_CASES: &[EngineFamilyCase] = &[
 
 /// `CreateDBProxy` with its required members, for a proxy of `engine_family`.
 ///
+/// The `Auth` entry is what `DefaultAuthScheme` requires of a create that asks for no
+/// end-to-end IAM authentication ("If you don't specify DefaultAuthScheme or specify this
+/// parameter as NONE, you must specify the Auth option"), so every proxy below is created with
+/// one authentication setting of the `SECRETS` scheme.
+///
 /// `pub(crate)` so a sibling suite of this one test target stands a proxy up the same way
 /// rather than growing a second copy of this call.
 pub(crate) async fn create_proxy(router: &MultiServiceRouter, name: &str, engine_family: &str) {
@@ -91,6 +96,8 @@ pub(crate) async fn create_proxy(router: &MultiServiceRouter, name: &str, engine
                 ("EngineFamily", engine_family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

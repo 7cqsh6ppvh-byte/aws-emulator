@@ -347,6 +347,11 @@ async fn a_proxy_reports_the_vpc_and_the_security_groups_it_is_placed_in() {
             ("DBProxyName", row.name),
             ("EngineFamily", "MYSQL"),
             ("RoleArn", role.as_str()),
+            // A create has to configure how clients authenticate: `DefaultAuthScheme`
+            // publishes "If you don't specify DefaultAuthScheme or specify this parameter as
+            // NONE, you must specify the Auth option".
+            ("Auth.member.1.AuthScheme", "SECRETS"),
+            ("Auth.member.1.IAMAuth", "DISABLED"),
         ];
         for (key, value) in owned.iter().chain(named.iter()) {
             members.push((key.as_str(), value.as_str()));

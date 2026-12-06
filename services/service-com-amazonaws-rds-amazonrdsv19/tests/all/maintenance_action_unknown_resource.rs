@@ -4,13 +4,13 @@
 //! depends on nothing but the value: not on what the store holds, and not on how often it is
 //! asked.
 //!
-//! RULE: a value that names no resource of the account is refused as a PARAMETER VALUE —
-//! `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by that value, whole —
-//! whatever kind of resource it names: an ARN of a type that carries no maintenance action and a
-//! DB instance or DB cluster ARN naming nothing earn the same answer. Either way it is an answer
-//! that creates nothing, and the SAME answer whether the account holds no resource at all or
-//! several. (The shapes the rule covers are the sibling suite
-//! `all/maintenance_action_absent_resource.rs`.)
+//! RULE: a value that addresses no resource of this endpoint is refused as a PARAMETER VALUE —
+//! `InvalidParameterValue` (HTTP 400) and `Unknown resource: ` followed by that value, whole — and
+//! an ARN of this service that DOES address one (a DB instance or DB cluster of the request's own
+//! Region and account) is answered `ResourceNotFoundFault` (HTTP 404) and `Resource not found: `
+//! followed by the resource it addresses. Either way it is an answer that creates nothing, and the
+//! SAME answer whether the account holds no resource at all or several. (The shapes each class
+//! covers are the sibling suite `all/maintenance_action_absent_resource.rs`.)
 //!
 //! What this suite varies is everything AROUND the value: the store (empty, then holding
 //! instances and a cluster), the repetition (the same call again, and again), and whether a
@@ -28,7 +28,10 @@ use crate::db_instances::{
 };
 // The rule's own suite owns the wording and the call; this one reads both from there so the
 // sentence is stated in exactly one place.
-use crate::maintenance_action_absent_resource::{apply, ACCOUNT, INVALID_PARAMETER_VALUE, UNKNOWN_RESOURCE};
+use crate::maintenance_action_absent_resource::{
+    apply, ACCOUNT, INVALID_PARAMETER_VALUE, RESOURCE_NOT_FOUND, RESOURCE_NOT_FOUND_FAULT,
+    UNKNOWN_RESOURCE,
+};
 
 /// The one value every parameter-refusal call below carries: a well-formed ARN of this account
 /// and region naming a resource type that carries no maintenance action at all.
@@ -60,19 +63,21 @@ async fn expect_unknown(router: &MultiServiceRouter, case: &str, resource: &str)
     );
 }
 
-/// Assert the same refusal for a DB instance ARN that names nothing: the value echoed whole.
+/// Assert the answer a DB instance ARN this endpoint addresses and this store does not hold
+/// earns: the resource reported absent, named by the identifier the ARN carries.
 async fn expect_absent(router: &MultiServiceRouter, case: &str) {
     let body = expect_error(
         case,
         apply(router, &absent_instance_arn()).await,
-        400,
-        INVALID_PARAMETER_VALUE,
+        404,
+        RESOURCE_NOT_FOUND_FAULT,
     );
     let message = text(&body, "Message");
     assert_eq!(
         message,
-        format!("{UNKNOWN_RESOURCE}{}", absent_instance_arn()),
-        "case {case:?}: expected the refusal to echo the ARN whole, got {message:?}"
+        format!("{RESOURCE_NOT_FOUND}{ABSENT_INSTANCE}"),
+        "case {case:?}: expected the resource the ARN addresses to be reported absent, got \
+         {message:?}"
     );
 }
 

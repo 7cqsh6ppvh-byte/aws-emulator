@@ -9,6 +9,12 @@
 //! connects to, and `DescribeDBProxyTargets` reports them — and with the one target group
 //! every proxy has, named `default`.
 //!
+//! A proxy has to be created with a way to authenticate its clients: `DefaultAuthScheme`
+//! publishes "If you don't specify DefaultAuthScheme or specify this parameter as NONE, you
+//! must specify the Auth option", so a request carrying neither is refused before any subnet
+//! is resolved, any listener is bound or any record is stored
+//! ([`crate::state::configures_no_client_authentication`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -210,6 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let auth = input.auth.unwrap_or_default();
         crate::state::check_user_auth_config(&auth)
             .map_err(CreateDBProxyError::invalid_parameter_value)?;
+        // The two members that configure how a proxy authenticates its clients cannot BOTH be
+        // left out: `DefaultAuthScheme` publishes "If you don't specify DefaultAuthScheme or
+        // specify this parameter as NONE, you must specify the Auth option", so a request that
+        // names no `Auth` entry and asks for no end-to-end IAM authentication is a combination
+        // this request cannot have (`crate::state::configures_no_client_authentication`). Refused
+        // HERE, before anything is resolved, bound or stored: the proxy this create would leave
+        // behind would publish a database-login endpoint with no authentication configuration
+        // behind it at all.
+        if crate::state::configures_no_client_authentication(
+            input.default_auth_scheme.as_deref(),
+            &auth,
+        ) {
+            return Err(CreateDBProxyError::invalid_parameter_combination(
+                crate::state::AUTH_REQUIRED_WITHOUT_END_TO_END_IAM_MESSAGE,
+            ));
+        }
         let tags = input.tags.unwrap_or_default();
         crate::state::check_tags(&tags).map_err(CreateDBProxyError::invalid_parameter_value)?;
         // "The EC2 subnet IDs for the proxy": a value that is not a subnet id names no
@@ -238,6 +260,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
         let vpc_id = vpcs.into_iter().next();
+
+        // An endpoint that answers on IPv6 can only be placed in subnets that are addressed in
+        // IPv6: `EndpointNetworkType` publishes the constraint "If you specify IPV6 or DUAL, the
+        // VPC and all subnets must have an IPv6 CIDR block"
+        // (`crate::state::endpoint_network_type_needs_ipv6`). WHETHER a subnet carries one is the
+        // fact of the service that owns subnets, so it is read off the records EC2 answered with
+        // above, and the first subnet of the request's own list that carries none is what the
+        // refusal names — a combination of members this request cannot have, refused before the
+        // listener is bound or the record stored, so nothing of a refused proxy is left behind.
+        if crate::state::endpoint_network_type_needs_ipv6(input.endpoint_network_type.as_deref()) {
+            if let Some(subnet_id) = zones.first_without_ipv6_cidr(&input.vpc_subnet_ids) {
+                return Err(CreateDBProxyError::invalid_parameter_combination(
+                    crate::state::not_a_dual_stack_subnet_message(&subnet_id),
+                ));
+            }
+        }
 
         // "One or more VPC security group IDs to associate with the new proxy": a request
         // that names NONE does not leave the proxy outside every security group. A resource

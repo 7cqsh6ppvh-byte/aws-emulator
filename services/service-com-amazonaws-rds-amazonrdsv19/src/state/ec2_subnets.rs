@@ -124,6 +124,13 @@ pub struct SubnetZones {
     /// members the record carried: whether the account HOLDS the subnet is its own fact,
     /// never inferred from the zone or the VPC the record happened to name.
     held: BTreeSet<String>,
+    /// Every identifier EC2 reported an IPv6 CIDR block association for: the subnets the
+    /// owner of subnets addresses in IPv6 as well as in IPv4.
+    ///
+    /// Which address families a subnet is addressed in is that owner's fact, so it is read off
+    /// its record like the zone and the VPC above, and an identifier that is absent here is one
+    /// EC2 reported no IPv6 block for — or one it was never asked about.
+    ipv6_by_id: BTreeSet<String>,
     /// Whether the owner of subnets ANSWERED every question asked of it. `false` where no
     /// hop could be made at all, which is the one case an absent entry says nothing about
     /// whether the account holds the subnet — so it defaults to `false`, and nothing is
@@ -180,6 +187,38 @@ impl SubnetZones {
             .filter(|subnet_id| named.insert(subnet_id.as_str()))
             .cloned()
             .collect()
+    }
+
+    /// Whether EC2 reports the subnet `subnet_id` as carrying an IPv6 CIDR block — a DUAL-STACK
+    /// subnet, one addressed in IPv6 beside its IPv4 block.
+    ///
+    /// `false` for an identifier EC2 answered no IPv6 association for, and for one it answered
+    /// nothing about at all; [`Self::first_without_ipv6_cidr`] is what separates those two.
+    #[must_use]
+    pub fn addressed_in_ipv6(&self, subnet_id: &str) -> bool {
+        self.ipv6_by_id.contains(subnet_id)
+    }
+
+    /// The FIRST identifier in `subnet_ids`, in the order the request named them, that EC2 holds
+    /// a subnet for and reports NO IPv6 CIDR block on: the first subnet of the list that is not
+    /// a dual-stack subnet.
+    ///
+    /// `None` where every subnet EC2 answered for carries one — and for a list asked about where
+    /// the owner of subnets could not be reached or answered with an error, which is evidence of
+    /// nothing: a subnet this service was told nothing about is no evidence of a subnet without
+    /// an IPv6 block, exactly as it is no evidence of a subnet the account does not hold
+    /// ([`Self::absent`]).
+    #[must_use]
+    pub fn first_without_ipv6_cidr(&self, subnet_ids: &[String]) -> Option<String> {
+        if !self.answered {
+            return None;
+        }
+        subnet_ids
+            .iter()
+            .find(|subnet_id| {
+                self.held.contains(subnet_id.as_str()) && !self.addressed_in_ipv6(subnet_id)
+            })
+            .cloned()
     }
 
     /// The VPC EC2 reports the subnet `subnet_id` belongs to, or `None` where it answered for
@@ -326,6 +365,21 @@ pub async fn subnet_zones(
                         zones
                             .vpc_by_id
                             .insert(subnet_id.to_string(), vpc_id.to_string());
+                    }
+                    // And so are the address families it is reachable on: a subnet carrying an
+                    // IPv6 CIDR block is a dual-stack subnet, which is what a resource placed
+                    // in it needs to answer on IPv6 at all.
+                    let addressed_in_ipv6 =
+                        subnet
+                            .ipv6_cidr_block_association_set()
+                            .iter()
+                            .any(|association| {
+                                association
+                                    .ipv6_cidr_block()
+                                    .is_some_and(|cidr| !cidr.is_empty())
+                            });
+                    if addressed_in_ipv6 {
+                        zones.ipv6_by_id.insert(subnet_id.to_string());
                     }
                 }
             }

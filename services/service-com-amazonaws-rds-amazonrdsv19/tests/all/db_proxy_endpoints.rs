@@ -113,6 +113,16 @@ async fn create_proxy_for(router: &MultiServiceRouter, row: &ProxyCase) {
             (*subnet).to_string(),
         ));
     }
+    // What `DefaultAuthScheme` requires of a create that asks for no end-to-end IAM
+    // authentication: one authentication setting of the `SECRETS` scheme.
+    params.push((
+        "Auth.member.1.AuthScheme".to_string(),
+        "SECRETS".to_string(),
+    ));
+    params.push((
+        "Auth.member.1.IAMAuth".to_string(),
+        "DISABLED".to_string(),
+    ));
     for (index, group) in row.security_groups.iter().enumerate() {
         params.push((
             format!("VpcSecurityGroupIds.member.{}", index + 1),
@@ -544,6 +554,8 @@ async fn the_default_endpoint_reports_the_state_the_proxy_is_in() {
                 ("EngineFamily", "MYSQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", "subnet-0a1b2c3d"),
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

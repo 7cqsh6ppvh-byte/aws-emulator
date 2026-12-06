@@ -78,6 +78,10 @@ async fn available_proxy(
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
                 ("RequireTLS", if require_tls { "true" } else { "false" }),
+                // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
+                // IAM authentication: one authentication setting of the `SECRETS` scheme.
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

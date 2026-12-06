@@ -359,6 +359,13 @@ async fn given_proxy(
         params.push(("Auth.member.1.SecretArn", secret_arn));
         params.push(("Auth.member.1.UserName", "emu_app"));
         params.push(("Auth.member.1.IAMAuth", "DISABLED"));
+    } else {
+        // A create still has to configure how clients authenticate — `DefaultAuthScheme`
+        // publishes "If you don't specify DefaultAuthScheme or specify this parameter as NONE,
+        // you must specify the Auth option" — so a proxy set up with no secret carries the
+        // authentication setting without one.
+        params.push(("Auth.member.1.AuthScheme", "SECRETS"));
+        params.push(("Auth.member.1.IAMAuth", "DISABLED"));
     }
     rds_ok(router, name, "CreateDBProxy", &params).await;
     let deadline = Instant::now() + CLOCK_BUDGET;

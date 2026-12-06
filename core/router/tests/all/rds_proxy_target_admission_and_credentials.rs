@@ -398,6 +398,13 @@ async fn create_proxy(
         members.push(("Auth.member.1.SecretArn", secret_arn));
         members.push(("Auth.member.1.AuthScheme", "SECRETS"));
         members.push(("Auth.member.1.IAMAuth", "DISABLED"));
+    } else {
+        // A create still has to configure how clients authenticate — `DefaultAuthScheme`
+        // publishes "If you don't specify DefaultAuthScheme or specify this parameter as NONE,
+        // you must specify the Auth option" — so a row that names no secret carries the
+        // authentication setting without one.
+        members.push(("Auth.member.1.AuthScheme", "SECRETS"));
+        members.push(("Auth.member.1.IAMAuth", "DISABLED"));
     }
     rds(router, "CreateDBProxy", &members).await
 }

@@ -1914,6 +1914,10 @@ async fn the_proxy_target_operations_keep_their_not_found_faults_apart() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
+                // IAM authentication: one authentication setting of the `SECRETS` scheme.
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,
@@ -1928,6 +1932,8 @@ async fn the_proxy_target_operations_keep_their_not_found_faults_apart() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,
@@ -1944,6 +1950,8 @@ async fn the_proxy_target_operations_keep_their_not_found_faults_apart() {
                 ("EngineFamily", "MYSQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", "not-a-subnet"),
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

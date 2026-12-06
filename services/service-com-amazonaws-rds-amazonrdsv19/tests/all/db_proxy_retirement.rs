@@ -149,6 +149,10 @@ async fn create_proxy_in(
         ("EngineFamily", engine_family),
         ("RoleArn", PROXY_ROLE_ARN),
         ("VpcSubnetIds.member.1", SUBNET_ID),
+        // What `DefaultAuthScheme` requires of a create that asks for no end-to-end IAM
+        // authentication: one authentication setting of the `SECRETS` scheme.
+        ("Auth.member.1.AuthScheme", "SECRETS"),
+        ("Auth.member.1.IAMAuth", "DISABLED"),
     ];
     params.extend_from_slice(extra);
     expect_ok(
@@ -483,6 +487,8 @@ async fn a_retired_proxy_frees_its_name_and_takes_what_it_held_with_it() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

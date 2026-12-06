@@ -139,6 +139,10 @@ async fn create_proxy(router: &MultiServiceRouter, case: &str, proxy: &str, fami
                 ("EngineFamily", family),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", "subnet-0a1b2c3d"),
+                // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
+                // IAM authentication: one authentication setting of the `SECRETS` scheme.
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

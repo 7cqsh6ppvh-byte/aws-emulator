@@ -278,6 +278,12 @@ async fn a_proxy_a_stack_declares_exists_in_rds_once_the_stack_reports_it_create
                 "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
                 "      VpcSubnetIds:\n",
                 "        - subnet-0123456789abcdef0\n",
+                // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy
+                // created with no end-to-end IAM authentication of its own.
+                "      Auth:\n",
+                "        - AuthScheme: SECRETS\n",
+                "          IAMAuth: DISABLED\n",
+                "          SecretArn: arn:aws:secretsmanager:us-east-1:000000000000:secret:s\n",
                 "  Targets:\n",
                 "    Type: AWS::RDS::DBProxyTargetGroup\n",
                 "    Properties:\n",
@@ -528,6 +534,12 @@ async fn a_target_group_registers_a_database_the_stack_did_not_create() {
         "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
         "      VpcSubnetIds:\n",
         "        - subnet-0123456789abcdef0\n",
+        // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy created
+        // with no end-to-end IAM authentication of its own.
+        "      Auth:\n",
+        "        - AuthScheme: SECRETS\n",
+        "          IAMAuth: DISABLED\n",
+        "          SecretArn: arn:aws:secretsmanager:us-east-1:000000000000:secret:m\n",
         "  Targets:\n",
         "    Type: AWS::RDS::DBProxyTargetGroup\n",
         "    Properties:\n",
@@ -610,6 +622,12 @@ async fn deleting_a_stack_deletes_the_proxy_and_the_registrations_it_created() {
         "      RoleArn: arn:aws:iam::000000000000:role/cfn-probe-rds-proxy\n",
         "      VpcSubnetIds:\n",
         "        - subnet-0123456789abcdef0\n",
+        // `AWS::RDS::DBProxy` declares `Auth`, which Amazon RDS requires of a proxy created
+        // with no end-to-end IAM authentication of its own.
+        "      Auth:\n",
+        "        - AuthScheme: SECRETS\n",
+        "          IAMAuth: DISABLED\n",
+        "          SecretArn: arn:aws:secretsmanager:us-east-1:000000000000:secret:d\n",
         "  Targets:\n",
         "    Type: AWS::RDS::DBProxyTargetGroup\n",
         "    Properties:\n",

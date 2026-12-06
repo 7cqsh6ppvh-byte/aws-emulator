@@ -225,6 +225,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let vpc_id = vpcs.into_iter().next();
 
+        // The same constraint `CreateDBProxy` holds a proxy's placement to: an endpoint that
+        // answers on IPv6 can only be placed in subnets addressed in IPv6, since
+        // `EndpointNetworkType` publishes "If you specify IPV6 or DUAL, the VPC and all subnets
+        // must have an IPv6 CIDR block" (`crate::state::endpoint_network_type_needs_ipv6`).
+        // WHETHER a subnet carries one is read off the records EC2 answered with above, and the
+        // refusal names the first subnet of the request's own list that carries none — decided
+        // before the listener is bound or the record stored.
+        if crate::state::endpoint_network_type_needs_ipv6(input.endpoint_network_type.as_deref()) {
+            if let Some(subnet_id) = zones.first_without_ipv6_cidr(&input.vpc_subnet_ids) {
+                return Err(CreateDBProxyEndpointError::invalid_parameter_combination(
+                    crate::state::not_a_dual_stack_subnet_message(&subnet_id),
+                ));
+            }
+        }
+
         // "The default is the default security group for the VPC": a request that names no
         // group does not leave the endpoint outside every security group, so the group it is
         // placed in is the one the owner of security groups created with that VPC. A VPC this

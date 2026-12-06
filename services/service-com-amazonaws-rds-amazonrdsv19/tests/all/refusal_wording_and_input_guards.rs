@@ -143,6 +143,10 @@ async fn a_db_proxy_name_that_resolves_no_proxy_is_quoted_in_the_refusal() {
                 ("EngineFamily", "POSTGRESQL"),
                 ("RoleArn", PROXY_ROLE_ARN),
                 ("VpcSubnetIds.member.1", SUBNET_ID),
+                // What `DefaultAuthScheme` requires of a create that asks for no end-to-end
+                // IAM authentication: one authentication setting of the `SECRETS` scheme.
+                ("Auth.member.1.AuthScheme", "SECRETS"),
+                ("Auth.member.1.IAMAuth", "DISABLED"),
             ],
         )
         .await,

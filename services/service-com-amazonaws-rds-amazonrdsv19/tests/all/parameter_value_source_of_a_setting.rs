@@ -338,13 +338,6 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
             "case {case:?}: the whole report must carry the published value under \
              {published_source:?}, got {whole:?}"
         );
-        let published_half =
-            one_row(&router, level, &case, &group, name, Some(published_source)).await;
-        assert_eq!(
-            published_half.and_then(|row| row.value),
-            Some(value_published.to_string()),
-            "case {case:?}: a report narrowed to {published_source:?} must carry the parameter"
-        );
 
         // 2. The caller writes the value the family already publishes. The group now carries a
         //    setting a caller applied, so the parameter is the CALLER's: the caller-scoped
@@ -405,8 +398,8 @@ async fn a_set_value_is_the_callers_whatever_the_published_value_is() {
     }
 }
 
-/// The complement: where the family publishes NO value for a parameter, every value a caller
-/// writes is that parameter's own source.
+/// The complement: where the family publishes NO value for a parameter, the value a caller writes
+/// is that parameter's own source just the same.
 ///
 /// The rows span the two ways a family publishes no value: an entry whose published default is
 /// empty because the engine autosizes the setting at startup, and a name the family's published

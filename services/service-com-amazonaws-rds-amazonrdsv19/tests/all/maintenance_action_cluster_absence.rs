@@ -5,19 +5,19 @@
 //!
 //! RULE: which resource TYPE the value addresses decides the report.
 //!
-//! * A value that ADDRESSES A DB CLUSTER — an ARN of this service whose resource type is
-//!   `cluster` (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — is resolved as a
-//!   RESOURCE, so one naming a cluster this service holds nothing under is reported ABSENT: the
-//!   modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
+//! * A value that ADDRESSES ONE OF THE RESOURCES THAT CARRY PENDING MAINTENANCE ACTIONS — an ARN
+//!   of this service whose resource type is `cluster` or `db`
+//!   (`arn:aws:rds:<region>:<account>:cluster:<identifier>`) — is resolved as a
+//!   RESOURCE, so one naming a cluster or an instance this service holds nothing under is reported
+//!   ABSENT: the modelled `ResourceNotFoundFault` (`smithy_query(query="operation",
 //!   operation="ApplyPendingMaintenanceAction")` lists it at HTTP 404 with awsQuery code
 //!   `ResourceNotFoundFault`, "The specified resource ID was not found."), whose message is the
-//!   fixed text `Resource not found: ` followed by the cluster IDENTIFIER the ARN carries — what
+//!   fixed text `Resource not found: ` followed by the resource IDENTIFIER the ARN carries — what
 //!   the lookup was for, never the whole ARN.
-//! * EVERY OTHER value that names no resource of the account — a DB instance ARN, an ARN of a
-//!   resource type that carries no maintenance action, another vendor's ARN, a value that is no
-//!   ARN at all — stays judged as a parameter VALUE: the Query API's `InvalidParameterValue`
-//!   (HTTP 400) and the fixed text `Unknown resource: ` followed by the value the member carried,
-//!   WHOLE.
+//! * EVERY OTHER value that names no resource of the account — an ARN of a resource type that
+//!   carries no maintenance action, another vendor's ARN, a value that is no ARN at all — stays
+//!   judged as a parameter VALUE: the Query API's `InvalidParameterValue` (HTTP 400) and the fixed
+//!   text `Unknown resource: ` followed by the value the member carried, WHOLE.
 //!
 //! The rows span what the rule generalises over: the resource type the value addresses, and — for
 //! the cluster half — the ARN's region, account and partition, the identifier's length at the
@@ -40,9 +40,9 @@ use crate::maintenance_action_absent_resource::{
     apply, ACCOUNT, INVALID_PARAMETER_VALUE, UNKNOWN_RESOURCE,
 };
 
-/// The code and the fixed half of the sentence a value that addresses an absent DB cluster is
-/// reported with, written out here rather than read off the crate under test: the wording is part
-/// of what this suite pins, so a drift away from it must fail.
+/// The code and the fixed half of the sentence a value that addresses an absent DB cluster or DB
+/// instance is reported with, written out here rather than read off the crate under test: the
+/// wording is part of what this suite pins, so a drift away from it must fail.
 const RESOURCE_NOT_FOUND_FAULT: &str = "ResourceNotFoundFault";
 const RESOURCE_NOT_FOUND: &str = "Resource not found: ";
 
@@ -89,10 +89,11 @@ async fn seed(router: &MultiServiceRouter) {
     wait_for_settle();
 }
 
-/// RULE, the cluster half: a value addressing a DB cluster this service holds nothing under is
-/// the modelled 404, naming the cluster identifier the ARN carries.
+/// RULE, the cluster and instance half: a value addressing a DB cluster or a DB instance this
+/// service holds nothing under is the modelled 404, naming the resource identifier the ARN
+/// carries.
 #[tokio::test]
-async fn a_cluster_arn_that_names_no_cluster_is_the_modelled_not_found() {
+async fn a_maintained_resource_arn_that_names_nothing_is_the_modelled_not_found() {
     let router = emulator();
     seed(&router).await;
 
@@ -160,6 +161,16 @@ async fn a_cluster_arn_that_names_no_cluster_is_the_modelled_not_found() {
             cluster_arn(STORED_INSTANCE),
             STORED_INSTANCE.to_string(),
         ),
+        (
+            "a DB instance ARN for an instance that was never created",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-cluster-absent-db"),
+            "emu-maint-cluster-absent-db".to_string(),
+        ),
+        (
+            "the stored cluster's identifier under the DB instance resource type",
+            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
+            STORED_CLUSTER.to_string(),
+        ),
     ];
 
     for (case, resource, identifier) in &rows {
@@ -173,7 +184,7 @@ async fn a_cluster_arn_that_names_no_cluster_is_the_modelled_not_found() {
         assert_eq!(
             message,
             format!("{RESOURCE_NOT_FOUND}{identifier}"),
-            "case {case:?}: expected the fixed text and the cluster identifier {identifier:?}, \
+            "case {case:?}: expected the fixed text and the resource identifier {identifier:?}, \
              got {message:?}"
         );
         // The second half of the rule: the identifier the ARN carries is what was looked up, so
@@ -226,24 +237,16 @@ async fn a_cluster_arn_that_names_no_cluster_is_the_modelled_not_found() {
     }
 }
 
-/// RULE, the other half: a value that addresses no DB cluster stays a parameter refusal, echoing
-/// the value whole — so the 404 above follows from the resource type the value addresses and not
-/// from the call.
+/// RULE, the other half: a value that addresses neither a DB cluster nor a DB instance stays a
+/// parameter refusal, echoing the value whole — so the 404 above follows from the resource type
+/// the value addresses and not from the call.
 #[tokio::test]
-async fn a_value_that_addresses_no_cluster_stays_a_parameter_refusal() {
+async fn a_value_that_addresses_no_maintained_resource_stays_a_parameter_refusal() {
     let router = emulator();
     seed(&router).await;
 
     // (case, the value the request carries)
     let rows: Vec<(&str, String)> = vec![
-        (
-            "a DB instance ARN for an instance that was never created",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:emu-maint-cluster-absent-db"),
-        ),
-        (
-            "the stored cluster's identifier under the DB instance resource type",
-            format!("arn:aws:rds:{REGION}:{ACCOUNT}:db:{STORED_CLUSTER}"),
-        ),
         (
             "a DB cluster snapshot ARN, a type whose prefix the cluster type is",
             format!("arn:aws:rds:{REGION}:{ACCOUNT}:cluster-snapshot:emu-maint-cluster-cs"),

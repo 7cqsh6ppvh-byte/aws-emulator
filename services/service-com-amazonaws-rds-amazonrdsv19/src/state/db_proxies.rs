@@ -258,9 +258,69 @@ fn check_range(
 /// authentication to the `Auth` list rather than using end-to-end IAM authentication.
 pub const DEFAULT_AUTH_SCHEME_NONE: &str = "NONE";
 
+/// How Amazon RDS states the constraint `CreateDBProxy$DefaultAuthScheme` publishes over the
+/// two members that configure a proxy's authentication: "If you don't specify
+/// `DefaultAuthScheme` or specify this parameter as `NONE`, you must specify the `Auth`
+/// option."
+///
+/// The sentence has no variable part: it states the combination the request cannot have.
+/// `ModifyDBProxy$DefaultAuthScheme` publishes no such constraint, so this belongs to the
+/// create.
+pub const AUTH_REQUIRED_WITHOUT_END_TO_END_IAM_MESSAGE: &str =
+    "If you don't specify DefaultAuthScheme or specify this parameter as NONE, you must \
+     specify the Auth option.";
+
+/// Whether the authentication a create asks for leaves the proxy with NOTHING to authenticate
+/// its clients with: an empty `Auth` list, and a `DefaultAuthScheme` that is absent or
+/// [`DEFAULT_AUTH_SCHEME_NONE`] rather than the end-to-end IAM scheme.
+///
+/// The combination the constraint above forbids, read as the member publishes it: a scheme the
+/// request names in another case names the same scheme, and `Auth` is what carries the
+/// credentials a proxy logs in with, so a proxy configured this way would serve a database-login
+/// endpoint with no authentication configuration behind it at all.
+pub fn configures_no_client_authentication(
+    default_auth_scheme: Option<&str>,
+    auth: &[UserAuthConfig],
+) -> bool {
+    auth.is_empty()
+        && default_auth_scheme
+            .is_none_or(|asked| asked.eq_ignore_ascii_case(DEFAULT_AUTH_SCHEME_NONE))
+}
+
 /// `EndpointNetworkType` / `TargetConnectionNetworkType`: the IPv4 value both default to,
 /// the only network type an emulated proxy endpoint serves.
 pub const NETWORK_TYPE_IPV4: &str = "IPV4";
+
+/// `EndpointNetworkType` — "`IPV6` - The proxy endpoint supports IPv6 only."
+pub const NETWORK_TYPE_IPV6: &str = "IPV6";
+
+/// `EndpointNetworkType` — "`DUAL` - The proxy endpoint supports both IPv4 and IPv6."
+pub const NETWORK_TYPE_DUAL: &str = "DUAL";
+
+/// Whether the `EndpointNetworkType` a request asks for needs the subnets it is placed in to
+/// be addressed in IPv6.
+///
+/// `CreateDBProxy$EndpointNetworkType` and `CreateDBProxyEndpoint$EndpointNetworkType` both
+/// publish the same constraint — "If you specify IPV6 or DUAL, the VPC and all subnets must
+/// have an IPv6 CIDR block" — so an endpoint of either of those two types can only be placed
+/// in subnets that carry one, while the IPv4 default needs none. A request that names no type
+/// at all takes that default ([`NETWORK_TYPE_IPV4`]) and needs none either.
+pub fn endpoint_network_type_needs_ipv6(endpoint_network_type: Option<&str>) -> bool {
+    endpoint_network_type.is_some_and(|asked| {
+        asked.eq_ignore_ascii_case(NETWORK_TYPE_IPV6) || asked.eq_ignore_ascii_case(NETWORK_TYPE_DUAL)
+    })
+}
+
+/// How Amazon RDS refuses an IPv6-capable endpoint placed in a subnet that carries no IPv6
+/// CIDR block: the fixed text `Subnet ` and ` is not a dual stack subnet` around the subnet
+/// the request named.
+///
+/// The variable part is the identifier of the FIRST subnet of the request's own list that is
+/// not a dual-stack subnet — a value the request carried, which is the subnet the caller has
+/// to replace or address in IPv6.
+pub fn not_a_dual_stack_subnet_message(subnet_id: &str) -> String {
+    format!("Subnet {subnet_id} is not a dual stack subnet")
+}
 
 /// `TargetHealth$State` — "`AVAILABLE`", the state of a registered target whose database
 /// this service still holds and whose registration has come into force.
