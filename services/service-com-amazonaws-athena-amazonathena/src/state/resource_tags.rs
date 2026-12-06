@@ -264,19 +264,26 @@ fn tags_cursor(arn: &str, position: usize) -> String {
 }
 
 impl ComAmazonawsAthenaAmazonathenaState {
-    /// The tags the resource `resource` holds at `now`, or `None` when this account holds
-    /// no such resource.
+    /// The tags the resource `resource` of `region` holds at `now`, or `None` when this
+    /// account holds no such resource there.
     ///
     /// A READ: nothing here writes the store, so what the next caller sees is what it saw
-    /// before. The account's default workgroup ([`DEFAULT_WORK_GROUP`]) exists without a
+    /// before. A workgroup is regional ([`WorkGroupRegistry`]), so the Region the tagging call
+    /// was made in is part of resolving one. The account's default workgroup
+    /// ([`DEFAULT_WORK_GROUP`]) exists in every Region without a
     /// record of its own, and holds whatever that record would carry — which is no tags
     /// until a write materialises it.
-    pub fn tags_of(&self, resource: &TaggedResource<'_>, now: SystemTime) -> Option<Vec<Tag>> {
+    pub fn tags_of(
+        &self,
+        region: &str,
+        resource: &TaggedResource<'_>,
+        now: SystemTime,
+    ) -> Option<Vec<Tag>> {
         match *resource {
-            TaggedResource::WorkGroup(name) => match self.work_groups.get(name) {
-                Some(record) => Some(record.tags.clone()),
-                None => (name == DEFAULT_WORK_GROUP).then(Vec::new),
-            },
+            TaggedResource::WorkGroup(name) => self
+                .work_groups
+                .get(region, name)
+                .map(|record| record.tags.clone()),
             TaggedResource::DataCatalog(name) => {
                 self.data_catalogs.get(name).map(|record| record.tags.clone())
             }
@@ -292,12 +299,19 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// refuses rather than creating.
     pub fn tags_of_mut(
         &mut self,
+        region: &str,
         resource: &TaggedResource<'_>,
         now: SystemTime,
     ) -> Option<&mut Vec<Tag>> {
         match *resource {
+            // The account's default workgroup has no record until something writes one (see
+            // [`default_work_group_record`]): a change to it materialises that Region's
+            // record, dated from the instant this account's registries were opened, so the
+            // workgroup a listing already reports is the one the change is held on and no
+            // second copy of it appears ([`WorkGroupRegistry::get_mut`]).
             TaggedResource::WorkGroup(name) => self
-                .work_group_record_mut(name)
+                .work_groups
+                .get_mut(region, name)
                 .map(|record| &mut record.tags),
             TaggedResource::DataCatalog(name) => self
                 .data_catalogs
@@ -308,20 +322,6 @@ impl ComAmazonawsAthenaAmazonathenaState {
                 .reservation_mut(name, now)
                 .map(|record| &mut record.tags),
         }
-    }
-
-    /// The record of the workgroup `name`, for a call that is going to change it.
-    ///
-    /// The account's default workgroup has no record until something writes one (see
-    /// [`default_work_group_record`]): a change to it materialises that record, dated from
-    /// the instant this account's registries were opened, so the workgroup a listing
-    /// already reports is the one the change is held on and no second copy of it appears.
-    fn work_group_record_mut(&mut self, name: &str) -> Option<&mut WorkGroupRecord> {
-        if name == DEFAULT_WORK_GROUP && !self.work_groups.contains_key(name) {
-            let record = default_work_group_record(self.opened_at);
-            self.work_groups.insert(name.to_string(), record);
-        }
-        self.work_groups.get_mut(name)
     }
 
     /// The `NextToken` a `ListTagsForResource` page of the resource `arn` resumed at

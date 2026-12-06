@@ -136,7 +136,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // Check the request on its own terms FIRST, before the store is reached at all: a put
         // whose configuration is larger than this service stores never walks the registry,
@@ -163,8 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // either store their own configuration whole or store nothing, and the one that
         // wrote last is the one a later read reports.
         let mut store = state.lock();
+        let region = crate::state::authorization::region_from_request(ctx.parts());
         store
             .put_capacity_assignments(
+                &region,
                 &input.capacity_reservation_name,
                 input.capacity_assignments,
                 now,

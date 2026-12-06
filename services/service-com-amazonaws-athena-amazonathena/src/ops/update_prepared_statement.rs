@@ -160,11 +160,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // A request that names a workgroup this account does not hold is refused for the
+        // A request that names a workgroup this account does not hold IN THE REGION the call
+        // was signed for is refused for the
         // workgroup itself, as "something wrong with the input to the request" — the class
         // `InvalidRequestException` (HTTP 400) reports, which is how every operation of this
         // service that resolves a `WorkGroup` states that miss.
-        if !store.holds_work_group(&input.work_group) {
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(work_group_not_found());
         }
 

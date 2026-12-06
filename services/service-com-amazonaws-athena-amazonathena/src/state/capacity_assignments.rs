@@ -147,15 +147,17 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// rather than one about a reservation.
     pub fn put_capacity_assignments(
         &mut self,
+        region: &str,
         name: &str,
         assignments: Vec<CapacityAssignment>,
         now: SystemTime,
     ) -> Result<(), String> {
         // A configuration assigns WORKGROUPS, so every name it carries must be one this
-        // account holds — asked of the ONE place a workgroup name is resolved
-        // ([`ComAmazonawsAthenaAmazonathenaState::holds_work_group`]), which is why the
-        // account's default workgroup is assignable without a record of its own.
-        if !assigned_work_groups(&assignments).all(|work_group| self.holds_work_group(work_group))
+        // account holds in the Region of the put — asked of the ONE place a workgroup name is
+        // resolved ([`ComAmazonawsAthenaAmazonathenaState::holds_work_group`]), which is why
+        // the account's default workgroup is assignable without a record of its own.
+        if !assigned_work_groups(&assignments)
+            .all(|work_group| self.holds_work_group(region, work_group))
         {
             return Err(WORK_GROUPS_NOT_FOUND.to_string());
         }

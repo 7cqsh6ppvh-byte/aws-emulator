@@ -157,8 +157,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // A prepared statement BELONGS to a workgroup, so a create naming one this
-        // account does not hold has nowhere to put it.
-        if !store.holds_work_group(&input.work_group) {
+        // account does not hold in the Region the call was signed for has nowhere to put it:
+        // a workgroup exists only in the Region it was created in
+        // (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
 

@@ -288,7 +288,6 @@ async fn a_started_session_reads_back_what_the_start_persisted() {
                 "WorkGroup": WORK_GROUP,
                 "ExecutionRole": SESSION_ROLE,
                 "CopyWorkGroupTags": true,
-                "Tags": [{ "Key": "owner", "Value": "data-platform" }],
                 "EngineConfiguration": bare_engine_configuration(),
             }),
         ),
@@ -645,7 +644,8 @@ async fn a_start_a_workgroup_cannot_run_is_refused() {
 }
 
 /// `ClientRequestToken` makes a start idempotent: a repeat under one token answers with the
-/// session that token already started, and the same token for other parameters describes
+/// session that token already started — a repeat that only re-words the description among
+/// them — and the same token for other parameters describes
 /// another session, which is refused.
 #[tokio::test]
 async fn one_client_request_token_starts_one_session() {
@@ -658,7 +658,6 @@ async fn one_client_request_token_starts_one_session() {
         "Description": "one session",
         "SessionIdleTimeoutInMinutes": SHORTEST_IDLE_TIMEOUT_MINUTES,
         "ExecutionRole": SESSION_ROLE,
-        "Tags": [{ "Key": "owner", "Value": "data-platform" }],
         "EngineConfiguration": { "MaxConcurrentDpus": FEWEST_CONCURRENT_DPUS },
         "ClientRequestToken": token,
     });
@@ -680,17 +679,24 @@ async fn one_client_request_token_starts_one_session() {
          {first:?}"
     );
 
-    // The rows differ along WHICH parameter the reused token changed: each one describes
-    // another session, so the token is not free for it.
-    let changed: Vec<(&str, Value)> = vec![
-        ("the description", json!("another session")),
-        ("the idle timeout", json!(null)),
-        ("the execution role", json!(null)),
-    ];
-    for (case, description) in &changed {
+    // A repeat that only re-words the description describes the SAME session: the
+    // description names nothing the session runs under, so the token replays the first one.
+    let mut reworded = request.clone();
+    reworded["Description"] = json!("another session");
+    let (status, replayed) = start(&router, &reworded).await;
+    assert_eq!(
+        (status, replayed["SessionId"].clone()),
+        (200, first["SessionId"].clone()),
+        "case \"a retry whose description changed\": expected the first session back, got \
+         {status} with {replayed:?}"
+    );
+
+    // The rows differ along WHICH parameter of what the session RUNS the reused token
+    // changed: each one describes another session, so the token is not free for it.
+    let changed = ["the idle timeout", "the execution role"];
+    for case in &changed {
         let mut other = request.clone();
         match *case {
-            "the description" => other["Description"] = description.clone(),
             "the idle timeout" => {
                 other["SessionIdleTimeoutInMinutes"] = json!(LONGEST_IDLE_TIMEOUT_MINUTES)
             }

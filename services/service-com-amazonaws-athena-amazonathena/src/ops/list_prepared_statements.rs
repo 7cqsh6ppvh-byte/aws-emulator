@@ -173,8 +173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // The statements a listing reports are the workgroup's, so a workgroup this account
-        // does not hold has none to list rather than an empty list.
-        if !store.holds_work_group(&input.work_group) {
+        // does not hold in the Region the call was signed for has none to list rather than an
+        // empty list: a workgroup exists only in the Region it was created in
+        // (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
 

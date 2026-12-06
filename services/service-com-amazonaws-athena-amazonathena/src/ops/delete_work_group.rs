@@ -173,10 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // Athena models no not-found error for this operation; naming a workgroup this
-        // account does not hold is "something wrong with the input to the request", which
+        // account does not hold IN THE REGION the call was signed for is "something wrong
+        // with the input to the request", which
         // is what `InvalidRequestException` (HTTP 400) reports. The sentence is the one
         // every operation of this service states a workgroup miss with.
-        if !store.work_groups.contains_key(&input.work_group) {
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
 
@@ -197,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The registry stops holding the workgroup here, and everything only it addressed
         // goes with it.
-        store.delete_work_group(&input.work_group);
+        store.delete_work_group(&region, &input.work_group);
 
         // `DeleteWorkGroupOutput` models no members: that the workgroup is gone is read
         // back through `GetWorkGroup` and `ListWorkGroups`.

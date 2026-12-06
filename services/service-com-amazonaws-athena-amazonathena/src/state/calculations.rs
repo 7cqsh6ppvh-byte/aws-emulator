@@ -300,17 +300,24 @@ impl CalculationRecord {
     }
 
     /// The `CalculationResult` a read reports at `now`: "contains result information. This
-    /// field is populated only if the calculation is COMPLETED".
+    /// field is populated only if the calculation is completed".
     ///
-    /// So a calculation that is still running, one that was cancelled and one that failed
-    /// report none, and a completed one reports the objects its run really wrote — the two
-    /// streams, the folder they are under, and the data format they are in: "the data format
-    /// of the calculation result" is the media type the result was saved as, which for the
-    /// output of a calculation is the text those objects hold
-    /// ([`CALCULATION_OUTPUT_CONTENT_TYPE`]), and the modelled `CalculationResultType` is a
-    /// media type (its pattern is `^\w+\/[-+.\w]+$`).
+    /// COMPLETED is not the only end a calculation completes at: a run that raised ends FAILED
+    /// and still wrote the two output streams — the stderr object is where the error it raised
+    /// is readable at all ("the Amazon S3 location of the `stderr` error messages file for the
+    /// calculation") — so what decides whether there is a result to report is whether the RUN
+    /// reported and the calculation is in a state it can no longer leave
+    /// ([`Self::is_terminal_at`]), which is the same reading [`Self::to_statistics`] is
+    /// populated from. A calculation that is still created or running reports none, and so does
+    /// one whose run reported nothing: nothing claims a result for work that produced none.
+    ///
+    /// What it carries is the objects the run really wrote — the two streams, the folder they
+    /// are under, and the data format they are in: "the data format of the calculation result"
+    /// is the media type the result was saved as, which for the output of a calculation is the
+    /// text those objects hold ([`CALCULATION_OUTPUT_CONTENT_TYPE`]), and the modelled
+    /// `CalculationResultType` is a media type (its pattern is `^\w+\/[-+.\w]+$`).
     pub fn to_result(&self, now: SystemTime) -> Option<CalculationResult> {
-        if self.state_at(now) != CALCULATION_STATE_COMPLETED {
+        if !self.is_terminal_at(now) {
             return None;
         }
         let outcome = self.outcome.as_ref()?;
@@ -720,11 +727,13 @@ pub const CALCULATION_NOT_FOUND: &str = SESSION_NOT_FOUND;
 ///
 /// The rule `SessionState` documents: "IDLE - The session is able to accept a calculation",
 /// so a session in any other state accepts none — one still acquiring its resources, one
-/// shutting down, one whose resources are gone. Athena states that as the state the session is
-/// in beside the state it would have to be in: the fixed text is everything but the state
-/// name, which is the session's CURRENT state read from this service's own state
-/// ([`SessionRecord::state_at`]), and the state required is always
-/// [`SESSION_STATE_IDLE`].
+/// shutting down, one whose resources are gone, and one already PROCESSING a calculation:
+/// "BUSY - The session is processing another task and is unable to accept a calculation".
+/// Athena states that as the state the session is in beside the state it would have to be in:
+/// the fixed text is everything but the state name, which is the session's CURRENT state as
+/// every read of this service reports it
+/// ([`ComAmazonawsAthenaAmazonathenaState::session_state_at`]), and the state required is
+/// always [`SESSION_STATE_IDLE`].
 ///
 /// Distinct from [`SESSION_NOT_FOUND`] on purpose: that sentence is for an id this service
 /// will not act on at all, and says nothing about whether anything holds it, while this one

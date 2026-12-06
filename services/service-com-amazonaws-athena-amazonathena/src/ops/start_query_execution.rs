@@ -215,6 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::authorization::work_group_arn(ctx, &work_group),
         )
         .map_err(StartQueryExecutionError::AccessDenied)?;
+        // The Region this submission was signed for: the Region the workgroup it names is
+        // resolved in — a workgroup exists only in the Region it was created in
+        // (`crate::state::work_groups`) — and the Region the run's own reads and writes are
+        // made in.
+        let region = crate::state::authorization::region_from_request(ctx.parts());
         let context = {
             let mut context = input.query_execution_context.unwrap_or_default();
             // The context a read of this execution reports: the database as the request
@@ -288,7 +293,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // A workgroup this account does not hold, and one that runs no queries at
                 // all, are refused below by the checks every submission is judged by, so
                 // nothing is resolved against such a workgroup's store here.
-                if store.holds_work_group(&work_group) && !store.work_group_is_disabled(&work_group)
+                if store.holds_work_group(&region, &work_group)
+                    && !store.work_group_is_disabled(&region, &work_group)
                 {
                     let Some(record) = store
                         .prepared_statements
@@ -314,8 +320,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(catalog_sql::prepared_statement_sql::PreparedStatementStatement::removed)
         {
             let store = state.lock();
-            if store.holds_work_group(&work_group)
-                && !store.work_group_is_disabled(&work_group)
+            if store.holds_work_group(&region, &work_group)
+                && !store.work_group_is_disabled(&region, &work_group)
                 && store
                     .prepared_statements
                     .statement(&work_group, name)
@@ -443,15 +449,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // A query cannot run in a workgroup that does not exist: its settings, its
             // results location and the history it belongs to are the workgroup's.
-            if !store.holds_work_group(&work_group) {
+            if !store.holds_work_group(&region, &work_group) {
                 return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
             }
 
-            let group = store.work_groups.get(&work_group).cloned();
+            let group = store.work_groups.get(&region, &work_group).cloned();
             // A workgroup's state is what decides whether queries may run in it: a
             // query submitted to a DISABLED workgroup is refused rather than queued, so
             // the state `UpdateWorkGroup` stored is what this submission is judged by.
-            if store.work_group_is_disabled(&work_group) {
+            if store.work_group_is_disabled(&region, &work_group) {
                 return Err(invalid_request(crate::state::work_group_disabled(
                     &work_group,
                 )));
@@ -580,7 +586,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let (result_encryption, encryption_refusal) = if result_object_uri.is_none() {
             (None, None)
         } else {
-            let region = crate::state::authorization::region_from_request(ctx.parts());
             match crate::state::query_results::resolved_encryption(
                 &*self.engine,
                 &region,
@@ -603,7 +608,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a database or a table the statement registers is a record of the catalog the
         // caller's own Glue endpoint in this Region reads. Read off the request HERE, because
         // the run below carries no request context of its own.
-        let submission_region = crate::state::authorization::region_from_request(ctx.parts());
+        let submission_region = region.clone();
 
         // Everything that reads or writes the registry happens here, and the lock is
         // released before the engine is asked to run anything: a query running on one
@@ -687,7 +692,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // query submitted while they are off is not metered by an update that turns them
             // on afterwards, and one submitted while they are on is still metered by the time
             // it completes (see `crate::state::query_metrics`).
-            let publishes_metrics = store.work_group_publishes_metrics(&work_group);
+            let publishes_metrics = store.work_group_publishes_metrics(&region, &work_group);
 
             // The completion is due a span after the submit; `complete_query_execution`
             // moves it out if the engine was still running then, so a query is reported

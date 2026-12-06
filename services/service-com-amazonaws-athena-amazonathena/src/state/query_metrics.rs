@@ -312,7 +312,8 @@ impl QueryExecutionRecord {
 }
 
 impl ComAmazonawsAthenaAmazonathenaState {
-    /// Whether the workgroup `name` publishes the metrics of a query submitted to it NOW.
+    /// Whether the workgroup `name` of `region` publishes the metrics of a query submitted to
+    /// it NOW.
     ///
     /// Answered from the configuration that workgroup HOLDS, through the one reading of its
     /// switches every read of the workgroup reports
@@ -326,8 +327,8 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// ([`QueryExecutionRecord::publishes_metrics`]): the switch decides the queries run while
     /// it is on, so a query carries the decision taken when it was submitted rather than one
     /// re-read when its metrics come to be published.
-    pub fn work_group_publishes_metrics(&self, name: &str) -> bool {
-        let stored = match self.work_groups.get(name) {
+    pub fn work_group_publishes_metrics(&self, region: &str, name: &str) -> bool {
+        let stored = match self.work_groups.get(region, name) {
             Some(record) => record.configuration.clone(),
             None if name == DEFAULT_WORK_GROUP => {
                 default_work_group_record(self.opened_at).configuration

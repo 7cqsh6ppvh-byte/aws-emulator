@@ -231,6 +231,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+        // The Region this call was signed for: the Region the session's workgroup is resolved
+        // in (a workgroup exists only in the Region it was created in,
+        // `crate::state::work_groups`) and the Region the run's own calls are made in.
+        let region = crate::state::authorization::region_from_request(ctx.parts());
         let now = ::std::time::SystemTime::now();
         // The store is held for the SUBMISSION alone and released before the code block is
         // run: the run is a synchronous, CPU-bound evaluation on a thread of its own, and no
@@ -278,8 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(crate::state::session_not_authorized());
             };
             // A session whose resources are not UP runs nothing, so there is nothing for a
-            // calculation to be submitted into.
-            if session.state_at(now) != crate::state::SESSION_STATE_IDLE {
+            // calculation to be submitted into — and neither does one already PROCESSING work:
+            // the state a session reports is composed from its own lifecycle and the
+            // calculations in flight on it (`crate::state::session_state_at`), which is the
+            // state every read of the session reports and the one this admission is taken on.
+            let session_state = store.session_state_at(session, now);
+            if session_state != crate::state::SESSION_STATE_IDLE {
                 // "IDLE - The session is able to accept a calculation", so a session this
                 // account holds in any other state takes none, and the refusal NAMES the state
                 // it is in beside the state it would have to be in
@@ -287,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // from the one above on purpose: the caller HOLDS this session, so it is told
                 // to start another rather than that it may not address this one.
                 return Err(invalid_request(
-                    crate::state::session_not_accepting_calculations(session.state_at(now)),
+                    crate::state::session_not_accepting_calculations(session_state),
                 ));
             }
             // And the ENGINE the session's workgroup selected has to be one Athena runs
@@ -298,7 +306,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service states about a session-addressed request it will not act on.
             let selected_engine_version = store
                 .work_groups
-                .get(&session.work_group)
+                .get(&region, &session.work_group)
                 .and_then(|work_group| work_group.configuration.engine_version.as_ref())
                 .and_then(|version| version.selected_engine_version.clone());
             if !crate::state::runs_calculations(selected_engine_version.as_deref()) {
@@ -403,7 +411,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run on — the account's own Data Catalog and the data behind it
         // (`crate::state::calculation_session_sql`) — and the SDK a cell's own call travels
         // over, signed as the session's execution role.
-        let region = crate::state::authorization::region_from_request(ctx.parts());
         let engine = ::std::sync::Arc::clone(&self.engine);
         let access =
             ::service_com_amazonaws_lambda_awsgirapiservice::state::execution::function_sdk_access(

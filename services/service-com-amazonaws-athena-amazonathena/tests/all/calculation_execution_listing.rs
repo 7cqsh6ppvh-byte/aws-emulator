@@ -170,6 +170,11 @@ fn given_session(engine: &engine::InMemoryEngine, notebook_id: &str) -> String {
 
 /// Submit one calculation into `session_id` with `code_block` and `description`, and hand back
 /// the `CalculationExecutionId` it minted.
+///
+/// The submission is WAITED OUT before this returns: "IDLE - The session is able to accept a
+/// calculation", so a session with work still in flight on it takes no second submission, and a
+/// suite that submits several into one session submits each one into an idle session. Waited on
+/// by POLLING for the state the calculation settles in, never by sleeping out a span.
 async fn given_calculation(
     router: &MultiServiceRouter,
     session_id: &str,
@@ -185,10 +190,12 @@ async fn given_calculation(
         status, 200,
         "a submission into {session_id} must be accepted, got {status} with {answer:?}"
     );
-    answer["CalculationExecutionId"]
+    let id = answer["CalculationExecutionId"]
         .as_str()
         .unwrap_or_else(|| panic!("a submission must answer with an id, got {answer:?}"))
-        .to_string()
+        .to_string();
+    settled_calculation(router, &id).await;
+    id
 }
 
 /// One listing that must be accepted.

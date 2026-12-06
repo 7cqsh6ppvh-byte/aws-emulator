@@ -438,17 +438,20 @@ async fn terminating_a_session_cancels_the_calculations_still_in_flight_in_it() 
     let session = given_session(&engine, SESSION_STATE_IDLE);
     let elsewhere = given_session(&engine, SESSION_STATE_IDLE);
 
-    // A cell of the session that is still in flight, a second one beside it, a cell of the
-    // session that already finished, and a cell of ANOTHER session that is still in flight.
-    let in_flight = accepted(&router, "a cell still in flight", &session, CELL_STILL_IN_FLIGHT).await;
-    let beside_it = accepted(
+    // A cell of the session that already finished, a cell of the session that is still in
+    // flight, and a cell of ANOTHER session that is still in flight. The finished one is
+    // submitted FIRST and waited out: "IDLE - The session is able to accept a calculation", so
+    // one session runs one cell at a time and a second submission waits for the first to be
+    // over.
+    let finished = accepted(&router, "a cell that completed", &session, "print(1 + 1)").await;
+    settled_in(
         &router,
-        "a second cell still in flight",
-        &session,
-        CELL_STILL_IN_FLIGHT,
+        "a cell that completed",
+        &finished,
+        CALCULATION_STATE_COMPLETED,
     )
     .await;
-    let finished = accepted(&router, "a cell that completed", &session, "print(1 + 1)").await;
+    let in_flight = accepted(&router, "a cell still in flight", &session, CELL_STILL_IN_FLIGHT).await;
     let other = accepted(
         &router,
         "a cell of another session",
@@ -457,18 +460,8 @@ async fn terminating_a_session_cancels_the_calculations_still_in_flight_in_it() 
     )
     .await;
 
-    // The cell that completed is terminal before the termination, so the row below is about a
-    // calculation that is already finished rather than one that races the shutdown.
-    settled_in(
-        &router,
-        "a cell that completed",
-        &finished,
-        CALCULATION_STATE_COMPLETED,
-    )
-    .await;
     for (case, id) in [
         ("a cell still in flight", &in_flight),
-        ("a second cell still in flight", &beside_it),
         ("a cell of another session", &other),
     ] {
         let state = settled_in(&router, case, id.as_str(), CALCULATION_STATE_RUNNING).await;
@@ -494,12 +487,6 @@ async fn terminating_a_session_cancels_the_calculations_still_in_flight_in_it() 
         (
             "a cell still in flight",
             &in_flight,
-            CALCULATION_STATE_CANCELED,
-            Some(CALCULATION_CANCELED_WITH_SESSION),
-        ),
-        (
-            "a second cell still in flight",
-            &beside_it,
             CALCULATION_STATE_CANCELED,
             Some(CALCULATION_CANCELED_WITH_SESSION),
         ),

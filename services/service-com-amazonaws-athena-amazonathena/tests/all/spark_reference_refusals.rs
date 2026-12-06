@@ -432,6 +432,11 @@ async fn an_unheld_session_or_calculation_reference_carries_the_unauthorized_cla
     // ids this account DOES hold, so the refusals above are about the reference. The
     // terminate is left out of this pass, since it is the one call that would end the
     // session the others read.
+    //
+    // The session is waited back to idle first: "IDLE - The session is able to accept a
+    // calculation", so the submission among them reaches a session that is free again rather
+    // than one still processing the calculation above.
+    settled_idle(&router, &session_id).await;
     for (operation, body) in &session_addressed {
         if *operation == "TerminateSession" {
             continue;

@@ -10,10 +10,12 @@
 //! answer is derived from the reading request.
 //!
 //! `Result` is "populated only if the calculation is completed" and `Statistics` "only when
-//! statistics are available": a calculation that ran reports the objects its run wrote under
-//! the session's working directory and the time the host measured that run taking
-//! ([`crate::state::CalculationOutcome`]), and one that is still running, was cancelled or
-//! failed reports neither — nothing claims a result for work that produced none.
+//! statistics are available": a calculation whose run has reported and that has reached a state
+//! it can no longer leave reports the objects that run wrote under the session's working
+//! directory and the time the host measured it taking ([`crate::state::CalculationOutcome`]) —
+//! a run that raised among them, whose stderr object is where the error it raised is readable —
+//! and one that is still created or running, or whose run reported nothing, reports neither:
+//! nothing claims a result for work that produced none.
 //!
 //! A `CalculationExecutionId` this account minted no calculation under names nothing this
 //! service will act on, which is a bad request rather than an empty answer
@@ -208,8 +210,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`crate::state::CalculationRecord::to_statistics`).
             statistics: record.to_statistics(now),
             // "This field is populated only if the calculation is completed": the objects the
-            // run wrote under the session's working directory
-            // (`crate::state::CalculationRecord::to_result`).
+            // run wrote under the session's working directory, for every end a run that
+            // reported comes to (`crate::state::CalculationRecord::to_result`).
             result: record.to_result(now),
         })
     }

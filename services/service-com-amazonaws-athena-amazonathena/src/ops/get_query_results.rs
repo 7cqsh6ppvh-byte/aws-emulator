@@ -252,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 else {
                     return Err(invalid_request(
                         crate::state::ERROR_CODE_INVALID_INPUT,
-                        crate::state::page_token_malformed(token),
+                        crate::state::results_page_token_malformed(token),
                     ));
                 };
                 position

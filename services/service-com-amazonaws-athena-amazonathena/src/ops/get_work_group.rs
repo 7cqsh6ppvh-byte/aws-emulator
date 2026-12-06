@@ -154,12 +154,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A read: the store is never written below, so what the next caller sees is
         // exactly what it saw before this call.
         let store = state.lock();
+        // A workgroup is regional: it is resolved in the Region this call was signed for.
+        let region = crate::state::authorization::region_from_request(ctx.parts());
 
-        let Some(record) = store.work_groups.get(&input.work_group) else {
+        let Some(record) = store.work_groups.get(&region, &input.work_group) else {
             // Athena models no not-found error for this operation; naming a workgroup
-            // that does not exist is "something wrong with the input to the request",
+            // that does not exist in the Region the call was signed for is "something
+            // wrong with the input to the request",
             // which is what `InvalidRequestException` (HTTP 400) reports, under the code
-            // for a refusal the request itself caused.
+            // for a refusal the request itself caused. A workgroup exists only in the
+            // Region it was created in (`crate::state::work_groups`), so a read from
+            // another Region's endpoint resolves nothing.
             return Err(GetWorkGroupError::invalid_request(
                 crate::state::ERROR_CODE_INVALID_INPUT,
                 crate::state::WORK_GROUP_NOT_FOUND,

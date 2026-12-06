@@ -46,10 +46,15 @@ pub fn athena_work_group_missing_message(work_group: &str) -> String {
 /// The failure the connection test described by `parameters` reports, or `None` when
 /// the test passes.
 ///
+/// `region` is the Region the calling request was made in, which is where a resource of
+/// another service is resolved: an Athena workgroup exists only in the Region it was created
+/// in, so the test resolves the named workgroup in the Region the data source is created in.
+///
 /// `None` for absent parameters as well: a data source created without any describes
 /// no connection to test.
 pub fn connection_test_error<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     parameters: Option<&DataSourceParameters>,
 ) -> Option<DataSourceErrorInfo> {
     let parameters = parameters?;
@@ -63,7 +68,7 @@ pub fn connection_test_error<Eng: Send + Sync + 'static>(
                 .work_group
                 .as_deref()
                 .unwrap_or(athena::DEFAULT_WORK_GROUP);
-            if holds_athena_work_group(engine, work_group) {
+            if holds_athena_work_group(engine, region, work_group) {
                 None
             } else {
                 Some(DataSourceErrorInfo {
@@ -78,15 +83,19 @@ pub fn connection_test_error<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Whether Athena holds the workgroup `work_group`, read out of Athena's OWN store —
-/// the same set its `ListWorkGroups` reports, so the two cannot disagree.
+/// Whether Athena holds the workgroup `work_group` IN `region`, read out of Athena's OWN
+/// store — the same set its `ListWorkGroups` reports there, so the two cannot disagree.
 ///
 /// An engine carrying no Athena store at all holds nothing to resolve against, so the
 /// workgroup is not reported missing: a deployment without Athena is not evidence
 /// that a workgroup does not exist.
-fn holds_athena_work_group<Eng: Send + Sync + 'static>(engine: &Eng, work_group: &str) -> bool {
+fn holds_athena_work_group<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    work_group: &str,
+) -> bool {
     match athena::service_state(engine) {
-        Some(state) => state.lock().holds_work_group(work_group),
+        Some(state) => state.lock().holds_work_group(region, work_group),
         None => true,
     }
 }

@@ -225,16 +225,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A notebook lives in a workgroup, so one this account does not hold holds no
-        // notebooks either.
-        if !store.holds_work_group(&input.work_group) {
+        // A notebook lives in a workgroup, so one this account does not hold in the Region
+        // the call was signed for holds no notebooks either: a workgroup exists only in the
+        // Region it was created in (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
         // "Imports a single ipynb file to a Spark enabled workgroup": an Athena SQL
         // workgroup runs no notebook engine, and Athena's own default workgroup is one.
         let spark_enabled = store
             .work_groups
-            .get(&input.work_group)
+            .get(&region, &input.work_group)
             .is_some_and(crate::state::is_spark_enabled);
         if !spark_enabled {
             return Err(invalid_request(

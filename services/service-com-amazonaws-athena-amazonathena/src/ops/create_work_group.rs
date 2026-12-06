@@ -193,19 +193,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
-        // A workgroup NAMES itself, so a create under a name the registry already holds
-        // would either overwrite a workgroup this call never made or report success for
-        // one it did not create. Refused instead.
-        if store.work_groups.contains_key(&input.name) {
+        // A workgroup NAMES itself, and the name is held for the whole account: what a
+        // workgroup owns is addressed together with it and held under its name
+        // (`crate::state::work_groups`), so a create under a name this account already holds —
+        // in this Region or another — would either overwrite a workgroup this call never made,
+        // report success for one it did not create, or register a second workgroup whose
+        // contents could not be told from the first one's. Refused instead.
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if store.work_groups.holds_name(&input.name) {
             return Err(invalid_request(crate::state::WORK_GROUP_ALREADY_CREATED));
-        }
-
-        if store.work_groups.len() >= crate::state::MAX_WORK_GROUPS {
-            return Err(invalid_request(format!(
-                "Cannot create another workgroup: this account already holds the maximum \
-                 of {} workgroups.",
-                crate::state::MAX_WORK_GROUPS
-            )));
         }
 
         let record = crate::state::WorkGroupRecord {
@@ -218,7 +214,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at: ::std::time::SystemTime::now(),
             tags,
         };
-        store.work_groups.insert(input.name, record);
+        // The quota Athena publishes is per account per Region, and it is applied by the
+        // registry over every Region this account holds a workgroup in — the Region a call is
+        // signed for is the caller's own text, so what keeps this store bounded cannot be a
+        // bound inside one Region's partition (see `crate::state::MAX_WORK_GROUPS`). A create
+        // the registry has no room for stores nothing and is refused here.
+        if !store.work_groups.create(&region, record) {
+            return Err(invalid_request(format!(
+                "Cannot create another workgroup: this account already holds the maximum \
+                 of {} workgroups.",
+                crate::state::MAX_WORK_GROUPS
+            )));
+        }
 
         // `CreateWorkGroupOutput` models no members: the created workgroup is read back
         // through `GetWorkGroup`.

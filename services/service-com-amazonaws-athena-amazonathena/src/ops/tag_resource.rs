@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         let now = ::std::time::SystemTime::now();
-        let Some(held) = store.tags_of_mut(&resource, now) else {
+        let Some(held) = store.tags_of_mut(&region, &resource, now) else {
             return Err(not_found(&input.resource_arn));
         };
         // The documented cap is on what the RESOURCE holds, so it is the resulting set that

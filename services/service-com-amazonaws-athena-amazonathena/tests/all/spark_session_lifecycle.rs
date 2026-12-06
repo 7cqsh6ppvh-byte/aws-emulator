@@ -755,7 +755,9 @@ async fn a_start_refuses_a_workgroup_that_holds_no_sessions() {
 }
 
 /// RULE: a repeated `ClientRequestToken` answers with the session it already started and
-/// starts no second one; the same token under a changed parameter is refused.
+/// starts no second one — a repeat that only re-words the `Description` among them, since the
+/// description names nothing the session runs under; the same token under a changed parameter
+/// of what the session RUNS is refused.
 #[tokio::test]
 async fn a_repeated_start_token_answers_the_same_session() {
     let router = router();
@@ -769,14 +771,28 @@ async fn a_repeated_start_token_answers_the_same_session() {
     )
     .await;
 
-    // The same token and the same parameters: the same answer, and no second session.
-    for case in ["the first retry", "and another"] {
-        let (status, repeated) = start(
-            &router,
-            SPARK_WORK_GROUP,
+    // The same token: the same answer, and no second session — whether the repeat is
+    // byte-identical or carries another description, which discriminates nothing.
+    let replayed = [
+        (
+            "the first retry",
             json!({ "ClientRequestToken": token, "Description": "the one session" }),
-        )
-        .await;
+        ),
+        (
+            "and another",
+            json!({ "ClientRequestToken": token, "Description": "the one session" }),
+        ),
+        (
+            "a retry whose description changed",
+            json!({ "ClientRequestToken": token, "Description": "another session" }),
+        ),
+        (
+            "a retry carrying no description at all",
+            json!({ "ClientRequestToken": token }),
+        ),
+    ];
+    for (case, body) in replayed {
+        let (status, repeated) = start(&router, SPARK_WORK_GROUP, body).await;
         assert_eq!(
             (status, repeated["SessionId"].as_str()),
             (200, Some(&first[..])),
@@ -789,27 +805,24 @@ async fn a_repeated_start_token_answers_the_same_session() {
         1,
         "case \"a retried start\": expected one session in the workgroup, got {sessions:?}"
     );
+    // And the session keeps the description the start that created it persisted.
+    let (status, read) = call(&router, "GetSession", &json!({ "SessionId": first })).await;
+    assert_eq!(
+        (status, read["Description"].as_str()),
+        (200, Some("the one session")),
+        "case \"the session a retried token replays\": expected the first start's description, \
+         got {status} with {read:?}"
+    );
 
-    // The same token with a parameter changed is refused, one row per parameter.
+    // The same token with a parameter of what the session RUNS changed is refused, one row
+    // per parameter.
     let changed = [
-        (
-            "another description",
-            json!({ "ClientRequestToken": token, "Description": "another session" }),
-        ),
         (
             "another idle timeout",
             json!({
                 "ClientRequestToken": token,
                 "Description": "the one session",
                 "SessionIdleTimeoutInMinutes": 30
-            }),
-        ),
-        (
-            "another tag list",
-            json!({
-                "ClientRequestToken": token,
-                "Description": "the one session",
-                "Tags": [{ "Key": "owner", "Value": "analytics" }]
             }),
         ),
         (

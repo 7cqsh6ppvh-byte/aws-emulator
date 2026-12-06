@@ -191,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         let now = ::std::time::SystemTime::now();
-        let Some(tags) = store.tags_of(&resource, now) else {
+        let Some(tags) = store.tags_of(&region, &resource, now) else {
             return Err(not_found(&input.resource_arn));
         };
 

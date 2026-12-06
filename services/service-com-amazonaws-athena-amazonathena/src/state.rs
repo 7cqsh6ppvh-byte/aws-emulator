@@ -11,10 +11,14 @@
 //!
 //! A workgroup has no lifecycle the clock owes: Athena answers `CreateWorkGroup` with
 //! the workgroup already usable, so the record is stored in its terminal state and a
-//! read never has to materialise a pending transition. One workgroup is there without any
-//! create call — the account's default workgroup ([`DEFAULT_WORK_GROUP`]) — so
-//! [`default_work_group_record`] builds it from the instant the registries were opened and
-//! the registry is SEEDED with it: `GetWorkGroup`, `ListWorkGroups` and every operation
+//! read never has to materialise a pending transition. A workgroup is REGIONAL — it exists
+//! only in the Region its create was signed for, which is why the registry is partitioned by
+//! Region ([`WorkGroupRegistry`]) and a read or a listing resolves only within the Region of
+//! the request. One workgroup is there without any
+//! create call — the account's default workgroup ([`DEFAULT_WORK_GROUP`]), which every Region
+//! has — so [`default_work_group_record`] builds it from the instant the registries were
+//! opened and every Region answers for it out of that record: `GetWorkGroup`,
+//! `ListWorkGroups` and every operation
 //! that resolves a workgroup answer for it out of that record, and `DeleteWorkGroup`
 //! refuses to take it away. A data
 //! catalog has one only when
@@ -218,6 +222,10 @@ pub use named_queries::*;
 mod work_group_deletion;
 pub use work_group_deletion::*;
 
+/// The workgroups this account holds, in the Region each one was created in.
+mod work_groups;
+pub use work_groups::*;
+
 /// The engine versions a request may select, and the version each one resolves to.
 mod engine_versions;
 pub use engine_versions::*;
@@ -306,6 +314,12 @@ pub const MAX_WORK_GROUP_CONFIGURATION_BYTES: usize = 64 * 1024;
 /// quota is not carried in the model, so this bound is enforced here and a write past
 /// it is refused with the operation's own `InvalidRequestException` rather than
 /// growing the emulator's heap without limit.
+///
+/// Measured over every Region the account holds a workgroup in
+/// ([`WorkGroupRegistry::count_held`]) rather than inside one Region's partition: a
+/// workgroup is regional, and the Region a call is signed for is the caller's own text, so a
+/// bound per partition would leave the number of partitions — and with it the store — growing
+/// without limit.
 pub const MAX_WORK_GROUPS: usize = 1000;
 
 /// One workgroup, as this service persists it.
@@ -2918,6 +2932,18 @@ pub fn page_token_malformed(token: &str) -> String {
     format!("The nextPageToken is malformed: {token}")
 }
 
+/// The message a read of ONE query's RESULT pages refuses a `NextToken` it did not mint with.
+///
+/// A read of a result set is not a listing of resources, and Amazon Athena words this class
+/// for it in a sentence of its own: the fixed text `Malformed nextPageToken ` followed by the
+/// token the CALLER supplied, which is its one variable part — so a client that has to tell a
+/// forged or expired results cursor from any other bad request reads back that value and
+/// nothing else. The listings of this service state the same class their own way
+/// ([`page_token_malformed`]).
+pub fn results_page_token_malformed(token: &str) -> String {
+    format!("Malformed nextPageToken {token}")
+}
+
 /// The separator inside a page cursor. A unit separator, which no identifier, workgroup
 /// name or decimal position can contain, so the parts of a cursor can never run together.
 const CURSOR_SEPARATOR: char = '\u{1f}';
@@ -2950,11 +2976,13 @@ fn named_queries_cursor(work_group: &str, position: usize) -> String {
     format!("namedqueries{CURSOR_SEPARATOR}{work_group}{CURSOR_SEPARATOR}{position}")
 }
 
-/// The cursor a `ListWorkGroups` page hands back: the scope it walked \u2014 the whole
-/// account, since the operation models no member that narrows it \u2014 and the position to
-/// resume at.
-fn work_groups_cursor(position: usize) -> String {
-    format!("workgroups{CURSOR_SEPARATOR}{ACCOUNT_SCOPE}{CURSOR_SEPARATOR}{position}")
+/// The cursor a `ListWorkGroups` page hands back: the scope it walked — the REGION the
+/// listing was made in, since a workgroup exists only in the Region it was created in and
+/// the operation models no member that narrows the scope further — and the position to
+/// resume at. So a token minted while listing one Region's workgroups names no page of
+/// another Region's listing.
+fn work_groups_cursor(region: &str, position: usize) -> String {
+    format!("workgroups{CURSOR_SEPARATOR}{region}{CURSOR_SEPARATOR}{position}")
 }
 
 /// The cursor a `ListDataCatalogs` page hands back. Account-wide too: the operation's
@@ -2990,12 +3018,14 @@ pub struct ComAmazonawsAthenaAmazonathenaState {
     /// `CreateWorkGroup` call, so its creation instant belongs to the account rather than
     /// to a request. Held once, so every read reports the same instant for it.
     opened_at: SystemTime,
-    /// Every workgroup this account holds, keyed by its name. A `BTreeMap` so a listing
-    /// walks the registry in one stable order. The account's default workgroup is here
-    /// too, SEEDED when the registries are opened ([`default_work_group_record`]): Athena
-    /// gives every account that workgroup without any `CreateWorkGroup` call, so a read of
-    /// it answers out of a record exactly as a read of a created one does.
-    pub work_groups: BTreeMap<String, WorkGroupRecord>,
+    /// Every workgroup this account holds, by the Region it was created in and then by its
+    /// name — a workgroup is regional, so one Region's endpoint resolves and lists its own
+    /// alone ([`WorkGroupRegistry`]). The account's default workgroup is held there too,
+    /// answered for in every Region out of the one record built for it
+    /// ([`default_work_group_record`]): Athena gives every account that workgroup without any
+    /// `CreateWorkGroup` call, so a read of it answers out of a record exactly as a read of a
+    /// created one does.
+    pub work_groups: WorkGroupRegistry,
     /// Every data catalog this account holds, keyed by its name — the key the
     /// `CreateDataCatalogInput$Name` documentation calls unique per account. A
     /// `BTreeMap` for the same reason as [`Self::work_groups`].
@@ -3079,10 +3109,7 @@ impl Default for ComAmazonawsAthenaAmazonathenaState {
         let opened_at = SystemTime::now();
         Self {
             opened_at,
-            work_groups: BTreeMap::from([(
-                DEFAULT_WORK_GROUP.to_string(),
-                default_work_group_record(opened_at),
-            )]),
+            work_groups: WorkGroupRegistry::opened_at(opened_at),
             data_catalogs: BTreeMap::new(),
             query_executions: HashMap::new(),
             query_execution_order: Vec::new(),
@@ -3106,14 +3133,17 @@ impl Default for ComAmazonawsAthenaAmazonathenaState {
 }
 
 impl ComAmazonawsAthenaAmazonathenaState {
-    /// Whether this account has the workgroup `name`: one `CreateWorkGroup` registered,
-    /// or [`DEFAULT_WORK_GROUP`] \u2014 Athena's own default workgroup, which every account
-    /// has and which therefore needs no record here.
-    pub fn holds_work_group(&self, name: &str) -> bool {
-        name == DEFAULT_WORK_GROUP || self.work_groups.contains_key(name)
+    /// Whether this account has the workgroup `name` IN `region`: one `CreateWorkGroup`
+    /// registered through that Region's endpoint, or [`DEFAULT_WORK_GROUP`] — Athena's own
+    /// default workgroup, which every account has in every Region.
+    ///
+    /// A workgroup is regional, so the Region the request was signed for is part of the
+    /// question: one created in another Region is not held here (see [`WorkGroupRegistry`]).
+    pub fn holds_work_group(&self, region: &str, name: &str) -> bool {
+        self.work_groups.holds(region, name)
     }
 
-    /// Whether the workgroup `name` is in state [`WORK_GROUP_STATE_DISABLED`].
+    /// Whether the workgroup `name` of `region` is in state [`WORK_GROUP_STATE_DISABLED`].
     ///
     /// A workgroup's state is what decides whether its members may use it: Athena
     /// documents that a disabled workgroup's users can neither run queries in it nor save
@@ -3122,29 +3152,29 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// to compare states itself. A workgroup the registry holds no record for — the
     /// account's default workgroup ([`DEFAULT_WORK_GROUP`]), which no request created — is
     /// not disabled: nothing has stored a state for it.
-    pub fn work_group_is_disabled(&self, name: &str) -> bool {
+    pub fn work_group_is_disabled(&self, region: &str, name: &str) -> bool {
         self.work_groups
-            .get(name)
+            .get(region, name)
             .is_some_and(|record| record.state == WORK_GROUP_STATE_DISABLED)
     }
 
-    /// Every workgroup this account holds, as the summaries a listing reports, in name
-    /// order.
+    /// The workgroups of `region`, as the summaries a listing reports, in name order.
     ///
-    /// That is each one a `CreateWorkGroup` call registered and has not been deleted,
-    /// plus the account's default workgroup ([`default_work_group_record`]), which exists
-    /// without a record of its own \u2014 the same set [`Self::holds_work_group`] answers for.
-    /// A record registered under the default workgroup's own name is reported from that
-    /// record, so no workgroup is reported twice.
-    pub fn work_group_summaries(&self) -> Vec<WorkGroupSummary> {
+    /// That is each one a `CreateWorkGroup` call registered through that Region's endpoint and
+    /// has not been deleted, plus the account's default workgroup
+    /// ([`default_work_group_record`]), which exists in every Region without a record of its
+    /// own — the same set [`Self::holds_work_group`] answers for. A record registered under
+    /// the default workgroup's own name is reported from that record, so no workgroup is
+    /// reported twice; a workgroup of ANOTHER Region is not reported at all.
+    pub fn work_group_summaries(&self, region: &str) -> Vec<WorkGroupSummary> {
         let mut by_name: BTreeMap<&str, WorkGroupSummary> = self
             .work_groups
-            .iter()
-            .map(|(name, record)| (name.as_str(), record.to_summary()))
+            .in_region(region)
+            .map(|record| (record.name.as_str(), record.to_summary()))
             .collect();
         by_name
             .entry(DEFAULT_WORK_GROUP)
-            .or_insert_with(|| default_work_group_record(self.opened_at).to_summary());
+            .or_insert_with(|| self.work_groups.default_record().to_summary());
         by_name.into_values().collect()
     }
 
@@ -3325,16 +3355,19 @@ impl ComAmazonawsAthenaAmazonathenaState {
         cursor_position(&cursor, "namedqueries", work_group)
     }
 
-    /// The `NextToken` a `ListWorkGroups` page resumed at `position` hands back.
-    pub fn work_groups_page_token(&self, position: usize) -> String {
-        ::hex::encode(self.page_token_key.mint(&work_groups_cursor(position)))
+    /// The `NextToken` a `ListWorkGroups` page of `region` resumed at `position` hands back.
+    pub fn work_groups_page_token(&self, region: &str, position: usize) -> String {
+        ::hex::encode(
+            self.page_token_key
+                .mint(&work_groups_cursor(region, position)),
+        )
     }
 
-    /// The position `token` resumes a workgroup listing at, or `None` for a token this
-    /// store did not mint for THAT listing.
-    pub fn work_groups_page_position(&self, token: &str) -> Option<usize> {
+    /// The position `token` resumes a workgroup listing of `region` at, or `None` for a token
+    /// this store did not mint for THAT Region's listing.
+    pub fn work_groups_page_position(&self, region: &str, token: &str) -> Option<usize> {
         let cursor = self.page_cursor(token)?;
-        cursor_position(&cursor, "workgroups", ACCOUNT_SCOPE)
+        cursor_position(&cursor, "workgroups", region)
     }
 
     /// The `NextToken` a `ListDataCatalogs` page resumed at `position` hands back.

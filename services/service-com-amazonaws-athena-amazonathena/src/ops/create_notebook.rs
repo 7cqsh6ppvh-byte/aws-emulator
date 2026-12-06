@@ -204,9 +204,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A notebook lives in a workgroup, so one this account does not hold holds no
-        // notebooks either.
-        if !store.holds_work_group(&input.work_group) {
+        // A notebook lives in a workgroup, so one this account does not hold in the Region
+        // the call was signed for holds no notebooks either: a workgroup exists only in the
+        // Region it was created in (`crate::state::work_groups`).
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
         // "Creates an empty ipynb file in the specified Apache Spark enabled workgroup": an
@@ -214,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is one.
         let spark_enabled = store
             .work_groups
-            .get(&input.work_group)
+            .get(&region, &input.work_group)
             .is_some_and(crate::state::is_spark_enabled);
         if !spark_enabled {
             return Err(invalid_request(

@@ -18,7 +18,8 @@
 //! 2. A read reports what the submission persisted: the id it was minted under, the session
 //!    it ran in, the description it carried and that working directory. `Result` is
 //!    "populated only if the calculation is completed" and `Statistics` "only when statistics
-//!    are available", so neither is reported before the run is over.
+//!    are available", so neither is reported before the run is over — and both are reported
+//!    for every end a run that reported comes to, a run that raised among them.
 //! 3. The status a full read and a status read report for one calculation at the same instant
 //!    is the same status, out of the same record.
 //! 4. A cancellation is a request the clock owes: a calculation that has not finished is
@@ -321,18 +322,23 @@ async fn settled_in(router: &MultiServiceRouter, case: &str, id: &str, wanted: &
 }
 
 /// Assert the INVARIANT that holds of a read at any instant: `Result` is reported exactly for
-/// a calculation that completed, a `CompletionDateTime` exactly for one that is no longer
-/// running, and `Statistics` never while one is still running.
+/// a calculation whose RUN reported and that is no longer running — the state the statistics
+/// are reported for too — a `CompletionDateTime` exactly for one that is no longer running,
+/// and `Statistics` never while one is still running.
 fn assert_read_invariants(case: &str, found: &Value) {
     let state = found["Status"]["State"].as_str().unwrap_or_default();
     let terminal = matches!(
         state,
         CALCULATION_STATE_COMPLETED | CALCULATION_STATE_FAILED | CALCULATION_STATE_CANCELED
     );
+    // Both members are readings of the run that was performed, so they are reported together:
+    // a calculation that ran to an end — COMPLETED or FAILED — reports the objects its run
+    // wrote and the time it took, and one whose run reported nothing reports neither.
     assert_eq!(
         !found["Result"].is_null(),
-        state == CALCULATION_STATE_COMPLETED,
-        "case {case:?}: a Result is reported exactly for a completed calculation, got {found:?}"
+        terminal && !found["Statistics"].is_null(),
+        "case {case:?}: a Result is reported exactly for a calculation whose run reported and \
+         that is no longer running, got {found:?}"
     );
     // Statistics are the HOST's measurement of a run, so they belong to a calculation whose
     // run reported: a cancelled one whose code never ran has none to report, and no
@@ -431,16 +437,8 @@ async fn a_calculation_runs_its_code_and_saves_the_output_the_read_names() {
              {found:?}"
         );
 
-        // A FAILED calculation reports no result location, so its output is read off the
-        // objects the run wrote under the folder the completed rows name.
-        if *must_fail {
-            assert!(
-                found["Result"].is_null(),
-                "case {case:?}: a failed calculation reports no result, got {found:?}"
-            );
-            continue;
-        }
-
+        // A calculation that ran to an end — the one that raised among them — reports the
+        // objects its run wrote, so its output is read off the locations the read NAMES.
         let stdout_uri = found["Result"]["StdOutS3Uri"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: expected a StdOutS3Uri, got {found:?}"))
@@ -469,11 +467,26 @@ async fn a_calculation_runs_its_code_and_saves_the_output_the_read_names() {
         let (bucket, key) = parse_location(case, &stderr_uri);
         let (status, errors) = object(&router, &bucket, &key).await;
         assert_eq!(
-            (status, errors.as_str()),
-            (200, ""),
-            "case {case:?}: a calculation that completed wrote nothing to its error stream, got \
-             {status} with {errors:?}"
+            status, 200,
+            "case {case:?}: the error-stream object the read names must be there, got {status} \
+             with {errors:?}"
         );
+        if *must_fail {
+            // A run that raised is diagnosed on its error stream, which is the only place the
+            // exception it raised is readable.
+            assert!(
+                errors.contains("ValueError"),
+                "case {case:?}: the error stream must carry the exception the run raised, got \
+                 {errors:?}"
+            );
+        } else {
+            assert_eq!(
+                errors.as_str(),
+                "",
+                "case {case:?}: a calculation that completed wrote nothing to its error \
+                 stream, got {errors:?}"
+            );
+        }
     }
 }
 

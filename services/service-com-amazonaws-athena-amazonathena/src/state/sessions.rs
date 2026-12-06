@@ -251,14 +251,10 @@ pub struct SessionRecord {
     /// questions: that one is what the session runs under, and this one is what the request
     /// asked for, which is what [`Self::same_parameters`] compares.
     pub requested_execution_role: Option<String>,
-    /// The tags the session carries: the ones the start listed, and the workgroup's own
-    /// where the start asked for them to be copied
-    /// (`StartSessionRequest$CopyWorkGroupTags`).
+    /// The tags the session carries: the workgroup's own, where the start asked for them to
+    /// be copied (`StartSessionRequest$CopyWorkGroupTags`) — a start that lists tags of its
+    /// own is refused ([`SESSION_TAGS_NOT_ALLOWED`]).
     pub tags: Vec<Tag>,
-    /// The `Tags` the START listed, as they were sent. Kept for the same reason as
-    /// [`Self::requested_execution_role`]: the tags the session CARRIES are [`Self::tags`],
-    /// and these are the ones the request asked for.
-    pub requested_tags: Vec<Tag>,
     /// Whether the start asked for the workgroup's tags to be copied onto the session.
     pub copy_work_group_tags: Option<bool>,
     /// The `ClientRequestToken` the start carried, if any: the token a repeat of that same
@@ -308,7 +304,6 @@ impl SessionRecord {
             configuration: SessionConfiguration::default(),
             requested_execution_role: None,
             tags: Vec::new(),
-            requested_tags: Vec::new(),
             copy_work_group_tags: None,
             client_request_token: None,
             created_at: now,
@@ -334,17 +329,22 @@ impl SessionRecord {
     /// The parameters are the REQUEST's, so what the WORKGROUP contributed to the session is
     /// not among them: a workgroup updated between two identical starts changes what the
     /// second session would run under, and changes nothing about what that request asked for.
+    ///
+    /// `Description` is not among them either: "the description of the session" annotates the
+    /// session a repeat is answered with rather than naming anything that session RUNS, so a
+    /// retry that only re-words it describes the same session and is answered with it — and
+    /// that session keeps the description the start which created it persisted. Which is what
+    /// an SDK retry needs: the token it generated stands for the session it created, whatever
+    /// the caller has since written in the request's prose.
     pub fn same_parameters(&self, other: &Self) -> bool {
         self.work_group == other.work_group
             && self.notebook_id == other.notebook_id
             && self.notebook_version == other.notebook_version
-            && self.description == other.description
             && self.engine_configuration == other.engine_configuration
             && self.monitoring_configuration == other.monitoring_configuration
             && self.requested_execution_role == other.requested_execution_role
             && self.configuration.session_idle_timeout_in_minutes
                 == other.configuration.session_idle_timeout_in_minutes
-            && self.requested_tags == other.requested_tags
             && self.copy_work_group_tags == other.copy_work_group_tags
     }
 
@@ -857,25 +857,19 @@ pub fn session_configuration(
 /// `SessionConfiguration$IdleTimeoutSeconds` carries.
 const SECONDS_PER_MINUTE: i64 = 60;
 
-/// The tags a session started in `work_group` carries: the ones the start listed, over the
-/// workgroup's own where the start asked for those to be copied.
+/// The tags a session started in `work_group` carries: the workgroup's own, where the start
+/// asked for those to be copied.
 ///
 /// `StartSessionRequest$CopyWorkGroupTags` is documented "Copies the tags from the Workgroup
-/// to the Session", so a start that asks for it begins from the workgroup's tags; a key the
-/// request lists itself takes the request's value, the way any tag write resolves a key the
-/// resource already carries ([`write_tags`]).
-pub fn session_tags(
-    work_group: &WorkGroupRecord,
-    requested: Vec<Tag>,
-    copy_work_group_tags: bool,
-) -> Vec<Tag> {
-    let mut held = if copy_work_group_tags {
+/// to the Session", which is the ONE way a session comes to carry a tag: a start that lists
+/// tags of its own is refused and starts nothing ([`SESSION_TAGS_NOT_ALLOWED`]), so there are
+/// no requested tags to resolve against the copied ones.
+pub fn session_tags(work_group: &WorkGroupRecord, copy_work_group_tags: bool) -> Vec<Tag> {
+    if copy_work_group_tags {
         work_group.tags.clone()
     } else {
         Vec::new()
-    };
-    write_tags(&mut held, requested);
-    held
+    }
 }
 
 /// The `SessionId` a start bound the session to a notebook with, out of the engine
@@ -987,6 +981,17 @@ pub fn session_id_pattern_refusal<E>(session_id: &str) -> Option<crate::scaffold
 /// [`NOTEBOOK_ID_CONFIG`].
 pub const NOTEBOOK_ID_REQUIRED: &str =
     "If you specify a value for NotebookVersion, you must also specify a value for NotebookId.";
+
+/// The message a start that lists `Tags` is refused with.
+///
+/// Every session this service starts is a SPARK session — a session runs "calculations within
+/// a workgroup" and only a Spark enabled workgroup runs them — and Athena holds no tags on
+/// one: a start listing any tag is refused and starts NOTHING, so the workgroup's session
+/// inventory is unchanged by the refused call. Wholly fixed text, down to the trailing space
+/// the service words it with: neither the keys nor the values the request listed are quoted
+/// back, and the tags a session does carry are its workgroup's, copied where the start asked
+/// for them ([`session_tags`]).
+pub const SESSION_TAGS_NOT_ALLOWED: &str = "tags are not allowed for Athena Spark session ";
 
 /// The cursor a `ListNotebookSessions` page hands back: the notebook it listed the sessions
 /// of and the position to resume at.

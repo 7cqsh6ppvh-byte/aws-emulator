@@ -267,8 +267,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // terminal status this data source settles in IS that test's outcome. The test
         // reads another service's store, so it runs before this service's guard is
         // taken and the two are never held at once.
-        let error_info =
-            crate::state::connection_test_error(&*self.engine, input.data_source_parameters.as_ref());
+        let error_info = crate::state::connection_test_error(
+            &*self.engine,
+            &region,
+            input.data_source_parameters.as_ref(),
+        );
         let settled_status = if error_info.is_some() {
             crate::state::RESOURCE_STATUS_CREATION_FAILED
         } else {

@@ -314,7 +314,7 @@ async fn tags_a_create_carried_are_persisted_against_the_work_group() {
         let stored: Vec<(String, String)> = store
             .lock()
             .work_groups
-            .get(&name)
+            .get(crate::harness::SIGNING_REGION, &name)
             .unwrap_or_else(|| panic!("case {case:?}: the workgroup must be persisted"))
             .tags
             .iter()
@@ -572,7 +572,11 @@ async fn a_tag_key_repeated_in_one_request_is_refused_and_nothing_is_persisted()
         );
 
         let store = state::service_state(&*engine).expect("this service's state");
-        let persisted = store.lock().work_groups.contains_key(&name);
+        let persisted = store
+            .lock()
+            .work_groups
+            .get(crate::harness::SIGNING_REGION, &name)
+            .is_some();
         assert!(
             !persisted,
             "case {case:?}: a refused create must persist nothing, but {name} exists"
@@ -637,7 +641,11 @@ async fn a_tag_that_carries_no_key_is_refused_on_its_own_terms() {
         );
 
         let store = state::service_state(&*engine).expect("this service's state");
-        let persisted = store.lock().work_groups.contains_key(&name);
+        let persisted = store
+            .lock()
+            .work_groups
+            .get(crate::harness::SIGNING_REGION, &name)
+            .is_some();
         assert!(
             !persisted,
             "case {case:?}: a refused create must persist nothing, but {name} exists"
@@ -722,7 +730,11 @@ async fn a_tag_list_is_accepted_up_to_the_per_resource_limit_and_refused_past_it
         }
 
         let store = state::service_state(&*engine).expect("this service's state");
-        let stored = store.lock().work_groups.get(&name).map(|record| record.tags.len());
+        let stored = store
+            .lock()
+            .work_groups
+            .get(crate::harness::SIGNING_REGION, &name)
+            .map(|record| record.tags.len());
         assert_eq!(
             stored,
             accepted.then_some(count),
@@ -811,7 +823,11 @@ async fn an_open_configuration_is_accepted_up_to_its_byte_bound_and_refused_past
         }
 
         let store = state::service_state(&*engine).expect("this service's state");
-        let persisted = store.lock().work_groups.contains_key(&name);
+        let persisted = store
+            .lock()
+            .work_groups
+            .get(crate::harness::SIGNING_REGION, &name)
+            .is_some();
         assert_eq!(
             persisted, accepted,
             "case {case:?}: expected the workgroup to be persisted = {accepted}, got {persisted}"

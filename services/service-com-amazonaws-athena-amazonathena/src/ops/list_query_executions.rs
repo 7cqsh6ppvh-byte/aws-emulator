@@ -187,8 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let store = state.lock();
 
             // A history belongs to a workgroup, so a workgroup this account does not have
-            // has no history to report rather than an empty one.
-            if !store.holds_work_group(&work_group) {
+            // in the Region the call was signed for has no history to report rather than an
+            // empty one: a workgroup exists only in the Region it was created in
+            // (`crate::state::work_groups`).
+            let region = crate::state::authorization::region_from_request(ctx.parts());
+            if !store.holds_work_group(&region, &work_group) {
                 return Err(ListQueryExecutionsError::invalid_request(
                     crate::state::ERROR_CODE_INVALID_INPUT,
                     crate::state::WORK_GROUP_NOT_FOUND,

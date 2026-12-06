@@ -177,9 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // Every name is resolved in ONE workgroup — "the workgroup to which the prepared
-        // statements belong" — so a workgroup this account does not hold is refused
-        // rather than answered with every name unprocessed.
-        if !store.holds_work_group(&input.work_group) {
+        // statements belong" — so a workgroup this account does not hold IN THE REGION the
+        // call was signed for is refused rather than answered with every name unprocessed: a
+        // workgroup exists only in the Region it was created in (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(BatchGetPreparedStatementError::invalid_request(
                 crate::state::ERROR_CODE_INVALID_INPUT,
                 crate::state::WORK_GROUP_NOT_FOUND,

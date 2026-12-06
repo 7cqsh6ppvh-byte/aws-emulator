@@ -163,16 +163,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration.
         let mut store = state.lock();
 
-        let Some(record) = store.work_groups.get_mut(&input.work_group) else {
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        // What the stored workgroup HOLDS is read first, through the read that materialises
+        // nothing: a request refused below must not have grown this store, and the account's
+        // default workgroup has no record of its own until a write lands.
+        let Some(held) = store.work_groups.get(&region, &input.work_group) else {
             // Athena models no not-found error for this operation; naming a workgroup
-            // that does not exist is "something wrong with the input to the request",
+            // that does not exist in the Region the call was signed for is "something wrong
+            // with the input to the request",
             // which is what `InvalidRequestException` (HTTP 400) reports.
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         };
 
         // The updates are applied to a COPY, so a configuration refused below leaves the
         // stored workgroup exactly as the last accepted update left it.
-        let mut configuration = record.configuration.clone();
+        let mut configuration = held.configuration.clone();
         if let Some(updates) = input.configuration_updates {
             apply_configuration_updates(&mut configuration, updates);
         }
@@ -186,7 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // Only now is anything written, and only the members this request named: the
+        // Only now is anything written — and the write is where the account's default
+        // workgroup's own record is materialised, which this store has room for or has not
+        // ([`crate::state::WorkGroupRegistry::get_mut`]): a registry that is full resolves no
+        // record to write to, which is the miss every workgroup-addressed refusal states.
+        let Some(record) = store.work_groups.get_mut(&region, &input.work_group) else {
+            return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
+        };
+        // Only the members this request named are written: the
         // workgroup's name, creation time and tags are not updatable here ("The
         // workgroup's name cannot be changed"), and a description or state the request
         // left out keeps the value a read reported before this call.

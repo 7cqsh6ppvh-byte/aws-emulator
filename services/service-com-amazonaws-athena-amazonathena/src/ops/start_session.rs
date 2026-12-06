@@ -17,7 +17,13 @@
 //! The one "already exists" condition the model words for a session
 //! (`SessionAlreadyExistsException`) is not reachable through a `ClientRequestToken`
 //! repeat: that member documents the repeat as answering with the session the token
-//! already minted rather than as a failure, which is what this handler does.
+//! already minted rather than as a failure, which is what this handler does — and what the
+//! comparison weighs is what the repeat would RUN rather than how it describes it
+//! ([`crate::state::SessionRecord::same_parameters`]).
+//!
+//! `Tags` is modelled on the input and refused: every session this service starts is a Spark
+//! session, Athena holds no tags on one, and a start listing any starts nothing
+//! ([`crate::state::SESSION_TAGS_NOT_ALLOWED`]).
 //!
 //! ## Shape of an operation
 //!
@@ -203,12 +209,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(StartSessionError::AccessDenied)?;
 
-        // Check the caller-supplied collections FIRST, before any lock is taken: a request
-        // that is going to be refused never walks the registry.
-        let tags = input.tags.unwrap_or_default();
-        // The rules a `TagList` carries, stated once for every operation that takes one.
-        if let Some(message) = crate::state::tag_list_error(&tags) {
-            return Err(invalid_request(message));
+        // Check what the request CARRIES first, before any lock is taken: a request that is
+        // going to be refused never walks the registry.
+        //
+        // A session takes no tag of its own: every session this service starts is a Spark
+        // session, and Athena holds no tags on one, so a start that lists any is refused and
+        // starts nothing (`crate::state::SESSION_TAGS_NOT_ALLOWED`). The tags a session does
+        // carry are its workgroup's, copied where `CopyWorkGroupTags` asked for them.
+        if input.tags.is_some_and(|tags| !tags.is_empty()) {
+            return Err(invalid_request(crate::state::SESSION_TAGS_NOT_ALLOWED));
         }
 
         // The engine and monitoring configurations carry the collections the model bounds in
@@ -262,21 +271,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|token| store.sessions.session_of_token(token))
             .cloned();
 
-        // A session runs in a workgroup, so one this account does not hold runs none.
-        if !store.holds_work_group(&input.work_group) {
+        // A session runs in a workgroup, so one this account does not hold in the Region the
+        // call was signed for runs none: a workgroup exists only in the Region it was created
+        // in (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(invalid_request(crate::state::WORK_GROUP_NOT_FOUND));
         }
         // The one workgroup the registry holds no record for is the account's default
         // workgroup, which nothing created and which runs Athena SQL — so it runs no
         // session either, the same refusal a named SQL workgroup gets below.
-        let Some(work_group) = store.work_groups.get(&input.work_group).cloned() else {
+        let Some(work_group) = store.work_groups.get(&region, &input.work_group).cloned() else {
             return Err(invalid_request(
                 crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK,
             ));
         };
         // "The state of the workgroup: ENABLED or DISABLED" — a disabled workgroup accepts
         // no work, and a session is work submitted to it.
-        if store.work_group_is_disabled(&input.work_group) {
+        if store.work_group_is_disabled(&region, &input.work_group) {
             return Err(invalid_request(crate::state::work_group_disabled(
                 &input.work_group,
             )));
@@ -337,10 +349,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.session_idle_timeout_in_minutes,
         );
         record.copy_work_group_tags = input.copy_work_group_tags;
-        record.requested_tags = tags.clone();
         record.tags = crate::state::session_tags(
             &work_group,
-            tags,
             input.copy_work_group_tags.unwrap_or(false),
         );
 

@@ -186,9 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         let now = ::std::time::SystemTime::now();
 
-        // A workgroup this account does not hold is the refusal every operation that
-        // resolves a `WorkGroup` states (`crate::state::WORK_GROUP_NOT_FOUND`).
-        if !store.holds_work_group(&input.work_group) {
+        // A workgroup this account does not hold in the Region the call was signed for is
+        // the refusal every operation that
+        // resolves a `WorkGroup` states (`crate::state::WORK_GROUP_NOT_FOUND`): a workgroup
+        // exists only in the Region it was created in (`crate::state::work_groups`).
+        let region = crate::state::authorization::region_from_request(ctx.parts());
+        if !store.holds_work_group(&region, &input.work_group) {
             return Err(ListSessionsError::invalid_request(
                 crate::state::ERROR_CODE_INVALID_INPUT,
                 crate::state::WORK_GROUP_NOT_FOUND,
@@ -203,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // default workgroup, which the registry holds no record for, runs Athena SQL.
         let spark_enabled = store
             .work_groups
-            .get(&input.work_group)
+            .get(&region, &input.work_group)
             .is_some_and(crate::state::is_spark_enabled);
         if !spark_enabled {
             return Err(ListSessionsError::invalid_request(

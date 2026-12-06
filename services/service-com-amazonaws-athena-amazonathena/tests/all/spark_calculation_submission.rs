@@ -163,6 +163,30 @@ async fn submit(router: &MultiServiceRouter, request: &Value) -> (u16, Value) {
     call(router, OPERATION, request).await
 }
 
+/// How long a wait for the state a calculation settles in keeps looking, and how long it waits
+/// between looks: the CONDITION is what is waited on, under a deadline far above the span the
+/// transition is due after.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// See [`POLL_INTERVAL`].
+const POLL_LOOKS: u32 = 1_200;
+
+/// Wait until the session `session_id` is able to accept a calculation again.
+///
+/// "IDLE - The session is able to accept a calculation", "BUSY - The session is processing
+/// another task and is unable to accept a calculation": a session runs one calculation at a
+/// time, so a suite that submits several into ONE session waits for the work in flight to be
+/// over before the next submission. Waited on by POLLING for the state the service reports,
+/// never by sleeping out the span a completion is due after.
+async fn until_idle(router: &MultiServiceRouter, session_id: &str) {
+    for _ in 0..POLL_LOOKS {
+        if session_state(router, session_id).await == SESSION_STATE_IDLE {
+            return;
+        }
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("the session {session_id} never became idle again");
+}
+
 /// Submit one calculation that must be accepted, and hand back its `CalculationExecutionId`.
 async fn accepted(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
     let (status, answer) = submit(router, request).await;
@@ -249,6 +273,8 @@ async fn a_notebook_session_keeps_the_code_each_submission_carried() {
             "case {case:?}: every submission mints its own id, got {id:?} twice"
         );
         minted.push(id);
+        // The next row submits into the SAME session, which takes one calculation at a time.
+        until_idle(&router, &session).await;
     }
     assert_eq!(
         held_calculations(&engine),
@@ -300,6 +326,8 @@ async fn a_submission_names_exactly_one_code_block() {
             &read_back, expected,
             "case {case:?}: expected the code {expected:?} back, got {read_back:?}"
         );
+        // The next row submits into the SAME session, which takes one calculation at a time.
+        until_idle(&router, &session).await;
     }
 
     let held = held_calculations(&engine);
@@ -529,7 +557,9 @@ async fn a_repeated_idempotency_token_submits_one_calculation() {
         );
     }
 
-    // Another token is another calculation, however alike the submissions are.
+    // Another token is another calculation, however alike the submissions are — submitted once
+    // the session is free again, since it takes one calculation at a time.
+    until_idle(&router, &session).await;
     let second = accepted(
         &router,
         "the same code under another token",

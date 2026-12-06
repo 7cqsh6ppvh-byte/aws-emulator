@@ -69,8 +69,9 @@ impl ComAmazonawsAthenaAmazonathenaState {
         }
     }
 
-    /// Remove the workgroup `name` and everything addressed to it, and answer with the
-    /// record the registry no longer holds — or `None` when it held none under that name.
+    /// Remove the workgroup `name` of `region` and everything addressed to it, and answer
+    /// with the record the registry no longer holds — or `None` when that Region held none
+    /// under that name.
     ///
     /// What goes with the workgroup is what the workgroup is the address of: the query
     /// executions of its history (and any `ClientRequestToken` that named one of them), its
@@ -92,8 +93,8 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// Whether the delete may proceed at all — the account's default workgroup cannot be
     /// deleted, and a workgroup that still holds contents needs the recursive option — is
     /// the handler's decision; this is the write that carries it out.
-    pub fn delete_work_group(&mut self, name: &str) -> Option<WorkGroupRecord> {
-        let removed = self.work_groups.remove(name)?;
+    pub fn delete_work_group(&mut self, region: &str, name: &str) -> Option<WorkGroupRecord> {
+        let removed = self.work_groups.remove(region, name)?;
         self.notebooks.remove_work_group(name);
         self.prepared_statements.remove_work_group(name);
         self.sessions.remove_work_group(name);

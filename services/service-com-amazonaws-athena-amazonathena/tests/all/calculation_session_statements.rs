@@ -273,9 +273,14 @@ async fn a_statement_the_catalog_refuses_fails_the_calculation_with_that_failure
     for (case, code, named) in rows {
         let id = given_calculation(&router, &session_id, code).await;
         let found = settled_in(&router, case, &id, CALCULATION_STATE_FAILED).await;
-        assert!(
-            found["Result"].is_null(),
-            "case {case:?}: a failed calculation reports no result, got {found:?}"
+        // A run that raised still wrote its two streams, so the read NAMES them: the error
+        // stream is where the failure it raised is readable at all.
+        let expected_stderr = format!("{OUTPUT_LOCATION}{session_id}/{id}/stderr");
+        assert_eq!(
+            found["Result"]["StdErrorS3Uri"].as_str(),
+            Some(expected_stderr.as_str()),
+            "case {case:?}: a failed calculation must name the error stream its run wrote, got \
+             {found:?}"
         );
         // The failure the engine named travels into the cell, so the traceback the run wrote
         // carries the class a client branches on and what the engine said: read off the object

@@ -325,8 +325,10 @@ async fn a_repeated_token_answers_the_response_that_minted_the_calculation() {
     given_spark_work_group(&router).await;
     let session = given_session(&engine);
 
-    // Every row is submitted first, so the completions the clock owes fall due together rather
-    // than one after another.
+    // Each row is submitted, repeated while it is still in flight, and then WAITED OUT before
+    // the next row is submitted: "IDLE - The session is able to accept a calculation", so one
+    // session runs one calculation at a time and a submission of the next row's token waits for
+    // this row's to be over. Waited on by POLLING for the state, never by sleeping out a span.
     let table = rows();
     let mut minted: Vec<String> = Vec::new();
     for row in &table {
@@ -344,6 +346,7 @@ async fn a_repeated_token_answers_the_response_that_minted_the_calculation() {
             "case {:?}: a repeat in flight must answer the id {id:?}, got {repeat:?}",
             row.case
         );
+        settled_in(&router, row.case, &id, CALCULATION_STATE_COMPLETED).await;
         minted.push(id);
     }
 
@@ -390,7 +393,11 @@ async fn a_repeated_token_runs_the_code_block_only_once() {
     let table = rows();
     let mut minted: Vec<String> = Vec::new();
     for row in &table {
-        minted.push(accepted(&router, row.case, &submission(&session, row)).await);
+        let id = accepted(&router, row.case, &submission(&session, row)).await;
+        // Waited out before the next row is submitted, for the reason the suite above states:
+        // a session takes one calculation at a time.
+        settled_in(&router, row.case, &id, CALCULATION_STATE_COMPLETED).await;
+        minted.push(id);
     }
 
     for (row, id) in table.iter().zip(&minted) {

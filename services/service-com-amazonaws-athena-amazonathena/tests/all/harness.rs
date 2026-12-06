@@ -41,6 +41,11 @@ pub const ACCOUNT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 /// (`smithy_query(query="service_info",model_path="services/service-com-amazonaws-athena-amazonathena/smithy-model/com-amazonaws-athena-amazonathena.json")`).
 pub const TARGET_PREFIX: &str = "AmazonAthena";
 
+/// The Region every request this harness builds is signed for and addressed to, unless the
+/// suite names another one ([`athena_request_in`]): the Region a suite whose subject is not
+/// WHICH Region it called from calls from.
+pub const SIGNING_REGION: &str = "us-east-1";
+
 /// The media type the awsJson `1.1` form carries its bodies under, and the one its answers are
 /// announced with.
 pub const RPC_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
@@ -449,7 +454,8 @@ fn uri_value(value: &Value) -> String {
     }
 }
 
-/// Build the `restJson1` request that calls `operation` with `body`, signed for `access_key_id`.
+/// Build the `restJson1` request that calls `operation` with `body`, signed for `access_key_id`
+/// in [`SIGNING_REGION`] — the Region a suite that does not care which one it is calls from.
 ///
 /// Members of `body` named by the operation's template, query list or header list are routed
 /// there; the rest are the JSON body, and an operation left with no body member sends none. A
@@ -465,12 +471,28 @@ pub fn athena_request(
     operation: &str,
     body: &Value,
 ) -> http::Request<bytes::Bytes> {
+    athena_request_in(SIGNING_REGION, access_key_id, operation, body)
+}
+
+/// The same request, addressed to `region`'s endpoint and signed for it — what a client that
+/// configured another Region sends, which is how a suite whose subject is a REGIONAL resource
+/// reaches a second Region.
+pub fn athena_request_in(
+    region: &str,
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> http::Request<bytes::Bytes> {
+    let host = format!("athena.{region}.amazonaws.com");
     let Some(row) = route_of(operation) else {
         return http::Request::builder()
             .method("POST")
             .uri(format!("/{operation}"))
-            .header("host", "athena.us-east-1.amazonaws.com")
-            .header("authorization", authorization(access_key_id))
+            .header("host", host)
+            .header(
+                "authorization",
+                authorization_for(access_key_id, region, "athena"),
+            )
             .header("content-type", "application/json")
             .body(bytes::Bytes::from(
                 serde_json::to_vec(body).expect("the request body serializes"),
@@ -527,8 +549,11 @@ pub fn athena_request(
     let mut request = http::Request::builder()
         .method(row.method)
         .uri(uri)
-        .header("host", "athena.us-east-1.amazonaws.com")
-        .header("authorization", authorization(access_key_id))
+        .header("host", host)
+        .header(
+            "authorization",
+            authorization_for(access_key_id, region, "athena"),
+        )
         .header("content-type", "application/json");
     for (member, header) in row.headers {
         if let Some(value) = members.remove(*member) {
@@ -572,7 +597,10 @@ pub fn aws_json_request_as(
         .method("POST")
         .uri("/")
         .header("host", format!("{service}.us-east-1.amazonaws.com"))
-        .header("authorization", authorization_for(access_key_id, service))
+        .header(
+            "authorization",
+            authorization_for(access_key_id, SIGNING_REGION, service),
+        )
         .header("x-amz-target", format!("{target}.{operation}"))
         .header("content-type", "application/x-amz-json-1.1")
         .body(bytes::Bytes::from(
@@ -581,20 +609,16 @@ pub fn aws_json_request_as(
         .expect("a well-formed request")
 }
 
-/// The router picks a service by the SigV4 credential scope's service field, so every
-/// request carries one naming `athena` (this service's `sigv4Name`). Neither the key id
+/// The ONE SigV4 `Authorization` header this harness builds: the router picks a service by the
+/// credential scope's service field, so every request carries one naming the service it
+/// addresses (`athena` is this service's `sigv4Name`) and the Region it was addressed to, which
+/// is where a handler reads the Region of a call from. Neither the key id
 /// nor the signature is a credential: [`router`] turns request authentication off, so
 /// nothing here is verified — the key id only names the principal a request speaks for.
-fn authorization(access_key_id: &str) -> String {
-    authorization_for(access_key_id, "athena")
-}
-
-/// The same header, naming `service` as the routing key — what a call to another service
-/// mounted beside Athena carries.
-fn authorization_for(access_key_id: &str, service: &str) -> String {
+fn authorization_for(access_key_id: &str, region: &str, service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 \
-         Credential={access_key_id}/20260101/us-east-1/{service}/aws4_request, \
+         Credential={access_key_id}/20260101/{region}/{service}/aws4_request, \
          SignedHeaders=host, Signature=not-verified"
     )
 }
@@ -748,6 +772,32 @@ pub fn engine_and_router() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) 
 /// `(status, body)`.
 pub async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
     call_as(router, ACCOUNT_ACCESS_KEY_ID, operation, body).await
+}
+
+/// Invoke one operation against `region`'s endpoint, signed for that Region — what a client
+/// configured for another Region calls, which is what a suite whose subject is a REGIONAL
+/// resource drives.
+pub async fn call_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let response = router
+        .dispatch(athena_request_in(
+            region,
+            ACCOUNT_ACCESS_KEY_ID,
+            operation,
+            body,
+        ))
+        .await;
+    let status = response.status().as_u16();
+    let parsed = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
 }
 
 /// Invoke one operation signed with `access_key_id` — what names the principal the request
