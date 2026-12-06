@@ -37,7 +37,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    hold_until, pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Owed,
+    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Owed,
     Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
@@ -102,17 +102,6 @@ async fn reported_state(emulator: &Emulator, arn: &str) -> String {
         .describe_v2(arn)
         .await
         .at("/clusterInfo/state")
-        .as_str()
-        .unwrap_or_default()
-        .to_string()
-}
-
-/// The version `DescribeClusterV2` reports for `arn` — what an update must name.
-async fn reported_version(emulator: &Emulator, arn: &str) -> String {
-    emulator
-        .describe_v2(arn)
-        .await
-        .at("/clusterInfo/currentVersion")
         .as_str()
         .unwrap_or_default()
         .to_string()
@@ -333,9 +322,9 @@ async fn the_state_is_answered_before_the_authentication_while_the_cluster_is_cr
 }
 
 /// RULE: a state the cluster's brokers are serving in serves the secret set, so
-/// an update in flight — which does not take the brokers away — leaves both the
-/// association and the listing answering, and what is stored while the update is
-/// in flight is still stored once it lands.
+/// an operation in flight — a node restart, which does not take the brokers away —
+/// leaves both the association and the listing answering, and what is stored while
+/// that operation is in flight is still stored once it lands.
 #[tokio::test]
 async fn an_update_in_flight_still_serves_the_secret_set() {
     let emulator = Emulator::new();
@@ -349,24 +338,23 @@ async fn an_update_in_flight_still_serves_the_secret_set() {
 
     for (row, arn) in rows.iter().zip(&arns) {
         let case = row.case;
-        let version = reported_version(&emulator, arn).await;
         let started = emulator
             .call(
                 "PUT",
-                &format!("/v1/clusters/{}/storage", pct(arn)),
-                Some(json!({ "currentVersion": version, "volumeSizeGB": 400 })),
+                &format!("/v1/clusters/{}/reboot-broker", pct(arn)),
+                Some(json!({ "brokerIds": ["1"] })),
             )
             .await;
         assert_eq!(
             started.status, 200,
-            "case {case}: expected the update that puts the cluster into UPDATING to be accepted, \
-             got {} {}",
+            "case {case}: expected the restart that puts the cluster into REBOOTING_BROKER to \
+             be accepted, got {} {}",
             started.status, started.body
         );
         assert_eq!(
             reported_state(&emulator, arn).await,
-            "UPDATING",
-            "case {case}: an accepted update must leave the cluster UPDATING"
+            "REBOOTING_BROKER",
+            "case {case}: an accepted node restart must leave the cluster REBOOTING_BROKER"
         );
 
         let secrets = vec![secret_arn(&format!("AmazonMSK_updating-{case}"))];
@@ -374,13 +362,13 @@ async fn an_update_in_flight_still_serves_the_secret_set() {
         if row.scram {
             assert_eq!(
                 associated.status, 200,
-                "case {case}: expected UPDATING to serve the association, got {} {}",
+                "case {case}: expected REBOOTING_BROKER to serve the association, got {} {}",
                 associated.status, associated.body
             );
             let stored = listed(&list(&emulator, arn).await, case);
             assert_eq!(
                 stored, secrets,
-                "case {case}: expected UPDATING to serve the listing, got {stored:?}"
+                "case {case}: expected REBOOTING_BROKER to serve the listing, got {stored:?}"
             );
         } else {
             // The state serves, so the authentication is what answers — which is
@@ -393,19 +381,19 @@ async fn an_update_in_flight_still_serves_the_secret_set() {
             );
         }
 
-        // The update lands because the clock came due, and the stored set is
+        // The restart lands because the clock came due, and the stored set is
         // exactly what was stored while it was in flight.
-        sleep_past_update();
+        poll_until_active(&emulator, arn, case).await;
         assert_eq!(
             reported_state(&emulator, arn).await,
             "ACTIVE",
-            "case {case}: the in-flight update must still land"
+            "case {case}: the in-flight restart must still land"
         );
         let after = listed(&list(&emulator, arn).await, case);
         let expected: Vec<String> = if row.scram { secrets } else { Vec::new() };
         assert_eq!(
             after, expected,
-            "case {case}: expected the stored set to survive the update, got {after:?}"
+            "case {case}: expected the stored set to survive the restart, got {after:?}"
         );
     }
 }

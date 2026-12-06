@@ -2,10 +2,13 @@
 
 //! @op UpdateConnectivity
 //! Starts a connectivity update on a provisioned cluster registered in
-//! [`crate::state::ComAmazonawsKafkaKafkaState`]: the cluster enters `UPDATING`
-//! with the returned cluster operation as its active one, and the submitted
-//! settings become the cluster's own — together with a new cluster version — when
-//! the clock makes that operation due (see [`crate::state::Cluster::settle`]).
+//! [`crate::state::ComAmazonawsKafkaKafkaState`]: the submitted settings become
+//! the cluster's own — together with a new cluster version — when the clock makes
+//! the returned cluster operation due (see [`crate::state::Cluster::settle`]),
+//! which an update answering no status of the cluster owes no span at all
+//! ([`crate::state::CLUSTER_UPDATE_DELAY`]): the caller's first
+//! `DescribeCluster*` reports `ACTIVE` with the change applied, and its first read
+//! of that operation reports it complete.
 //!
 //! The update is started through
 //! [`crate::state::ComAmazonawsKafkaKafkaState::start_connectivity_update`], the
@@ -247,8 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both members the operation can change are optional in the model, so a
         // request carrying neither asks for no change at all: there is no
         // connectivity configuration to apply and nothing for the cluster
-        // operation it would mint to do. Refusing it is CHOSEN, like
-        // `CLUSTER_UPDATE_DELAY`: no recording shows what the real service does
+        // operation it would mint to do. Refusing it is CHOSEN: no recording
+        // shows what the real service does
         // with an empty update, and answering a modelled client error is
         // honest where minting an operation that changes nothing would not be.
         // `ConnectivityInfo` is named as the member at fault because it is the

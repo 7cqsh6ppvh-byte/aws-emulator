@@ -22,7 +22,7 @@
 use serde_json::json;
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_broker_reboot, sleep_past_update, ClusterRequest,
+    pct, sleep_past_activation, sleep_past_broker_reboot, ClusterRequest,
     Emulator, Reply,
 };
 
@@ -211,14 +211,9 @@ async fn the_storage_and_rebalancing_guards_then_the_replicator_sequence_settle(
         .to_string();
     assert_eq!(
         operation_state(&emulator, &operation, case).await,
-        "UPDATE_IN_PROGRESS",
-        "case {case:?}: an accepted update is in progress until its span elapses"
-    );
-    sleep_past_update();
-    assert_eq!(
-        operation_state(&emulator, &operation, case).await,
         "UPDATE_COMPLETE",
-        "case {case:?}: the first read after the update span must report UPDATE_COMPLETE"
+        "case {case:?}: the caller's first read of the operation its update answered must \
+         report UPDATE_COMPLETE"
     );
     let (state, _) = cluster_state(&emulator, &source, case).await;
     assert_eq!(

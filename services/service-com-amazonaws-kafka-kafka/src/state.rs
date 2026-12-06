@@ -341,13 +341,15 @@ use crate::ops::types::{
 /// inside one poll interval of a client that waits for it.
 ///
 /// It is the span of the transitions a client crosses to BRING A CLUSTER UP — a
-/// cluster's activation ([`CLUSTER_ACTIVATION_DELAY`]), the change an accepted
-/// cluster update applies ([`CLUSTER_UPDATE_DELAY`]) and a topic's activation and
-/// removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]). A transition a
-/// caller polls on its own and nothing else waits behind — a VPC connection's
-/// placement, a channel's, a replicator's, a configuration's removal, and the
-/// rolling restart a `RebootBroker` has to be observable AS — keeps the span of
-/// its own.
+/// cluster's activation ([`CLUSTER_ACTIVATION_DELAY`]) and a topic's activation
+/// and removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]), each of
+/// them answered by its own call with the resource's own non-terminal status. A
+/// transition a caller polls on its own and nothing else waits behind — a VPC
+/// connection's placement, a channel's, a replicator's, a configuration's
+/// removal, and the rolling restart a `RebootBroker` has to be observable AS —
+/// keeps the span of its own. A call that answers NO status of its resource at
+/// all, only the handle of the cluster operation it filed, holds a caller in
+/// nothing ([`CLUSTER_UPDATE_DELAY`]).
 pub const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
 
 /// How long after a cluster create a new cluster becomes `ACTIVE`:
@@ -439,6 +441,13 @@ pub const OPERATION_TYPE_DELETE_CHANNEL: &str = "DELETE_CHANNEL";
 
 /// The state MSK reports for a cluster operation that is still applying a
 /// configuration change.
+///
+/// The configuration changes this service files are in effect for the caller's
+/// first read ([`CLUSTER_UPDATE_DELAY`]), so this is the state such an operation
+/// is reported in only while the call that filed it is still being answered. It
+/// stays the first value of the pair [`operation_states_of`] derives, because the
+/// state a record is reported in is a function of its own type and the reading
+/// instant and of nothing else.
 pub const OPERATION_STATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
 
 /// The state MSK reports for such an operation once it has finished.
@@ -484,6 +493,12 @@ pub const CLUSTER_STATE_ACTIVE: &str = "ACTIVE";
 pub const CLUSTER_STATE_CREATING: &str = "CREATING";
 
 /// The `ClusterState` of a cluster an accepted update is still being applied to.
+///
+/// The state an accepted configuration change puts the cluster in
+/// ([`ClusterChange::in_flight_state`]) for as long as that change is in flight,
+/// which is no time at all ([`CLUSTER_UPDATE_DELAY`]): the cluster is back in
+/// [`CLUSTER_STATE_ACTIVE`], with the change applied, for the caller's first
+/// read.
 pub const CLUSTER_STATE_UPDATING: &str = "UPDATING";
 
 /// The `ClusterState` of a cluster whose provisioning or repair did not succeed.
@@ -530,21 +545,31 @@ pub fn cluster_has_broker_nodes(state: &str) -> bool {
     state != CLUSTER_STATE_CREATING
 }
 
-/// How long a cluster update (`UpdateConnectivity`, `UpdateStorage`,
-/// `UpdateBrokerStorage` and the
-/// sibling update operations) stays in flight before the cluster leaves
-/// `UPDATING` — and equally how long a `RebootBroker` stays in flight before the
-/// cluster leaves `REBOOTING_BROKER`, since both are one cluster operation of the
-/// same registry.
+/// How long a cluster update (`UpdateStorage`, `UpdateBrokerStorage`,
+/// `UpdateBrokerCount`, `UpdateBrokerType`, `UpdateConnectivity`,
+/// `UpdateMonitoring`, `UpdateSecurity`, `UpdateRebalancing`,
+/// `UpdateClusterConfiguration`, `UpdateClusterKafkaVersion`) stays in flight:
+/// NO span at all — the change the service accepted is in effect for the
+/// caller's FIRST read of the cluster and of the operation that call answered.
 ///
-/// CHOSEN, not documented: the real service reconfigures or restarts brokers over
-/// minutes. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this
-/// service takes, so a caller that describes the cluster while the change rolls
-/// out observes `UPDATING`, its active operation ARN and the pre-update
-/// configuration — and the refusals that state carries — while a caller that waits
-/// for the operation to settle sees the new configuration and the new cluster
-/// version.
-pub const CLUSTER_UPDATE_DELAY: Duration = CLOCK_OWED_SPAN;
+/// WHICH transitions this service holds a caller in is decided by the model, not
+/// by how long the real service takes. Every one of those operations answers
+/// `{ClusterArn, ClusterOperationArn}` and no status of the cluster: what the
+/// caller is handed back is the unit of WORK, so the only thing it has to poll is
+/// that operation, and the operation it is handed is the one its own call
+/// performed. The calls this service does hold a caller in are the ones whose
+/// response carries the resource's own non-terminal status — `CreateCluster` and
+/// `CreateClusterV2` (`State`), `CreateTopic` and `DeleteTopic` (`Status`),
+/// `CreateReplicator` and `UpdateReplicationInfo` (`ReplicatorState`),
+/// `CreateVpcConnection` (`State`) — and each of those keeps
+/// [`CLOCK_OWED_SPAN`] or a span of its own, because a caller answered a
+/// non-terminal status is a caller told to poll for the terminal one.
+///
+/// A node restart is not one of these changes and keeps its own span
+/// ([`BROKER_REBOOT_DELAY`]): it changes no cluster attribute, it is reported in
+/// its own pair of operation states, and what it has to be observable AS is a
+/// rolling restart of the nodes rather than a configuration that has landed.
+pub const CLUSTER_UPDATE_DELAY: Duration = Duration::ZERO;
 
 /// How long a `RebootBroker` stays in flight before the cluster leaves
 /// `REBOOTING_BROKER` and its operation reports
@@ -1656,8 +1681,9 @@ impl ClusterChange {
     /// Matched variant by variant for the reason [`Self::in_flight_state`] is: a
     /// restart of a broker node is a different piece of work from a
     /// reconfiguration and is observable for its own span
-    /// ([`BROKER_REBOOT_DELAY`]), and a change added later has to say which span
-    /// it takes.
+    /// ([`BROKER_REBOOT_DELAY`]), while a reconfiguration is in effect for the
+    /// caller's first read ([`CLUSTER_UPDATE_DELAY`]) — and a change added later
+    /// has to say which span it takes.
     pub fn settling_delay(&self) -> Duration {
         match self {
             Self::BrokerReboot { .. } => BROKER_REBOOT_DELAY,

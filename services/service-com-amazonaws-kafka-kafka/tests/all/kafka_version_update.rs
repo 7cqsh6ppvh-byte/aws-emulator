@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
     new_cluster_kafka_versions, BAD_REQUEST_MESSAGE, CLUSTER_ARN_MEMBER, KAFKA_VERSION_ACTIVE,
-    KAFKA_VERSION_CATALOG, OPERATION_STATE_COMPLETE, OPERATION_STATE_IN_PROGRESS,
+    KAFKA_VERSION_CATALOG, OPERATION_STATE_COMPLETE,
     OPERATION_TYPE_UPDATE_CLUSTER_KAFKA_VERSION, PROVISIONED_ONLY_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE,
 };
@@ -316,30 +316,29 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
             "case {case}: expected a cluster-operation ARN of this region, got {operation_arn:?}"
         );
 
-        // Still rolling: the operation is the cluster's active one and nothing it
-        // will change has changed yet.
+        // The change is in effect for the caller's FIRST read: an update answers
+        // no status of the cluster, only the operation it filed.
         let rolling = emulator.describe(&arn).await;
         assert_eq!(
             rolling.at("/clusterInfo/state").as_str(),
-            Some("UPDATING"),
-            "case {case}: expected the cluster to read UPDATING, got {}",
+            Some("ACTIVE"),
+            "case {case}: expected the cluster to read ACTIVE on the first read, got {}",
             rolling.body
         );
-        assert_eq!(
-            rolling.at("/clusterInfo/activeOperationArn").as_str(),
-            Some(operation_arn.as_str()),
-            "case {case}: expected activeOperationArn {operation_arn:?}, got {}",
+        assert!(
+            rolling.at("/clusterInfo/activeOperationArn").is_null(),
+            "case {case}: a completed update is no longer the active operation, got {}",
             rolling.at("/clusterInfo/activeOperationArn")
         );
         assert_eq!(
             rolling
                 .at("/clusterInfo/currentBrokerSoftwareInfo/kafkaVersion")
                 .as_str(),
-            Some(*source),
-            "case {case}: the Kafka version must not change before the operation lands, got {}",
+            Some(*target),
+            "case {case}: the first read carries the target Kafka version, got {}",
             rolling.at("/clusterInfo/currentBrokerSoftwareInfo/kafkaVersion")
         );
-        // The cluster VERSION, by contrast, has already moved: the accepted
+        // The cluster VERSION moved with it: the accepted
         // update generated it, which is what a further change must quote.
         assert_ne!(
             rolling.at("/clusterInfo/currentVersion").as_str(),
@@ -348,8 +347,7 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
             rolling.at("/clusterInfo/currentVersion")
         );
 
-        // The operation record reports what it is changing, and that it is still
-        // running.
+        // The operation record reports what it changed, and that it is complete.
         let operation = describe_operation(&emulator, &operation_arn).await;
         assert_eq!(
             operation.status, 200,
@@ -366,8 +364,9 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
             operation
                 .at("/clusterOperationInfo/operationState")
                 .as_str(),
-            Some(OPERATION_STATE_IN_PROGRESS),
-            "case {case}: expected an in-progress operation, got {}",
+            Some(OPERATION_STATE_COMPLETE),
+            "case {case}: the operation an update answered is complete for the caller's \
+             first read of it, got {}",
             operation.at("/clusterOperationInfo/operationState")
         );
         assert_eq!(
@@ -393,7 +392,6 @@ async fn an_update_lands_the_target_version_once_the_clock_owes_it() {
             operation.at("/clusterOperationInfo/targetClusterInfo/kafkaVersion")
         );
 
-        sleep_past_update();
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after.at("/clusterInfo/state").as_str(),

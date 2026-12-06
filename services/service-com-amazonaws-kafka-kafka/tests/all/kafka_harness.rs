@@ -1365,9 +1365,6 @@ pub const HELD_WINDOW: Duration = Duration::from_secs(600);
 pub enum Owed<'a> {
     /// A cluster's `CREATING` -> `ACTIVE` activation, by cluster ARN.
     ClusterActivation(&'a str),
-    /// The completion of the cluster operation an accepted update has in flight,
-    /// by cluster ARN.
-    ClusterUpdate(&'a str),
     /// A topic's activation, by its cluster's ARN and its own name.
     TopicActivation(&'a str, &'a str),
     /// A topic's removal from the registry, by the same pair.
@@ -1392,16 +1389,6 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .get_mut(arn)
                 .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
             held.active_due = due;
-        }
-        Owed::ClusterUpdate(arn) => {
-            let held = store
-                .clusters
-                .get_mut(arn)
-                .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
-            held.pending_update
-                .as_mut()
-                .unwrap_or_else(|| panic!("the cluster {arn} holds an in-flight operation"))
-                .due = due;
         }
         Owed::TopicActivation(cluster, topic) => {
             let held = store
@@ -1445,13 +1432,6 @@ pub fn owed_due(emulator: &Emulator, owed: Owed<'_>) -> SystemTime {
     };
     match owed {
         Owed::ClusterActivation(arn) => cluster(arn).active_due,
-        Owed::ClusterUpdate(arn) => {
-            cluster(arn)
-                .pending_update
-                .as_ref()
-                .unwrap_or_else(|| panic!("the cluster {arn} holds an in-flight operation"))
-                .due
-        }
         Owed::TopicActivation(arn, name) => topic(arn, name).active_due,
         Owed::TopicRemoval(arn, name) => topic(arn, name)
             .removal_due
@@ -1874,17 +1854,22 @@ pub fn msk_cluster_alias(cluster_arn: &str) -> String {
     format!("{name}-{tail}")
 }
 
-/// Sleep past the emulator's own `UPDATING` -> `ACTIVE` span, so a later read
-/// sees the cluster update the clock now owes the cluster. Beside
-/// [`sleep_past_activation`] so every suite that drives an update operation
-/// waits through one helper.
+/// Wait past an accepted cluster UPDATE, which is no wait at all: an update
+/// answers only the handle of the cluster operation it filed and no status of the
+/// cluster, so [`CLUSTER_UPDATE_DELAY`] is [`Duration::ZERO`] and the change is in
+/// effect for the caller's first read
+/// (`tests/all/cluster_update_is_in_effect_on_the_first_read.rs` is the suite that
+/// pins that). Kept as the ONE place the suites that drove an update before this
+/// span went away express "and now read it back", so none of them names a span
+/// that no longer exists; a suite that has to observe a cluster operation ROLLING
+/// drives a node restart and waits through [`sleep_past_broker_reboot`] instead.
 pub fn sleep_past_update() {
     std::thread::sleep(CLUSTER_UPDATE_DELAY + Duration::from_millis(250));
 }
 
 /// Sleep past the emulator's own `REBOOTING_BROKER` -> `ACTIVE` span, which a
-/// broker reboot has for its own (it is observable for several client polls, so it
-/// is longer than an update's). Beside [`sleep_past_update`] so every suite that
+/// broker reboot has for its own (it is observable for several client polls). Beside
+/// [`sleep_past_update`] so every suite that
 /// drives a reboot waits through one helper rather than naming the span itself.
 pub fn sleep_past_broker_reboot() {
     std::thread::sleep(BROKER_REBOOT_DELAY + Duration::from_millis(250));

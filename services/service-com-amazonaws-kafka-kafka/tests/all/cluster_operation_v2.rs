@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::kafka_harness::{
-    pct, reported_instant_secs, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator,
+    pct, reported_instant_secs, sleep_past_activation, ClusterRequest, Emulator,
     Reply, ACCOUNT, REGION,
 };
 
@@ -36,7 +36,6 @@ use crate::kafka_harness::{
 /// wrong. The operation types are the SCREAMING_SNAKE_CASE names Amazon MSK
 /// reports for these update APIs, and the states are the ones it reports while
 /// an update runs and once it has finished.
-const OPERATION_STATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
 const OPERATION_STATE_COMPLETE: &str = "UPDATE_COMPLETE";
 /// `ClusterOperationV2$ClusterType` for an operation on a provisioned cluster,
 /// from the model's `ClusterType` enum (`PROVISIONED | SERVERLESS`).
@@ -242,9 +241,9 @@ async fn describes_the_operation_each_update_files() {
         );
         assert_eq!(
             member(&info, "/operationState"),
-            json!(OPERATION_STATE_IN_PROGRESS),
-            "case {}: expected operationState {OPERATION_STATE_IN_PROGRESS} while the update \
-             is in flight, got {:?}",
+            json!(OPERATION_STATE_COMPLETE),
+            "case {}: expected operationState {OPERATION_STATE_COMPLETE} on the caller's \
+             first read of the operation its update answered, got {:?}",
             case.name,
             member(&info, "/operationState")
         );
@@ -254,10 +253,9 @@ async fn describes_the_operation_each_update_files() {
             case.name,
             member(&info, "/startTime")
         );
-        assert_eq!(
-            member(&info, "/endTime"),
-            Value::Null,
-            "case {}: expected no endTime while the operation runs, got {:?}",
+        assert!(
+            reported_instant_secs(&member(&info, "/endTime"), case.name) > 0.0,
+            "case {}: expected a completed operation to report an endTime, got {:?}",
             case.name,
             member(&info, "/endTime")
         );
@@ -334,16 +332,14 @@ async fn describes_the_operation_each_update_files() {
             );
         }
 
-        // Finished: the clock, not the reader, is what moves the operation on,
-        // and a finished operation reports when it ended.
-        sleep_past_update();
+        // And every later reader reports the same, with the instant it ended.
         let finished = describe_v2(&emulator, &operation_arn).await;
         let info = finished.at("/clusterOperationInfo").clone();
         assert_eq!(
             member(&info, "/operationState"),
             json!(OPERATION_STATE_COMPLETE),
-            "case {}: expected operationState {OPERATION_STATE_COMPLETE} once the update span \
-             has passed, got {:?}",
+            "case {}: expected operationState {OPERATION_STATE_COMPLETE} for every later \
+             reader, got {:?}",
             case.name,
             member(&info, "/operationState")
         );

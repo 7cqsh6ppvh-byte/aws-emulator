@@ -24,7 +24,8 @@
 use serde_json::{json, Map, Value};
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, poll_until_active, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator,
+    Reply, ACCOUNT, REGION,
 };
 
 /// The wire values this suite expects, written out rather than imported from the
@@ -38,7 +39,6 @@ const MIN_VOLUME_SIZE_GB: i64 = 1;
 const MAX_VOLUME_SIZE_GB: i64 = 16_384;
 const DEFAULT_STORAGE_MODE: &str = "LOCAL";
 const OPERATION_TYPE_UPDATE_STORAGE: &str = "UPDATE_STORAGE";
-const OPERATION_STATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
 const OPERATION_STATE_COMPLETE: &str = "UPDATE_COMPLETE";
 
 /// `UpdateStorage`: `PUT /v1/clusters/{ClusterArn}/storage`, per the operation's
@@ -210,11 +210,11 @@ fn accepted_rows() -> Vec<UpdateCase> {
     ]
 }
 
-/// RULE: an accepted `UpdateStorage` records an operation and reports the cluster as
-/// `UPDATING` with that operation active and its PREVIOUS storage settings; once the
-/// clock's update span has passed, the cluster reports exactly the submitted
-/// settings — a member the request did not name keeping its stored value — at a new
-/// `CurrentVersion`, and the operation reads back as complete.
+/// RULE: an accepted `UpdateStorage` records a cluster operation and the change it
+/// carries is in effect for the caller's FIRST read — the cluster reports exactly
+/// the submitted settings (a member the request did not name keeping its stored
+/// value) at a new `CurrentVersion`, with no operation active, and the operation
+/// the call answered reads back complete — and every later read reports the same.
 #[tokio::test]
 async fn an_accepted_storage_update_lands_on_the_cluster() {
     let rows = accepted_rows();
@@ -239,7 +239,9 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
                 .to_string(),
         );
     }
-    sleep_past_activation();
+    for (row, arn) in rows.iter().zip(&arns) {
+        poll_until_active(&emulator, arn, row.name).await;
+    }
 
     let mut started = Vec::new();
     for (row, arn) in rows.iter().zip(&arns) {
@@ -290,20 +292,20 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
             row.name
         );
 
-        // Mid-update: the cluster is UPDATING, the operation is active, and
-        // nothing about its storage or version has moved yet.
+        // The FIRST read after the accepted update: an update answers no status
+        // of the cluster, only the operation it filed, so there is no in-flight
+        // state to observe — the change and the new version are already there.
         let during = describe_ok(&emulator, row.name, arn).await;
         assert_eq!(
             during.at("/clusterInfo/state").as_str(),
-            Some("UPDATING"),
-            "case {}: expected state UPDATING while the update runs, got {}",
+            Some("ACTIVE"),
+            "case {}: expected state ACTIVE on the first read after the update, got {}",
             row.name,
             during.body
         );
-        assert_eq!(
-            during.at("/clusterInfo/activeOperationArn").as_str(),
-            Some(operation_arn.as_str()),
-            "case {}: expected the update to be the cluster's active operation, got {}",
+        assert!(
+            during.at("/clusterInfo/activeOperationArn").is_null(),
+            "case {}: a completed update is no longer the cluster's active operation, got {}",
             row.name,
             during.body
         );
@@ -315,16 +317,18 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
             during.body
         );
         assert_eq!(
-            during.at("/clusterInfo/brokerNodeGroupInfo/storageInfo/ebsStorageInfo/volumeSize"),
-            &size_before,
-            "case {}: the volume size must not move before the change lands, got {}",
+            during
+                .at("/clusterInfo/brokerNodeGroupInfo/storageInfo/ebsStorageInfo/volumeSize")
+                .as_i64(),
+            row.expected_volume_size(),
+            "case {}: the first read carries the submitted volume size, got {}",
             row.name,
             during.body
         );
         assert_eq!(
-            during.at("/clusterInfo/storageMode"),
-            &mode_before,
-            "case {}: the storage mode must not move before the change lands, got {}",
+            during.at("/clusterInfo/storageMode").as_str(),
+            Some(row.expected_storage_mode()),
+            "case {}: the first read carries the submitted storage mode, got {}",
             row.name,
             during.body
         );
@@ -337,14 +341,15 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
         );
         assert_eq!(
             running.at("/clusterOperationInfo/operationState").as_str(),
-            Some(OPERATION_STATE_IN_PROGRESS),
-            "case {}: expected a running operation, got {}",
+            Some(OPERATION_STATE_COMPLETE),
+            "case {}: the operation an update answered is complete for the caller's \
+             first read of it, got {}",
             row.name,
             running.body
         );
         assert!(
-            running.at("/clusterOperationInfo/endTime").is_null(),
-            "case {}: a running operation has not ended, got {}",
+            !running.at("/clusterOperationInfo/endTime").is_null(),
+            "case {}: a completed operation reports when it ended, got {}",
             row.name,
             running.body
         );
@@ -416,8 +421,7 @@ async fn an_accepted_storage_update_lands_on_the_cluster() {
         started.push((operation_arn, version));
     }
 
-    sleep_past_update();
-
+    // And the same values are what every LATER reader of each record sees.
     for ((row, arn), (operation_arn, version_before)) in rows.iter().zip(&arns).zip(&started) {
         let after = describe_ok(&emulator, row.name, arn).await;
         assert_eq!(

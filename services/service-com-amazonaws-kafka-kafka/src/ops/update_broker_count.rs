@@ -8,11 +8,13 @@
 //! span ([`crate::state::broker_count_zone_violation`]), which is the same pair of
 //! rules a create's own `NumberOfBrokerNodes` is admitted under.
 //!
-//! It is ASYNCHRONOUS: the call records a cluster operation, leaves the cluster
-//! `UPDATING` with that operation as its `ActiveOperationArn`, and the broker nodes
-//! the target asks for are created or deleted once the clock owes that operation its
-//! completion — at which point the cluster is `ACTIVE` again at a new
-//! `CurrentVersion`. The broker nodes are the stored record, so
+//! It records a CLUSTER OPERATION, whose ARN is the handle the response hands
+//! back, and the broker nodes the target asks for are created or deleted once the
+//! clock owes that operation its completion — which an update answering no status
+//! of the cluster owes no span at all
+//! ([`crate::state::CLUSTER_UPDATE_DELAY`]), so the caller's first read finds the
+//! cluster `ACTIVE` at a new `CurrentVersion` with the nodes in place. The broker
+//! nodes are the stored record, so
 //! `GetBootstrapBrokers`, `ListNodes` and the cluster readers' `NumberOfBrokerNodes`
 //! all follow from the one change this operation schedules.
 //!

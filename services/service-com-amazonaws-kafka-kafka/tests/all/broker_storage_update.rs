@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    CLUSTER_ACTIVATION_DELAY, CLUSTER_UPDATE_DELAY, MAX_VOLUME_SIZE_GB, MIN_VOLUME_SIZE_GB,
+    CLUSTER_ACTIVATION_DELAY, MAX_VOLUME_SIZE_GB, MIN_VOLUME_SIZE_GB,
 };
 
 use crate::kafka_harness::{
@@ -223,7 +223,6 @@ async fn a_storage_update_is_applied_when_its_operation_comes_due() {
         );
         let version_before = current_version(&emulator, &arn).await;
 
-        let started = Instant::now();
         let updated = update(
             &emulator,
             &arn,
@@ -251,43 +250,30 @@ async fn a_storage_update_is_applied_when_its_operation_comes_due() {
             "case {case}: expected a cluster-operation ARN for this cluster, got {operation_arn:?}"
         );
 
-        // Before the operation is due the cluster is UPDATING at its OLD
-        // configuration, reporting the operation it triggered as its ACTIVE one:
-        // the change is owed to the cluster, not done by the call. The answer is
-        // taken first and only asserted when the span provably had not elapsed by
-        // then, so a slow machine cannot make this a false failure.
+        // The change is in effect for the caller's FIRST read: an update answers
+        // no status of the cluster, only the operation it filed, so there is no
+        // in-flight configuration to observe.
         let pending = emulator.describe(&arn).await;
-        if started.elapsed() < CLUSTER_UPDATE_DELAY {
-            assert_eq!(
-                pending.at("/clusterInfo/state").as_str(),
-                Some("UPDATING"),
-                "case {case}: a describe straight after the update must see UPDATING, got {}",
-                pending.body
-            );
-            assert_eq!(
-                pending.at("/clusterInfo/activeOperationArn").as_str(),
-                Some(operation_arn),
-                "case {case}: the cluster must report the triggered operation as its active one, got {}",
-                pending.body
-            );
-            assert_eq!(
-                pending.at(VOLUME_SIZE_POINTER).as_i64(),
-                recorded,
-                "case {case}: the volume size must not change before the operation is due, got {}",
-                pending.body
-            );
-            // The VERSION, by contrast, has already moved: the accepted update
-            // generated the cluster's next version, which is what the next
-            // change must quote, while the configuration is still the old one.
-            assert_ne!(
-                pending.at("/clusterInfo/currentVersion").as_str(),
-                Some(version_before.as_str()),
-                "case {case}: an accepted update generates the cluster's next version, got {}",
-                pending.body
-            );
-        }
+        assert_eq!(
+            pending.at("/clusterInfo/state").as_str(),
+            Some("ACTIVE"),
+            "case {case}: a describe straight after the update must see ACTIVE, got {}",
+            pending.body
+        );
+        assert!(
+            pending.at("/clusterInfo/activeOperationArn").is_null(),
+            "case {case}: a completed update is no longer the cluster's active operation, got {}",
+            pending.body
+        );
+        // The VERSION moved with it: the accepted update generated the cluster's
+        // next version, which is what the next change must quote.
+        assert_ne!(
+            pending.at("/clusterInfo/currentVersion").as_str(),
+            Some(version_before.as_str()),
+            "case {case}: an accepted update generates the cluster's next version, got {}",
+            pending.body
+        );
 
-        sleep_past_update();
         let after = emulator.describe(&arn).await;
         assert_eq!(
             after.at("/clusterInfo/state").as_str(),
@@ -792,8 +778,8 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
         StorageInfo,
     };
     use service_com_amazonaws_kafka_kafka::state::{
-        service_state, Cluster, StorageChange, CLUSTER_STATE_ACTIVE, CLUSTER_STATE_UPDATING,
-        CLUSTER_UPDATE_DELAY, OPERATION_TYPE_UPDATE_BROKER_STORAGE,
+        service_state, Cluster, StorageChange, CLUSTER_STATE_ACTIVE, CLUSTER_UPDATE_DELAY,
+        OPERATION_TYPE_UPDATE_BROKER_STORAGE,
     };
 
     // The shared store a handler reaches through `self.engine`; never constructed
@@ -861,10 +847,11 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
         .expect("the registered cluster takes an update");
     let due = active_at + CLUSTER_UPDATE_DELAY;
 
-    // Rows: the instants that matter — the call's own instant, a tick before the
-    // change is due, the due instant itself, and long after. The rule generalises
-    // over the clock, so the clock is what the rows differ along.
-    for before in [active_at, due - Duration::from_millis(1)] {
+    // Rows: the instants that matter — the call's own instant, a tick after it,
+    // and long after. The rule generalises over the clock, so the clock is what
+    // the rows differ along, and an accepted update owes no span: every one of
+    // them already carries the change.
+    for before in [active_at, due + Duration::from_millis(1)] {
         let cluster = state
             .settled_cluster_in(REGION, &cluster_arn, before)
             .expect("the cluster is registered");
@@ -874,17 +861,12 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
                 cluster.volume_size_gb(),
                 cluster.to_cluster_info().active_operation_arn.as_deref()
             ),
-            (
-                CLUSTER_STATE_UPDATING,
-                Some(100),
-                Some(operation_arn.as_str())
-            ),
-            "case now={before:?}: nothing the readers report of the CONFIGURATION may change \
-             before the change is due"
+            (CLUSTER_STATE_ACTIVE, Some(400), None),
+            "case now={before:?}: the change operation {operation_arn} carries is in effect \
+             for the first read"
         );
-        // The version is the exception, and not because this reader looked: the
-        // accepted update generated it, so it is already the cluster's at the
-        // call's own instant.
+        // The version moved with it, and not because this reader looked: the
+        // accepted update generated it at the call's own instant.
         assert_ne!(
             cluster.current_version, version_before.1,
             "case now={before:?}: an accepted update generates the cluster's next version"

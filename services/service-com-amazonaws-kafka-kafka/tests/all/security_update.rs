@@ -35,7 +35,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 
 use crate::cluster_lifecycle::BOOTSTRAP_MEMBERS;
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
 };
 
 /// `UpdateSecurity`, which the model binds to
@@ -341,19 +341,19 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
             case.name()
         );
 
-        // In flight: the cluster is UPDATING, the operation is its active one,
-        // and NOTHING it reports has changed yet.
+        // The change is in effect for the caller's FIRST read: an update answers
+        // no status of the cluster, only the operation it filed.
         assert_eq!(
             member(&mid, "/state"),
-            json!("UPDATING"),
-            "case {}: expected the cluster to be UPDATING while its operation runs, got {}",
+            json!("ACTIVE"),
+            "case {}: expected the cluster to be ACTIVE on the first read, got {}",
             case.name(),
             member(&mid, "/state")
         );
         assert_eq!(
             member(&mid, "/activeOperationArn"),
-            json!(operation_arn.clone()),
-            "case {}: expected activeOperationArn {operation_arn:?}, got {}",
+            Value::Null,
+            "case {}: a completed update is no longer the active operation, got {}",
             case.name(),
             member(&mid, "/activeOperationArn")
         );
@@ -363,20 +363,6 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
             "case {}: an accepted update generates the cluster's next version, got {}",
             case.name(),
             member(&mid, "/currentVersion")
-        );
-        assert_eq!(
-            member(&mid, "/clientAuthentication"),
-            authentication_before,
-            "case {}: an in-flight update must not change the reported authentication, got {}",
-            case.name(),
-            member(&mid, "/clientAuthentication")
-        );
-        assert_eq!(
-            member(&mid, "/encryptionInfo"),
-            encryption_before,
-            "case {}: an in-flight update must not change the reported encryption, got {}",
-            case.name(),
-            member(&mid, "/encryptionInfo")
         );
 
         // The operation record describes exactly the attributes this update
@@ -436,8 +422,7 @@ async fn a_security_update_lands_once_the_clock_makes_it_due() {
         "every update must mint its own cluster-operation ARN, got {operations:?}"
     );
 
-    // PHASE 3 — once the clock owes the completion, the update is the cluster's.
-    sleep_past_update();
+    // PHASE 3 — and every later reader sees the same.
     for ((case, arn), (version, expected_authentication, expected_encryption, operation_arn)) in
         cases.iter().zip(&arns).zip(&started)
     {

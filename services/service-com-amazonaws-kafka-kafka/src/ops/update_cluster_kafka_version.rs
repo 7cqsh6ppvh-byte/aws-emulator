@@ -4,10 +4,11 @@
 //! Updates the Apache Kafka version the brokers of a provisioned cluster run, and
 //! applies the custom configuration the request names for that new version.
 //!
-//! The call is ACCEPTED, not completed: it records a cluster operation, moves the
-//! cluster to `UPDATING` and hands it the change the clock applies at
-//! [`crate::state::CLUSTER_UPDATE_DELAY`], which is also when the cluster's next
-//! `CurrentVersion` is generated. The operation this returns is readable through
+//! The call records a cluster operation and hands the cluster the change the
+//! clock applies at [`crate::state::CLUSTER_UPDATE_DELAY`] — no span at all, since
+//! an update answers no status of the cluster, only that operation's handle — so
+//! the caller's first read already carries the new version at the new
+//! `CurrentVersion`. The operation this returns is readable through
 //! `DescribeClusterOperation`, and the applied version through `DescribeCluster`'s
 //! `CurrentBrokerSoftwareInfo`.
 //!

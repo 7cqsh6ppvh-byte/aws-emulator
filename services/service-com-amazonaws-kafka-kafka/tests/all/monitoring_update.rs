@@ -447,19 +447,19 @@ async fn a_monitoring_update_lands_once_the_clock_makes_it_due() {
             case.name()
         );
 
-        // In flight: the cluster is UPDATING, the operation is its active one,
-        // and NOTHING it reports has changed yet.
+        // The change is in effect for the caller's FIRST read: an update answers
+        // no status of the cluster, only the operation it filed.
         assert_eq!(
             member(&mid, "/state"),
-            json!("UPDATING"),
-            "case {}: expected the cluster to be UPDATING while its operation runs, got {}",
+            json!("ACTIVE"),
+            "case {}: expected the cluster to be ACTIVE on the first read, got {}",
             case.name(),
             member(&mid, "/state")
         );
         assert_eq!(
             member(&mid, "/activeOperationArn"),
-            json!(operation_arn.clone()),
-            "case {}: expected activeOperationArn {operation_arn:?}, got {}",
+            Value::Null,
+            "case {}: a completed update is no longer the active operation, got {}",
             case.name(),
             member(&mid, "/activeOperationArn")
         );
@@ -470,19 +470,6 @@ async fn a_monitoring_update_lands_once_the_clock_makes_it_due() {
             case.name(),
             member(&mid, "/currentVersion")
         );
-        for (pointer, expected) in [
-            ("/enhancedMonitoring", monitoring_before.0.clone()),
-            ("/openMonitoring", monitoring_before.1.clone()),
-            ("/loggingInfo", monitoring_before.2.clone()),
-        ] {
-            assert_eq!(
-                member(&mid, pointer),
-                expected,
-                "case {}: an in-flight update must leave {pointer} at {expected}, got {}",
-                case.name(),
-                member(&mid, pointer)
-            );
-        }
 
         // The operation record describes what it changes: its own type, the
         // monitoring settings as they are now, and the same settings as the
@@ -546,8 +533,7 @@ async fn a_monitoring_update_lands_once_the_clock_makes_it_due() {
         "every update must mint its own cluster-operation ARN, got {operations:?}"
     );
 
-    // PHASE 3 — once the clock owes the completion, the update is the cluster's.
-    sleep_past_update();
+    // PHASE 3 — and every later reader sees the same.
     for ((case, arn), (version, _, operation_arn)) in cases.iter().zip(&arns).zip(&started) {
         let after = described(&emulator, case.name(), arn).await;
         assert_eq!(

@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::CLUSTER_ARN_MEMBER;
 
 use crate::kafka_harness::{
-    hold_until, pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Owed,
+    hold_until, pct, poll_until_active, sleep_past_activation, ClusterRequest, Emulator, Owed,
     Reply, HELD_WINDOW,
 };
 
@@ -453,8 +453,8 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
     }
 
     // An update does not take the brokers away, so the same reads keep answering
-    // while one is in flight: the pre-condition is that the cluster HAS brokers,
-    // not that nothing is being applied to them.
+    // once one has been accepted: the pre-condition is that the cluster HAS
+    // brokers, not that nothing has been applied to them.
     let arn = minted
         .first()
         .expect("the table minted at least one cluster")
@@ -479,8 +479,9 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
     );
     assert_eq!(
         reported_state(&emulator, &arn).await,
-        "UPDATING",
-        "an accepted update must leave the cluster UPDATING"
+        "ACTIVE",
+        "an accepted update is in effect for the caller's first read, so the cluster is \
+         ACTIVE again"
     );
     for read in &reads {
         let reply = emulator
@@ -488,115 +489,63 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
             .await;
         assert_eq!(
             reply.status, 200,
-            "case {} while UPDATING: expected HTTP 200, got {} {}",
+            "case {} after an accepted update: expected HTTP 200, got {} {}",
             read.case, reply.status, reply.body
         );
     }
 }
 
-/// One row of the `UPDATING` table: an update operation that puts an `ACTIVE`
-/// cluster into `UPDATING`, as (case, URI suffix, body built from the version).
-struct UpdateRow {
-    case: &'static str,
-    suffix: &'static str,
-    body: fn(&str) -> Value,
-}
-
 /// RULE: the same pre-condition holds for the other state the service moves a
-/// cluster through on its own — a cluster with an accepted update still in flight
-/// refuses the delete, and accepts it once that update has landed.
+/// cluster through on its own — a cluster with an accepted node restart still in
+/// flight refuses the delete, and accepts it once that restart has landed.
 #[tokio::test]
-async fn a_delete_is_refused_while_an_update_is_in_flight() {
-    // Rows: every update operation of this crate that puts the cluster into
-    // `UPDATING`, so the refusal is the state's rather than one update's.
-    let rows = [
-        UpdateRow {
-            case: "update-storage",
-            suffix: "/storage",
-            body: |version| json!({ "currentVersion": version, "volumeSizeGB": 200 }),
-        },
-        UpdateRow {
-            case: "update-broker-storage",
-            suffix: "/nodes/storage",
-            body: |version| {
-                json!({
-                    "currentVersion": version,
-                    // `BrokerEBSVolumeInfo$KafkaBrokerNodeId` documents the
-                    // keyword ALL: the change applies to every broker.
-                    "targetBrokerEBSVolumeInfo": [
-                        { "kafkaBrokerNodeId": "ALL", "volumeSizeGB": 300 }
-                    ],
-                })
-            },
-        },
-        UpdateRow {
-            case: "update-broker-type",
-            suffix: "/nodes/type",
-            body: |version| {
-                json!({ "currentVersion": version, "targetInstanceType": "kafka.m5.xlarge" })
-            },
-        },
-        UpdateRow {
-            case: "update-connectivity",
-            suffix: "/connectivity",
-            body: |version| {
-                json!({
-                    "currentVersion": version,
-                    "connectivityInfo": { "publicAccess": { "type": "DISABLED" } },
-                })
-            },
-        },
+async fn a_delete_is_refused_while_an_operation_is_in_flight() {
+    // Rows: the restart differs along WHICH node it names, so the refusal is the
+    // state's rather than one request's.
+    let rows: &[(&str, Value)] = &[
+        ("reboot-the-first-node", json!({ "brokerIds": ["1"] })),
+        ("reboot-another-node", json!({ "brokerIds": ["2"] })),
     ];
 
     let emulator = Emulator::new();
-    for row in &rows {
-        let arn = emulator.create_ok(&ClusterRequest::named(row.case)).await;
-        sleep_past_activation();
-        let described = describe_v2(&emulator, &arn).await;
-        assert_eq!(
-            described.at("/clusterInfo/state").as_str(),
-            Some("ACTIVE"),
-            "case {}: the cluster must be ACTIVE before the update, got {}",
-            row.case,
-            described.body
-        );
-        let version = described
-            .at("/clusterInfo/currentVersion")
-            .as_str()
-            .unwrap_or_else(|| panic!("case {}: the cluster reported no currentVersion", row.case))
-            .to_string();
+    for (case, body) in rows {
+        let arn = emulator
+            .create_ok(&ClusterRequest {
+                brokers: 3,
+                ..ClusterRequest::named(case)
+            })
+            .await;
+        poll_until_active(&emulator, &arn, case).await;
 
-        let updated = emulator
+        let rebooted = emulator
             .call(
                 "PUT",
-                &format!("/v1/clusters/{}{}", pct(&arn), row.suffix),
-                Some((row.body)(&version)),
+                &format!("/v1/clusters/{}/reboot-broker", pct(&arn)),
+                Some(body.clone()),
             )
             .await;
         assert_eq!(
-            updated.status, 200,
-            "case {}: expected the update to be accepted, got {} {}",
-            row.case, updated.status, updated.body
+            rebooted.status, 200,
+            "case {case}: expected the reboot to be accepted, got {} {}",
+            rebooted.status, rebooted.body
         );
         assert_eq!(
             reported_state(&emulator, &arn).await,
-            "UPDATING",
-            "case {}: an accepted update must leave the cluster UPDATING",
-            row.case
+            "REBOOTING_BROKER",
+            "case {case}: an accepted node restart must leave the cluster REBOOTING_BROKER"
         );
 
-        assert_delete_refused(&emulator, row.case, &arn, None, "UPDATING").await;
+        assert_delete_refused(&emulator, case, &arn, None, "REBOOTING_BROKER").await;
 
-        // The update lands because the clock came due, not because of the refused
+        // The restart lands because the clock came due, not because of the refused
         // delete, and the settled cluster is deletable.
-        sleep_past_update();
+        poll_until_active(&emulator, &arn, case).await;
         assert_eq!(
             reported_state(&emulator, &arn).await,
             "ACTIVE",
-            "case {}: the in-flight update must still land",
-            row.case
+            "case {case}: the in-flight restart must still land"
         );
-        assert_delete_accepted(&emulator, row.case, &arn).await;
+        assert_delete_accepted(&emulator, case, &arn).await;
     }
 }
 

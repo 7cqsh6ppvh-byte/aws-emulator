@@ -180,22 +180,14 @@ async fn the_vpc_connection_sequence_settles_at_every_step() {
     assert_operation_state(
         &emulator,
         &operation,
-        "UPDATE_IN_PROGRESS",
-        "the connectivity update inside its span",
-    )
-    .await;
-    sleep_past_update();
-    assert_operation_state(
-        &emulator,
-        &operation,
         "UPDATE_COMPLETE",
-        "the connectivity update once its span is over",
+        "the connectivity update on the caller's first read of it",
     )
     .await;
     assert_eq!(
         cluster_state(&emulator, &cluster).await,
         "ACTIVE",
-        "the cluster must be ACTIVE again on the first read after the update span"
+        "the cluster must be ACTIVE again on the first read after the update"
     );
 
     // Step 2: the connection itself, which the client polls to AVAILABLE.
@@ -931,16 +923,8 @@ async fn the_cluster_operation_sequence_settles_at_every_step() {
     assert_operation_state(
         &emulator,
         &operation,
-        "UPDATE_IN_PROGRESS",
-        "the broker-count change inside its span",
-    )
-    .await;
-    sleep_past_update();
-    assert_operation_state(
-        &emulator,
-        &operation,
         "UPDATE_COMPLETE",
-        "the broker-count change once its span is over",
+        "the broker-count change on the caller's first read of it",
     )
     .await;
     let described = emulator.describe_v2(&cluster).await;
@@ -952,7 +936,7 @@ async fn the_cluster_operation_sequence_settles_at_every_step() {
                 .as_i64(),
         ),
         (Some("ACTIVE"), Some(6)),
-        "the first read after the update span must report the cluster ACTIVE with the new \
+        "the first read after the update must report the cluster ACTIVE with the new \
          broker count, got {}",
         described.body
     );

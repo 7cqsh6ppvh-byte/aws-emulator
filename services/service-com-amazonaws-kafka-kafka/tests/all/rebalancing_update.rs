@@ -30,7 +30,7 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    assert_cluster_state_refusal, pct, sleep_past_activation, sleep_past_update, ClusterRequest,
+    assert_cluster_state_refusal, pct, sleep_past_activation, ClusterRequest,
     Emulator, Reply, ACCOUNT, REGION,
 };
 
@@ -208,10 +208,10 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
             })
             .to_string();
 
-        // While the operation is in flight the cluster is UPDATING at its OLD
-        // status, with this operation as its active one — and at the NEW version
-        // the accepted update generated, which is what a further change must
-        // quote.
+        // The change is in effect for the caller's FIRST read: an update answers
+        // no status of the cluster, only the operation it filed — and it is at the
+        // NEW version the accepted update generated, which is what a further
+        // change must quote.
         let during = described(&emulator, &case.created.name, &arn).await;
         assert_eq!(
             (
@@ -219,12 +219,8 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
                 member(&during, "/activeOperationArn"),
                 member(&during, "/rebalancing/status"),
             ),
-            (
-                json!("UPDATING"),
-                json!(operation_arn),
-                case.created_status.map_or(Value::Null, |status| json!(status)),
-            ),
-            "case {}: expected an UPDATING cluster at its old status, got {during}",
+            (json!("ACTIVE"), Value::Null, json!(case.status)),
+            "case {}: expected an ACTIVE cluster at its submitted status, got {during}",
             case.created.name
         );
         assert_ne!(
@@ -267,9 +263,7 @@ async fn an_accepted_update_applies_the_submitted_status_when_it_falls_due() {
             in_flight.body
         );
 
-        // Once the clock owes the operation its completion the status is the
-        // cluster's own, at a new version and ACTIVE again.
-        sleep_past_update();
+        // And every later reader sees the same.
         let after = described(&emulator, &case.created.name, &arn).await;
         assert_eq!(
             (

@@ -45,16 +45,15 @@ const HELD: Duration = HELD_WINDOW;
 
 /// RULE: every span a bring-up crosses outlasts the calls a client makes while it
 /// is in flight, and fits inside that client's poll interval — the two bounds the
-/// harness states once ([`CLIENT_CALL_SEQUENCE`], [`CLIENT_POLL_INTERVAL`]).
+/// harness states once ([`CLIENT_CALL_SEQUENCE`], [`CLIENT_POLL_INTERVAL`]). A
+/// transition the API answers with no status of its own is not one of them: an
+/// accepted cluster update holds a caller in nothing
+/// ([`CLUSTER_UPDATE_DELAY`]), so it is asserted to be exactly that.
 #[test]
 fn every_span_a_bring_up_crosses_is_observable_and_inside_a_poll_interval() {
     // One row per transition of the bring-up, each naming the span it takes.
     let rows: &[(&str, Duration)] = &[
         ("a cluster's activation", CLUSTER_ACTIVATION_DELAY),
-        (
-            "the change an accepted cluster update applies",
-            CLUSTER_UPDATE_DELAY,
-        ),
         ("a topic's activation", TOPIC_ACTIVATION_DELAY),
         ("a topic's removal", TOPIC_DELETION_DELAY),
         ("the span itself", CLOCK_OWED_SPAN),
@@ -73,6 +72,14 @@ fn every_span_a_bring_up_crosses_is_observable_and_inside_a_poll_interval() {
              {span:?}"
         );
     }
+    assert_eq!(
+        CLUSTER_UPDATE_DELAY,
+        Duration::ZERO,
+        "case {:?}: an update answers only the handle of the operation it filed and no status \
+         of the cluster, so the change it carries is in effect for the caller's first read, \
+         got {CLUSTER_UPDATE_DELAY:?}",
+        "the change an accepted cluster update applies"
+    );
 }
 
 /// RULE: while the stored instant is still ahead, the cluster reports the transient

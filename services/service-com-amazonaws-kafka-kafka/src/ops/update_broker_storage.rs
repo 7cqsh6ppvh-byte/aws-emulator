@@ -2,10 +2,12 @@
 
 //! @op UpdateBrokerStorage
 //! Updates the EBS storage of every broker in a provisioned cluster, as the
-//! asynchronous cluster operation the real service performs: the call records the
-//! change and hands back the `ClusterOperationArn` that names it, the cluster moves
-//! to `UPDATING`, and the new volume size (and provisioned throughput) take effect
-//! when the clock makes the operation due.
+//! cluster operation the real service performs: the call records the
+//! change and hands back the `ClusterOperationArn` that names it, and the new
+//! volume size (and provisioned throughput) take effect when the clock makes the
+//! operation due — which an update answering no status of the cluster owes no span
+//! at all ([`crate::state::CLUSTER_UPDATE_DELAY`]), so the caller's first read of
+//! the cluster and of that operation already carries the change.
 //!
 //! `TargetBrokerEBSVolumeInfo` must carry exactly one entry whose
 //! `KafkaBrokerNodeId` is the keyword `ALL` — "The broker identifier must be set to

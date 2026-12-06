@@ -3,12 +3,13 @@
 //! @op UpdateBrokerType
 //! Moves every broker of a provisioned cluster to one EC2 instance type.
 //!
-//! The change does not land where the call stands: it is recorded as a cluster
-//! operation whose ARN this response reports, the cluster goes `UPDATING`, and
-//! [`crate::state::Cluster::settle`] applies it (and the new `CurrentVersion` the
-//! documentation promises) once the clock owes the operation its completion — so a
-//! caller reading the cluster straight afterwards still sees `UPDATING` and its
-//! `ActiveOperationArn`.
+//! The change is recorded as a cluster operation whose ARN this response reports,
+//! and [`crate::state::Cluster::settle`] applies it (and the new `CurrentVersion`
+//! the documentation promises) once the clock owes the operation its completion —
+//! which an update answering no status of the cluster owes no span at all
+//! ([`crate::state::CLUSTER_UPDATE_DELAY`]), so a caller reading the cluster
+//! straight afterwards already sees the new instance type at the new version, and
+//! its first read of that operation reports it complete.
 //!
 //! The request's `TopicReassignment` ("controls automatic topic reassignment when
 //! entering mixed broker mode … when set to MANUAL (default), customers manage

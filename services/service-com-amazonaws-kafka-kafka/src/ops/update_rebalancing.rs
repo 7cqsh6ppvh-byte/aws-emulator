@@ -2,11 +2,13 @@
 
 //! @op UpdateRebalancing
 //! Starts an intelligent-rebalancing update on a provisioned cluster registered in
-//! [`crate::state::ComAmazonawsKafkaKafkaState`]: the cluster enters `UPDATING`
-//! with the returned cluster operation as its active one, and the submitted
-//! `Rebalancing` status becomes the cluster's own — together with a new cluster
-//! version — when the clock makes that operation due (see
-//! [`crate::state::Cluster::settle`]).
+//! [`crate::state::ComAmazonawsKafkaKafkaState`]: the submitted `Rebalancing`
+//! status becomes the cluster's own — together with a new cluster version — when
+//! the clock makes the returned cluster operation due (see
+//! [`crate::state::Cluster::settle`]), which an update answering no status of the
+//! cluster owes no span at all ([`crate::state::CLUSTER_UPDATE_DELAY`]): the
+//! caller's first `DescribeCluster*` reports `ACTIVE` with the change applied, and
+//! its first read of that operation reports it complete.
 //!
 //! The update is started through
 //! [`crate::state::ComAmazonawsKafkaKafkaState::start_rebalancing_update`], the
