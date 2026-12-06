@@ -120,6 +120,18 @@ fn mutation_request(operation: &str, arn: &str) -> Value {
         }),
         "PutPolicy" => json!({"ResourceArn": arn, "Policy": policy_of(arn)}),
         "DeletePolicy" => json!({"ResourceArn": arn}),
+        // The grant and the revocation name the principal a permission on a private CA is
+        // held by, and the grant names every action the renewals it exists for take; a
+        // revocation models no `Actions` member.
+        "CreatePermission" => json!({
+            "CertificateAuthorityArn": arn,
+            "Principal": "acm.amazonaws.com",
+            "Actions": ["IssueCertificate", "GetCertificate", "ListPermissions"],
+        }),
+        "DeletePermission" => json!({
+            "CertificateAuthorityArn": arn,
+            "Principal": "acm.amazonaws.com",
+        }),
         other => panic!("no request shape for {other}"),
     }
 }
@@ -138,6 +150,8 @@ async fn a_mutation_against_a_soft_deleted_ca_is_refused_with_the_restore_senten
         "UntagCertificateAuthority",
         "PutPolicy",
         "DeletePolicy",
+        "CreatePermission",
+        "DeletePermission",
     ];
     // Statuses a deletion is allowed from and that open a restoration window
     // (`DELETABLE_STATUSES` minus CREATING and FAILED, which assign none).

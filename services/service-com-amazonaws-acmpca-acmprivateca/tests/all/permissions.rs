@@ -11,10 +11,15 @@
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_acmpca_acmprivateca::state::{
+    STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED, STATUS_PENDING_CERTIFICATE,
+};
 
+use crate::delete_certificate_authority::force_status;
 use crate::private_ca_lifecycle::{
     root_ca_request, string, wait_for_the_clock, Emulator, ACCOUNT, REGION,
 };
+use crate::resource_policy::error_message;
 
 /// `seconds` rounded DOWN to the millisecond the wire's `Timestamp` encoding carries.
 fn floor_to_millisecond(seconds: f64) -> f64 {
@@ -800,6 +805,189 @@ async fn a_grant_and_its_revocation_resolve_the_calling_account_the_same_way() {
         assert!(
             all_permissions(&emulator, case, &arn).await.is_empty(),
             "case {case:?}: the revocation names the same grant the create made"
+        );
+    }
+}
+
+/// What Amazon Web Services Private CA answers a write that names a soft-deleted CA,
+/// spelled out here rather than read off the service's own constant so a re-authored
+/// sentence fails this suite.
+const DELETED_STATE_MESSAGE: &str =
+    "The certificate authority is in the DELETED state and must be restored to complete \
+     this action.";
+
+/// One `ActionType` member beside the renewal set, from
+/// `smithy_query(query="shape",shape="ActionType")` — `ActionList` is `@length(1..4)`, so a
+/// grant can name a fourth action and still name every renewal action. That is what makes
+/// a re-assertion of an existing grant ask for DIFFERENT access, which on a live CA is the
+/// already-exists conflict.
+const WIDER_ACTIONS: [&str; 4] = [
+    ACTIONS[0],
+    ACTIONS[1],
+    ACTIONS[2],
+    "DescribeCertificateAuthority",
+];
+
+/// An account that is not the one this emulator signs its requests from, so a grant naming
+/// it is one the CA does not hold.
+const ANOTHER_ACCOUNT: &str = "123456789012";
+
+/// Both writes to the grant set of a soft-deleted CA, crossed with the status the CA was
+/// deleted from and the restoration window its deletion opened.
+///
+/// The rule: a call that WRITES to what a private CA holds is refused with
+/// `InvalidStateException` and the restore sentence while the CA is deleted and not
+/// restored — the CA's grant set is such a thing, so its grant and its revocation are such
+/// writes, exactly as its tag set (`TagCertificateAuthority`) and its resource policy
+/// (`PutPolicy`, `DeletePolicy`) are. The state is judged BEFORE anything about the
+/// request's own content, so a write that on a live CA would be a success, an idempotent
+/// success, the already-exists conflict or an absence is answered about the state instead;
+/// reading the set back is not a write and keeps working; and a restore makes both writes
+/// go through again.
+#[tokio::test]
+async fn a_write_to_a_soft_deleted_cas_grant_set_is_refused_with_the_restore_sentence() {
+    let emulator = Emulator::new();
+
+    // The statuses a deletion is allowed from that open a restoration window, each with a
+    // window of its own: `PermanentDeletionTimeInDays` is `@range(7..30)`, so both published
+    // bounds appear beside the absent member the 30-day default covers.
+    let rows: [(&str, Option<i32>); 3] = [
+        (STATUS_PENDING_CERTIFICATE, None),
+        (STATUS_DISABLED, Some(7)),
+        (STATUS_EXPIRED, Some(30)),
+    ];
+
+    // Every CA is created first, then settled by ONE wait for the clock.
+    let mut cases: Vec<(String, &str, Option<i32>, String)> = Vec::new();
+    for (index, (status, window)) in rows.iter().enumerate() {
+        let case = format!("a CA deleted from {status} with a {window:?}-day window");
+        let arn = certificate_authority(&emulator, &format!("deleted-grants-{index}")).await;
+        cases.push((case, status, *window, arn));
+    }
+    wait_for_the_clock();
+
+    for (case, status, window, arn) in &cases {
+        let case = case.as_str();
+        // The grant the CA holds going in, made while it is live: it is the one a revocation
+        // below names, and the one every refusal has to leave exactly as it is.
+        emulator
+            .ok(case, "CreatePermission", &grant(arn, PRINCIPAL, None, &ACTIONS))
+            .await;
+        let held = all_permissions(&emulator, case, arn).await;
+        assert!(
+            reported(&held, PRINCIPAL, ACCOUNT).is_some(),
+            "case {case:?}: the row needs the grant the CA was given, got {held:?}"
+        );
+
+        // The CA reaches the status the row deletes it from: PENDING_CERTIFICATE is where
+        // the clock has already left it, the other two are reached through the store the
+        // handlers read, since the operation that moves a CA into them is a stub.
+        if *status != STATUS_PENDING_CERTIFICATE {
+            force_status(&emulator, arn, status, case);
+        }
+        let mut delete = json!({"CertificateAuthorityArn": arn});
+        if let Some(days) = window {
+            delete["PermanentDeletionTimeInDays"] = json!(days);
+        }
+        emulator
+            .ok(case, "DeleteCertificateAuthority", &delete)
+            .await;
+        let described = emulator
+            .ok(
+                case,
+                "DescribeCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await["CertificateAuthority"]
+            .clone();
+        assert_eq!(
+            string(&described, "Status", case),
+            STATUS_DELETED,
+            "case {case:?}: the row needs a soft-deleted CA, got {described:?}"
+        );
+
+        // Each write differs along what a CA that is NOT deleted would answer it: a new
+        // grant would be recorded, the grant in force re-asserted would be the idempotent
+        // success, the same pair asking for wider access would be the already-exists
+        // conflict, the grant in force revoked would be removed, and a revocation of a grant
+        // never made would be the absence. All five write to the set, so all five are
+        // answered about the CA's state.
+        let writes: [(&str, &str, Value); 5] = [
+            (
+                "a grant from another account",
+                "CreatePermission",
+                grant(arn, PRINCIPAL, Some(ANOTHER_ACCOUNT), &ACTIONS),
+            ),
+            (
+                "the grant in force, re-asserted",
+                "CreatePermission",
+                grant(arn, PRINCIPAL, None, &ACTIONS),
+            ),
+            (
+                "the grant in force, asked for wider access",
+                "CreatePermission",
+                grant(arn, PRINCIPAL, None, &WIDER_ACTIONS),
+            ),
+            (
+                "the grant in force, revoked",
+                "DeletePermission",
+                revoke(arn, PRINCIPAL, None),
+            ),
+            (
+                "a grant the CA never held, revoked",
+                "DeletePermission",
+                revoke(arn, PRINCIPAL, Some(ANOTHER_ACCOUNT)),
+            ),
+        ];
+        for (write, operation, body) in &writes {
+            let case = format!("{write} on {case}");
+            let answer = emulator
+                .refused(&case, operation, body, "InvalidStateException")
+                .await;
+            let message = error_message(&answer, &case);
+            assert_eq!(
+                message, DELETED_STATE_MESSAGE,
+                "case {case:?}: expected {DELETED_STATE_MESSAGE:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(arn.as_str()) && !message.contains(ANOTHER_ACCOUNT),
+                "case {case:?}: the sentence is fixed text, got {message:?}"
+            );
+        }
+
+        // None of the refusals wrote: the deleted CA still holds exactly the grant it was
+        // given, which reading the set back reports while the CA is deleted.
+        let after = all_permissions(&emulator, case, arn).await;
+        assert_eq!(
+            after, held,
+            "case {case:?}: a refused write must leave the grant set as it was, got {after:?}"
+        );
+
+        // A restore puts the CA back into the status it was deleted from, and the same two
+        // writes go through: what the refusals answered was the state, not the request.
+        emulator
+            .ok(
+                case,
+                "RestoreCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await;
+        emulator
+            .ok(
+                case,
+                "CreatePermission",
+                &grant(arn, PRINCIPAL, Some(ANOTHER_ACCOUNT), &ACTIONS),
+            )
+            .await;
+        emulator
+            .ok(case, "DeletePermission", &revoke(arn, PRINCIPAL, None))
+            .await;
+        let restored = all_permissions(&emulator, case, arn).await;
+        assert!(
+            reported(&restored, PRINCIPAL, ANOTHER_ACCOUNT).is_some()
+                && reported(&restored, PRINCIPAL, ACCOUNT).is_none(),
+            "case {case:?}: after the restore the grant made must be held and the one revoked \
+             must be gone, got {restored:?}"
         );
     }
 }

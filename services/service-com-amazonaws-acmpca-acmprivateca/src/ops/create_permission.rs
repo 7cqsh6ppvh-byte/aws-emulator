@@ -241,13 +241,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `certificate_authority_mut` materialises the CREATING -> PENDING_CERTIFICATE
         // change the clock already owed, which came due at the same instant whether or
-        // not anybody called. A grant is about who may call the CA's issuance actions
-        // rather than about the CA's own certificate, so every status a CA of this
-        // emulator reaches accepts one; the modelled `InvalidStateException` is reserved
-        // for a CA that is no longer there to grant on.
+        // not anybody called.
         let Some(record) = state.certificate_authority_mut(&arn, now) else {
             return Err(not_found(crate::state::CA_NOT_FOUND_MESSAGE.to_string()));
         };
+
+        // A deleted CA is waiting to be restored or permanently deleted: the set of grants
+        // it holds is not writable in that status, which is what the modelled
+        // `InvalidStateException` answers, as it does for the CA's tag set
+        // (`TagCertificateAuthority`) and its resource policy (`PutPolicy`). Recording a
+        // grant is such a write, and the state the restoration window holds for
+        // `RestoreCertificateAuthority` includes the grants the CA carried when it was
+        // deleted, so a new one is taken only once the CA is back in the status it was
+        // deleted from. There is no gate on the statuses before that: a grant is about who
+        // may call the CA's issuance actions rather than about the CA's own certificate.
+        if record.is_deleted() {
+            return Err(CreatePermissionErrorModeled::InvalidStateException(
+                InvalidStateException {
+                    message: Some(crate::state::DELETED_INVALID_STATE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         // One grant per (CA, principal, source account). Re-asserting the grant already in
         // effect for those three asks for the state that already holds, so it answers
