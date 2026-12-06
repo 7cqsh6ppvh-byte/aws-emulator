@@ -483,7 +483,7 @@ pub fn check_bias_position(
 
 /// The search AREA a request named: the three alternative ways a request says
 /// WHERE — a `BiasPosition` to rank and measure from, a `Filter.BoundingBox` to
-/// stay inside, a `Filter.Circle` to stay within — as
+/// stay inside, a `Filter.Circle` to stay within and measure from — as
 /// [`apply_search_area`](ComAmazonawsGeoplacesPlacesserviceState::apply_search_area)
 /// takes them. An operation that declares only some of them leaves the rest
 /// `None`.
@@ -494,7 +494,8 @@ pub struct SearchArea<'a> {
     pub bias_position: Option<[f64; 2]>,
     /// `Filter.BoundingBox` as the caller sent it, still to be validated.
     pub bounding_box: Option<&'a [f64]>,
-    /// `Filter.Circle` as the caller sent it, its centre still to be validated.
+    /// `Filter.Circle` as the caller sent it — the circle to stay within and the
+    /// centre `Distance` is then measured from — its centre still to be validated.
     pub circle: Option<&'a FilterCircle>,
 }
 
@@ -3727,7 +3728,7 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// Apply the [area](SearchArea) a request named to the candidates it matched:
     /// keep the places inside the bounding box it named, keep the places within
     /// the circle it named, and measure each remaining candidate's `Distance`
-    /// from the position it biased towards — or refuse the request when a
+    /// from the reference position it named — or refuse the request when a
     /// coordinate member it named carries no coordinate ([`check_bounding_box`],
     /// [`check_position`]).
     ///
@@ -3736,8 +3737,11 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// refusal names, the containment test, and the reference point `Distance` is
     /// measured from are decided once for the whole service.
     ///
-    /// `Distance` is measured from the position the caller biased towards; with no
-    /// bias there is no reference point, so a candidate keeps the distance it
+    /// `Distance` is measured from the reference POSITION the request named,
+    /// whichever of the alternative area members named it: the position the caller
+    /// biased towards, or the centre of the circle the results must lie within. An
+    /// area that names no position — a bounding box, which is an area with no
+    /// distinguished point, or no area at all — leaves a candidate the distance it
     /// already carries (the modeled default of 0, or the distance from a
     /// `QueryPosition` the operation searched around).
     pub fn apply_search_area(
@@ -3753,8 +3757,13 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         }
         if let Some(circle) = area.circle {
             let center = check_position(CIRCLE_CENTER_MEMBER, &circle.center)?;
-            candidates.retain(|candidate| {
-                distance_metres(center, self.places[candidate.index].position) <= circle.radius
+            // The centre is a reference position the request named, and the metres
+            // the radius test measures from it are that candidate's `Distance`: the
+            // two ways of naming the same point report the same distance.
+            candidates.retain_mut(|candidate| {
+                let metres = distance_metres(center, self.places[candidate.index].position);
+                candidate.distance = metres;
+                metres <= circle.radius
             });
         }
         if let Some(bias) = area.bias_position {

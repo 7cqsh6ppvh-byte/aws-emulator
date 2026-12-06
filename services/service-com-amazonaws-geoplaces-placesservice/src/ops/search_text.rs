@@ -348,8 +348,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
         }
         // The search area the request named — the box to stay inside, the circle
-        // to stay within, and the bias `Distance` is measured from — applied the
-        // one way every operation that declares those members applies it.
+        // to stay within, and the reference position `Distance` is measured from —
+        // applied the one way every operation that declares those members applies
+        // it.
         if let Err(invalid) = state.apply_search_area(
             &mut candidates,
             crate::state::SearchArea {

@@ -8,9 +8,10 @@
 //! `SearchNearbyFilter$BoundingBox`, `GeocodeRequest$BiasPosition`), so every
 //! operation that declares them applies them identically: a box keeps the matches
 //! whose `Position` lies inside it, a circle keeps the matches within `Radius`
-//! metres of `Center`, a bias is the point each result's `Distance` is measured
-//! from, and a coordinate that is no coordinate is refused naming the member it
-//! arrived on.
+//! metres of `Center`, the reference POSITION a request names — a `BiasPosition`, a
+//! circle's `Center`, a `QueryPosition` searched around — is the point each result's
+//! `Distance` is measured from, and a coordinate that is no coordinate is refused
+//! naming the member it arrived on.
 //!
 //! Each test is a TABLE whose rows differ along what the rule generalises over: the
 //! OPERATION the area arrived at, which member of the group named it, the size and
@@ -487,6 +488,208 @@ async fn the_bias_position_is_the_point_distance_is_measured_from() {
             compared > 0,
             "case {row}: the operations reported no place in common, so nothing was compared"
         );
+    }
+}
+
+/// One row of [`distance_is_measured_from_the_reference_position_the_request_names`]:
+/// an area a request names, the position (if any) that area names as the point to
+/// measure from, and the operations that declare the member it arrived on.
+struct ReferenceRow {
+    row: &'static str,
+    area: Value,
+    named: Option<[f64; 2]>,
+    operations: &'static [AreaOperation],
+}
+
+/// The position a request's own members make the reference point for `Distance`:
+/// the one the area named, or — for an operation that searches around a
+/// `@required` `QueryPosition` and so always names one — that position.
+fn reference_for(
+    operation: &AreaOperation,
+    named: Option<[f64; 2]>,
+    origin: [f64; 2],
+) -> Option<[f64; 2]> {
+    named.or_else(|| (!operation.takes_query_text).then_some(origin))
+}
+
+/// `Distance` is measured from the reference POSITION the request named, whichever
+/// member of the area group named it: a `BiasPosition`, or the `Center` of the
+/// `Filter.Circle` the results must lie within. An area that names no position — a
+/// bounding box, which is an area with no distinguished point, or no area at all —
+/// leaves `Distance` at the modelled default of 0, except where the operation
+/// searches around a `QueryPosition` of its own.
+///
+/// The rows differ along which member named the position, along where that position
+/// sits (on one of the matches, a degree north, a degree west), along the size of
+/// the circle that named it (the whole planet down to the smallest radius
+/// `FilterCircle$Radius` allows), and along the operation that answered.
+#[tokio::test]
+async fn distance_is_measured_from_the_reference_position_the_request_names() {
+    let emulator = Emulator::new();
+    let catalog = catalog_positions(&emulator);
+    let branches = branches(&emulator);
+    let origin = branches[0].position;
+    let north = [origin[0], origin[1] + 1.0];
+    let west = one_degree_west(origin);
+
+    let rows: Vec<ReferenceRow> = vec![
+        ReferenceRow {
+            row: "no-area-at-all",
+            area: json!({}),
+            named: None,
+            operations: &BIAS_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "a-box-names-no-position",
+            area: box_area(WORLD_BOX),
+            named: None,
+            operations: &BOX_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "a-pinpoint-box-names-no-position",
+            area: box_area(pinpoint(origin)),
+            named: None,
+            operations: &BOX_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "biased-on-a-match",
+            area: bias_area(origin),
+            named: Some(origin),
+            operations: &BIAS_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "biased-a-degree-north",
+            area: bias_area(north),
+            named: Some(north),
+            operations: &BIAS_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "circle-on-a-match-reaching-the-planet",
+            area: circle_area(origin, RADIUS_MAX),
+            named: Some(origin),
+            operations: &CIRCLE_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "circle-a-degree-north-reaching-the-planet",
+            area: circle_area(north, RADIUS_MAX),
+            named: Some(north),
+            operations: &CIRCLE_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "circle-a-degree-west-reaching-the-planet",
+            area: circle_area(west, RADIUS_MAX),
+            named: Some(west),
+            operations: &CIRCLE_OPERATIONS,
+        },
+        ReferenceRow {
+            row: "circle-keeping-only-what-is-near",
+            area: circle_area(origin, 5_000),
+            named: Some(origin),
+            operations: &CIRCLE_OPERATIONS,
+        },
+        ReferenceRow {
+            // The smallest radius `FilterCircle$Radius` allows (`range 1..21000000`).
+            row: "the-smallest-circle-the-model-allows",
+            area: circle_area(origin, 1),
+            named: Some(origin),
+            operations: &CIRCLE_OPERATIONS,
+        },
+    ];
+
+    for ReferenceRow {
+        row,
+        area,
+        named,
+        operations,
+    } in rows
+    {
+        for operation in operations {
+            let case = format!("{row}-{}", operation.name);
+            let served = places_for(&emulator, &case, operation, origin, &area).await;
+            let from = reference_for(operation, named, origin);
+            for (place_id, reported) in &served {
+                let position = catalog
+                    .get(place_id)
+                    .copied()
+                    .unwrap_or_else(|| panic!("case {case}: {place_id} is not a catalog place"));
+                let expected = from.map_or(0.0, |from| metres_between(from, position));
+                assert!(
+                    (*reported as f64 - expected).abs() <= ROUNDING_M,
+                    "case {case}: expected a Distance of {expected:.1} m for {place_id} \
+                     measured from {from:?}, got {reported}"
+                );
+            }
+        }
+    }
+}
+
+/// Two spellings of the same geographic intent report the same `Distance`:
+/// `BiasPosition: C` and `Filter.Circle: {Center: C, Radius: r}` both name `C` as
+/// the point to measure from, so every place both answers is the same metres away
+/// in both answers — and the metres are measured, not left at the modelled default.
+///
+/// The rows differ along where the point sits (on one of the matches, a degree
+/// north, a degree west) and along the operation that answered.
+#[tokio::test]
+async fn a_circle_centre_and_a_bias_on_the_same_point_report_the_same_distance() {
+    let emulator = Emulator::new();
+    let branches = branches(&emulator);
+    let origin = branches[0].position;
+    let rows: [(&str, [f64; 2]); 3] = [
+        ("on-a-match", origin),
+        ("a-degree-north", [origin[0], origin[1] + 1.0]),
+        ("a-degree-west", one_degree_west(origin)),
+    ];
+
+    for (row, point) in rows {
+        for operation in CIRCLE_OPERATIONS {
+            let case = format!("{row}-{}", operation.name);
+            // A radius that reaches everything, so the circle selects nothing out
+            // and the two answers are over the same places.
+            let circled: BTreeMap<String, i64> = places_for(
+                &emulator,
+                &format!("{case}-circle"),
+                &operation,
+                origin,
+                &circle_area(point, RADIUS_MAX),
+            )
+            .await
+            .into_iter()
+            .collect();
+            let biased: BTreeMap<String, i64> = places_for(
+                &emulator,
+                &format!("{case}-bias"),
+                &operation,
+                origin,
+                &bias_area(point),
+            )
+            .await
+            .into_iter()
+            .collect();
+
+            let mut compared = 0usize;
+            for (place_id, metres) in &circled {
+                let Some(other) = biased.get(place_id) else {
+                    continue;
+                };
+                assert_eq!(
+                    metres, other,
+                    "case {case}: the circle centred on {point:?} and the bias on it \
+                     disagree on the Distance of {place_id}: {metres} vs {other}"
+                );
+                compared += 1;
+            }
+            assert!(
+                compared > 0,
+                "case {case}: the two spellings reported no place in common, so nothing \
+                 was compared"
+            );
+            assert!(
+                circled.values().any(|metres| *metres > 0),
+                "case {case}: expected measured metres from the circle's centre, got \
+                 {circled:?}"
+            );
+        }
     }
 }
 
