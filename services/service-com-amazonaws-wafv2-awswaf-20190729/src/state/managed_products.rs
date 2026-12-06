@@ -355,7 +355,7 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
          FortiGuard Labs, Fortinet threat intelligence and research organization",
         "https://aws.amazon.com/marketplace/pp/prodview-5srxsbffmxeao",
     ),
-    // A third seller's one listing, published with no topic its changes are announced
+    // A third seller's listings, published with no topic their changes are announced
     // on — so the catalogue cites no topic of this seller's at all
     // ([`GEO_GUARD`]) — and in no named versions a web ACL can pin.
     unannounced_listing(
@@ -367,6 +367,25 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
          peer-to-peer networks and other methods used to mask IP address data and \
          spoof IP geolocation.",
         "http://aws.amazon.com/marketplace/pp/B081Y3BFDB",
+    ),
+    // The same seller's second offering of that protection, published as its own
+    // product: one listing per OFFERING, so a seller that offers one protection under
+    // two charging models publishes two products — each with its own group name,
+    // vendor-assigned identifier, title and product page, and both announced on no
+    // topic of this seller's. The two share their published summary word for word,
+    // which is what makes them the pair that pins the keying: a product is the
+    // `(VendorName, ManagedRuleSetName)` pair its publisher states for it
+    // ([`marketplace_managed_product`]) and never its text, so neither listing
+    // stands in for the other.
+    unannounced_listing(
+        &GEO_GUARD,
+        "GeoGuard_Anonymous_IP_Advanced_Detection_and_Protection",
+        Some("cf1ea342-1446-406b-ac2f-767ae7f95d89"),
+        "IP Advanced Protection - Per request pricing - GeoGuard",
+        "Geolocation fraud protection against VPNs, smart DNS proxies, \
+         peer-to-peer networks and other methods used to mask IP address data and \
+         spoof IP geolocation.",
+        "https://aws.amazon.com/marketplace/pp/prodview-j4k2eobt6aaf6",
     ),
 ];
 

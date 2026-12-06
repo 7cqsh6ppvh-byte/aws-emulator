@@ -45,3 +45,35 @@ The specific vendor names, product ids and links above are the recorded catalog'
 2. Replay fixture wafv2-catalog-describe-all-managed-products, step task#1: POST to the wafv2 endpoint with X-Amz-Target AWSWAF_20190729.DescribeAllManagedProducts and body {"Scope":"REGIONAL"}.
 3. Compare the returned ManagedProducts list against the recorded one: the response is 200, but from index 6 onward the entries do not match — every AWS Marketplace vendor descriptor (non-'AWS' VendorName, with a ProductLink and SnsTopicArn 'n/a') is absent and the AWS-vendor entries have shifted into those positions.
 4. Repeat with fixture wafv2-catalog-describe-all-managed-products-cloudfront, step task#1 ({"Scope":"CLOUDFRONT"}): the same AWS-only catalog is returned and the same 40 positions diverge.
+
+## Resolution
+
+FIXED as to the rule, for every offering a source available here states; the catalogue's
+MEMBERSHIP stays limited to those offerings.
+
+The claim that the catalogue carries no Marketplace vendor at all is stale: both vendor families
+are published and reported, each seller's listing with its `ProductLink` and with the published
+no-topic value where its seller announces nothing for it. What was missing is one OFFERING.
+
+The rule: the managed-product catalogue carries one descriptor per product a publisher publishes,
+keyed on that publisher's `(VendorName, ManagedRuleSetName)` pair — `VendorName` is "the name of
+the managed rule group vendor. You use this, along with the rule group name, to identify a rule
+group" — with every member the publisher's own published value. So a seller that offers one
+protection under more than one charging model publishes that many products, and two offerings of
+one seller that share their published summary word for word are still two products: neither stands
+in for the other.
+
+`MARKETPLACE_MANAGED_PRODUCT_CATALOGUE` in `src/state/managed_products.rs` held only one of the
+GeoGuard seller's two offerings, so the pair-keyed catalogue had no entry for the per-request one
+and neither describe could report it. It is now catalogued beside the per-Web-ACL one with the
+identifier, product page, title, summary and both flags the recorded evidence states for it, and
+`DescribeManagedProductsByVendor` reports it from the same table; a rule that runs it is refused as
+the subscription this account lacks, like every other seller's listing.
+
+The rest of AWS's 46-entry membership is NOT served, for the reason the earlier issues of this
+cluster key record: those positions are a snapshot of third-party seller inventory — vendor names,
+rule-set names, Marketplace listing codes, vendor-assigned product ids and seller-authored listing
+text — that no rule of the service produces and no source available here states. The Imperva row
+cited in the evidence above is one of them: no summary and no identifier of it is stated anywhere
+available here, so it stays absent rather than reported with prose nobody published. Adding a
+seller's offering remains a data change in that one list.
