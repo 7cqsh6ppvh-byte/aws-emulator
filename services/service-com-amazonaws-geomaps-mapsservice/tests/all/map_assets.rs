@@ -3047,13 +3047,13 @@ const PUBLISHED_FIRST_ROW_HEIGHT: u32 = 32;
 #[tokio::test]
 async fn the_second_row_reports_the_published_plates_and_offsets() {
     let emulator = Emulator::new();
-    // Rows: the run from the plate that opens the second row to the plate after
-    // the widest of the run — eight plate widths and seven plate heights, among
-    // them the two plates narrower than the base box, the two widest plates of
-    // the run, the only plate shorter than the base box and the tallest plate
-    // of the sheet. Columns: the plate's own width and height, then the `x` the
-    // index reports for it.
-    let plates: [(&str, u32, u32, u32); 10] = [
+    // Rows: the run from the plate that opens the second row to the plate the
+    // Taiwanese run closes on — thirteen plate widths and nine plate heights,
+    // among them the two plates narrower than the base box, the three widest
+    // plates of the run, the only plate shorter than the base box and the
+    // tallest plate of the sheet. Columns: the plate's own width and height,
+    // then the `x` the index reports for it.
+    let plates: [(&str, u32, u32, u32); 16] = [
         ("shield-KR:national", 25, 22, 0),
         ("shield-MX-Federal-1-2", 19, 28, 25),
         ("shield-MX-Federal-3-4", 34, 28, 44),
@@ -3064,6 +3064,12 @@ async fn the_second_row_reports_the_published_plates_and_offsets() {
         ("shield-PK:motorway", 40, 23, 201),
         ("shield-PK:national", 36, 24, 241),
         ("shield-Qatar motorways", 30, 34, 277),
+        ("shield-SA:national", 29, 35, 307),
+        ("shield-TR:motorway-long", 53, 20, 336),
+        ("shield-TR:motorway", 36, 20, 389),
+        ("shield-TW:expressway", 25, 23, 425),
+        ("shield-TW:freeway", 23, 25, 450),
+        ("shield-TW:provincial", 25, 23, 473),
     ];
 
     for style in MapStyleKind::ALL {
@@ -3090,6 +3096,129 @@ async fn the_second_row_reports_the_published_plates_and_offsets() {
                         row_top
                     );
                 }
+            }
+        }
+    }
+}
+
+/// How tall the published sheet's SECOND row is, in style pixels: the row is as
+/// tall as the tallest plate on it, which the published index reports at 35 (the
+/// Saudi national plate, the tallest plate of the sheet). Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet.
+const PUBLISHED_SECOND_ROW_HEIGHT: u32 = 35;
+
+/// Which plate of the second row reaches [`PUBLISHED_SECOND_ROW_HEIGHT`], and
+/// so sets how far below the second row the third one opens. Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet.
+const TALLEST_SECOND_ROW_PLATE: &str = "shield-SA:national";
+
+/// A plate's published footprint reaches PAST the entry it was read for:
+///
+/// * the plates listed after it on its row are packed from it, so the plate the
+///   second row's run leaves next sits at the offset those footprints add up to
+///   — which is the figure to check a plate's width against, because an offset
+///   later on a row is the running sum of every plate before it;
+/// * the row is as tall as its tallest plate, so a published HEIGHT sets where
+///   the row below opens and therefore the `y` of every entry on it.
+///
+/// Every figure here is one the published index reports. Source: the
+/// `sprites.json` index the Maps asset endpoint publishes for a sheet (the icon
+/// catalog `GetSprites`' own model documentation points at).
+#[tokio::test]
+async fn a_published_footprint_reaches_past_the_plate_it_belongs_to() {
+    let emulator = Emulator::new();
+    /// The published `x` of the plate the second row's shield run leaves next:
+    /// the first plate of the United States highway run, which no plate of that
+    /// run's own footprints names, so it checks the run's widths rather than
+    /// restating them.
+    const PUBLISHED_OFFSET_AFTER_THE_RUN: (&str, u32) = ("shield-US-Hwy-1-2", 498);
+    /// The last plate of the second row whose own footprint is read: it is
+    /// narrower AND taller than the family's box, and the offsets after it are
+    /// not published figures this catalog carries yet, so only its box is
+    /// pinned here.
+    const LAST_READ_PLATE: (&str, u32, u32) = ("shield-VE:T", 23, 26);
+
+    for style in MapStyleKind::ALL {
+        for scheme in ColorSchemeKind::ALL {
+            // Rows: both pixel ratios the modeled file-name pattern admits, so
+            // every figure scales with the sheet.
+            for (file, ratio) in [("sprites.json", 1_u32), ("sprites@2x.json", 2)] {
+                let sheet = format!("{}/{}/{file}", style.as_wire(), scheme.as_wire());
+                let index = sprite_index(&emulator, style, scheme, file).await;
+                let second_top = PUBLISHED_FIRST_ROW_HEIGHT * ratio;
+                let third_top = (PUBLISHED_FIRST_ROW_HEIGHT + PUBLISHED_SECOND_ROW_HEIGHT) * ratio;
+
+                let (name, offset) = PUBLISHED_OFFSET_AFTER_THE_RUN;
+                let case = format!("{sheet}/{name}");
+                let entry = index
+                    .get(name)
+                    .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                let (x, y, _, _) = entry_rectangle(&case, name, entry);
+                assert_eq!(
+                    (x, y),
+                    (offset * ratio, second_top),
+                    "case {case:?}: expected the published offset {},{second_top} the plates \
+                     before it add up to, got {x},{y}",
+                    offset * ratio
+                );
+
+                let (name, width, height) = LAST_READ_PLATE;
+                let case = format!("{sheet}/{name}");
+                let entry = index
+                    .get(name)
+                    .unwrap_or_else(|| panic!("case {case:?}: the index must describe {name}"));
+                let (_, y, actual_width, actual_height) = entry_rectangle(&case, name, entry);
+                assert_eq!(
+                    (actual_width, actual_height, y),
+                    (width * ratio, height * ratio, second_top),
+                    "case {case:?}: expected a {}x{} plate on the second row at y {second_top}, \
+                     got {actual_width}x{actual_height} at y {y}",
+                    width * ratio,
+                    height * ratio
+                );
+
+                // The second row's height is the published height of the
+                // TALLEST plate packed on it: no plate on that row exceeds it,
+                // and it is the Saudi plate that reaches it — so the check
+                // rules out a taller plate on the row as well as a shorter
+                // tallest one. The row below then opens at the published
+                // heights of the two rows above it.
+                let mut row_tops: BTreeSet<u32> = BTreeSet::new();
+                let mut second_row_height = 0_u32;
+                let mut tallest_on_the_second_row = "";
+                for (name, entry) in &index {
+                    let (_, y, _, height) = entry_rectangle(&sheet, name, entry);
+                    row_tops.insert(y);
+                    if y == second_top {
+                        assert!(
+                            height <= PUBLISHED_SECOND_ROW_HEIGHT * ratio,
+                            "case {sheet:?}: {name} is {height} tall on a row the published index \
+                             reports {} tall",
+                            PUBLISHED_SECOND_ROW_HEIGHT * ratio
+                        );
+                        if height > second_row_height {
+                            second_row_height = height;
+                            tallest_on_the_second_row = name;
+                        }
+                    }
+                }
+                assert_eq!(
+                    (second_row_height, tallest_on_the_second_row),
+                    (PUBLISHED_SECOND_ROW_HEIGHT * ratio, TALLEST_SECOND_ROW_PLATE),
+                    "case {sheet:?}: expected {TALLEST_SECOND_ROW_PLATE} to set the second row's \
+                     published height {}, got {tallest_on_the_second_row} at {second_row_height}",
+                    PUBLISHED_SECOND_ROW_HEIGHT * ratio
+                );
+                let actual_third_top = row_tops
+                    .iter()
+                    .copied()
+                    .find(|top| *top > second_top)
+                    .unwrap_or_else(|| panic!("case {sheet:?}: the index must report a third row"));
+                assert_eq!(
+                    actual_third_top, third_top,
+                    "case {sheet:?}: the third row opens below the two rows above it, expected \
+                     {third_top}, got {actual_third_top}"
+                );
             }
         }
     }

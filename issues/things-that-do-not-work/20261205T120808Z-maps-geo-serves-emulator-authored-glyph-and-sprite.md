@@ -254,6 +254,7 @@ Issue-Key: maps.geo|GetSprites|2xx->2xx|$.truck-weigh-station.y
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.truck-parking.height
 Issue-Key: maps.geo|GetSprites|2xx->2xx|$.truck-parking.width
 Issue-Related: 20261202T081500Z-maps-geo-getsprites-sprite-index-plates-whose-published-figures-are-unread.md
+Issue-Related: 20261206T090000Z-maps-geo-getsprites-sprite-index-swiss-and-moldovan-plates-and-the-offsets-after-them.md
 Issue-Commit: 5cb2f7554940a51506633770921f2106709f8187
 
 # maps.geo serves emulator-authored glyph and sprite assets: atlas bytes and sprites.json geometry diverge
@@ -286,6 +287,7 @@ Emulator: 200 with the shield family's 20-pixel box for a long run of plates and
 Why: a client crops each icon with width/height/x/y, so a plate reported at the wrong rectangle renders clipped or shows a slice of its neighbour, and every entry after it on the row is cropped from the wrong place.
 Fix: the sprite-index state/catalog behind GetSprites (the ROUTE_SHIELD_BOXES-style table in the geomaps crate's state) must carry each plate's published footprint — not a constant and not a figure derived from the icon's name — so the index reports it and the offsets follow. Because Cause 2 replaces the sheet itself, the packing this index describes and the sheet it describes must be made consistent together.
 Related open issue, which does NOT cover this cluster: 20261202T081500Z-maps-geo-getsprites-sprite-index-plates-whose-published-figures-are-unread.md carries 17 members of these same two steps (shield-SA:national, shield-TR:motorway*, shield-VE:T, shield-ch:national, shield-md:national and the offsets that follow them); the replay reports this cluster as unowned, so the remaining members above — the shield-US-Hwy-*, shield-US-state, shield-UY, shield-ZM-roads, shield-autostrade-*, shield-blue-*, shield-green-*, shield-kite-*, shield-mashreq, shield-rectangle-*, shield-sadc and shield-hgv-* runs and their x/y — are filed here.
+Update: that issue has since read the published footprints of shield-SA:national, shield-TR:motorway, shield-TR:motorway-long and shield-VE:T (ten of its members now match, and $.shield-US-Hwy-1-2.x lands on its published offset 498) and is closed; its seven residual members — shield-ch:national.width, shield-md:national.height and the offsets $.shield-VE:T.x, $.shield-ch:national.x, $.shield-cy:national.x, $.shield-md:national.x/.y — are now owned by 20261206T090000Z-maps-geo-getsprites-sprite-index-swiss-and-moldovan-plates-and-the-offsets-after-them.md. Those offsets are the running sum of the run THIS issue owns, and the row break the run moves is what decides shield-md:national's y, so the sprite-index cause here and that issue close together.
 Traces: geo-maps-sprites-style-color-variants#task#3.
 
 Cause 4 of 4 — GetSprites (sprites.json) on the basemap workflow's sheet: the same index defect on the style/color-scheme/variant that fixture requests.

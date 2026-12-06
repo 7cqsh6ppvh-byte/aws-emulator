@@ -1360,19 +1360,20 @@ fn city_dot_box(name: &str) -> u32 {
 /// the family but narrower — so such a shield is listed here with
 /// [`SHIELD_BASE_WIDTH`] or [`SHIELD_HEIGHT`] in the dimension it shares with
 /// the family rather than being left to the fallback, which would report the
-/// family's box in both. Two rows carry the family's constant in a dimension
-/// the published index gives a figure of its own (`shield-VE:T`'s width and
-/// `shield-md:national`'s height): this catalog carries the published figure it
-/// has read for each plate, and leaves the other dimension at the family's
-/// until that figure is read too.
+/// family's box in both. One row still carries the family's constant in a
+/// dimension the published index gives a figure of its own
+/// (`shield-md:national`'s height), and `shield-ch:national` is listed nowhere
+/// here for want of its published width: this catalog carries the published
+/// figure it has read for each plate, and leaves the dimension it has not read
+/// — or the whole plate — at the family's until that figure is read too.
 const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-AE", 21, 30),
     ("shield-AE:E-route", 21, 30),
-    ("shield-AU:MR", 19, 20),
-    ("shield-AU:NH", 19, 20),
+    ("shield-AU:MR", 19, SHIELD_HEIGHT),
+    ("shield-AU:NH", 19, SHIELD_HEIGHT),
     ("shield-AU:S", SHIELD_BASE_WIDTH, 19),
     ("shield-AU:T", 21, 22),
-    ("shield-BAB", 36, 20),
+    ("shield-BAB", 36, SHIELD_HEIGHT),
     ("shield-BR", 22, 27),
     ("shield-CA-TransCanada", 24, 24),
     ("shield-CA:transcanada", 24, 24),
@@ -1380,7 +1381,7 @@ const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-CN:expressway-long", 43, 28),
     ("shield-CR:CR", 23, 26),
     ("shield-CR:national", 23, 26),
-    ("shield-DE:BAB", 36, 20),
+    ("shield-DE:BAB", 36, SHIELD_HEIGHT),
     ("shield-Emirates routes", 21, 30),
     ("shield-HU:national", 21, SHIELD_HEIGHT),
     ("shield-IN-National", 19, 30),
@@ -1401,10 +1402,13 @@ const ROUTE_SHIELD_BOXES: &[(&str, u32, u32)] = &[
     ("shield-PK:motorway", 40, 23),
     ("shield-PK:national", 36, 24),
     ("shield-Qatar motorways", 30, 34),
+    ("shield-SA:national", 29, 35),
+    ("shield-TR:motorway", 36, SHIELD_HEIGHT),
+    ("shield-TR:motorway-long", 53, SHIELD_HEIGHT),
     ("shield-TW:expressway", 25, 23),
     ("shield-TW:freeway", 23, 25),
     ("shield-TW:provincial", 25, 23),
-    ("shield-VE:T", SHIELD_BASE_WIDTH, 26),
+    ("shield-VE:T", 23, 26),
     ("shield-cy:national", 19, SHIELD_HEIGHT),
     ("shield-md:national", 23, SHIELD_HEIGHT),
 ];
