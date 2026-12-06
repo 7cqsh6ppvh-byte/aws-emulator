@@ -4031,7 +4031,17 @@ impl Interpreter<'_> {
     ///
     /// Every unit is judged against the list as it STANDS and the one cut is applied in
     /// a single pass, so no unit's positions move while another's are still being read.
-    pub(super) fn abort_units(&mut self, when: Duration, units: &[Unit]) {
+    ///
+    /// The cut MOVES the ids of the events it kept, so every diagnosis one of them was
+    /// worded around — and the one `failure`, the failure this state is reporting, carries
+    /// — is worded again from the id the history now holds its event under
+    /// ([`super::Renumbered`]).
+    pub(super) fn abort_units(
+        &mut self,
+        when: Duration,
+        units: &[Unit],
+        failure: Option<&mut Failure>,
+    ) {
         // Which events of the list no unit keeps, and the events of the units' own
         // stops, which go AFTER everything the walk has recorded: the work was stopped
         // BECAUSE one unit failed, so what the service cancelled is recorded after the
@@ -4086,12 +4096,16 @@ impl Interpreter<'_> {
             dropped.extend(cut);
         }
         if !dropped.is_empty() {
+            // The events the cut KEEPS move up into the ids it freed, so the diagnoses
+            // naming them move with them.
+            let moved = self.cut_renumbering(&dropped);
             self.steps = std::mem::take(&mut self.steps)
                 .into_iter()
                 .enumerate()
                 .filter(|(index, _)| !dropped.contains(index))
                 .map(|(_, step)| step)
                 .collect();
+            self.reword_diagnoses(&moved, failure);
         }
         self.steps.append(&mut stopped);
         // A Map Run one of THESE units only started after the state had already failed

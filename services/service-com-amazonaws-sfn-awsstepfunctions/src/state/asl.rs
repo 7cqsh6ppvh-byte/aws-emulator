@@ -221,8 +221,14 @@ mod work_meter;
 // what their outcomes make of the state — in a file of its own. It adds members to the
 // interpreter declared here, so nothing of it is imported.
 mod frame;
+// How a walk MOVES the ids of the events it has already recorded — the merge of a
+// `Parallel` state's branches, the cut of a failed state's stopped units — and what that
+// does to a diagnosis naming one of them: one concern in a file of its own, whose names
+// stay reachable unqualified from here and from the walk.
+mod renumbering;
 mod retriers;
 pub use retriers::*;
+use renumbering::*;
 use members::*;
 // The three quotas the variables a state ASSIGNS are held to, and the sentence each is
 // reported with: one concern in a file of its own, whose names stay reachable unqualified

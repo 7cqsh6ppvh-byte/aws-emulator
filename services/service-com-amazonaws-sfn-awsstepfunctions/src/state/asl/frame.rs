@@ -300,15 +300,22 @@ impl Interpreter<'_> {
         self.cancel_after = enclosing_cancel;
         // The branches ran CONCURRENTLY, so the events they recorded are interleaved in
         // the history rather than blocked one branch at a time.
-        self.interleave_branch_events(&mut units);
-        if let Some((failure, when)) = failed {
+        if let Some(moved) = self.interleave_branch_events(&mut units) {
+            // The merge MOVED the ids of the events it reordered, so every diagnosis one
+            // of these branches worded is worded again from the id the history now holds
+            // its event under ([`super::Renumbered`]) — the one a failing branch is
+            // carrying out of this state included.
+            let carried = failed.as_mut().map(|(failure, _)| failure);
+            self.reword_diagnoses(&moved, carried);
+        }
+        if let Some((mut failure, when)) = failed {
             // A branch of this state failed, so the state has failed — and a sibling
             // suspended at work of its own is not waited for any longer: the job it
             // started is ABANDONED, which is what stops it.
             if let Some(parked) = self.parked.take() {
                 self.abandoned.push(parked);
             }
-            self.abort_units(when, &units);
+            self.abort_units(when, &units, Some(&mut failure));
             // A task a sibling branch had already SCHEDULED is work this execution
             // really handed over: it is queued under its activity from the instant the
             // state was entered, so a worker polling that activity is handed it. The
@@ -384,9 +391,14 @@ impl Interpreter<'_> {
     /// that suspended the execution wrote. Nor is anything reordered where the branches
     /// did not each record one run of the list, which is what makes this a merge of their
     /// runs rather than a sort of the walk's.
-    fn interleave_branch_events(&mut self, units: &mut [Unit]) {
+    ///
+    /// The merge MOVES the ids the events it reordered are numbered by, which is what the
+    /// answer reports ([`super::Renumbered`]): a sentence worded around one of those ids
+    /// while the branch was being walked has to be worded again from the id the history
+    /// now holds that event under. `None` where nothing was reordered.
+    fn interleave_branch_events(&mut self, units: &mut [Unit]) -> Option<Renumbered> {
         if self.resumed.is_some() {
-            return;
+            return None;
         }
         // The run of the list each branch recorded into: the unit it belongs to, and
         // where it begins and ends. A branch that recorded nothing has no run and is
@@ -399,13 +411,11 @@ impl Interpreter<'_> {
                 continue;
             };
             if last + 1 - first != recorded.steps.len() {
-                return;
+                return None;
             }
             runs.push((unit, first, last + 1));
         }
-        let Some(&(_, start, _)) = runs.first() else {
-            return;
-        };
+        let &(_, start, _) = runs.first()?;
         let end = self.steps.len();
         // The runs are merged only where they are what this state recorded and all of
         // it: adjacent, in the order the branches were walked, and reaching the end of
@@ -413,7 +423,7 @@ impl Interpreter<'_> {
         let covered: usize = runs.iter().map(|(_, from, to)| to - from).sum();
         let adjacent = runs.windows(2).all(|pair| pair[0].2 == pair[1].1);
         if runs.len() < 2 || !adjacent || covered != end - start {
-            return;
+            return None;
         }
         // The merge itself: the next event of each branch, in turn, taking the one due
         // earliest and — where two are due together — the one of the branch that has
@@ -448,8 +458,18 @@ impl Interpreter<'_> {
             heads[slot] += 1;
         }
         if order.iter().copied().eq(start..end) {
-            return;
+            return None;
         }
+        // Where the merge puts each event of the span, as the id it is numbered by: the
+        // events are numbered in list order, so an event the merge moved is numbered by
+        // its new place ([`super::Renumbered`]).
+        let mut now: Vec<i64> = (start..end).map(|index| self.event_id_at(index)).collect();
+        for (position, old) in order.iter().enumerate() {
+            if let Some(slot) = now.get_mut(old - start) {
+                *slot = self.event_id_at(start + position);
+            }
+        }
+        let moved = Renumbered::of(self.event_id_at(start), now);
         let mut recorded: Vec<Option<Step>> = self
             .steps
             .split_off(start)
@@ -471,5 +491,6 @@ impl Interpreter<'_> {
                 })
                 .collect();
         }
+        Some(moved)
     }
 }

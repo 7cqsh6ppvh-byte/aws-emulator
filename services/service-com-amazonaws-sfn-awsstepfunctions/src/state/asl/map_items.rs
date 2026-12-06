@@ -378,10 +378,10 @@ impl Interpreter<'_> {
                 at,
             );
         }
-        let Some((failure, when)) = tallied.first_failure.take() else {
+        let Some((mut failure, when)) = tallied.first_failure.take() else {
             return (Err(runtime("a 'Map' iteration failed".to_string())), at);
         };
-        self.abort_units(when, &tallied.units);
+        self.abort_units(when, &tallied.units, Some(&mut failure));
         (Err(failure), when)
     }
 
