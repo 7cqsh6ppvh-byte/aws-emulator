@@ -213,11 +213,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let pairs = input
-            .tags
-            .into_iter()
-            .map(|tag| (tag.key, tag.value))
-            .collect::<Vec<_>>();
+        // The pairs a tag write applies, through the ONE function every tag write of this
+        // service goes through: a key the list repeats keeps the value the request names
+        // LAST for it, which is what the shared directory's merge over the order it is
+        // handed stores — so this call and every create that carries `Tags` resolve the
+        // same list the same way.
+        let pairs = crate::state::persisted_tag_pairs(
+            input.tags.into_iter().map(|tag| (tag.key, tag.value)),
+        );
         let outcome = tags.tag(&input.resource_arn, pairs);
         match outcome {
             ::service_common::chime_tags::Tagged::Stored => Ok(TagResourceOutput),

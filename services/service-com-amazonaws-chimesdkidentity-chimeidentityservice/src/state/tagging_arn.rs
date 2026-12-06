@@ -25,6 +25,12 @@
 //!   withdrawn resource serves for a tagging call naming it, because this service serves the
 //!   tagging routes for every member's resource and cannot read a sibling's store.
 //!
+//! What a tag WRITE APPLIES is stated here once for the same reason ([`persisted_tag_pairs`]):
+//! the tagging call and every create that carries `Tags` hand the pairs to the one shared
+//! directory, whose write is a merge over the order it is given, so a route that re-ordered
+//! the list first would resolve a key the request repeats to a different value than the others
+//! do.
+//!
 //! The wording of the other refusal a tag WRITE earns — the pairs would take the resource
 //! past the tag count the family's `TagList` bounds it by, so the shared directory stores
 //! none of them ([`too_many_tags_message`]) — is stated here for the same reason: `TagResource`
@@ -69,6 +75,37 @@ pub fn too_many_tags_message(requested: usize, resource_arn: &str) -> String {
          of {} tags per resource",
         ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE
     )
+}
+
+/// The pairs a requested `Tags` list actually PERSISTS, in the form every route of this
+/// service that writes tags hands the shared directory: one entry per tag key, carrying the
+/// value the list names LAST for that key, in key order.
+///
+/// `TagList` is a plain list with no `@uniqueItems`
+/// (`smithy_query(query="shape",shape="TagList")`), so one request may legally carry the same
+/// key twice with different values, and the directory's write is a MERGE over the order it is
+/// handed ([`ChimeTagDirectory::tag`]): the value a repeated key ends up with is the one that
+/// arrives LAST. So the pairs a tag write applies are the pairs the request carries, in
+/// request order — collapsed here, which is the same rule stated once: the value kept for a
+/// key is the last one the caller sent, whichever route serves the write. One function
+/// because this service writes tags from four places — the tagging call and each create that
+/// carries `Tags` — and a route that re-ordered the list before the merge would store, for a
+/// repeated key, a value the request never named last.
+///
+/// Collapsing the repeats rather than passing the list straight through is also what lets a
+/// create's idempotency FINGERPRINT be taken over the result: it is in key order, so the same
+/// pairs sent in another order are the same request, while a list that repeats a key keeps the
+/// value it actually persists and so is not read as a request that persists another.
+pub fn persisted_tag_pairs<I>(pairs: I) -> Vec<(String, String)>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut persisted: ::std::collections::BTreeMap<String, String> =
+        ::std::collections::BTreeMap::new();
+    for (key, value) in pairs {
+        persisted.insert(key, value);
+    }
+    persisted.into_iter().collect()
 }
 
 /// Which of the two client-error shapes every tagging operation of this model declares the

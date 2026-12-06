@@ -191,18 +191,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let arn =
             crate::state::app_instance_user_arn(&input.app_instance_arn, &input.app_instance_user_id);
 
-        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.
-        // Sorted for the FINGERPRINT below, because a tag set is unordered: the same tags
-        // in another order are the same request. The order is not observable — the shared
-        // tag directory holds a resource's tags keyed by tag key and reports them in key
-        // order — so sorting here changes nothing a caller can read back.
-        let mut tags: Vec<(String, String)> = input
-            .tags
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tag| (tag.key, tag.value))
-            .collect();
-        tags.sort();
+        // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty, and
+        // it carries no `@uniqueItems`, so a request may name one key twice. The pairs this
+        // create APPLIES are therefore resolved by the one function every tag write of this
+        // service goes through ([`crate::state::persisted_tag_pairs`]): a repeated key keeps
+        // the value the request names LAST for it, exactly as `TagResource` stores it, and
+        // the result is in key order, which is also what the FINGERPRINT below needs —
+        // a tag set is unordered, so the same pairs in another order are the same request.
+        let tags = crate::state::persisted_tag_pairs(
+            input
+                .tags
+                .unwrap_or_default()
+                .into_iter()
+                .map(|tag| (tag.key, tag.value)),
+        );
 
         // The request this token stands for: every member the create persists, in one
         // fixed order. The expiration settings are a structure, so each of its two

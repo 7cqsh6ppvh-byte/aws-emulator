@@ -20,6 +20,15 @@
 //! untag names (one, several, one the resource never carried), and the order the calls
 //! arrive in.
 //!
+//! A `Tags` list that names the same key more than once is admitted input — `TagList` is a
+//! plain list with no `@uniqueItems` (`smithy_query(query="shape",shape="TagList")`) — and the
+//! write is a MERGE in REQUEST order, so the value such a key resolves to is the one the
+//! request carries LAST for it, on every route of this service that writes tags. That is
+//! pinned by `a_repeated_tag_key_resolves_to_the_value_the_request_carries_last` over all four
+//! of them, and its other half — a create's token stands for the tags its request PERSISTS, so
+//! another order of the same pairs replays while an order that persists other tags does not —
+//! by `reordering_a_tag_list_replays_only_when_it_persists_the_same_tags`.
+//!
 //! One more thing the three routes share is pinned here: the verdict that a call may address
 //! an ARN and the shared-directory access that verdict admits are ONE critical section over
 //! this service's store and the family's shared directory, so a delete cannot land between
@@ -1073,5 +1082,437 @@ async fn a_tag_write_cannot_outlive_the_delete_of_the_resource_it_names() {
                 "case {case:?}: expected the re-created user to carry no tags, got {listed:?}"
             );
         }
+    }
+}
+
+/// The `Message` AWS words a token already associated with a resource with.
+const TOKEN_ALREADY_ASSOCIATED_MESSAGE: &str =
+    "The provided ClientRequestToken is already associated with an existing resource.";
+
+/// The `Tags` member of a request, in the order the row carries it — repeats included.
+fn tag_list(pairs: &[(String, String)]) -> Value {
+    Value::Array(
+        pairs
+            .iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect(),
+    )
+}
+
+/// A well-formed Amazon Lex V2 bot-alias ARN, which `Configuration.Lex.LexBotAliasArn` is
+/// constrained to (`smithy_query(query="shape",shape="LexConfiguration")`).
+fn lex_configuration() -> Value {
+    json!({
+        "Lex": {
+            "LexBotAliasArn": "arn:aws:lex:us-west-2:123456789012:bot-alias/BOTIDAAAAA/ALIASAAAAA",
+            "LocaleId": "en_US",
+            "RespondsTo": "STANDARD_MESSAGES",
+        }
+    })
+}
+
+/// The ARN a 201 create answered with, under `member`.
+fn minted(body: &Value, member: &str, case: &str) -> String {
+    body[member]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: the create returned no {member}: {body:?}"))
+        .to_string()
+}
+
+/// `POST /app-instances` carrying `pairs`, and the ARN it minted.
+async fn instance_with_tags(
+    emulator: &Emulator,
+    case: &str,
+    token: &str,
+    pairs: &[(String, String)],
+) -> String {
+    let (status, body) = emulator
+        .call(
+            "POST",
+            "/app-instances",
+            Some(json!({
+                "Name": "repeated-tag-keys",
+                "ClientRequestToken": token,
+                "Tags": tag_list(pairs),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateAppInstance to answer 201, got {status} {body:?}"
+    );
+    minted(&body, "AppInstanceArn", case)
+}
+
+/// `POST /app-instance-users` under `parent` carrying `pairs`, and the ARN it minted.
+async fn user_with_tags(
+    emulator: &Emulator,
+    case: &str,
+    parent: &str,
+    user_id: &str,
+    token: &str,
+    pairs: &[(String, String)],
+) -> String {
+    let (status, body) = emulator
+        .call(
+            "POST",
+            "/app-instance-users",
+            Some(json!({
+                "AppInstanceArn": parent,
+                "AppInstanceUserId": user_id,
+                "Name": user_id,
+                "ClientRequestToken": token,
+                "Tags": tag_list(pairs),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateAppInstanceUser to answer 201, got {status} {body:?}"
+    );
+    minted(&body, "AppInstanceUserArn", case)
+}
+
+/// `POST /app-instance-bots` under `parent` carrying `pairs`, and the ARN it minted.
+async fn bot_with_tags(
+    emulator: &Emulator,
+    case: &str,
+    parent: &str,
+    token: &str,
+    pairs: &[(String, String)],
+) -> String {
+    let (status, body) = emulator
+        .call(
+            "POST",
+            "/app-instance-bots",
+            Some(json!({
+                "AppInstanceArn": parent,
+                "ClientRequestToken": token,
+                "Name": "repeated-tag-keys-bot",
+                "Configuration": lex_configuration(),
+                "Tags": tag_list(pairs),
+            })),
+        )
+        .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected CreateAppInstanceBot to answer 201, got {status} {body:?}"
+    );
+    minted(&body, "AppInstanceBotArn", case)
+}
+
+/// One row of the repeated-key table: the list every write path carries, and the tags the
+/// resource is left with afterwards.
+struct RepeatedKeyCase {
+    case: &'static str,
+    requested: Vec<(String, String)>,
+    persisted: Vec<(String, String)>,
+}
+
+/// RULE: a `Tags` list is applied as a merge in REQUEST order, so a key the list repeats
+/// resolves to the value the request carries LAST for it — identically on all four of this
+/// service's tag write paths.
+#[tokio::test]
+async fn a_repeated_tag_key_resolves_to_the_value_the_request_carries_last() {
+    let emulator = Emulator::new();
+
+    // The pairs below stay inside the model's own bounds: `TagKey` is len 1..128 and
+    // `TagValue` len 1..256 (`smithy_query(query="shape",shape="Tag")`).
+    let long_key = "k".repeat(128);
+    let long_value = "v".repeat(256);
+
+    let rows: Vec<RepeatedKeyCase> = vec![
+        RepeatedKeyCase {
+            case: "a key repeated twice, the last value lexicographically smaller",
+            requested: owned(&[("env", "prod"), ("env", "dev")]),
+            persisted: owned(&[("env", "dev")]),
+        },
+        RepeatedKeyCase {
+            case: "the same two pairs in the other order, so the other value persists",
+            requested: owned(&[("env", "dev"), ("env", "prod")]),
+            persisted: owned(&[("env", "prod")]),
+        },
+        RepeatedKeyCase {
+            case: "a key repeated three times, the last value the largest",
+            requested: owned(&[("stage", "alpha"), ("stage", "beta"), ("stage", "gamma")]),
+            persisted: owned(&[("stage", "gamma")]),
+        },
+        RepeatedKeyCase {
+            case: "a key repeated three times, the last value the smallest",
+            requested: owned(&[("stage", "gamma"), ("stage", "beta"), ("stage", "alpha")]),
+            persisted: owned(&[("stage", "alpha")]),
+        },
+        RepeatedKeyCase {
+            case: "two repeated keys interleaved with a distinct one",
+            requested: owned(&[
+                ("env", "dev"),
+                ("team", "core"),
+                ("env", "prod"),
+                ("team", "platform"),
+                ("tier", "gold"),
+            ]),
+            persisted: owned(&[("env", "prod"), ("team", "platform"), ("tier", "gold")]),
+        },
+        RepeatedKeyCase {
+            case: "repeated values differing only in case",
+            requested: owned(&[("env", "PROD"), ("env", "prod")]),
+            persisted: owned(&[("env", "prod")]),
+        },
+        RepeatedKeyCase {
+            case: "a repeated key at the modelled length bounds, with non-ASCII text",
+            requested: vec![
+                (long_key.clone(), "ノート".to_string()),
+                (long_key.clone(), long_value.clone()),
+                ("équipe".to_string(), "ノート".to_string()),
+            ],
+            persisted: vec![
+                (long_key.clone(), long_value.clone()),
+                ("équipe".to_string(), "ノート".to_string()),
+            ],
+        },
+        RepeatedKeyCase {
+            case: "no repeats at all, the keys given out of key order",
+            requested: owned(&[("tier", "gold"), ("env", "dev"), ("team", "core")]),
+            persisted: owned(&[("env", "dev"), ("team", "core"), ("tier", "gold")]),
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let RepeatedKeyCase {
+            case,
+            requested,
+            persisted,
+        } = row;
+        let expected = as_map(&persisted);
+        // A parent for the resources that hang off one, carrying tags of its own that no
+        // list below names.
+        let parent_tags = owned(&[("parent", "untouched")]);
+        let parent = instance_with_tags(
+            &emulator,
+            case,
+            &format!("tok-repeat-parent-{index}"),
+            &parent_tags,
+        )
+        .await;
+
+        // Every route of this service that writes tags, over the one list.
+        let instance = instance_with_tags(
+            &emulator,
+            case,
+            &format!("tok-repeat-instance-{index}"),
+            &requested,
+        )
+        .await;
+        let user = user_with_tags(
+            &emulator,
+            case,
+            &parent,
+            &format!("repeat{index}"),
+            &format!("tok-repeat-user-{index}"),
+            &requested,
+        )
+        .await;
+        let bot = bot_with_tags(
+            &emulator,
+            case,
+            &parent,
+            &format!("tok-repeat-bot-{index}"),
+            &requested,
+        )
+        .await;
+        // The tagging call writes the same list onto a resource created with a pair of its
+        // own, which the list does not name and so does not touch.
+        let tagged = instance_with_tags(
+            &emulator,
+            case,
+            &format!("tok-repeat-tagged-{index}"),
+            &owned(&[("placeholder", "kept")]),
+        )
+        .await;
+        let (status, body) = tag(&emulator, &tagged, &requested).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: expected TagResource to answer 204, got {status} {body:?}"
+        );
+
+        for (route, arn) in [
+            ("CreateAppInstance", instance.as_str()),
+            ("CreateAppInstanceUser", user.as_str()),
+            ("CreateAppInstanceBot", bot.as_str()),
+            ("TagResource", tagged.as_str()),
+        ] {
+            let (status, mut listed) = list(&emulator, arn).await;
+            if route == "TagResource" {
+                let placeholder = listed.remove("placeholder");
+                assert_eq!(
+                    placeholder.as_deref(),
+                    Some("kept"),
+                    "case {case:?} ({route}): expected the create-time pair the list does \
+                     not name to be kept, got {placeholder:?}"
+                );
+            }
+            assert_eq!(
+                (status, &listed),
+                (200, &expected),
+                "case {case:?} ({route}): expected each key to carry the value the request \
+                 names last for it, got {listed:?}"
+            );
+        }
+
+        // Nothing those writes did reached the resource whose tags no list named.
+        let (status, untouched) = list(&emulator, &parent).await;
+        assert_eq!(
+            (status, &untouched),
+            (200, &as_map(&parent_tags)),
+            "case {case:?}: expected the parent instance's own tags unchanged, got \
+             {untouched:?}"
+        );
+    }
+}
+
+/// One create path of the fingerprint table: the route, the member its ARN comes back in,
+/// and the body it takes for a token and a tag list.
+struct CreatePath {
+    route: &'static str,
+    path: &'static str,
+    arn_member: &'static str,
+    body: CreateBody,
+}
+
+/// How a row builds a create's request body from a `ClientRequestToken` and a tag list.
+type CreateBody = Box<dyn Fn(&str, &[(String, String)]) -> Value>;
+
+/// RULE: a create's `@idempotencyToken` stands for the request it first made, and a tag set is
+/// unordered — so the same pairs in another order REPLAY the first call, while an order that
+/// persists different tags is a different request and earns the modelled conflict.
+#[tokio::test]
+async fn reordering_a_tag_list_replays_only_when_it_persists_the_same_tags() {
+    let emulator = Emulator::new();
+    let parent = emulator
+        .app_instance("fingerprint", "tok-fingerprint-parent")
+        .await;
+    let user_parent = parent.clone();
+    let bot_parent = parent.clone();
+
+    let paths: Vec<CreatePath> = vec![
+        CreatePath {
+            route: "CreateAppInstance",
+            path: "/app-instances",
+            arn_member: "AppInstanceArn",
+            body: Box::new(|token, pairs| {
+                json!({
+                    "Name": "fingerprint",
+                    "ClientRequestToken": token,
+                    "Tags": tag_list(pairs),
+                })
+            }),
+        },
+        CreatePath {
+            route: "CreateAppInstanceUser",
+            path: "/app-instance-users",
+            arn_member: "AppInstanceUserArn",
+            body: Box::new(move |token, pairs| {
+                json!({
+                    "AppInstanceArn": user_parent,
+                    "AppInstanceUserId": token,
+                    "Name": "fingerprint",
+                    "ClientRequestToken": token,
+                    "Tags": tag_list(pairs),
+                })
+            }),
+        },
+        CreatePath {
+            route: "CreateAppInstanceBot",
+            path: "/app-instance-bots",
+            arn_member: "AppInstanceBotArn",
+            body: Box::new(move |token, pairs| {
+                json!({
+                    "AppInstanceArn": bot_parent,
+                    "ClientRequestToken": token,
+                    "Name": "fingerprint",
+                    "Configuration": lex_configuration(),
+                    "Tags": tag_list(pairs),
+                })
+            }),
+        },
+    ];
+
+    for (index, create) in paths.into_iter().enumerate() {
+        let CreatePath {
+            route,
+            path,
+            arn_member,
+            body,
+        } = create;
+
+        // A list with no repeats: another order of the same pairs persists the same tags,
+        // so it is the SAME request and replays.
+        let unordered = owned(&[("env", "dev"), ("team", "core")]);
+        let reordered = owned(&[("team", "core"), ("env", "dev")]);
+        let unordered_token = format!("tokunordered{index}");
+        let (status, first) = emulator
+            .call("POST", path, Some(body(&unordered_token, &unordered)))
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {route:?} (a first create): expected 201, got {status} {first:?}"
+        );
+        let arn = minted(&first, arn_member, route);
+        let (status, replayed) = emulator
+            .call("POST", path, Some(body(&unordered_token, &reordered)))
+            .await;
+        assert_eq!(
+            (status, replayed[arn_member].as_str()),
+            (201, Some(arn.as_str())),
+            "case {route:?} (the same pairs in another order): expected a replay of the \
+             first ARN, got {status} {replayed:?}"
+        );
+
+        // A list that REPEATS a key: the other order persists another value for it, so it
+        // is a different request and the token is refused.
+        let repeated = owned(&[("env", "prod"), ("env", "dev")]);
+        let repeated_other_way = owned(&[("env", "dev"), ("env", "prod")]);
+        let repeated_token = format!("tokrepeated{index}");
+        let (status, first) = emulator
+            .call("POST", path, Some(body(&repeated_token, &repeated)))
+            .await;
+        assert_eq!(
+            status, 201,
+            "case {route:?} (a repeated key): expected 201, got {status} {first:?}"
+        );
+        let repeated_arn = minted(&first, arn_member, route);
+        let (status, refused) = emulator
+            .call(
+                "POST",
+                path,
+                Some(body(&repeated_token, &repeated_other_way)),
+            )
+            .await;
+        assert_eq!(
+            (
+                status,
+                refused["Code"].as_str(),
+                refused["Message"].as_str()
+            ),
+            (409, Some("Conflict"), Some(TOKEN_ALREADY_ASSOCIATED_MESSAGE)),
+            "case {route:?} (a repeated key in the other order): expected the modelled \
+             conflict, got {status} {refused:?}"
+        );
+
+        // Neither the replay nor the refusal changed the tags the first call persisted.
+        let (status, listed) = list(&emulator, &arn).await;
+        assert_eq!(
+            (status, &listed),
+            (200, &as_map(&unordered)),
+            "case {route:?}: expected the replayed create to leave its tags alone, got \
+             {listed:?}"
+        );
+        let (status, listed) = list(&emulator, &repeated_arn).await;
+        assert_eq!(
+            (status, &listed),
+            (200, &as_map(&owned(&[("env", "dev")]))),
+            "case {route:?}: expected the refused retry to leave the last value the first \
+             request carried, got {listed:?}"
+        );
     }
 }
