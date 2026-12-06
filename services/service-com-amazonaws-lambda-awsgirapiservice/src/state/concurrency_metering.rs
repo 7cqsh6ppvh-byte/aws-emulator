@@ -39,9 +39,10 @@
 //!   functions are idle is claiming exactly its allocations), while
 //!   [`CONCURRENT_EXECUTIONS_METRIC`] is published for a function that IS processing
 //!   executions and for no other: a function nobody invoked has no datapoint in the window
-//!   rather than a zero. The executions these samples charge are the ones the store holds
-//!   ([`super::FunctionRecord`]'s `concurrent_executions`), never a burst nothing
-//!   performed.
+//!   rather than a zero. Its Region-level reading, which carries no dimension at all, follows
+//!   the same rule for the Region as a whole. The executions these samples charge are the
+//!   ones the store holds ([`super::FunctionRecord`]'s `concurrent_executions`), never a burst
+//!   nothing performed.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -60,7 +61,14 @@ pub const UNRESERVED_CONCURRENT_EXECUTIONS_METRIC: &str = "UnreservedConcurrentE
 /// unreserved pool in use plus every allocation committed to an individual function.
 pub const CLAIMED_ACCOUNT_CONCURRENCY_METRIC: &str = "ClaimedAccountConcurrency";
 
-/// How many executions ONE function is processing at this instant, reported per function.
+/// How many executions are being processed at this instant.
+///
+/// It is published at TWO levels, as AWS Lambda publishes it: dimensioned on one function
+/// ([`super::metrics::FUNCTION_NAME_DIMENSION`]), where it measures the executions that one
+/// function is processing, and with NO dimension at all, where it measures the executions
+/// every function of this Region is processing together — the Region-level series an
+/// account-wide concurrency alarm watches, which is therefore never below the per-function
+/// reading taken at the same instant.
 pub const CONCURRENT_EXECUTIONS_METRIC: &str = "ConcurrentExecutions";
 
 /// How often the sampler takes one sample of the series above.
@@ -81,6 +89,9 @@ pub struct AccountConcurrency {
     /// Everything the account has claimed: the pool in use above, plus every allocation
     /// committed to an individual function.
     pub claimed_account_concurrency: i32,
+    /// Every execution this Region is processing, whatever function it belongs to: the
+    /// Region-level reading of [`CONCURRENT_EXECUTIONS_METRIC`].
+    pub concurrent_executions: i32,
 }
 
 impl ComAmazonawsLambdaAwsgirapiserviceState {
@@ -98,14 +109,30 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
             .fold(0i32, i32::saturating_add)
     }
 
-    /// ONE sample of this account's concurrency: the unreserved pool in use, and everything
-    /// the account has claimed — that pool plus [`Self::allocated_concurrency`].
+    /// Every execution this Region is processing at this instant: the executions of ALL of
+    /// the account's functions, whether or not each reserves concurrency of its own.
+    ///
+    /// This is the quantity the Region-level (dimensionless) reading of
+    /// [`CONCURRENT_EXECUTIONS_METRIC`] measures, so it is never below any one function's own
+    /// reading taken at the same instant.
+    #[must_use]
+    pub fn region_concurrent_executions(&self) -> i32 {
+        self.functions
+            .values()
+            .map(|function| function.concurrent_executions)
+            .fold(0i32, i32::saturating_add)
+    }
+
+    /// ONE sample of this account's concurrency: the unreserved pool in use, everything
+    /// the account has claimed — that pool plus [`Self::allocated_concurrency`] — and the
+    /// executions the whole Region is processing.
     #[must_use]
     pub fn account_concurrency(&self) -> AccountConcurrency {
         let in_use = self.unreserved_concurrent_executions();
         AccountConcurrency {
             unreserved_concurrent_executions: in_use,
             claimed_account_concurrency: in_use.saturating_add(self.allocated_concurrency()),
+            concurrent_executions: self.region_concurrent_executions(),
         }
     }
 
@@ -126,9 +153,10 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
 
 /// Take ONE sample of this engine's Lambda concurrency at `now` and publish it.
 ///
-/// The account-level series are published every sample; a per-function
-/// [`CONCURRENT_EXECUTIONS_METRIC`] observation is published for each function that is
-/// processing executions. The Lambda store is only READ here — the sample changes nothing a
+/// The account-level series are published every sample; a [`CONCURRENT_EXECUTIONS_METRIC`]
+/// observation is published for each function that is processing executions, and one more
+/// with no dimension at all for the Region as a whole while it is processing any. The Lambda
+/// store is only READ here — the sample changes nothing a
 /// later caller sees — and the datapoints go into the CloudWatch store of the same engine
 /// ([`super::metrics`]), which is the store `GetMetricData` answers from. An engine carrying
 /// no CloudWatch has nowhere to publish to, so nothing is.
@@ -158,6 +186,19 @@ pub fn publish_account_concurrency<Eng: Send + Sync + 'static>(engine: &Eng, now
         account.claimed_account_concurrency,
         at_secs,
     );
+    // The Region-level reading of the concurrency gauge, published with no dimension beside
+    // the per-function ones below — and, like them, only while there is an execution to
+    // report: a Region whose functions are all idle has no observation in the window rather
+    // than a zero.
+    if account.concurrent_executions > 0 {
+        publish(
+            &store,
+            CONCURRENT_EXECUTIONS_METRIC,
+            None,
+            account.concurrent_executions,
+            at_secs,
+        );
+    }
     for (function_name, running) in busy {
         publish(
             &store,
@@ -169,9 +210,10 @@ pub fn publish_account_concurrency<Eng: Send + Sync + 'static>(engine: &Eng, now
     }
 }
 
-/// Publish ONE reading of the per-function concurrency gauge
-/// ([`CONCURRENT_EXECUTIONS_METRIC`]): `running` is how many executions the function
-/// `function_name` names is processing at `now`.
+/// Publish ONE reading of the concurrency gauge ([`CONCURRENT_EXECUTIONS_METRIC`]) at both of
+/// the levels it is published at: `running` is how many executions the function
+/// `function_name` names is processing at `now`, and the Region-level reading of the same
+/// instant is the executions every function of the Region is processing together.
 ///
 /// This is what makes a gauge a client reads `Maximum` off report the function's real peak.
 /// The quantity it measures HAS a value at every instant, so a reader laying periods over the
@@ -200,13 +242,29 @@ pub fn publish_function_concurrency<Eng: Send + Sync + 'static>(
     let Some(store) = cloudwatch_state(engine) else {
         return;
     };
+    let at_secs = epoch_seconds(now);
     publish(
         &store,
         CONCURRENT_EXECUTIONS_METRIC,
         Some(function_name),
         running,
-        epoch_seconds(now),
+        at_secs,
     );
+    // The gauge has a Region-level reading at the same instant — the executions every function
+    // of the Region is processing together — and that reading rises exactly when a function's
+    // does, so it is observed here as well. It is read off the store at this instant and is
+    // never below the per-function reading just published: a function the store no longer
+    // holds still contributed the execution this reading was taken for.
+    let region = region_concurrent_executions(engine).max(running);
+    publish(&store, CONCURRENT_EXECUTIONS_METRIC, None, region, at_secs);
+}
+
+/// The executions every function of this Region is processing at this instant, or none when
+/// the engine carries no Lambda store to count them in.
+fn region_concurrent_executions<Eng: Send + Sync + 'static>(engine: &Eng) -> i32 {
+    service_state(engine).map_or(0, |functions| {
+        functions.lock().region_concurrent_executions()
+    })
 }
 
 /// Publish one observation of `metric`: of the series of the function `function_name` names,

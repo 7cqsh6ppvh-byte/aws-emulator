@@ -11,6 +11,11 @@
 //! returned for the window and granularity the query asked over, and a connector that answered
 //! nothing answers with no series rather than with values nothing produced.
 //!
+//! What it returned is reported on the GRID the query asks over and on no other instant
+//! ([`align`]): a point of the connector's answer that is no slot of that grid is no datapoint
+//! of the series the query asked for, so it is dropped and the answer SAYS that points were
+//! dropped rather than reporting a shorter series with nothing said about it.
+//!
 //! What a connector answers is one of three things, and each is reported as what it is:
 //!
 //! * `MetricDataResults` — the series, reported under the query that called it;
@@ -70,10 +75,22 @@ const PARTIAL_DATA_STATUS: &str = "PartialData";
 const TRANSLATED_STATUSES: [&str; 3] =
     [INTERNAL_ERROR_STATUS, PARTIAL_DATA_STATUS, FORBIDDEN_STATUS];
 
-/// The `Code` of the note this service adds beside a connector's relayed error: the entry that
-/// attributes the status to the data-source FUNCTION rather than to CloudWatch, which is what a
-/// client reading `Messages` to tell WHY a series came back empty distinguishes the two by.
+/// The `Code` of a note this service adds about the data-source FUNCTION's answer: the status
+/// a connector's error was relayed as, and the points of its answer this query could not
+/// report — the entries that attribute what the result says to the connector rather than to
+/// CloudWatch, which is what a client reading `Messages` to tell WHY a series came back short
+/// distinguishes the two by.
 const TRANSLATION_NOTE_CODE: &str = "Lambda";
+
+/// What the answer says when the connector returned points that are not datapoints of the
+/// series this query asked for.
+///
+/// AWS's own wording for this note, which a client reads off `MetricDataResult$Messages` ("a
+/// list of messages with additional information about the data returned") beside the series it
+/// is about: its text is FIXED — WHICH points were dropped is read off the series itself — so
+/// it carries no variable part to fill from the request or from this store.
+const DROPPED_POINTS_MESSAGE: &str = "One or more data points were dropped from the time series \
+     returned by the Lambda function as not aligned with request range and period";
 
 /// How many series ONE data source's answer contributes at most: the same 500 series an
 /// expression's value may hold ("can retrieve as many as 500 different metrics in a single
@@ -168,8 +185,101 @@ pub async fn answer(
     else {
         return failed();
     };
-    read(&document)
+    match read(&document) {
+        // What the connector answered is reported on the GRID this query asks over, so the
+        // series a client reads back are datapoints of the window and granularity it asked for.
+        DataSourceOutcome::Answered(mut answered) => {
+            align(&mut answered, window, period);
+            DataSourceOutcome::Answered(answered)
+        }
+        refused @ DataSourceOutcome::Refused(_) => refused,
+    }
 }
+
+/// Map what the connector answered onto the GRID the query asks over: the `period`-wide slots
+/// of `window`, laid from the instant the requested range rounds onto
+/// ([`super::rounded_start`]) — the one grid every reader of a series in this service lays over
+/// a range.
+///
+/// A data source answers with the SERIES itself rather than with observations this service
+/// aggregates ("the number of timestamps always matches the number of values",
+/// `MetricDataResult$Timestamps`), so a point it returned is a datapoint of the answer only
+/// where it falls ON one of those slots: a point outside the range, one between two slots and a
+/// second point for a slot already answered are none of the series this query asked for and are
+/// DROPPED. An answer that lost any of them says so ([`DROPPED_POINTS_MESSAGE`]), so a client
+/// reading back fewer points than its connector returned learns why rather than reading a
+/// shorter series with nothing said about it.
+fn align(answer: &mut DataSourceAnswer, window: (f64, f64), period: f64) {
+    let Some(grid) = grid(window, period) else {
+        return;
+    };
+    let mut dropped = false;
+    for series in &mut answer.series {
+        let mut kept: Vec<(f64, f64)> = Vec::with_capacity(series.points.len());
+        let mut answered: ::std::collections::BTreeSet<i64> = ::std::collections::BTreeSet::new();
+        for (at, value) in ::std::mem::take(&mut series.points) {
+            // The SLOT decides it rather than the instant: two instants that resolve to one
+            // slot are one datapoint of the grid, so the second of them is a point for a slot
+            // already answered however it was written — and the slots answered so far are
+            // remembered rather than compared against the previous point alone, because
+            // nothing obliges a connector to return its points in order.
+            let Some(slot) = slot_of(at, grid, period, window.1) else {
+                dropped = true;
+                continue;
+            };
+            if !answered.insert(slot) {
+                dropped = true;
+                continue;
+            }
+            kept.push((at, value));
+        }
+        series.points = kept;
+    }
+    if dropped {
+        // Reported whatever else the answer said, so the bound on one answer's account is kept
+        // by leaving room for the note rather than by dropping it.
+        answer
+            .messages
+            .truncate(MAX_SOURCE_MESSAGES.saturating_sub(1));
+        answer.messages.push((
+            TRANSLATION_NOTE_CODE.to_string(),
+            DROPPED_POINTS_MESSAGE.to_string(),
+        ));
+    }
+}
+
+/// Where the grid of `window` at `period` is laid FROM, or `None` for a window and a
+/// granularity that define no grid at all — which the request boundary has already refused
+/// before any call reaches here, so no answer is mapped onto a grid that does not exist.
+fn grid(window: (f64, f64), period: f64) -> Option<f64> {
+    if !period.is_finite() || period <= 0.0 || !window.0.is_finite() || !window.1.is_finite() {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let whole = period.trunc().min(f64::from(i32::MAX)) as i32;
+    Some(super::rounded_start(window.0, whole, super::now_secs()))
+}
+
+/// WHICH slot of the grid `at` is, or `None` for an instant that is no slot of it at all: one
+/// outside the window the grid covers, and one that falls between two slots.
+fn slot_of(at: f64, grid: f64, period: f64, end: f64) -> Option<i64> {
+    if !at.is_finite() || at < grid || at >= end {
+        return None;
+    }
+    let slots = ((at - grid) / period).round();
+    // An instant is a slot of the grid only where it IS one: the alignment is judged to well
+    // inside one second, the resolution a time stamp of a series carries.
+    if (grid + slots * period - at).abs() > SLOT_TOLERANCE_SECS {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let index = slots.clamp(0.0, i64::MAX as f64) as i64;
+    Some(index)
+}
+
+/// How far from a slot an instant may be and still BE that slot: a tolerance for the rounding
+/// of the arithmetic above alone, far below the one-second resolution a time stamp carries.
+const SLOT_TOLERANCE_SECS: f64 = 1e-6;
 
 /// What the connector's answer SAYS: its results, its refusal, or a failure of its own.
 fn read(document: &Value) -> DataSourceOutcome {
