@@ -252,8 +252,8 @@ async fn a_published_builds_versions_are_an_unbroken_run_of_the_published_calend
 // ---------------------------------------------------------------------------
 // RULE: `kubernetesVersion` SELECTS rows out of the published history — the
 // add-ons that have a build supporting the version asked for, each with the
-// builds of its own that support it, and each build reporting that version's
-// compatibility alone.
+// builds of its own that support it, and each kept build still reporting its
+// WHOLE published compatibility set.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -294,16 +294,32 @@ async fn the_kubernetes_version_filter_selects_the_published_builds_for_that_ver
                 let builds = versions_of(addon)
                     .iter()
                     .map(|build| {
-                        let case = format!("{minor}/{}", string_member(build, "addonVersion"));
-                        // A filtered listing answers about the version asked for
-                        // alone, so a kept build reports that compatibility only.
+                        let addon_version = string_member(build, "addonVersion");
+                        let case = format!("{minor}/{addon_version}");
+                        // A filter selects builds; a kept build still publishes the
+                        // whole run of Kubernetes versions it supports, which names
+                        // the version asked for.
+                        let whole = history
+                            .get(&string_member(addon, "addonName"))
+                            .and_then(|builds| {
+                                builds
+                                    .iter()
+                                    .find(|(published, _)| *published == addon_version)
+                                    .map(|(_, supported)| supported.clone())
+                            })
+                            .unwrap_or_default();
                         assert_eq!(
                             supported_minors(build),
-                            vec![minor.to_string()],
-                            "case {case}: a filtered listing reports the asked-for version's \
-                             compatibility alone, got {build:?}"
+                            whole,
+                            "case {case}: a filtered listing reports the build's whole published \
+                             compatibility set, got {build:?}"
                         );
-                        string_member(build, "addonVersion")
+                        assert!(
+                            supported_minors(build).iter().any(|named| named == minor),
+                            "case {case}: a kept build supports the version asked for, got \
+                             {build:?}"
+                        );
+                        addon_version
                     })
                     .collect();
                 (string_member(addon, "addonName"), builds)

@@ -110,6 +110,27 @@ pub(super) const TERMINATED_POD_GC_THRESHOLD_MIN: i32 = DEFAULT_TERMINATED_POD_G
 /// lower the threshold from the default and not raise it.
 pub(super) const TERMINATED_POD_GC_THRESHOLD_MAX: i32 = DEFAULT_TERMINATED_POD_GC_THRESHOLD;
 
+/// The floor the window for `terminatedPodGcThreshold` is WIDENED to on a
+/// PROVISIONED control plane — the smallest threshold a cluster running on one of
+/// the provisioned scaling tiers may be configured with, which a tier publishes
+/// as its own override ([`control_plane_tier_overrides`]).
+///
+/// Source: the per-tier override the recorded wire corpus reports for the
+/// SMALLEST provisioned tier (`simparity-wire-aws-v1`, the unfiltered
+/// `DescribeClusterVersions` read of the `eks-catalog-describe-cluster-versions`
+/// trajectory), whose `tier-xl` entry publishes
+/// `terminatedPodGcThreshold` with `defaultValue` 12500 and constraints
+/// `min` 10000 / `max` 12500 — quoted in
+/// `issues/things-that-now-work/20261127T102354Z-eks-read-only-catalog-reads-regress-add-on.md`.
+/// The VERSION's own window for the same parameter holds one value
+/// ([`TERMINATED_POD_GC_THRESHOLD_MIN`]), which is what the catalog publishes
+/// outside a provisioned tier; a provisioned control plane collects the terminated
+/// pods of a far larger cluster, so its tier widens the floor while keeping that
+/// default and ceiling. The larger tiers' own floors are not in any read this
+/// checkout can quote, so they publish this one
+/// ([`control_plane_tier_overrides`]).
+pub(super) const PROVISIONED_TERMINATED_POD_GC_THRESHOLD_MIN: i32 = 10_000;
+
 /// The default interval between horizontal-pod-autoscaler syncs — the
 /// kube-controller-manager `--horizontal-pod-autoscaler-sync-period` default,
 /// spelled as the single-unit duration
@@ -133,6 +154,18 @@ pub(super) const HPA_SYNC_PERIOD_MIN: &str = DEFAULT_HPA_SYNC_PERIOD;
 /// publishes no longer interval for these versions, so a caller may shorten the
 /// period from the default and not lengthen it.
 pub(super) const HPA_SYNC_PERIOD_MAX: &str = DEFAULT_HPA_SYNC_PERIOD;
+
+/// The floor the window for `horizontalPodAutoscalerSyncPeriod` is WIDENED to on
+/// a PROVISIONED control plane — the shortest interval a cluster running on one
+/// of the provisioned scaling tiers may be configured with, published by the tier
+/// as its own override ([`control_plane_tier_overrides`]), as the pod garbage
+/// collector's threshold is ([`PROVISIONED_TERMINATED_POD_GC_THRESHOLD_MIN`]).
+///
+/// Source: the same recorded `tier-xl` override as that threshold's floor, whose
+/// `horizontalPodAutoscalerSyncPeriod` publishes `defaultValue` `15s` and
+/// constraints `min` `10s` / `max` `15s`, with the same caveat about the larger
+/// tiers.
+pub(super) const PROVISIONED_HPA_SYNC_PERIOD_MIN: &str = "10s";
 
 /// The `ScoringStrategyType` members (`smithy_query query="shape"
 /// shape="ScoringStrategyType"`), the first of which is the Kubernetes

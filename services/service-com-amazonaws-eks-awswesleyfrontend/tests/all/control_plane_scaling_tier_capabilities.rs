@@ -27,18 +27,18 @@ use crate::wire::{call, emulator, Answer};
 /// for, as `(tierName, apiRequestConcurrency, podSchedulingRatePerSecond,
 /// clusterDatabaseSizeGb)`.
 ///
-/// SOURCE: the provisioned control-plane tier table the Amazon EKS User Guide
-/// publishes for its provisioned control planes ("Provisioned control plane", the
-/// scaling-tier table that states each tier's API-request concurrency,
-/// pod-scheduling rate and cluster database size). `tier-xl` is the smallest
-/// provisioned tier, `tier-2xl` doubles all three of its figures, and `tier-4xl`
-/// is published at 8,001 concurrent requests rather than at a doubling of the tier
-/// below. The table states figures for no further tier, which is why the largest
-/// modelled tier name is held to [`UNPUBLISHED_TIER`] below.
+/// SOURCE: the provisioned control-plane tier table Amazon EKS publishes for its
+/// provisioned control planes, the table `crate::state`'s
+/// `CONTROL_PLANE_SCALING_TIERS` carries. `tier-xl` is the smallest provisioned
+/// tier; `tier-2xl` is published at 4,000 concurrent requests and 283 pods a
+/// second, and `tier-4xl` at 8,001 concurrent requests and 400 pods a second —
+/// NEITHER of them a doubling of the tier below. The table states figures for no
+/// further tier, which is why the largest modelled tier name is held to
+/// [`UNPUBLISHED_TIER`] below.
 const PUBLISHED_TIERS: &[(&str, i64, i64, i64)] = &[
     ("tier-xl", 2_000, 167, 16),
-    ("tier-2xl", 4_000, 334, 32),
-    ("tier-4xl", 8_001, 668, 64),
+    ("tier-2xl", 4_000, 283, 32),
+    ("tier-4xl", 8_001, 400, 64),
 ];
 
 /// The tier name `ProvisionedControlPlaneTier` declares that the published tier

@@ -422,14 +422,17 @@ async fn every_published_version_row_is_member_complete() {
                         tier[member]
                     );
                 }
-                for group in COMPONENT_GROUPS {
-                    assert!(
-                        tier["controlPlaneComponentConfigOverrides"][group].is_object(),
-                        "case {case}/{tier_name}: expected {group} in the tier's component \
-                         configuration, got {:?}",
-                        tier["controlPlaneComponentConfigOverrides"]
-                    );
-                }
+                // A tier's overrides name the components a control plane on that
+                // tier is configured differently for, so the one it changes is
+                // published and the ones it does not are left to the version's own
+                // table (asserted below).
+                assert!(
+                    tier["controlPlaneComponentConfigOverrides"]["kubeControllerManagerConfig"]
+                        .is_object(),
+                    "case {case}/{tier_name}: expected the overridden component in the tier's \
+                     component configuration, got {:?}",
+                    tier["controlPlaneComponentConfigOverrides"]
+                );
             }
             for group in COMPONENT_GROUPS {
                 assert!(

@@ -133,11 +133,11 @@ async fn offered(
         let version = string_member(&build, "addonVersion");
         let compatibilities = build["compatibilities"].as_array().cloned().unwrap_or_default();
         assert!(
-            compatibilities.iter().all(|entry| {
+            compatibilities.iter().any(|entry| {
                 entry["clusterVersion"] == serde_json::json!(kubernetes_version)
             }),
-            "case {addon_name:?} on {kubernetes_version:?}: a filtered listing answers about \
-             that version alone, got {build}"
+            "case {addon_name:?} on {kubernetes_version:?}: a kept build supports the version \
+             asked about, got {build}"
         );
         if compatibilities
             .iter()
@@ -167,12 +167,13 @@ async fn every_cluster_version_can_install_the_add_ons_the_catalogue_publishes()
                 !offered_versions.is_empty(),
                 "case {case:?}: the catalogue must offer a build, got {offered_versions:?}"
             );
-            // EXACTLY ONE of them is the default for that version, which is the build
-            // an install that names no version resolves to.
+            // EXACTLY ONE of them carries the `defaultVersion` flag — the add-on's
+            // own default build, which a cluster on a version the catalogue still
+            // offers can install.
             assert_eq!(
                 defaults.len(),
                 1,
-                "case {case:?}: one build is the default for a version, got {defaults:?}"
+                "case {case:?}: one build is the add-on's flagged default, got {defaults:?}"
             );
             newest_overall.insert(defaults[0].clone());
         }

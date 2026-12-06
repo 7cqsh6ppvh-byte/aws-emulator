@@ -290,15 +290,16 @@ fn offset(now: std::time::SystemTime, days: i64, day: std::time::Duration) -> st
 }
 
 // ---------------------------------------------------------------------------
-// RULE: every published scaling tier reports the control-plane component
-// configuration a cluster on that tier runs with — this service publishes one
-// such configuration per version, so a tier's
-// `controlPlaneComponentConfigOverrides` is that version's own configuration
-// rather than a value invented per tier.
+// RULE: a published scaling tier reports an override for the control-plane
+// parameters a cluster on that tier is configured differently from the version's
+// own published configuration — and for no others: the tier's
+// `controlPlaneComponentConfigOverrides` names the components it changes, keeps
+// each parameter's published default, and does not narrow that parameter's
+// published window.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn every_tier_publishes_the_component_configuration_it_runs() {
+async fn every_tier_publishes_the_component_configuration_it_overrides() {
     let (router, _engine) = emulator();
 
     // Rows: every row of the shipped calendar, and within each, every published
@@ -322,15 +323,77 @@ async fn every_tier_publishes_the_component_configuration_it_runs() {
                 .unwrap_or_else(|| panic!("case {case}: expected a tierName, got {tier:?}"))
                 .to_string();
             let overrides = &tier["controlPlaneComponentConfigOverrides"];
+            let members = overrides.as_object().unwrap_or_else(|| {
+                panic!(
+                    "case {case}/{tier_name}: a tier must publish the configuration it \
+                     overrides, got {overrides:?}"
+                )
+            });
+            // Every component the tier names is one the version publishes too: an
+            // override is an override OF a published parameter.
+            for component in members.keys() {
+                assert!(
+                    version_config.get(component).is_some(),
+                    "case {case}/{tier_name}: the tier overrides {component:?}, which the \
+                     version does not publish, got {version_config:?}"
+                );
+            }
+            // A tier that changes nothing about a component publishes no override
+            // for it: the caller reads the version's own window for that one.
             assert!(
-                overrides.is_object(),
-                "case {case}/{tier_name}: a tier must publish the component configuration it \
-                 runs with, got {overrides:?}"
+                !members.is_empty(),
+                "case {case}/{tier_name}: a provisioned tier overrides at least one \
+                 parameter, got {overrides:?}"
+            );
+            // The two controller-manager windows are the ones a provisioned control
+            // plane widens: the DEFAULT a control plane runs with is unchanged, and
+            // the window a caller may choose from is no narrower than the version's.
+            let controller = &overrides["kubeControllerManagerConfig"];
+            let version_controller = &version_config["kubeControllerManagerConfig"];
+            let threshold = &controller["podGcControllerConfig"]["terminatedPodGcThreshold"];
+            let version_threshold =
+                &version_controller["podGcControllerConfig"]["terminatedPodGcThreshold"];
+            assert_eq!(
+                threshold["defaultValue"], version_threshold["defaultValue"],
+                "case {case}/{tier_name}: a tier keeps the published default, got {threshold:?}"
+            );
+            let tier_min = threshold["constraints"]["min"].as_i64().unwrap_or_else(|| {
+                panic!("case {case}/{tier_name}: expected an integer min, got {threshold:?}")
+            });
+            let version_min = version_threshold["constraints"]["min"]
+                .as_i64()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case}/{tier_name}: expected an integer version min, got \
+                         {version_threshold:?}"
+                    )
+                });
+            assert!(
+                tier_min <= version_min,
+                "case {case}/{tier_name}: a tier's window is no narrower than the version's \
+                 ({version_min}), got {tier_min}"
             );
             assert_eq!(
-                overrides, version_config,
-                "case {case}/{tier_name}: one configuration is published per version, so a \
-                 tier's must be that one, got {overrides:?}"
+                threshold["constraints"]["max"], version_threshold["constraints"]["max"],
+                "case {case}/{tier_name}: the published ceiling is the version's, got \
+                 {threshold:?}"
+            );
+            let period = &controller["horizontalPodAutoscalerControllerConfig"]
+                ["horizontalPodAutoscalerSyncPeriod"];
+            let version_period = &version_controller["horizontalPodAutoscalerControllerConfig"]
+                ["horizontalPodAutoscalerSyncPeriod"];
+            assert_eq!(
+                period["defaultValue"], version_period["defaultValue"],
+                "case {case}/{tier_name}: a tier keeps the published default, got {period:?}"
+            );
+            assert_eq!(
+                period["constraints"]["max"], version_period["constraints"]["max"],
+                "case {case}/{tier_name}: the published ceiling is the version's, got {period:?}"
+            );
+            assert_eq!(
+                period["constraints"]["min"], serde_json::json!("10s"),
+                "case {case}/{tier_name}: expected the published floor a provisioned tier \
+                 widens the interval to, got {period:?}"
             );
         }
     }

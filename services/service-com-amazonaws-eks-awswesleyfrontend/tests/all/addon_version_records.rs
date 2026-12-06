@@ -425,41 +425,37 @@ async fn a_builds_compatibilities_are_one_entry_per_supported_minor_newest_first
 }
 
 // ---------------------------------------------------------------------------
-// RULE: `defaultVersion` marks, on each compatibility row, whether that build is
-// the DEFAULT build for the Kubernetes version the row names — the newest
-// published build of the add-on that supports it — so every version an add-on
-// publishes a build for has exactly one default build, and an install on a
-// cluster of that version that names no version is given that same build.
+// RULE: `defaultVersion` marks the add-on's DEFAULT BUILD — the newest build the
+// catalog publishes — on EVERY compatibility row that build carries, and no row
+// of any other build, so a caller reads one default version per add-on; and an
+// install on a cluster of a version that build supports, naming no version, is
+// given that same build.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_default_build_is_the_newest_build_published_for_each_cluster_version() {
+async fn the_default_build_is_the_newest_build_the_catalog_publishes() {
     let router = emulator();
     let catalog = addons(&whole_catalog(&router).await);
 
     for addon in &catalog {
         let addon_name = string_member(addon, "addonName");
         let builds = versions_of(addon);
-        // The builds are reported newest first, so the first one that supports a
-        // Kubernetes version is that version's default build.
-        let default_for = |minor: &str| {
-            builds
-                .iter()
-                .find(|build| supported_minors(build).iter().any(|named| named == minor))
-                .map(|build| string_member(build, "addonVersion"))
-        };
+        // The builds are reported newest first, so the first one is the add-on's
+        // default build.
+        let default_build = builds
+            .first()
+            .map(|build| string_member(build, "addonVersion"))
+            .unwrap_or_else(|| panic!("case {addon_name}: a published add-on reports its builds"));
         for build in &builds {
             let version = string_member(build, "addonVersion");
             let minors = supported_minors(build);
             let flags = default_flags(build);
-            let expected: Vec<bool> = minors
-                .iter()
-                .map(|minor| default_for(minor).as_ref() == Some(&version))
-                .collect();
+            let expected: Vec<bool> = minors.iter().map(|_| version == default_build).collect();
             assert_eq!(
                 flags, expected,
                 "case {addon_name}/{version}: expected defaultVersion {expected:?} over \
-                 {minors:?} — the newest build published for each of them — got {flags:?}"
+                 {minors:?} — the flag names the add-on's default build {default_build} — got \
+                 {flags:?}"
             );
         }
     }
@@ -484,12 +480,18 @@ async fn the_default_build_is_the_newest_build_published_for_each_cluster_versio
                 .filter(|build| default_flags(build).iter().any(|flag| *flag))
                 .map(|build| string_member(build, "addonVersion"))
                 .collect();
-            assert_eq!(
-                defaults,
-                vec![string_member(&builds[0], "addonVersion")],
-                "case {case}: the newest build published for a Kubernetes version is that \
-                 version's default build, got {defaults:?}"
+            assert!(
+                defaults.len() <= 1,
+                "case {case}: the add-on's default build is flagged once, got {defaults:?}"
             );
+            for flagged in &defaults {
+                assert_eq!(
+                    *flagged,
+                    string_member(&builds[0], "addonVersion"),
+                    "case {case}: the flag names the add-on's own default build, got \
+                     {defaults:?}"
+                );
+            }
         }
     }
 

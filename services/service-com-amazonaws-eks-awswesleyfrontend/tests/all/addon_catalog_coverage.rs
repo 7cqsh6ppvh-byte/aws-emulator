@@ -184,15 +184,16 @@ async fn every_published_addon_reports_the_namespace_it_installs_into() {
 
 // ---------------------------------------------------------------------------
 // RULE: every published add-on supports Kubernetes versions the calendar carries
-// in standard support, and for any one of them the catalog names exactly ONE
-// build as that version's default.
+// in standard support, and a listing filtered to one of them keeps the builds
+// that support it — each still publishing its whole compatibility set, with the
+// add-on's own default build the only one flagged.
 // ---------------------------------------------------------------------------
 
 /// The table is the whole published catalog crossed with every Kubernetes version
 /// in standard support that the add-on supports, so the rows differ in both the
 /// add-on and the cluster version the listing is filtered to.
 #[tokio::test]
-async fn every_published_addon_names_one_default_build_per_cluster_version() {
+async fn a_version_filtered_listing_keeps_the_builds_that_support_it() {
     let router = emulator();
     let standard_support = standard_support_versions(&router).await;
 
@@ -223,22 +224,54 @@ async fn every_published_addon_names_one_default_build_per_cluster_version() {
                 })
                 .map(|build| string_member(build, "addonVersion"))
                 .collect();
-            assert_eq!(
-                defaults.len(),
-                1,
-                "case {addon_name:?} on {cluster_version}: exactly one build is the default for \
-                 a Kubernetes version, got {defaults:?}"
+            // The flag names the add-on's DEFAULT BUILD, so a filtered listing
+            // carries it at most once — on the add-on's newest published build,
+            // when that build supports the version asked for.
+            assert!(
+                defaults.len() <= 1,
+                "case {addon_name:?} on {cluster_version}: the default build is flagged once, \
+                 got {defaults:?}"
             );
+            let newest = versions_of(&addon)
+                .first()
+                .map(|build| string_member(build, "addonVersion"))
+                .unwrap_or_else(|| panic!("case {addon_name:?}: the add-on publishes a build"));
+            if let Some(flagged) = defaults.first() {
+                assert_eq!(
+                    *flagged, newest,
+                    "case {addon_name:?} on {cluster_version}: the flag names the add-on's own \
+                     default build {newest}, got {flagged}"
+                );
+            }
             for build in &versions_of(&filtered) {
                 let reported: Vec<String> = compatibilities_of(build)
                     .iter()
                     .map(|entry| string_member(entry, "clusterVersion"))
                     .collect();
+                // A filter selects builds; a kept build still publishes its whole
+                // compatibility set, which names the version asked for.
+                assert!(
+                    reported.contains(cluster_version),
+                    "case {addon_name:?} on {cluster_version}: a kept build supports the version \
+                     asked for, got {reported:?}"
+                );
+                let whole: Vec<String> = versions_of(&addon)
+                    .iter()
+                    .find(|candidate| {
+                        string_member(candidate, "addonVersion")
+                            == string_member(build, "addonVersion")
+                    })
+                    .map(|candidate| {
+                        compatibilities_of(candidate)
+                            .iter()
+                            .map(|entry| string_member(entry, "clusterVersion"))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 assert_eq!(
-                    reported,
-                    vec![cluster_version.clone()],
-                    "case {addon_name:?} on {cluster_version}: a filtered listing reports that \
-                     version's compatibility alone, got {reported:?}"
+                    reported, whole,
+                    "case {addon_name:?} on {cluster_version}: a filtered listing reports the \
+                     build's whole published compatibility set, got {reported:?}"
                 );
             }
         }

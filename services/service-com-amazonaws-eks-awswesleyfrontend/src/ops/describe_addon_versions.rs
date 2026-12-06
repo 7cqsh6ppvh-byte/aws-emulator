@@ -26,13 +26,14 @@
 //!   error, because this operation reports a catalog rather than resolving a
 //!   resource.
 //! * `kubernetesVersion` — "The Kubernetes versions that you can use the add-on
-//!   with": keeps only the builds that support that version, and reports each
-//!   kept build's compatibility for that version alone, so an add-on with no
-//!   build for it drops out of the listing entirely. Which build a reported
-//!   compatibility flags `defaultVersion` does not depend on this filter: it is
-//!   the default build for the Kubernetes version that compatibility names,
-//!   decided against every published build of the add-on
-//!   (`crate::state::AddonCatalogRecord::default_build_for`).
+//!   with": keeps only the builds that support that version, so an add-on with
+//!   no build for it drops out of the listing entirely. A kept build still
+//!   publishes its WHOLE compatibility set — the filter decides which builds the
+//!   answer carries, not what a carried build says about itself — and which
+//!   build a reported compatibility flags `defaultVersion` does not depend on
+//!   this filter either: it is the add-on's default build, the newest one
+//!   published, flagged on every row that build carries
+//!   (`crate::state::AddonCatalogRecord::flagged_default_build`).
 //! * `types` / `publishers` / `owners` — keep the add-ons whose own `type`,
 //!   `publisher` or `owner` is one of the values given; several values in one
 //!   member widen it, and the members combine.

@@ -37,15 +37,16 @@ const REGION: &str = "ap-southeast-2";
 /// for, as `(tierName, apiRequestConcurrency, podSchedulingRatePerSecond,
 /// clusterDatabaseSizeGb)`.
 ///
-/// SOURCE: the provisioned control-plane tier table the Amazon EKS User Guide
-/// publishes ("Provisioned control plane"), which `crate::state`'s
-/// `CONTROL_PLANE_SCALING_TIERS` carries. `tier-4xl` is published at 8,001
-/// concurrent requests rather than at a doubling of the tier below, so no row's
-/// figures can be computed from its neighbour's.
+/// SOURCE: the provisioned control-plane tier table Amazon EKS publishes for its
+/// provisioned control planes, the table `crate::state`'s
+/// `CONTROL_PLANE_SCALING_TIERS` carries. `tier-2xl` is published at 283 pods a
+/// second and `tier-4xl` at 8,001 concurrent requests and 400 pods a second —
+/// neither of them a doubling of the tier below — so no row's figures can be
+/// computed from its neighbour's.
 const PUBLISHED_TIERS: &[(&str, i64, i64, i64)] = &[
     ("tier-xl", 2_000, 167, 16),
-    ("tier-2xl", 4_000, 334, 32),
-    ("tier-4xl", 8_001, 668, 64),
+    ("tier-2xl", 4_000, 283, 32),
+    ("tier-4xl", 8_001, 400, 64),
 ];
 
 /// A tier name `ProvisionedControlPlaneTier` declares that the published table
@@ -58,6 +59,13 @@ const UNPUBLISHED_TIERS: &[&str] = &["standard", "tier-8xl"];
 /// The published window of each component parameter, as `(the member path under a
 /// component configuration, defaultValue, constraints.min, constraints.max)`, each
 /// written as the JSON value the row carries.
+type PublishedWindow = (&'static [&'static str], &'static str, &'static str, &'static str);
+
+/// One component-configuration table a row carries, as `(what to call it in a
+/// failure, the table itself, the windows it must state)`.
+type ConfigurationTable = (String, serde_json::Value, &'static [PublishedWindow]);
+
+/// The window the VERSION's own table states for each parameter.
 ///
 /// SOURCE: the per-version control-plane configuration limits Amazon EKS publishes
 /// for the pod garbage collector, the horizontal pod autoscaler and the API
@@ -67,7 +75,7 @@ const UNPUBLISHED_TIERS: &[&str] = &["standard", "tier-8xl"];
 /// shapes a window has: one whose floor is the parameter's own default, so the
 /// published window holds one value, and the event-retention one, which a cluster
 /// may lower (a row no issue cited).
-const PUBLISHED_WINDOWS: &[(&[&str], &str, &str, &str)] = &[
+const PUBLISHED_WINDOWS: &[PublishedWindow] = &[
     (
         &[
             "kubeControllerManagerConfig",
@@ -90,6 +98,45 @@ const PUBLISHED_WINDOWS: &[(&[&str], &str, &str, &str)] = &[
     ),
     (&["kubeApiServerConfig", "eventTtl"], "\"60m\"", "\"10m\"", "\"60m\""),
 ];
+
+/// The published window a PROVISIONED tier's overrides state for each parameter a
+/// provisioned control plane changes, written the same way as
+/// [`PUBLISHED_WINDOWS`].
+///
+/// SOURCE: the per-tier control-plane configuration limits Amazon EKS publishes
+/// for its provisioned control planes (`crate::state`'s
+/// `PROVISIONED_TERMINATED_POD_GC_THRESHOLD_MIN` and the constant beside it). A
+/// tier keeps each parameter's published default and ceiling and WIDENS its floor,
+/// so a caller on that tier may choose a value the standard control plane does not
+/// offer; the rows span both kinds of parameter the overrides carry, an integer
+/// and a single-unit duration.
+const PUBLISHED_TIER_WINDOWS: &[PublishedWindow] = &[
+    (
+        &[
+            "kubeControllerManagerConfig",
+            "podGcControllerConfig",
+            "terminatedPodGcThreshold",
+        ],
+        "12500",
+        "10000",
+        "12500",
+    ),
+    (
+        &[
+            "kubeControllerManagerConfig",
+            "horizontalPodAutoscalerControllerConfig",
+            "horizontalPodAutoscalerSyncPeriod",
+        ],
+        "\"15s\"",
+        "\"10s\"",
+        "\"15s\"",
+    ),
+];
+
+/// The components a provisioned tier's overrides state NOTHING for, because a
+/// cluster on such a tier is configured within the version's own published window
+/// for them: an override names what the tier CHANGES.
+const UNOVERRIDDEN_COMPONENTS: &[&str] = &["kubeApiServerConfig", "kubeSchedulerConfig"];
 
 async fn get(router: &MultiServiceRouter, uri: &str) -> Answer {
     let answer = call(router, REGION, "GET", uri, "").await;
@@ -210,8 +257,9 @@ async fn every_published_version_row_publishes_the_tiers_the_table_states_figure
 // ---------------------------------------------------------------------------
 // RULE: every row publishes, for each component parameter, the window an
 // override may be chosen from — floor, ceiling and the default inside them — and
-// a tier's overrides state that same published window, so a caller reads one
-// window whichever of the two it looks at.
+// a tier's overrides state the window a cluster on THAT tier may be configured
+// in: the same default and ceiling, with the floor the tier widens it to, for
+// the parameters the tier changes and for no others.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -228,21 +276,24 @@ async fn every_published_version_row_publishes_the_component_windows() {
                 })
                 .clone();
 
-            // The tables one row carries: the version's own, and the overrides of
-            // every tier it publishes.
-            let mut tables: Vec<(String, serde_json::Value)> = vec![(
+            // The tables one row carries: the version's own, read against the
+            // windows the version publishes, and the overrides of every tier it
+            // publishes, read against the windows a provisioned tier publishes.
+            let mut tables: Vec<ConfigurationTable> = vec![(
                 "controlPlaneComponentConfig".to_string(),
                 row["controlPlaneComponentConfig"].clone(),
+                PUBLISHED_WINDOWS,
             )];
             for tier in &tiers {
                 tables.push((
                     text(tier, "tierName"),
                     tier["controlPlaneComponentConfigOverrides"].clone(),
+                    PUBLISHED_TIER_WINDOWS,
                 ));
             }
 
-            for (table, config) in tables {
-                for (path, default_value, floor, ceiling) in PUBLISHED_WINDOWS {
+            for (table, config, windows) in tables {
+                for (path, default_value, floor, ceiling) in windows {
                     let parameter = at(&config, path);
                     let case = format!("{query:?}/{version}/{table}/{}", path.join("."));
                     assert_eq!(
@@ -268,6 +319,20 @@ async fn every_published_version_row_publishes_the_component_windows() {
                     // value it runs with unasked, and one it does not carries a window with
                     // that value alone in it — which is what the two assertions above pin,
                     // row by row, rather than a rule about every parameter.
+                }
+            }
+
+            // A tier states nothing about the components it does not change, so a
+            // caller reads the version's own window for them.
+            for tier in &tiers {
+                let name = text(tier, "tierName");
+                let overrides = &tier["controlPlaneComponentConfigOverrides"];
+                for component in UNOVERRIDDEN_COMPONENTS {
+                    let case = format!("{query:?}/{version}/{name}/{component}");
+                    assert!(
+                        overrides.get(*component).is_none(),
+                        "case {case}: a tier overrides only what it changes, got {overrides:?}"
+                    );
                 }
             }
         }

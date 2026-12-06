@@ -140,7 +140,8 @@ const ADDON_MEMBERS: &[&str] = &[
 // ---------------------------------------------------------------------------
 // RULE: a listing narrowed by kubernetesVersion names exactly the add-ons the
 // publication carries a build for on that version, each as the catalog's own
-// record with its builds narrowed to the ones that support it.
+// record, keeping the builds that support it — and a kept build is reported as
+// the catalog publishes it, whole compatibility set included.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -192,11 +193,10 @@ async fn a_version_filtered_listing_names_the_add_ons_published_for_that_version
             let published = versions_of(whole);
             for build in versions_of(addon) {
                 let addon_version = string_member(&build, "addonVersion");
-                assert_eq!(
-                    compatible_versions(&build),
-                    vec![version.clone()],
-                    "case {case:?}: {addon_name} at {addon_version} must report the \
-                     compatibility asked about alone, got {:?}",
+                assert!(
+                    compatible_versions(&build).contains(version),
+                    "case {case:?}: {addon_name} at {addon_version} must support the version \
+                     asked about, got {:?}",
                     build["compatibilities"]
                 );
                 let same = published
@@ -214,7 +214,13 @@ async fn a_version_filtered_listing_names_the_add_ons_published_for_that_version
                      which does not include {version}",
                     compatible_versions(same)
                 );
-                for member in ["architecture", "computeTypes", "requiresConfiguration", "requiresIamPermissions"] {
+                for member in [
+                    "architecture",
+                    "computeTypes",
+                    "compatibilities",
+                    "requiresConfiguration",
+                    "requiresIamPermissions",
+                ] {
                     assert_eq!(
                         build[member], same[member],
                         "case {case:?}: {addon_name} at {addon_version} must be served as the \

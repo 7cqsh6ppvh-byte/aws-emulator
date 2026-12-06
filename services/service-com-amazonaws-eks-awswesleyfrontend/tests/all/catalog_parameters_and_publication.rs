@@ -613,14 +613,29 @@ async fn the_published_parameter_window_is_the_one_a_cluster_may_be_configured_i
         );
         for tier in &tiers {
             let case = format!("{version}/{}", string_member(tier, "tierName"));
-            let overrides = window(
+            let (tier_default, tier_min, tier_max) = window(
                 &case,
                 pod_gc_threshold(&tier["controlPlaneComponentConfigOverrides"]),
             );
+            // A tier's override states the window a control plane ON THAT TIER may
+            // be configured in: the version's own default and ceiling, with a floor
+            // no higher than the version's — a provisioned control plane widens what
+            // a caller may choose from, it never narrows it.
             assert_eq!(
-                overrides, published,
-                "case {case}: a tier publishes the window a control plane on it may be \
-                 configured in for that parameter, got {overrides:?} against {published:?}"
+                (tier_default, tier_max),
+                (default_value, max),
+                "case {case}: a tier keeps the published default and ceiling, got \
+                 ({tier_default}, {tier_max}) against ({default_value}, {max})"
+            );
+            assert!(
+                tier_min <= min,
+                "case {case}: a tier's floor is no higher than the version's ({min}), got \
+                 {tier_min}"
+            );
+            assert!(
+                tier_min <= tier_default && tier_default <= tier_max,
+                "case {case}: the default must sit inside the tier's window, got \
+                 {tier_default} in {tier_min}..{tier_max}"
             );
         }
     }

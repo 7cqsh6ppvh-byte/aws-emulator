@@ -1456,6 +1456,13 @@ pub(super) const ADDON_PUBLISHED_BUILDS: &[(&str, &[AddonPublishedBuild])] = &[
                 "1.37",
                 ADDON_BUILD_COMPUTE_AS_PUBLISHED,
             ),
+            // The newest builds of the driver's current line. The recorded corpus
+            // is not of one date: its unfiltered listing of this add-on heads
+            // `addonVersions` at v3.5.1-eksbuild.1, while its add-on install
+            // trajectories create the add-on AT v3.5.2-eksbuild.1 and read it back
+            // — so both builds are published here, and the catalog accepts an
+            // install of either, rather than dropping the one a recorded install
+            // names (`CreateAddon` refuses a build the catalog does not publish).
             (
                 "v3.5.1-eksbuild.1",
                 "1.30",
@@ -1690,32 +1697,25 @@ impl AddonCatalogVersionRecord {
 
     /// This build as the modelled `AddonVersionInfo` shape.
     ///
-    /// `cluster_version`, when given, is the Kubernetes version the listing was
-    /// filtered to: the reported compatibilities are then the ones for that
-    /// version alone, because a filtered listing answers about that version.
+    /// The reported `compatibilities` are the WHOLE published set of Kubernetes
+    /// versions this build supports, whatever the listing was filtered to:
+    /// "information about available add-on versions and compatible Kubernetes
+    /// versions" is the BUILD's own published compatibility, so a listing
+    /// narrowed to one Kubernetes version reports the same rows for a build it
+    /// keeps as the unfiltered listing does. A filter decides WHICH builds are
+    /// reported ([`AddonCatalogRecord::to_addon_version_infos`]), not what a
+    /// reported build publishes about itself — a client that reads a build's
+    /// compatibilities to learn which other cluster versions it may run on, or to
+    /// plan a cluster upgrade, reads them from the listing it already has.
     ///
     /// `is_default` is whether this build is the add-on's DEFAULT build — the
-    /// question the add-on as a whole decides, since it is about the other
-    /// builds of the same add-on (see
+    /// question the add-on as a whole decides, since it is about the other builds
+    /// of the same add-on (see
     /// [`AddonCatalogRecord::to_addon_version_infos`]). It is reported on EVERY
     /// compatibility row this build carries, because being the build Amazon EKS
-    /// installs unasked is a property of the BUILD and not of one of the
-    /// Kubernetes versions it supports.
-    /// `is_default_for` answers, for ONE Kubernetes version this build supports,
-    /// whether this build is the DEFAULT build for that version — the question the
-    /// add-on as a whole decides, since it is about the other builds of the same
-    /// add-on (see [`AddonCatalogRecord::to_addon_version_infos`]). It is asked
-    /// per compatibility row, because `Compatibility$defaultVersion` sits INSIDE
-    /// the compatibility of one cluster version: "the supported default version"
-    /// is the build a caller who names none is given FOR THAT VERSION, so a build
-    /// that is the newest one published for an older cluster version is that
-    /// version's default even where a newer build is the default for the versions
-    /// it supports.
-    pub fn to_addon_version_info(
-        &self,
-        cluster_version: Option<&str>,
-        is_default_for: impl Fn(&str) -> bool,
-    ) -> AddonVersionInfo {
+    /// publishes as the add-on's default is a property of the BUILD and not of
+    /// one of the Kubernetes versions it supports.
+    pub fn to_addon_version_info(&self, is_default: bool) -> AddonVersionInfo {
         AddonVersionInfo {
             addon_version: Some(self.addon_version.clone()),
             architecture: Some(self.architecture.clone()),
@@ -1726,10 +1726,7 @@ impl AddonCatalogVersionRecord {
             compatibilities: Some(
                 self.compatibilities
                     .iter()
-                    .filter(|entry| {
-                        cluster_version.is_none_or(|wanted| wanted == entry.cluster_version)
-                    })
-                    .map(|entry| entry.to_compatibility(is_default_for(&entry.cluster_version)))
+                    .map(|entry| entry.to_compatibility(is_default))
                     .collect(),
             ),
             requires_configuration: self.requires_configuration(),
@@ -1855,38 +1852,54 @@ impl AddonCatalogRecord {
         self.default_build_for(now, DEFAULT_KUBERNETES_VERSION)
     }
 
+    /// The build this add-on's published listing FLAGS as its default version —
+    /// the NEWEST build Amazon EKS has published of it at `now`, or `None` for an
+    /// add-on with no published build yet.
+    ///
+    /// `Compatibility$defaultVersion` names the add-on's default BUILD, so the
+    /// newest published build carries the flag on every compatibility row it
+    /// publishes and every older build carries it on none: a caller reading the
+    /// listing to find "the default version of this add-on" reads one version
+    /// string out of it, rather than one answer per Kubernetes version. This is
+    /// not the same question as which build an INSTALL on a cluster of a given
+    /// Kubernetes version resolves to ([`Self::default_build_for`]): a cluster
+    /// running a version the newest build dropped is installed with the newest
+    /// build that still supports it, which is why the two are separate.
+    pub fn flagged_default_build(&self, now: SystemTime) -> Option<&AddonCatalogVersionRecord> {
+        self.published_versions(now).next()
+    }
+
     /// The builds of this add-on a listing reports at `now`, newest first — the
     /// modelled `AddonVersionInfo` list of its `AddonInfo`.
     ///
     /// `cluster_version`, when given, is the Kubernetes version the listing was
-    /// filtered to: only the builds that support it are reported, each with its
-    /// compatibility for that version alone.
+    /// filtered to: only the builds that support it are reported, each still
+    /// publishing its WHOLE compatibility set (see
+    /// [`AddonCatalogVersionRecord::to_addon_version_info`]) — the filter decides
+    /// which builds the answer carries, not what a carried build says about
+    /// itself.
     ///
-    /// A compatibility is marked `defaultVersion` when its build is the default
-    /// build for the Kubernetes version that row names
-    /// ([`Self::default_build_for`]), so exactly one build of the add-on carries
-    /// the flag for any one version it publishes a build for, and a caller reading
-    /// the flag for the version its cluster runs is given the build `CreateAddon`
-    /// would install there. The flag is decided against every PUBLISHED build of
-    /// the add-on rather than against the ones this answer carries, so a listing
-    /// filtered to one cluster version reports the same flag for that version as
-    /// the unfiltered listing does.
+    /// Every compatibility row of the add-on's default build is marked
+    /// `defaultVersion`, and every row of every other build is not
+    /// ([`Self::flagged_default_build`]), so a caller reads one default version
+    /// per add-on. The flag is decided against every PUBLISHED build of the
+    /// add-on rather than against the ones this answer carries, so a listing
+    /// filtered to one cluster version reports the same flags as the unfiltered
+    /// listing does.
     pub fn to_addon_version_infos(
         &self,
         now: SystemTime,
         cluster_version: Option<&str>,
     ) -> Vec<AddonVersionInfo> {
+        let flagged = self
+            .flagged_default_build(now)
+            .map(|build| build.addon_version.clone());
         self.published_versions(now)
             .filter(|build| cluster_version.is_none_or(|wanted| build.supports(wanted)))
             .map(|build| {
-                // ONE place decides which build is a version's default, so the
-                // flag this listing reports and the build an install resolves
-                // cannot drift apart.
-                let is_default_for = |version: &str| {
-                    self.default_build_for(now, version)
-                        .is_some_and(|newest| newest.addon_version == build.addon_version)
-                };
-                build.to_addon_version_info(cluster_version, is_default_for)
+                build.to_addon_version_info(
+                    flagged.as_deref() == Some(build.addon_version.as_str()),
+                )
             })
             .collect()
     }

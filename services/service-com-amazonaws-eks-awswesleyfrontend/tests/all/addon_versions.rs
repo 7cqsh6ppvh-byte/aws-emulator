@@ -107,6 +107,37 @@ pub(crate) fn compatibilities_of(version: &serde_json::Value) -> Vec<serde_json:
         .clone()
 }
 
+/// The Kubernetes versions one reported build names as compatible, in the order
+/// reported.
+///
+/// Here rather than in each suite so the suites that read a build's published
+/// compatibility run all read it the same way.
+pub(crate) fn supported_minors(build: &serde_json::Value) -> Vec<String> {
+    compatibilities_of(build)
+        .iter()
+        .map(|entry| string_member(entry, "clusterVersion"))
+        .collect()
+}
+
+/// Whether one reported build carries the `defaultVersion` flag on any of its
+/// compatibility rows — the flag names the add-on's DEFAULT BUILD, so a build
+/// carries it on every row it publishes or on none.
+pub(crate) fn is_flagged_default(build: &serde_json::Value) -> bool {
+    compatibilities_of(build)
+        .iter()
+        .any(|entry| entry["defaultVersion"].as_bool() == Some(true))
+}
+
+/// The builds of one reported add-on that carry the `defaultVersion` flag, by
+/// `addonVersion`.
+pub(crate) fn flagged_builds(addon: &serde_json::Value) -> Vec<String> {
+    versions_of(addon)
+        .iter()
+        .filter(|build| is_flagged_default(build))
+        .map(|build| string_member(build, "addonVersion"))
+        .collect()
+}
+
 /// An add-on version `"v1.19.0-eksbuild.2"` as the tuple `(1, 19, 0, 2)`, so two
 /// builds are ordered numerically rather than lexically.
 ///
@@ -136,7 +167,10 @@ pub(crate) fn version_key(version: &str) -> (u32, u32, u32, u32) {
 /// is NARROWER than the calendar — the oldest rows carry no published add-on
 /// build any more — so which versions have add-ons is read from the add-on
 /// catalog itself rather than assumed from this list.
-async fn calendar_cluster_versions(router: &MultiServiceRouter, include_all: bool) -> Vec<String> {
+pub(crate) async fn calendar_cluster_versions(
+    router: &MultiServiceRouter,
+    include_all: bool,
+) -> Vec<String> {
     let query = if include_all {
         "/cluster-versions?maxResults=100&includeAll=true"
     } else {
@@ -400,22 +434,23 @@ async fn the_published_catalog_is_reported_from_state() {
                  Kubernetes version, got {defaulted:?}"
             );
         }
-        // Every Kubernetes version the add-on publishes a build for has a DEFAULT
-        // build — the one Amazon EKS installs unasked on a cluster of that version
-        // — so an add-on whose publisher has stopped publishing still has a
-        // default for the versions its last builds support, and no version it
-        // publishes no build for has one.
-        let mut published_for: BTreeSet<String> = BTreeSet::new();
-        for build in versions_of(addon) {
-            for compatibility in compatibilities_of(&build) {
-                published_for.insert(string_member(&compatibility, "clusterVersion"));
-            }
-        }
-        let defaulted_for: BTreeSet<String> = defaults.keys().cloned().collect();
+        // The add-on's DEFAULT BUILD — the newest build the catalog publishes — is
+        // flagged on every Kubernetes version it supports, and no other build is
+        // flagged on any version, so a caller reads one default version per add-on.
+        let flagged_versions: BTreeSet<String> = defaults.keys().cloned().collect();
+        let newest_supports: BTreeSet<String> = versions_of(addon)
+            .first()
+            .map(|build| {
+                compatibilities_of(build)
+                    .iter()
+                    .map(|compatibility| string_member(compatibility, "clusterVersion"))
+                    .collect()
+            })
+            .unwrap_or_default();
         assert_eq!(
-            defaulted_for, published_for,
-            "case {case}: expected one default build for every Kubernetes version the add-on \
-             publishes a build for, got {defaulted_for:?} against {published_for:?}"
+            flagged_versions, newest_supports,
+            "case {case}: expected the add-on's newest published build flagged over the versions \
+             it supports, got {flagged_versions:?} against {newest_supports:?}"
         );
     }
 
@@ -656,11 +691,10 @@ async fn filters_narrow_the_listing() {
                     .iter()
                     .map(|compatibility| string_member(compatibility, "clusterVersion"))
                     .collect();
-                assert_eq!(
-                    reported,
-                    vec![cluster_version.clone()],
-                    "case {case}: a listing filtered to one Kubernetes version reports that \
-                     version's compatibility alone, got {reported:?}"
+                assert!(
+                    reported.contains(cluster_version),
+                    "case {case}: a build a listing filtered to one Kubernetes version keeps \
+                     supports that version, got {reported:?}"
                 );
                 if compatibilities_of(build)
                     .iter()
@@ -669,12 +703,19 @@ async fn filters_narrow_the_listing() {
                     defaults.push(string_member(build, "addonVersion"));
                 }
             }
-            assert_eq!(
-                defaults,
-                vec![string_member(&builds[0], "addonVersion")],
-                "case {case}: exactly one build is the default for a Kubernetes version, and in \
-                 a listing filtered to it that is the newest build reported, got {defaults:?}"
+            assert!(
+                defaults.len() <= 1,
+                "case {case}: the add-on's default build is flagged once, got {defaults:?}"
             );
+            for flagged in &defaults {
+                assert_eq!(
+                    *flagged,
+                    string_member(&builds[0], "addonVersion"),
+                    "case {case}: the flag names the add-on's own default build, which in a \
+                     listing filtered to a version that build supports is the newest build \
+                     reported, got {defaults:?}"
+                );
+            }
         }
     }
 

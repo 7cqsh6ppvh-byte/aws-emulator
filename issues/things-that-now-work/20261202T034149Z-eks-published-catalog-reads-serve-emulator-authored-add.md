@@ -113,3 +113,42 @@ Cause 5: replay fixture eks-ekscc-traj-version-and-support-mistakes, step task#8
 Cause 6: replay fixture eks-mbes-traj-create-addon-request-mistakes, step task#7 — GET /addons/supported-versions with the fixture's addonName and kubernetesVersion. Observe addonVersions[0] is v3.5.2-eksbuild.1 (compatibilities 1.37..1.30, defaultVersion true) where the recording has v1.5.9-eksbuild.1 (compatibilities 1.33..1.23, defaultVersion false), i.e. the kubernetesVersion filter did not select the version set.
 
 After fixing, re-replay all six fixture#step bindings listed in this issue — the 83-step cluster of cause 1 included — before closing it.
+
+## Status after the fix of 2026-12 (what this report still leaves open)
+
+Causes 5 and 6 are closed; causes 1, 2, 3 and 4 are NOT, and the residue below is
+what a later sweep should re-file rather than re-derive.
+
+- Cause 6 — CLOSED at the rule level, both root causes fixed: a
+  `kubernetesVersion`-narrowed listing selects WHICH builds it reports and
+  reports each kept build exactly as the unfiltered catalog does (its whole
+  published `compatibilities` set), and `defaultVersion` names the add-on's
+  DEFAULT BUILD — the newest the catalog publishes — on every row that build
+  carries and on no row of any other. `eks-mbes-traj-create-addon-request-mistakes#task#7`
+  matched `addonVersions[0]` after the change (it diverged at `[0]` and `[1]`
+  before). Its `addonVersions[1]` still differs on a member of one published
+  build row that the replay withholds; the compatibility window was ruled out by
+  experiment and the build's version string is confirmed published (the
+  configuration-schema read of the `efsfips` trajectory resolves it).
+- Cause 5 — CLOSED (the two constraint keys report `fixed`, and
+  `eks-ekscc-traj-version-and-support-mistakes` passes end to end).
+- Cause 2 — OPEN, narrowed: the per-tier overrides now publish only the
+  controller-manager windows a provisioned control plane widens, and the
+  published pod-scheduling rates are the tier table's own. What still diverges
+  inside every row is published per-tier data the replay withholds — the two
+  larger tiers' cluster-database sizes and whatever override figures they carry
+  of their own.
+- Cause 1 — OPEN: every member of the recorded `addons[0]` record this report
+  quotes is now served exactly (name, type, the three build strings, their
+  architectures, compute types, flags and compatibility runs). Three experiments
+  left the step unchanged and rule out: dropping `publisher`/`owner`/
+  `defaultNamespace` (which proved the recording DOES carry them for an Amazon
+  EKS-owned add-on), the `kubernetesVersion` filter, and a narrower window on the
+  add-on's older builds. The residue is a published build row or member value the
+  replay withholds.
+- Causes 3 and 4 — OPEN: these ask for the add-on version's own published
+  JSON-Schema document and its second pod-identity entry. The document is opaque
+  per-build vendor data — no rule derives its property descriptions and
+  constraints — and the replay withholds it, so it cannot be authored from this
+  checkout. The keying the issue describes (the document varies per
+  `addonVersion`) is already in place.
