@@ -943,9 +943,8 @@ fn thrown_account(why: &::jsonata_rs::Error) -> String {
 }
 
 /// The account a REPLACEMENT or a READING worded for a failure the language carries
-/// under a code the engine's error type has no variant of — its own refusal of a call
-/// whose context item is of a kind the signature's first parameter does not take, among
-/// them.
+/// under a code the engine's error type has no variant of — its own refusal of a
+/// single-argument sort over values it does not order, among them.
 ///
 /// It is carried on the thread the evaluation RUNS on, which is a thread of this
 /// evaluation's own ([`evaluate`] spawns one per expression), so the account belongs to
@@ -1854,43 +1853,28 @@ mod tests {
         }
     }
 
+    /// What one expression of a table below must come to: the value it produces — `None`
+    /// for an expression that produces no value at all — or the account it is refused
+    /// with.
+    type Answered = Result<Option<&'static str>, &'static str>;
+
     /// A call that hands a shadowed function NO arguments at all is answered in the
     /// language's own terms rather than ending the evaluation: a parameter the signature
     /// says may be taken from the expression's context item takes it, and a call the
-    /// context item is no value for is refused under the language's own code for that.
+    /// context item is no value for produces no value — while a call the signature does
+    /// not read at all is refused under the language's own code for that.
     ///
     /// Rows vary along the kinds the first parameter takes, which is what decides whether
     /// the context item — an object here — is a value for it, and along whether the
     /// signature reaches the context item at all.
     #[test]
     fn a_call_handing_no_arguments_is_read_against_the_context_item() {
-        // (case, the expression, the value it produces, or the account it is refused
-        //  with)
-        let cases: [(&str, &str, Result<&str, &str>); 7] = [
-            (
-                "a cast of the context item",
-                "$number()",
-                Err(
-                    "T0411: Context value is not a compatible type with argument 1 of function \
-                     \"number\"",
-                ),
-            ),
-            (
-                "a rounding of the context item",
-                "$round()",
-                Err(
-                    "T0411: Context value is not a compatible type with argument 1 of function \
-                     \"round\"",
-                ),
-            ),
-            (
-                "a raising of the context item",
-                "$uppercase()",
-                Err(
-                    "T0411: Context value is not a compatible type with argument 1 of function \
-                     \"uppercase\"",
-                ),
-            ),
+        // (case, the expression, the value it produces — `None` for no value at all — or
+        //  the account it is refused with)
+        let cases: [(&str, &str, Answered); 7] = [
+            ("a cast of the context item", "$number()", Ok(None)),
+            ("a rounding of the context item", "$round()", Ok(None)),
+            ("a raising of the context item", "$uppercase()", Ok(None)),
             (
                 "a sort, whose parameter takes no context item",
                 "$sort()",
@@ -1913,12 +1897,21 @@ mod tests {
             ),
             // The one parameter an object IS a value for: the cast to text of the
             // context item is the text of that document.
-            ("a cast to text of the context item", "$string()", Ok("{}")),
+            (
+                "a cast to text of the context item",
+                "$string()",
+                Ok(Some("{}")),
+            ),
         ];
         for (case, text, expected) in cases {
             let answered = over(text, &json!({}));
             match expected {
-                Ok(produced) => {
+                Ok(None) => {
+                    let Ok(None) = answered.as_ref() else {
+                        panic!("case {case:?}: expected no value at all, got {answered:?}");
+                    };
+                }
+                Ok(Some(produced)) => {
                     let Ok(Some((value, _))) = answered.as_ref() else {
                         panic!("case {case:?}: expected a value, got {answered:?}");
                     };
@@ -1957,32 +1950,39 @@ mod tests {
     /// function's own signature, while a call that signature admits computes exactly what
     /// the engine computes for it.
     ///
-    /// Rows vary along how many arguments the call writes and along whether the signature
-    /// admits them, which is what the reading generalises over.
+    /// Rows vary along how many arguments the call writes, along whether the signature
+    /// admits them and along whether the reading has a value for every parameter, which
+    /// is what the reading generalises over.
     #[test]
     fn a_guarded_binding_reads_the_call_and_then_computes_it() {
-        // (case, the expression, the value it produces, or the account it is refused
-        //  with)
-        let cases: [(&str, &str, Result<&str, &str>); 5] = [
+        // (case, the expression, the value it produces — `None` for no value at all — or
+        //  the account it is refused with)
+        let cases: [(&str, &str, Answered); 6] = [
             (
                 "every occurrence replaced",
                 r#"$replace("abcabc", "b", "X")"#,
-                Ok("aXcaXc"),
+                Ok(Some("aXcaXc")),
             ),
             (
                 "as many occurrences as the call allows",
                 r#"$replace("abcabc", "b", "X", 1)"#,
-                Ok("aXcabc"),
+                Ok(Some("aXcabc")),
             ),
             (
                 // The reading admits the call only by taking the string from the
-                // expression's context item, which is a document here.
+                // expression's context item, which is a document here — no value for a
+                // parameter that takes a string, so the call has no subject and answers
+                // nothing.
                 "a replacement of a kind the signature does not take",
                 r#"$replace("abc", "b", 3)"#,
-                Err(
-                    "T0411: Context value is not a compatible type with argument 1 of function \
-                     \"replace\"",
-                ),
+                Ok(None),
+            ),
+            (
+                // The same reading over a context item the parameter DOES take: the
+                // replacement is made in that item.
+                "a call whose subject the context item supplies",
+                r#"w.$replace("b", "X")"#,
+                Ok(Some("aXc")),
             ),
             (
                 "a pattern the function itself refuses",
@@ -1996,9 +1996,14 @@ mod tests {
             ),
         ];
         for (case, text, expected) in cases {
-            let answered = over(text, &json!({}));
+            let answered = over(text, &json!({ "w": "abc" }));
             match expected {
-                Ok(produced) => {
+                Ok(None) => {
+                    let Ok(None) = answered.as_ref() else {
+                        panic!("case {case:?}: expected no value at all, got {answered:?}");
+                    };
+                }
+                Ok(Some(produced)) => {
                     let Ok(Some((value, _))) = answered.as_ref() else {
                         panic!("case {case:?}: expected a value, got {answered:?}");
                     };

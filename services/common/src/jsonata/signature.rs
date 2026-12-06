@@ -29,6 +29,12 @@
 //! all, and one the signature says may be taken from the expression's CONTEXT ITEM is
 //! that item — the value the call is written against — so `$uppercase()` written inside a
 //! step over a string raises that string.
+//!
+//! RECORDED: a context item of a kind that parameter does NOT take is no value for it
+//! either, so the parameter is matched with nothing and the function answers for a
+//! subject it was handed none of, which for every function of the library that reads one
+//! is no value at all. The call is not refused: a field whose expression is such a call
+//! is reported as one that returned nothing rather than as one that threw.
 
 use ::jsonata_rs::{Error, FunctionContext, Result, Value};
 
@@ -97,15 +103,20 @@ pub(super) const STRING_OR_FUNCTION: &str = "sfm";
 /// The symbol an ARRAY is read under.
 const ARRAY_SYMBOL: char = 'a';
 
-/// The arguments of this call, ONE PER PARAMETER of the signature — or the language's
-/// refusal of a call the signature does not admit, naming the position the reading of it
-/// stopped at.
+/// The arguments of this call, ONE PER PARAMETER of the signature — `None` for a call
+/// that has no value at all, or the language's refusal of a call the signature does not
+/// admit, naming the position the reading of it stopped at.
 ///
 /// The result is aligned with `params` rather than with the call, because the two differ:
 /// a parameter the reading matched with nothing shifts every argument after it onto a
 /// later parameter, and the function reads its arguments by the PARAMETER they are for.
 /// A parameter matched with nothing is the expression's context item where the signature
 /// says so, and no value at all otherwise.
+///
+/// `None` is the call the CONTEXT ITEM is no value for: a parameter the signature takes
+/// from that item, where the item is of a kind the parameter does not take, is matched
+/// with nothing, and a function reading its subject through such a parameter answers
+/// nothing for a subject it was handed none of (see the module docs).
 ///
 /// `name` is the function's name in the LANGUAGE, which is what the refusal names: the
 /// name a replacement is bound under inside this crate is this emulator's own and says
@@ -115,7 +126,7 @@ pub(super) fn validated<'a>(
     params: &[Param],
     context: &FunctionContext<'a, '_>,
     args: &[&'a Value<'a>],
-) -> Result<Vec<&'a Value<'a>>> {
+) -> Result<Option<Vec<&'a Value<'a>>>> {
     let symbols: Vec<char> = args.iter().map(|value| symbol(value)).collect();
     let refused = |position: usize| {
         Error::T0410ArgumentNotValid(context.char_index, position, name.to_string())
@@ -124,24 +135,17 @@ pub(super) fn validated<'a>(
         return Err(refused(stopped_at(params, &symbols)));
     };
     let mut handed: Vec<&'a Value<'a>> = Vec::with_capacity(params.len());
-    for (position, (param, matched)) in params.iter().zip(assignment).enumerate() {
+    for (param, matched) in params.iter().zip(assignment) {
         let value = match matched {
             Some(index) => args.get(index).copied().unwrap_or_else(Value::undefined),
             None if param.from_context => {
                 let item = context.input;
                 // The context item is the value the call is written against, so a call
                 // the signature admits only by taking it is a call on THAT value — and
-                // one whose context item is of a kind the parameter does not take is
-                // refused under the language's own code for exactly that, which the
-                // engine's error type has no variant of ([`super::worded`]).
+                // one whose context item is of a kind the parameter does not take is a
+                // call on no value at all.
                 if !param.accepts.contains(symbol(item)) {
-                    super::worded(format!(
-                        "T0411: Context value is not a compatible type with argument {} of \
-                         function {}",
-                        position + 1,
-                        ::serde_json::Value::String(name.to_string())
-                    ));
-                    return Err(refused(position + 1));
+                    return Ok(None);
                 }
                 item
             }
@@ -149,7 +153,7 @@ pub(super) fn validated<'a>(
         };
         handed.push(value);
     }
-    Ok(handed)
+    Ok(Some(handed))
 }
 
 /// The symbol `value`'s kind is read under.

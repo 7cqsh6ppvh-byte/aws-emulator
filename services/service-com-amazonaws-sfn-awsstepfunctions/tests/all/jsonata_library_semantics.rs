@@ -48,6 +48,7 @@ fn input() -> Value {
         "text": "3.7",
         "nums": [1, 2],
         "n": 7,
+        "flag": true,
         "doc": { "sku": "A-17" },
         "nested": { "tags": ["x", "y"] },
         "three": 3
@@ -289,12 +290,13 @@ async fn a_call_a_signature_does_not_admit_fails_with_the_languages_own_account(
             "T0412: Argument 1 of function \"join\" must be an array of \"strings\"",
         ),
         (
-            // The reading admits the call only by taking the string from the
-            // expression's context item, which is the state's own input here.
-            "a replacement of a kind the signature does not take",
-            "$replace($states.input.word, 'o', $states.input.n)",
-            "T0411: Context value is not a compatible type with argument 1 of function \
-             \"replace\"",
+            // No parameter of this signature takes a boolean, so the reading stops at
+            // that argument. A replacement the reading can place onto the trailing
+            // count parameter instead leaves the call with the context item for its
+            // subject, which is `jsonata_context_item_subject`'s rule.
+            "a replacement of a kind no parameter takes",
+            "$replace($states.input.word, 'o', $states.input.flag)",
+            "T0410: Argument 3 of function \"replace\" does not match function signature",
         ),
         (
             "a single-argument sort over values it does not order",

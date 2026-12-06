@@ -169,7 +169,9 @@ const UNBOUND: &str = "rbNone";
 /// with 0x; Boolean true casts to 1, Boolean false casts to 0; All other values cause an
 /// error to be thrown."
 fn number<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(NUMBER_NAME, NUMBER_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(NUMBER_NAME, NUMBER_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() || value.is_number() {
         return Ok(value);
@@ -304,7 +306,9 @@ fn decimal_number(text: &str) -> Option<()> {
 /// the number of decimal places specified by the optional precision parameter. […] This
 /// function uses the 'Round half to even' strategy."
 fn round<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(ROUND_NAME, ROUND_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(ROUND_NAME, ROUND_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -357,7 +361,9 @@ fn rounded(value: f64, places: f64) -> f64 {
 /// the array holds them — which is what the language's own merge of the two halves
 /// gives.
 fn sort<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(SORT_NAME, SORT_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(SORT_NAME, SORT_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -489,7 +495,9 @@ fn utf16_units(text: &str) -> Vec<u16> {
 /// first position the reducer sees is the second of the array; a fold given one starts
 /// from it, so the first position is the array's own first.
 fn reduce<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(REDUCE_NAME, REDUCE_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(REDUCE_NAME, REDUCE_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -531,7 +539,9 @@ fn reduce<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resul
 /// A STRING, as the signature declares: a value of another kind is a call the signature
 /// does not admit rather than one answered with nothing.
 fn uppercase<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(UPPERCASE_NAME, UPPERCASE_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(UPPERCASE_NAME, UPPERCASE_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -555,7 +565,9 @@ fn string_of<'a>(
     context: FunctionContext<'a, '_>,
     args: &[&'a Value<'a>],
 ) -> Result<&'a Value<'a>> {
-    let handed = validated(STRING_NAME, STRING_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(STRING_NAME, STRING_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -698,7 +710,9 @@ fn substring<'a>(
     context: FunctionContext<'a, '_>,
     args: &[&'a Value<'a>],
 ) -> Result<&'a Value<'a>> {
-    let handed = validated(SUBSTRING_NAME, SUBSTRING_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(SUBSTRING_NAME, SUBSTRING_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     if value.is_undefined() {
         return Ok(value);
@@ -736,7 +750,9 @@ fn substring<'a>(
 /// states, and what the engine answers differently is the position a call handing an
 /// argument the signature declares no parameter for is refused at ([`validated`]).
 fn count<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(COUNT_NAME, COUNT_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(COUNT_NAME, COUNT_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     let value = argument(&handed, 0);
     let counted = if value.is_undefined() {
         0
@@ -753,7 +769,9 @@ fn count<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result
 ///
 /// Replaced for its signature, exactly as [`count`] is.
 fn exists<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
-    let handed = validated(EXISTS_NAME, EXISTS_SIGNATURE, &context, args)?;
+    let Some(handed) = validated(EXISTS_NAME, EXISTS_SIGNATURE, &context, args)? else {
+        return Ok(Value::undefined());
+    };
     Ok(Value::bool(!argument(&handed, 0).is_undefined()))
 }
 
@@ -762,13 +780,16 @@ fn exists<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Resul
 /// the wrapper [`binding_block`] writes handed it.
 ///
 /// It computes nothing of its own — the engine's own binding does that, called from here
-/// — so what it may do is refuse the call the signature does not admit ([`validated`]).
+/// — so what it may do is refuse the call the signature does not admit ([`validated`]),
+/// and answer nothing for the call the reading found no value for.
 ///
 /// The wrapper is a function of a FIXED number of parameters, so it hands on a value that
 /// is not there for every parameter the call wrote nothing for. Those trailing absences
 /// are not arguments of the call: they are dropped before the reading, which makes the
-/// reading the one the language makes of the call as the caller wrote it, and before the
-/// call, so the function is called with the arguments the caller wrote.
+/// reading the one the language makes of the call as the caller wrote it. The function is
+/// then called with the arguments that reading ALIGNED to its parameters, so a parameter
+/// the call left to the expression's context item is handed that item rather than the
+/// argument written after it.
 fn guard<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result<&'a Value<'a>> {
     let named = argument(args, 0);
     let native = argument(args, 1);
@@ -786,8 +807,17 @@ fn guard<'a>(context: FunctionContext<'a, '_>, args: &[&'a Value<'a>]) -> Result
     while handed.last().is_some_and(|last| last.is_undefined()) {
         handed = handed.get(..handed.len() - 1).unwrap_or_default();
     }
-    validated(name.as_ref(), params, &context, handed)?;
-    context.evaluate_function(native, handed)
+    let Some(read) = validated(name.as_ref(), params, &context, handed)? else {
+        return Ok(Value::undefined());
+    };
+    // A parameter the reading matched with nothing and the signature takes no context
+    // item for is no argument of the call either, so it is dropped again before the call
+    // is made: the function reads how many arguments it was handed.
+    let mut aligned: &[&'a Value<'a>] = &read;
+    while aligned.last().is_some_and(|last| last.is_undefined()) {
+        aligned = aligned.get(..aligned.len() - 1).unwrap_or_default();
+    }
+    context.evaluate_function(native, aligned)
 }
 
 /// The names the LANGUAGE calls each replaced function by, which is the name its
