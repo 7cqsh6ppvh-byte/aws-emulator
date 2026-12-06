@@ -110,17 +110,31 @@
 //! ([`INVALID_RESOURCE_ARN_MESSAGE`], [`UNEXPECTED_RESOURCE_TYPE_MESSAGE`]), composed in one
 //! place ([`resolve_resource_arn`]), with nothing read and nothing written — and a region
 //! never reports, writes or deletes a record another region's listing owns. Both questions
-//! are decided from the REQUEST alone, so every operation asks them FIRST: before it
-//! resolves the ARN, and before any precondition of its own
-//! (`StartVirtualMachinesMetadataSync`'s property mappings, [`MAPPINGS_NOT_CONFIGURED`], or
-//! `TestHypervisorConfiguration`'s invalid-request refusal, [`INVALID_PARAMETER`]) — so an
-//! ARN this endpoint cannot identify a resource by is never reported as a resource it
-//! looked for and missed ([`MissingResource`]), as a permissions failure, or as an unmet
-//! precondition of what the caller asked to do. One condition, one answer, for every
-//! resource and every operation
+//! are decided from the REQUEST alone, so nothing this STORE holds may answer them: every
+//! operation asks them before it resolves the ARN and before every precondition of its own
+//! that is judged against a stored record (`StartVirtualMachinesMetadataSync`'s property
+//! mappings, [`MAPPINGS_NOT_CONFIGURED`], `PutHypervisorPropertyMappings`'s associated
+//! appliance, [`GATEWAY_OUT_OF_DATE`], or `TestHypervisorConfiguration`'s invalid-request
+//! refusal, [`INVALID_PARAMETER`]) — so an ARN this endpoint cannot identify a resource by
+//! is never reported as a resource it looked for and missed ([`MissingResource`]), as a
+//! permissions failure, or as an unmet precondition only the store could have judged. One
+//! condition, one answer, for every resource and every operation
 //! (`tests/all/regional_single_resource_scope.rs` pins that the records of another region
 //! are out of reach, `tests/all/region_scope_is_an_arn_validation_fault.rs` which answer
 //! says so).
+//!
+//! What that gate does NOT come before are the rules a request breaks on its own BODY: a
+//! tag pair ([`validate_tags`]), the AWS half of a property mapping
+//! ([`validate_tag_mappings`]), a bandwidth schedule's intervals against one another
+//! ([`bandwidth_rate_limit_schedule_violation`]) and the two alternative day members of a
+//! maintenance window ([`MAINTENANCE_START_TIME_INVALID`]). Those are facts of the request
+//! as much as the ARN's own segments are, and they are about a value the caller sent rather
+//! than about the resource it is to be applied to, so each is answered AHEAD of the
+//! identifier gate and answered the same way whatever ARN sits beside it: a body this
+//! service may not persist is refused for being that body, and nothing is read or written
+//! either way (`tests/all/tag_rules_precede_the_resource_lookup.rs` pins that for the
+//! tagging operations, `tests/all/request_body_rules_precede_the_arn_gate.rs` for every
+//! operation that has such a rule).
 //!
 //! A hypervisor also carries its PROPERTY MAPPINGS ([`StoredPropertyMappings`]) — the
 //! VMware-to-Amazon tag mappings and the IAM role they are applied with. They live on
@@ -3589,8 +3603,9 @@ pub fn arn_is_in_request_region(arn: &str, parts: &::http::request::Parts) -> bo
 /// is the one place a missing resource's is. Two questions, both facts of the REQUEST
 /// alone — the ARN's own segments against the member that carried it and the region the
 /// request was signed for ([`request_region`]) — so they are asked before any existence
-/// lookup and before any precondition of the operation asking them, and they can neither
-/// reveal nor depend on what this store holds:
+/// lookup and before every precondition of the operation asking them that is judged
+/// against a stored record, and they can neither reveal nor depend on what this store
+/// holds:
 ///
 /// * the ARN's REGION segment is this endpoint's, or the resource it names belongs to
 ///   another region ([`INVALID_RESOURCE_ARN_MESSAGE`]);
@@ -3601,10 +3616,12 @@ pub fn arn_is_in_request_region(arn: &str, parts: &::http::request::Parts) -> bo
 ///
 /// Both are the same fault to a client: the resource IDENTIFIER, the common
 /// `ValidationException` with [`INVALID_RESOURCE_ARN`], which is why one function answers
-/// them. Asking them first is what keeps one condition to one answer across the service: an
-/// ARN this endpoint cannot identify a resource by is not a resource it looked for and
-/// missed, so it is never worded as a missing resource, a permissions failure or an unmet
-/// precondition of the operation that carried it.
+/// them. Asking them ahead of the store is what keeps one condition to one answer across
+/// the service: an ARN this endpoint cannot identify a resource by is not a resource it
+/// looked for and missed, so it is never worded as a missing resource, a permissions
+/// failure or an unmet precondition the store alone could judge. The rules a request
+/// breaks on its own BODY are answered AHEAD of this gate, not after it — see the module
+/// doc for where that line falls and why.
 ///
 /// `into_modeled` is the caller's own `ValidationException` variant — each operation has
 /// its own generated error enum, which is the only part of the refusal that is per

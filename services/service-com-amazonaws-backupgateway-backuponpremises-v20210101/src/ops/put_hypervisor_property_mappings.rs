@@ -241,7 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not report one. Either way the ARN is refused as the invalid resource
         // identifier it is (`crate::state::resolve_resource_arn`, the one place this service
         // answers that condition) and NOTHING is written. Like the tag rules above it this
-        // is a fact of the REQUEST, so it is settled before the store is asked anything.
+        // is a fact of the REQUEST, so it is settled before the store is asked anything, and
+        // after the rules about the mappings themselves, which are about values the caller
+        // sent rather than about the resource they are to be applied to.
         crate::state::resolve_resource_arn(
             &input.hypervisor_arn,
             &[crate::state::MintedResource::Hypervisor],

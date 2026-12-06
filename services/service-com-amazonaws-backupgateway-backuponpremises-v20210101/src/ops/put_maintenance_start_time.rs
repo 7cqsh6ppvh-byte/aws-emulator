@@ -222,7 +222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // it is (`crate::state::resolve_resource_arn`, the one place this service answers
         // that condition) and NOTHING is written. Like the rule above it this is a fact of
         // the REQUEST — the ARN's own segments against the member and the region the
-        // request was signed for — so it is settled before the store is asked anything.
+        // request was signed for — so it is settled before the store is asked anything, and
+        // after the rule about the window's own members, which is about a value the caller
+        // sent rather than about the resource it is to be applied to.
         crate::state::resolve_resource_arn(
             &input.gateway_arn,
             &[crate::state::MintedResource::Gateway],

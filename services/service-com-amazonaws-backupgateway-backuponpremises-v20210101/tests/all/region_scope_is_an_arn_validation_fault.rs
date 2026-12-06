@@ -11,9 +11,13 @@
 //! HTTP 400 with `ErrorCode` `InvalidResourceARN` and the fixed sentence for the way the ARN
 //! failed ("The resource does not belong to the region.", "The resource does not have the
 //! expected type."). Both are decided from the request alone, so they are answered before
-//! the ARN is resolved and before any precondition of the operation carrying it — never as a
-//! missing resource, a permissions failure or an unmet precondition of what the caller asked
-//! to do.
+//! the ARN is resolved and before every precondition of the operation carrying it that is
+//! judged against a stored record — never as a missing resource, a permissions failure or
+//! an unmet precondition only the store could have judged. A request whose own BODY breaks
+//! a rule of this service (a tag pair, a property mapping, a bandwidth schedule, a
+//! maintenance window's day members) is refused for that body ahead of this gate, which the
+//! `tag_rules_precede_the_resource_lookup` and `request_body_rules_precede_the_arn_gate`
+//! suites pin; every row below therefore carries a body this service may persist.
 //!
 //! The sibling `regional_single_resource_scope` pins the SCOPE — a cross-Region call reaches
 //! no record and changes nothing — over every single-ARN operation; this suite pins the

@@ -126,9 +126,12 @@ fn another_region_arn() -> String {
 /// at all — `ValidationException` at 400 with this `ErrorCode` — and the two sentences that
 /// say WHY: the ARN belongs to another region, or its resource type is none of the three
 /// kinds the member names. One answer for that condition across the service
-/// (`region_scope_is_an_arn_validation_fault`), never a missing resource and never a tag
-/// rule. Written out rather than read off the crate, so what is asserted does not depend on
-/// the code under test.
+/// (`region_scope_is_an_arn_validation_fault`), and never a missing resource: that
+/// identifier fault is settled before the store is asked anything. It is what a request
+/// whose tag pairs this service MAY persist takes; a pair it may not persist is refused for
+/// being that pair, ahead of this gate, which is the ordering this suite pins. Written out
+/// rather than read off the crate, so what is asserted does not depend on the code under
+/// test.
 const INVALID_RESOURCE_ARN: (u16, &str, Option<&str>, &str) = (
     400,
     "ValidationException",
