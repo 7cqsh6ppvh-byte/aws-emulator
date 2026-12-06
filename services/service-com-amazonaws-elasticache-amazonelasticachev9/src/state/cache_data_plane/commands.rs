@@ -22,10 +22,18 @@
 //! the ones that take a list of keys (`MGET`, `MSET`, `DEL`) take at most what one command
 //! may carry ([`super::resp_frame::MAX_COMMAND_BYTES`]). `SCAN` answers at most
 //! [`SCAN_PAGE`] keys per call.
+//!
+//! A command that names a list may name the same key or field more than once, so what the
+//! ANSWER carries is bounded on its own: `MGET` and `HMGET` stop at
+//! [`super::keyspace::MAX_REPLY_BYTES`] and are refused past it, rather than building a reply
+//! out of all the copies a bounded request asked for. The hash a `HGETALL` / `HKEYS` /
+//! `HVALS` answers is one value, so the per-value ceiling
+//! ([`super::keyspace::MAX_VALUE_BYTES`]) already bounds it, and a command that reads ONE
+//! field of a hash copies that field alone.
 
 use std::time::{Duration, SystemTime};
 
-use super::keyspace::{Keyspace, Limits, WriteRefusal};
+use super::keyspace::{Keyspace, Limits, Value, WriteRefusal};
 use super::resp_frame::Reply;
 
 /// How many keys one `SCAN` answers with, which is the cursor's step.
@@ -54,7 +62,7 @@ pub struct CommandSpec {
 /// Every command this data plane serves.
 ///
 /// The arity, key positions and categories of each are the engine's own for that command
-/// (its `COMMAND INFO` record); the set is the string, keyspace, connection and server
+/// (its `COMMAND INFO` record); the set is the string, hash, keyspace, connection and server
 /// surface a cache's clients use, which is what this emulator's keyspace can answer
 /// faithfully. A command outside it is answered `unknown command` rather than guessed at.
 pub const CATALOG: &[CommandSpec] = &[
@@ -96,6 +104,21 @@ pub const CATALOG: &[CommandSpec] = &[
     CommandSpec { name: "decr", arity: 2, write: true, keys: Some((1, 1, 1)), categories: &["write", "string", "fast"] },
     CommandSpec { name: "incrby", arity: 3, write: true, keys: Some((1, 1, 1)), categories: &["write", "string", "fast"] },
     CommandSpec { name: "decrby", arity: 3, write: true, keys: Some((1, 1, 1)), categories: &["write", "string", "fast"] },
+    CommandSpec { name: "incrbyfloat", arity: 3, write: true, keys: Some((1, 1, 1)), categories: &["write", "string", "fast"] },
+    // Hashes.
+    CommandSpec { name: "hset", arity: -4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
+    CommandSpec { name: "hsetnx", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
+    CommandSpec { name: "hget", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "fast"] },
+    CommandSpec { name: "hmget", arity: -3, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "fast"] },
+    CommandSpec { name: "hdel", arity: -3, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
+    CommandSpec { name: "hlen", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "fast"] },
+    CommandSpec { name: "hstrlen", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "fast"] },
+    CommandSpec { name: "hexists", arity: 3, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "fast"] },
+    CommandSpec { name: "hgetall", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "slow"] },
+    CommandSpec { name: "hkeys", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "slow"] },
+    CommandSpec { name: "hvals", arity: 2, write: false, keys: Some((1, 1, 1)), categories: &["read", "hash", "slow"] },
+    CommandSpec { name: "hincrby", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
+    CommandSpec { name: "hincrbyfloat", arity: 4, write: true, keys: Some((1, 1, 1)), categories: &["write", "hash", "fast"] },
     // Keyspace, per key.
     CommandSpec { name: "del", arity: -2, write: true, keys: Some((1, -1, 1)), categories: &["keyspace", "write", "slow"] },
     CommandSpec { name: "unlink", arity: -2, write: true, keys: Some((1, -1, 1)), categories: &["keyspace", "write", "fast"] },
@@ -110,6 +133,51 @@ pub const CATALOG: &[CommandSpec] = &[
     CommandSpec { name: "persist", arity: 2, write: true, keys: Some((1, 1, 1)), categories: &["keyspace", "write", "fast"] },
     CommandSpec { name: "object", arity: -2, write: false, keys: Some((2, 2, 1)), categories: &["keyspace", "read", "slow"] },
 ];
+
+/// The commands that read the STRING a key holds, so a key holding another data type is
+/// refused to them.
+///
+/// A command that REPLACES whatever a key held (`SET`, `SETEX`, `PSETEX`, `MSET`), one that
+/// only asks whether the key is there (`SETNX`), and one the engine answers nil for rather
+/// than refusing (`MGET`, "for every key that does not hold a string value … nil is
+/// returned") are not among them: each is defined on a key of any type.
+const STRING_OPERANDS: &[&str] = &[
+    "get",
+    "getdel",
+    "getset",
+    "append",
+    "strlen",
+    "getrange",
+    "setrange",
+    "incr",
+    "decr",
+    "incrby",
+    "decrby",
+    "incrbyfloat",
+];
+
+/// The data type every key this command names must hold, where the command is defined on
+/// one type alone — which is what makes a command sent against a key of another type the
+/// engine's own wrong-type refusal rather than an answer over data it was not meant for.
+///
+/// A command of a type's own family is defined on that type (a `@hash` command on a hash);
+/// the string readers are [`STRING_OPERANDS`]; and a command that works on the KEY rather
+/// than its value (`DEL`, `EXISTS`, `TYPE`, the expiry family, `OBJECT`) is defined on a key
+/// of any type, so it names none.
+pub fn required_type(spec: &CommandSpec) -> Option<&'static str> {
+    if spec.categories.contains(&"hash") {
+        return Some("hash");
+    }
+    if STRING_OPERANDS.contains(&spec.name) {
+        return Some("string");
+    }
+    None
+}
+
+/// The engine's own refusal of a command sent against a key holding another data type.
+pub fn wrong_type() -> Reply {
+    Reply::Error("WRONGTYPE Operation against a key holding the wrong kind of value".to_string())
+}
 
 /// The record of the command `name`, or `None` for one this data plane does not serve.
 pub fn spec(name: &str) -> Option<&'static CommandSpec> {
@@ -209,6 +277,23 @@ fn refusal_reply(refusal: WriteRefusal) -> Reply {
         WriteRefusal::OutOfRange => {
             Reply::Error("ERR increment or decrement would overflow".to_string())
         }
+        WriteRefusal::NotAFloat => {
+            Reply::Error("ERR value is not a valid float".to_string())
+        }
+        WriteRefusal::NotFinite => {
+            Reply::Error("ERR increment would produce NaN or Infinity".to_string())
+        }
+        WriteRefusal::HashNotAnInteger => {
+            Reply::Error("ERR hash value is not an integer".to_string())
+        }
+        WriteRefusal::HashNotAFloat => {
+            Reply::Error("ERR hash value is not a float".to_string())
+        }
+        WriteRefusal::WrongType => wrong_type(),
+        WriteRefusal::ReplyTooLarge => Reply::Error(format!(
+            "ERR reply exceeds maximum allowed size ({} bytes)",
+            super::keyspace::MAX_REPLY_BYTES
+        )),
     }
 }
 
@@ -239,6 +324,18 @@ pub fn execute(
 ) -> Reply {
     let keys = command_keys(spec, arguments);
     let key = keys.first().cloned().unwrap_or_default();
+    // WHAT the keys hold, against what the command is defined on: a command of one data
+    // type's family sent against a key holding another is the engine's own wrong-type
+    // refusal, decided once here from the command's own record rather than per command
+    // ([`required_type`]).
+    if let Some(required) = required_type(spec) {
+        if keys
+            .iter()
+            .any(|key| keyspace.kind(key, now).is_some_and(|held| held != required))
+        {
+            return wrong_type();
+        }
+    }
     match spec.name {
         "get" => match keyspace.get(&key, now) {
             Some(value) => Reply::Bulk(value),
@@ -360,11 +457,26 @@ pub fn execute(
                 Err(refusal) => refusal_reply(refusal),
             }
         }
-        "mget" => Reply::Array(
-            keys.iter()
-                .map(|key| keyspace.get(key, now).map_or(Reply::Nil, Reply::Bulk))
-                .collect(),
-        ),
+        "mget" => {
+            // One value per key NAMED, and a key may be named more than once, so the bytes
+            // the answer carries are capped at what one reply may hold: a bounded command
+            // cannot ask for an unbounded answer.
+            let mut answers = Vec::with_capacity(keys.len());
+            let mut carried = 0usize;
+            for key in &keys {
+                match keyspace.get(key, now) {
+                    Some(value) => {
+                        carried = carried.saturating_add(value.len());
+                        if carried > super::keyspace::MAX_REPLY_BYTES {
+                            return refusal_reply(WriteRefusal::ReplyTooLarge);
+                        }
+                        answers.push(Reply::Bulk(value));
+                    }
+                    None => answers.push(Reply::Nil),
+                }
+            }
+            Reply::Array(answers)
+        }
         "mset" => {
             if arguments.len() % 2 != 1 {
                 return wrong_arity(spec.name);
@@ -400,6 +512,104 @@ pub fn execute(
                 Err(refusal) => refusal_reply(refusal),
             }
         }
+        "incrbyfloat" => {
+            let delta = match super::keyspace::float_argument(&arguments[2]) {
+                Ok(delta) => delta,
+                // The engine reads the increment the same way it reads the value, so one
+                // that is not a float is the same refusal.
+                Err(refusal) => return refusal_reply(refusal),
+            };
+            match keyspace.increment_float(&key, delta, limits, now) {
+                Ok(total) => Reply::Bulk(total.into_bytes()),
+                Err(refusal) => refusal_reply(refusal),
+            }
+        }
+        "hset" => {
+            // "HSET key field value [field value …]": the fields come in pairs, so an odd
+            // count is the engine's own wrong-arity answer.
+            if !arguments.len().is_multiple_of(2) {
+                return wrong_arity(spec.name);
+            }
+            let fields: Vec<(Vec<u8>, Vec<u8>)> = arguments[2..]
+                .chunks(2)
+                .map(|pair| (pair[0].clone(), pair[1].clone()))
+                .collect();
+            match keyspace.hash_set(&key, &fields, limits, now) {
+                Ok(added) => Reply::Integer(i64::try_from(added).unwrap_or(i64::MAX)),
+                Err(refusal) => refusal_reply(refusal),
+            }
+        }
+        "hsetnx" => {
+            match keyspace.hash_set_absent(&key, &arguments[2], &arguments[3], limits, now) {
+                Ok(set) => Reply::Integer(i64::from(set)),
+                Err(refusal) => refusal_reply(refusal),
+            }
+        }
+        "hget" => match keyspace.hash_field(&key, &arguments[2], now) {
+            Ok(Some(value)) => Reply::Bulk(value),
+            Ok(None) => Reply::Nil,
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hmget" => match keyspace.hash_selected_fields(&key, &arguments[2..], now) {
+            Ok(held) => Reply::Array(
+                held.into_iter()
+                    .map(|value| value.map_or(Reply::Nil, Reply::Bulk))
+                    .collect(),
+            ),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hstrlen" => match keyspace.hash_field(&key, &arguments[2], now) {
+            Ok(held) => Reply::Integer(
+                held.map(|value| i64::try_from(value.len()).unwrap_or(i64::MAX))
+                    .unwrap_or_default(),
+            ),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hexists" => match keyspace.hash_field(&key, &arguments[2], now) {
+            Ok(held) => Reply::Integer(i64::from(held.is_some())),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hdel" => match keyspace.hash_remove(&key, &arguments[2..], limits, now) {
+            Ok(removed) => Reply::Integer(i64::try_from(removed).unwrap_or(i64::MAX)),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hlen" => match keyspace.hash_len(&key, now) {
+            Ok(held) => Reply::Integer(i64::try_from(held).unwrap_or(i64::MAX)),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hgetall" | "hkeys" | "hvals" => match keyspace.hash_fields(&key, now) {
+            Ok(fields) => Reply::Array(
+                fields
+                    .into_iter()
+                    .flat_map(|(field, value)| match spec.name {
+                        "hkeys" => vec![Reply::Bulk(field)],
+                        "hvals" => vec![Reply::Bulk(value)],
+                        _ => vec![Reply::Bulk(field), Reply::Bulk(value)],
+                    })
+                    .collect(),
+            ),
+            Err(refusal) => refusal_reply(refusal),
+        },
+        "hincrby" => {
+            let delta = match integer(&arguments[3]) {
+                Ok(delta) => delta,
+                Err(reply) => return reply,
+            };
+            match keyspace.hash_increment(&key, &arguments[2], delta, limits, now) {
+                Ok(total) => Reply::Integer(total),
+                Err(refusal) => refusal_reply(refusal),
+            }
+        }
+        "hincrbyfloat" => {
+            let delta = match super::keyspace::float_argument(&arguments[3]) {
+                Ok(delta) => delta,
+                Err(refusal) => return refusal_reply(refusal),
+            };
+            match keyspace.hash_increment_float(&key, &arguments[2], delta, limits, now) {
+                Ok(total) => Reply::Bulk(total.into_bytes()),
+                Err(refusal) => refusal_reply(refusal),
+            }
+        }
         "del" | "unlink" => Reply::Integer(
             keys.iter()
                 .filter(|key| keyspace.remove(key, now))
@@ -414,14 +624,7 @@ pub fn execute(
                 .try_into()
                 .unwrap_or(i64::MAX),
         ),
-        "type" => Reply::Status(
-            if keyspace.holds(&key, now) {
-                "string"
-            } else {
-                "none"
-            }
-            .to_string(),
-        ),
+        "type" => Reply::Status(keyspace.kind(&key, now).unwrap_or("none").to_string()),
         "expire" | "pexpire" | "expireat" | "pexpireat" => {
             let span = match integer(&arguments[2]) {
                 Ok(span) => span,
@@ -496,7 +699,10 @@ pub fn execute(
 /// The encoding is the engine's own reading of the value it stored: a string that is a
 /// 64-bit integer is held in its INTEGER encoding (`int`), which is what makes an `INCR` an
 /// increment rather than a read-modify-write over bytes; a short string is `embstr` and a
-/// longer one `raw`, at the engine's documented boundary ([`EMBEDDED_STRING_BYTES`]).
+/// longer one `raw`, at the engine's documented boundary ([`EMBEDDED_STRING_BYTES`]). A
+/// hash small enough to be held in one flat allocation is a `listpack` and a larger one a
+/// `hashtable`, at the engine's own boundaries ([`LISTPACK_HASH_ENTRIES`],
+/// [`LISTPACK_HASH_VALUE_BYTES`]).
 fn object_command(
     arguments: &[Vec<u8>],
     key: &str,
@@ -515,24 +721,12 @@ fn object_command(
     if arguments.len() != 3 {
         return wrong_arity(&format!("object|{subcommand}"));
     }
-    let Some(value) = keyspace.peek(key, now) else {
+    let Some(held) = keyspace.peek_value(key, now) else {
         // The engine's own answer for a key it does not hold.
         return Reply::Error("ERR no such key".to_string());
     };
     match subcommand.as_str() {
-        "encoding" => Reply::Bulk(
-            if std::str::from_utf8(value)
-                .ok()
-                .and_then(|text| text.parse::<i64>().ok())
-                .is_some()
-            {
-                b"int".to_vec()
-            } else if value.len() <= EMBEDDED_STRING_BYTES {
-                b"embstr".to_vec()
-            } else {
-                b"raw".to_vec()
-            },
-        ),
+        "encoding" => Reply::Bulk(value_encoding(held).as_bytes().to_vec()),
         // One keyspace holds one reference to its value, and this server shares none.
         "refcount" => Reply::Integer(1),
         // How long the value has been idle is not kept: the keyspace holds a logical
@@ -540,6 +734,46 @@ fn object_command(
         _ => Reply::Integer(0),
     }
 }
+
+/// The encoding the engine holds `value` in, which `OBJECT ENCODING` reports; see
+/// [`object_command`].
+fn value_encoding(value: &Value) -> &'static str {
+    match value {
+        Value::String(bytes) => {
+            if std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| text.parse::<i64>().ok())
+                .is_some()
+            {
+                "int"
+            } else if bytes.len() <= EMBEDDED_STRING_BYTES {
+                "embstr"
+            } else {
+                "raw"
+            }
+        }
+        Value::Hash(fields) => {
+            let flat = fields.len() <= LISTPACK_HASH_ENTRIES
+                && fields.iter().all(|(field, held)| {
+                    field.len() <= LISTPACK_HASH_VALUE_BYTES
+                        && held.len() <= LISTPACK_HASH_VALUE_BYTES
+                });
+            if flat {
+                "listpack"
+            } else {
+                "hashtable"
+            }
+        }
+    }
+}
+
+/// How many fields the engine holds a hash as a flat `listpack` up to, past which it is a
+/// `hashtable` — the engine's own `hash-max-listpack-entries` default.
+const LISTPACK_HASH_ENTRIES: usize = 128;
+
+/// How long one field name or value of a `listpack` hash may be, past which the engine
+/// holds the hash as a `hashtable` — the engine's own `hash-max-listpack-value` default.
+const LISTPACK_HASH_VALUE_BYTES: usize = 64;
 
 /// The length up to which the engine holds a string value EMBEDDED in its object
 /// (`embstr`) rather than as a separate allocation (`raw`) — the engine's own
@@ -628,8 +862,21 @@ fn set_command(
         }
         index = index.saturating_add(1);
     }
+    if only_if_absent && only_if_present {
+        // The two conditions cannot both hold, so the engine reads the pair as a malformed
+        // command rather than choosing one of them.
+        return Reply::Error("ERR syntax error".to_string());
+    }
+    // `SET … GET` answers what the key held, which is a STRING read: a key holding another
+    // type is refused it, and nothing is written.
+    if answer_held && keyspace.kind(key, now).is_some_and(|held| held != "string") {
+        return wrong_type();
+    }
+    // WHETHER the key is there is what `NX` and `XX` are about, whatever type it holds —
+    // read before the value is, since reading the value is what counts a hit or a miss.
+    let present = keyspace.kind(key, now).is_some();
     let held = keyspace.get(key, now);
-    if only_if_absent && held.is_some() || only_if_present && held.is_none() {
+    if only_if_absent && present || only_if_present && !present {
         // "SET … NX returns nil when the key already holds a value"; the same for `XX`
         // and a key that holds none.
         return Reply::Nil;
@@ -651,9 +898,8 @@ fn scan_command(arguments: &[Vec<u8>], keyspace: &mut Keyspace, now: SystemTime)
     };
     let mut pattern = None;
     let mut count = SCAN_PAGE;
-    // Whether the type this scan asks for is the one the keyspace holds; see the `TYPE`
-    // arm below.
-    let mut selects_strings = true;
+    // The data type this scan asks for, where it asks for one; see the `TYPE` arm below.
+    let mut selected_type: Option<String> = None;
     let mut index = 2;
     while index < arguments.len() {
         match text(&arguments[index]).to_ascii_uppercase().as_str() {
@@ -677,23 +923,17 @@ fn scan_command(arguments: &[Vec<u8>], keyspace: &mut Keyspace, now: SystemTime)
                 count = asked.min(SCAN_PAGE);
                 index = index.saturating_add(2);
             }
-            // `TYPE` narrows a scan to one data type. This keyspace holds STRINGS, so a
-            // scan for any other type selects nothing — the type is honoured rather than
-            // read and dropped.
+            // `TYPE` narrows a scan to one data type, which is the type the key really
+            // holds: the type is honoured rather than read and dropped.
             "TYPE" => {
                 let Some(value) = arguments.get(index + 1) else {
                     return Reply::Error("ERR syntax error".to_string());
                 };
-                selects_strings = text(value).eq_ignore_ascii_case("string");
+                selected_type = Some(text(value).to_ascii_lowercase());
                 index = index.saturating_add(2);
             }
             _ => return Reply::Error("ERR syntax error".to_string()),
         }
-    }
-    if !selects_strings {
-        // Nothing of that type is held, and the walk is over: the cursor a client resumes
-        // from is 0 and the page is empty.
-        return Reply::Array(vec![Reply::text("0"), Reply::Array(Vec::new())]);
     }
     let keys = keyspace.keys(now);
     let page: Vec<Reply> = keys
@@ -704,6 +944,9 @@ fn scan_command(arguments: &[Vec<u8>], keyspace: &mut Keyspace, now: SystemTime)
             pattern
                 .as_deref()
                 .is_none_or(|pattern| super::keyspace::glob_matches(pattern, key))
+                && selected_type.as_deref().is_none_or(|asked| {
+                    keyspace.kind(key, now).is_some_and(|held| held == asked)
+                })
         })
         .cloned()
         .map(Reply::text)

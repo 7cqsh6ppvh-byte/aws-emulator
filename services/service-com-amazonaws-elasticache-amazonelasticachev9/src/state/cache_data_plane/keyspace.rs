@@ -11,11 +11,14 @@
 //!
 //! # What it keeps
 //!
-//! A key holds a STRING value, an optional expiry instant, and the two readings an
-//! eviction policy needs: when it was last touched (recency) and how often it has been
-//! (frequency). Those are the Valkey / Redis OSS data type every one of this service's
-//! own parameters is about (`maxmemory`, `maxmemory-policy`, `maxmemory-samples`), and the
-//! one a cache's clients reach through the commands [`super::resp_wire`] serves.
+//! A key holds a VALUE of one of the engine's data types ([`Value`]), an optional expiry
+//! instant, and the two readings an eviction policy needs: when it was last touched
+//! (recency) and how often it has been (frequency). A value's type is the engine's own, so
+//! a command defined for one type is refused on a key holding another
+//! ([`WriteRefusal::WrongType`]) and `TYPE` reports what the key really holds. The strings
+//! are the type every one of this service's own parameters is about (`maxmemory`,
+//! `maxmemory-policy`, `maxmemory-samples`), and both types are reached through the
+//! commands [`super::resp_wire`] serves.
 //!
 //! # Bounds
 //!
@@ -29,7 +32,9 @@
 //! * KEYS — the same for the COUNT ([`Limits::max_keys`]), so a flood of empty keys is
 //!   bounded too.
 //! * ONE VALUE — [`MAX_VALUE_BYTES`] caps a single value, so one command cannot allocate
-//!   more than that whatever the client sends.
+//!   more than that whatever the client sends. A value of a container type is capped by the
+//!   same ceiling over the WHOLE of it (every field name and field value of a hash), so a
+//!   key cannot be grown past it one field at a time either.
 //! * EVICTION WORK — a write evicts at most [`MAX_EVICTIONS_PER_WRITE`] keys before
 //!   answering out of memory, so no single command walks an unbounded loop.
 //!
@@ -54,6 +59,17 @@ pub const MAX_KEYSPACE_BYTES: usize = 8 * 1024 * 1024;
 /// [`MAX_KEYSPACE_BYTES`] as the unit a `maxmemory` parameter is read in, for the callers
 /// that resolve that parameter and need the ceiling to fall back on.
 pub const MAX_KEYSPACE_BYTES_U64: u64 = MAX_KEYSPACE_BYTES as u64;
+
+/// The most bytes ONE reply may carry, which is what keeps a bounded command from
+/// producing an unbounded answer.
+///
+/// The commands that name a list of keys or fields (`MGET`, `HMGET`) answer one value per
+/// name, and a name may be repeated — so the answer's size is not bounded by the keyspace
+/// unless something bounds it. One reply may carry at most what one whole keyspace may hold
+/// ([`MAX_KEYSPACE_BYTES`]): everything the cache really holds can be answered, and a
+/// request that asks for more than that is refused rather than served an answer this process
+/// would have to build.
+pub const MAX_REPLY_BYTES: usize = MAX_KEYSPACE_BYTES;
 
 /// The most keys ONE cache's keyspace may hold, bounding the COUNT as
 /// [`MAX_KEYSPACE_BYTES`] bounds the size.
@@ -171,12 +187,85 @@ pub enum WriteRefusal {
     NotAnInteger,
     /// The increment would take the value outside a 64-bit integer.
     OutOfRange,
+    /// The value held is not a float, for a command that increments it by one.
+    NotAFloat,
+    /// The sum is not a finite number, which the engine refuses rather than storing.
+    NotFinite,
+    /// The HASH FIELD held is not an integer, for a command that increments it.
+    HashNotAnInteger,
+    /// The HASH FIELD held is not a float, for a command that increments it by one.
+    HashNotAFloat,
+    /// The key holds a value of another DATA TYPE than the command works on — the
+    /// engine's own `WRONGTYPE`.
+    WrongType,
+    /// The answer the command asked for would carry more than one reply may
+    /// ([`MAX_REPLY_BYTES`]).
+    ReplyTooLarge,
+}
+
+/// The fields of one hash, in field order: each field name and the string it holds.
+pub type HashFields = BTreeMap<Vec<u8>, Vec<u8>>;
+
+/// One hash's fields as a list of pairs, which is how a command walks them.
+pub type HashFieldList = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// WHAT one key holds: the data type of its value.
+///
+/// A key's type is the engine's own: a command defined for one type may not run on a key
+/// holding another (which is what [`WriteRefusal::WrongType`] answers), and `TYPE` reports
+/// the name of the type the key holds.
+#[derive(Debug, Clone)]
+pub enum Value {
+    /// A string of bytes: what `SET` writes and `GET` reads.
+    String(Vec<u8>),
+    /// A hash: the fields of one key, each field holding a string. Ordered by field name,
+    /// so a walk over one is deterministic.
+    Hash(HashFields),
+}
+
+impl Value {
+    /// The name the engine reports for this value's type — what `TYPE` answers and what
+    /// `SCAN … TYPE` filters on.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::String(_) => "string",
+            Self::Hash(_) => "hash",
+        }
+    }
+
+    /// The string this value is, or `None` for a value of another type.
+    pub fn as_string(&self) -> Option<&[u8]> {
+        match self {
+            Self::String(bytes) => Some(bytes),
+            Self::Hash(_) => None,
+        }
+    }
+
+    /// The fields this value holds as a hash, or `None` for a value of another type.
+    pub fn as_hash(&self) -> Option<&HashFields> {
+        match self {
+            Self::Hash(fields) => Some(fields),
+            Self::String(_) => None,
+        }
+    }
+
+    /// The bytes this value occupies, which is what the keyspace accounts for: a string's
+    /// own length, and a hash's every field name and field value.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::String(bytes) => bytes.len(),
+            Self::Hash(fields) => fields
+                .iter()
+                .map(|(field, value)| field.len().saturating_add(value.len()))
+                .fold(0usize, usize::saturating_add),
+        }
+    }
 }
 
 /// One key's value, as the keyspace holds it.
 #[derive(Debug, Clone)]
 struct Entry {
-    value: Vec<u8>,
+    value: Value,
     /// The bytes the KEY NAME this entry is held under carries, so the accounting below
     /// covers the name as well as the value: both are request-controlled and both are
     /// held for as long as the key is.
@@ -197,7 +286,7 @@ impl Entry {
 
     /// The bytes this entry accounts for: its value AND the key name it is held under.
     fn bytes(&self) -> usize {
-        self.key_bytes.saturating_add(self.value.len())
+        self.key_bytes.saturating_add(self.value.bytes())
     }
 }
 
@@ -310,41 +399,76 @@ impl Keyspace {
         }
     }
 
-    /// The value `key` holds, or `None` when it holds none — including a key whose expiry
+    /// The STRING `key` holds, or `None` when it holds none — including a key whose expiry
     /// has passed, which is gone before this answers.
+    ///
+    /// A key holding a value of ANOTHER type answers `None` here as well: a command that
+    /// reads a string is refused on such a key with the engine's own wrong-type error
+    /// before it reaches the keyspace ([`super::commands::execute`]), and the one command
+    /// that reads a string without that refusal (`MGET`) answers nil for a key of another
+    /// type, which is what this answers for it.
     pub fn get(&mut self, key: &str, now: SystemTime) -> Option<Vec<u8>> {
+        self.read_held(key, now)
+            .and_then(|value| value.as_string().map(<[u8]>::to_vec))
+    }
+
+    /// What `key` holds, counting the read the way the engine does — the hit or miss its
+    /// statistics report, the recency and frequency its eviction policy reads, and the
+    /// expiry the clock has already made due, which is materialised before this answers.
+    ///
+    /// BORROWED: a command that needs one field of a container value reads it through this
+    /// and copies that field alone, rather than copying the whole value to look inside it.
+    pub fn read_held(&mut self, key: &str, now: SystemTime) -> Option<&Value> {
         let clock = self.tick();
-        match self.entries.get_mut(key) {
-            Some(entry) if entry.expired(now) => {
-                let bytes = entry.bytes();
-                self.entries.remove(key);
-                self.bytes = self.bytes.saturating_sub(bytes);
+        // The expiry the clock already made due, materialised before the read answers.
+        if self.entries.get(key).is_some_and(|entry| entry.expired(now)) {
+            if let Some(entry) = self.entries.remove(key) {
+                self.bytes = self.bytes.saturating_sub(entry.bytes());
                 self.expired_keys = self.expired_keys.saturating_add(1);
-                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
-                None
-            }
-            Some(entry) => {
-                entry.touched = clock;
-                entry.hits = entry.hits.saturating_add(1);
-                self.keyspace_hits = self.keyspace_hits.saturating_add(1);
-                Some(entry.value.clone())
-            }
-            None => {
-                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
-                None
             }
         }
+        // Counted before the entry is borrowed, so the statistics and the answer come from
+        // the same reading of the keyspace.
+        match self.entries.contains_key(key) {
+            true => self.keyspace_hits = self.keyspace_hits.saturating_add(1),
+            false => {
+                self.keyspace_misses = self.keyspace_misses.saturating_add(1);
+                return None;
+            }
+        }
+        let entry = self.entries.get_mut(key)?;
+        entry.touched = clock;
+        entry.hits = entry.hits.saturating_add(1);
+        Some(&entry.value)
     }
 
-    /// Whether `key` exists, which is a read of it.
-    pub fn exists(&mut self, key: &str, now: SystemTime) -> bool {
-        self.get(key, now).is_some()
+    /// What `key` holds, as an owned value — [`Keyspace::read_held`] for a caller that keeps
+    /// what it read.
+    pub fn read(&mut self, key: &str, now: SystemTime) -> Option<Value> {
+        self.read_held(key, now).cloned()
     }
 
-    /// Store `value` under `key`, with `expires_at` as its expiry — `None` meaning the key
-    /// holds no expiry, unless `keep_ttl` keeps the one it already had (`SET … KEEPTTL`).
+    /// The name of the type `key` holds, or `None` for a key the keyspace does not hold —
+    /// what `TYPE` answers, and what decides whether a command may run on this key.
     ///
-    /// Makes room first under `limits`, and refuses rather than growing past them.
+    /// Reports on the key rather than reading it, so it counts neither a hit nor a miss.
+    pub fn kind(&self, key: &str, now: SystemTime) -> Option<&'static str> {
+        self.peek_value(key, now).map(Value::type_name)
+    }
+
+
+    /// Whether `key` exists, of whatever type it holds, which is a read of it.
+    pub fn exists(&mut self, key: &str, now: SystemTime) -> bool {
+        self.read_held(key, now).is_some()
+    }
+
+    /// Store the STRING `value` under `key`, with `expires_at` as its expiry — `None`
+    /// meaning the key holds no expiry, unless `keep_ttl` keeps the one it already had
+    /// (`SET … KEEPTTL`).
+    ///
+    /// Makes room first under `limits`, and refuses rather than growing past them. A `SET`
+    /// replaces whatever the key held, of whatever type, which is why this takes no type
+    /// into account.
     pub fn set(
         &mut self,
         key: &str,
@@ -354,7 +478,22 @@ impl Keyspace {
         limits: &Limits,
         now: SystemTime,
     ) -> Result<(), WriteRefusal> {
-        if value.len() > MAX_VALUE_BYTES {
+        self.store(key, Value::String(value), expires_at, keep_ttl, limits, now)
+    }
+
+    /// Store `value` under `key`, whatever type it is — the one write every command's write
+    /// goes through, so the accounting, the room-making and the expiry are read once.
+    fn store(
+        &mut self,
+        key: &str,
+        value: Value,
+        expires_at: Option<SystemTime>,
+        keep_ttl: bool,
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<(), WriteRefusal> {
+        let holds = value.bytes();
+        if holds > MAX_VALUE_BYTES {
             return Err(WriteRefusal::ValueTooLarge);
         }
         if key.len() > MAX_KEY_BYTES {
@@ -367,7 +506,7 @@ impl Keyspace {
         let new_keys = usize::from(held.is_none());
         // What this write adds to what the keyspace holds: the key name AND the value,
         // less whatever the entry it replaces was accounted for.
-        let holding = key.len().saturating_add(value.len());
+        let holding = key.len().saturating_add(holds);
         self.make_room(
             holding.saturating_sub(previous_bytes),
             new_keys,
@@ -406,7 +545,7 @@ impl Keyspace {
         limits: &Limits,
         now: SystemTime,
     ) -> Result<i64, WriteRefusal> {
-        let held = match self.get(key, now) {
+        let held = match self.string_of(key, now)? {
             Some(value) => {
                 let text = String::from_utf8(value).map_err(|_| WriteRefusal::NotAnInteger)?;
                 text.trim()
@@ -423,6 +562,34 @@ impl Keyspace {
         Ok(total)
     }
 
+    /// Add `delta` to the FLOAT `key` holds — `INCRBYFLOAT` — and hand back what it holds
+    /// afterwards, as the value it was stored as. A key that holds nothing counts as 0.
+    ///
+    /// The value held and the increment are each read as a float, so a value that is not
+    /// one is [`WriteRefusal::NotAFloat`]; a sum that is not finite is
+    /// [`WriteRefusal::NotFinite`], which is what the engine refuses rather than storing an
+    /// infinity.
+    pub fn increment_float(
+        &mut self,
+        key: &str,
+        delta: f64,
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<String, WriteRefusal> {
+        let held = match self.string_of(key, now)? {
+            Some(value) => parse_float(&value)?,
+            None => 0.0,
+        };
+        let total = held + delta;
+        if !total.is_finite() {
+            return Err(WriteRefusal::NotFinite);
+        }
+        let rendered = rendered_float(total);
+        // As with `INCR`, the key keeps the life it had.
+        self.set(key, rendered.clone().into_bytes(), None, true, limits, now)?;
+        Ok(rendered)
+    }
+
     /// Append `suffix` to what `key` holds, and hand back the length afterwards.
     pub fn append(
         &mut self,
@@ -431,11 +598,230 @@ impl Keyspace {
         limits: &Limits,
         now: SystemTime,
     ) -> Result<usize, WriteRefusal> {
-        let mut value = self.get(key, now).unwrap_or_default();
+        let mut value = self.string_of(key, now)?.unwrap_or_default();
         value.extend_from_slice(suffix);
         let length = value.len();
         self.set(key, value, None, true, limits, now)?;
         Ok(length)
+    }
+
+    /// The STRING `key` holds, refusing a key that holds another type: the read every
+    /// string command's write goes through, so none of them can overwrite a value of
+    /// another type with a string it computed from nothing.
+    fn string_of(&mut self, key: &str, now: SystemTime) -> Result<Option<Vec<u8>>, WriteRefusal> {
+        match self.read_held(key, now) {
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            Some(_other) => Err(WriteRefusal::WrongType),
+            None => Ok(None),
+        }
+    }
+
+    /// The HASH `key` holds, BORROWED, refusing a key that holds another type: the read a
+    /// command that looks at one field of a hash takes, so it copies that field alone
+    /// rather than the whole hash.
+    fn hash_held(&mut self, key: &str, now: SystemTime) -> Result<Option<&HashFields>, WriteRefusal> {
+        match self.read_held(key, now) {
+            Some(Value::Hash(fields)) => Ok(Some(fields)),
+            Some(_other) => Err(WriteRefusal::WrongType),
+            None => Ok(None),
+        }
+    }
+
+    /// The HASH `key` holds as an owned map, refusing a key that holds another type and
+    /// answering an empty hash for a key that holds nothing: the read a command that
+    /// REWRITES the hash takes, since what it stores is the map it changed.
+    fn hash_of(&mut self, key: &str, now: SystemTime) -> Result<HashFields, WriteRefusal> {
+        Ok(self.hash_held(key, now)?.cloned().unwrap_or_default())
+    }
+
+    /// Set each of `fields` on the hash `key`, creating the hash where the key holds
+    /// nothing, and hand back how many of the fields were NEW — what `HSET` answers.
+    ///
+    /// A hash keeps the life its key had, as every write into an existing value does.
+    pub fn hash_set(
+        &mut self,
+        key: &str,
+        fields: &[(Vec<u8>, Vec<u8>)],
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<usize, WriteRefusal> {
+        let mut held = self.hash_of(key, now)?;
+        let mut added = 0usize;
+        for (field, value) in fields {
+            if held.insert(field.clone(), value.clone()).is_none() {
+                added = added.saturating_add(1);
+            }
+        }
+        self.store(key, Value::Hash(held), None, true, limits, now)?;
+        Ok(added)
+    }
+
+    /// Set `field` on the hash `key` only where the hash does not already carry it,
+    /// answering whether it was set — what `HSETNX` answers.
+    pub fn hash_set_absent(
+        &mut self,
+        key: &str,
+        field: &[u8],
+        value: &[u8],
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<bool, WriteRefusal> {
+        let mut held = self.hash_of(key, now)?;
+        if held.contains_key(field) {
+            return Ok(false);
+        }
+        held.insert(field.to_vec(), value.to_vec());
+        self.store(key, Value::Hash(held), None, true, limits, now)?;
+        Ok(true)
+    }
+
+    /// Add `delta` to the integer the field `field` of the hash `key` holds, and hand back
+    /// what it holds afterwards — what `HINCRBY` answers. A field that is not there counts
+    /// as 0.
+    pub fn hash_increment(
+        &mut self,
+        key: &str,
+        field: &[u8],
+        delta: i64,
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<i64, WriteRefusal> {
+        let mut held = self.hash_of(key, now)?;
+        let current = match held.get(field) {
+            Some(value) => std::str::from_utf8(value)
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .ok_or(WriteRefusal::HashNotAnInteger)?,
+            None => 0,
+        };
+        let total = current.checked_add(delta).ok_or(WriteRefusal::OutOfRange)?;
+        held.insert(field.to_vec(), total.to_string().into_bytes());
+        self.store(key, Value::Hash(held), None, true, limits, now)?;
+        Ok(total)
+    }
+
+    /// Add `delta` to the float the field `field` of the hash `key` holds, and hand back
+    /// what it holds afterwards — what `HINCRBYFLOAT` answers.
+    pub fn hash_increment_float(
+        &mut self,
+        key: &str,
+        field: &[u8],
+        delta: f64,
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<String, WriteRefusal> {
+        let mut held = self.hash_of(key, now)?;
+        let current = match held.get(field) {
+            Some(value) => parse_float(value).map_err(|_| WriteRefusal::HashNotAFloat)?,
+            None => 0.0,
+        };
+        let total = current + delta;
+        if !total.is_finite() {
+            return Err(WriteRefusal::NotFinite);
+        }
+        let rendered = rendered_float(total);
+        held.insert(field.to_vec(), rendered.clone().into_bytes());
+        self.store(key, Value::Hash(held), None, true, limits, now)?;
+        Ok(rendered)
+    }
+
+    /// Take `fields` off the hash `key`, answering how many were there to take — what
+    /// `HDEL` answers.
+    ///
+    /// A hash left with no field at all is gone, as the engine's is: "when the last field
+    /// is removed, the key is deleted".
+    pub fn hash_remove(
+        &mut self,
+        key: &str,
+        fields: &[Vec<u8>],
+        limits: &Limits,
+        now: SystemTime,
+    ) -> Result<usize, WriteRefusal> {
+        let mut held = self.hash_of(key, now)?;
+        let mut removed = 0usize;
+        for field in fields {
+            if held.remove(field).is_some() {
+                removed = removed.saturating_add(1);
+            }
+        }
+        if removed == 0 {
+            return Ok(0);
+        }
+        if held.is_empty() {
+            self.remove(key, now);
+        } else {
+            self.store(key, Value::Hash(held), None, true, limits, now)?;
+        }
+        Ok(removed)
+    }
+
+    /// The fields the hash `key` holds, in field order — what `HGETALL`, `HKEYS` and
+    /// `HVALS` walk. Bounded by the bytes one value may hold ([`MAX_VALUE_BYTES`]).
+    pub fn hash_fields(
+        &mut self,
+        key: &str,
+        now: SystemTime,
+    ) -> Result<HashFieldList, WriteRefusal> {
+        Ok(self
+            .hash_held(key, now)?
+            .map(|fields| {
+                fields
+                    .iter()
+                    .map(|(field, value)| (field.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// How many fields the hash `key` holds — what `HLEN` answers. Copies nothing.
+    pub fn hash_len(&mut self, key: &str, now: SystemTime) -> Result<usize, WriteRefusal> {
+        Ok(self.hash_held(key, now)?.map(HashFields::len).unwrap_or(0))
+    }
+
+    /// What the field `field` of the hash `key` holds, or `None` where the hash or the
+    /// field is not there — what `HGET` answers.
+    ///
+    /// Copies the field's own value and nothing else of the hash.
+    pub fn hash_field(
+        &mut self,
+        key: &str,
+        field: &[u8],
+        now: SystemTime,
+    ) -> Result<Option<Vec<u8>>, WriteRefusal> {
+        Ok(self
+            .hash_held(key, now)?
+            .and_then(|fields| fields.get(field).cloned()))
+    }
+
+    /// What each of the fields `fields` of the hash `key` holds, in the order they were
+    /// named, with `None` for a field the hash does not carry — what `HMGET` answers.
+    ///
+    /// The hash is read ONCE however many fields are named, and only the values named are
+    /// copied; the bytes the answer carries are capped at [`MAX_REPLY_BYTES`], so naming one
+    /// field many times cannot turn one command into an unbounded answer
+    /// ([`WriteRefusal::ReplyTooLarge`]).
+    pub fn hash_selected_fields(
+        &mut self,
+        key: &str,
+        fields: &[Vec<u8>],
+        now: SystemTime,
+    ) -> Result<Vec<Option<Vec<u8>>>, WriteRefusal> {
+        let Some(held) = self.hash_held(key, now)? else {
+            return Ok(vec![None; fields.len()]);
+        };
+        let mut answers = Vec::with_capacity(fields.len());
+        let mut carried = 0usize;
+        for field in fields {
+            let held = held.get(field);
+            if let Some(value) = held {
+                carried = carried.saturating_add(value.len());
+                if carried > MAX_REPLY_BYTES {
+                    return Err(WriteRefusal::ReplyTooLarge);
+                }
+            }
+            answers.push(held.cloned());
+        }
+        Ok(answers)
     }
 
     /// Remove `key`, answering whether it was there.
@@ -505,13 +891,25 @@ impl Keyspace {
             .is_some_and(|entry| !entry.expired(now))
     }
 
-    /// What `key` holds, without counting the read — for a command that reports ON the
-    /// value (`OBJECT ENCODING`) rather than reading it.
+    /// The STRING `key` holds, without counting the read — for a command that reports ON
+    /// the value, or writes bytes of it, rather than reading it (`OBJECT ENCODING`,
+    /// `SETRANGE`). A key holding another type answers `None`.
     pub fn peek(&self, key: &str, now: SystemTime) -> Option<&[u8]> {
+        self.peek_value(key, now).and_then(Value::as_string)
+    }
+
+    /// What `key` holds, of whatever type, without counting the read.
+    pub fn peek_value(&self, key: &str, now: SystemTime) -> Option<&Value> {
         self.entries
             .get(key)
             .filter(|entry| !entry.expired(now))
-            .map(|entry| entry.value.as_slice())
+            .map(|entry| &entry.value)
+    }
+
+    /// How many bytes the VALUE under `key` occupies, of whatever type — what the size of a
+    /// captured data set is counted from. A key the keyspace does not hold occupies none.
+    pub fn held_bytes(&self, key: &str, now: SystemTime) -> usize {
+        self.peek_value(key, now).map(Value::bytes).unwrap_or(0)
     }
 
     /// Drop every key — `FLUSHALL` / `FLUSHDB`.
@@ -601,6 +999,53 @@ impl Keyspace {
             }
         }
     }
+}
+
+/// How many decimals a float the engine answers is rendered with before its trailing zeros
+/// are trimmed: the engine renders a float reply as its decimal expansion with the trailing
+/// zeros taken off, so a sum that came out whole reads as a whole number and one that did
+/// not reads as the decimal it is.
+///
+/// The arithmetic here is double precision, and this is the number of decimals a double
+/// carries meaningfully — rendering more would publish the binary representation's own
+/// rounding rather than the number the client asked for.
+const FLOAT_REPLY_DECIMALS: usize = 15;
+
+/// The float the bytes `value` are.
+///
+/// The WHOLE value must be the number, as the engine reads one: a value with text around it
+/// is not a float ([`WriteRefusal::NotAFloat`]), and one that reads as an infinity or a NaN
+/// is not a number the keyspace may hold ([`WriteRefusal::NotFinite`]).
+fn parse_float(value: &[u8]) -> Result<f64, WriteRefusal> {
+    let parsed = std::str::from_utf8(value)
+        .ok()
+        .and_then(|text| text.parse::<f64>().ok())
+        .ok_or(WriteRefusal::NotAFloat)?;
+    if !parsed.is_finite() {
+        return Err(WriteRefusal::NotFinite);
+    }
+    Ok(parsed)
+}
+
+/// The float `value` as the engine stores and answers it: its decimal expansion with the
+/// trailing zeros, and a trailing decimal point, taken off ([`FLOAT_REPLY_DECIMALS`]).
+fn rendered_float(value: f64) -> String {
+    let mut rendered = format!("{value:.FLOAT_REPLY_DECIMALS$}");
+    if rendered.contains('.') {
+        while rendered.ends_with('0') {
+            rendered.pop();
+        }
+        if rendered.ends_with('.') {
+            rendered.pop();
+        }
+    }
+    rendered
+}
+
+/// The float the bytes `value` are, for a caller outside this module that reads one off a
+/// command's argument the same way a stored value is read.
+pub fn float_argument(value: &[u8]) -> Result<f64, WriteRefusal> {
+    parse_float(value)
 }
 
 /// Whether `key` matches the glob `pattern` a `KEYS`, `SCAN … MATCH` or an ACL key rule

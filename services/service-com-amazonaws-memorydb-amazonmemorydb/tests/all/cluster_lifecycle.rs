@@ -56,6 +56,14 @@ mod resp_engine_identity_and_acl;
 #[path = "cluster_lifecycle/restricted_command_surface.rs"]
 mod restricted_command_surface;
 
+/// What a served cluster's RESP wire DOES with the keys a client writes: the options and
+/// error classes of the string commands, the fields of a hash, and the data type each key
+/// holds. A child module of this suite for the same reason [`snapshots`] is: it drives this
+/// suite's harness (the router, the served cluster, the RESP session) rather than standing up
+/// a second one.
+#[path = "cluster_lifecycle/string_and_hash_commands.rs"]
+mod string_and_hash_commands;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     ACCESS_CONTROL_PAGE_SIZE_WINDOW, CLUSTER_PAGE_SIZE_WINDOW,

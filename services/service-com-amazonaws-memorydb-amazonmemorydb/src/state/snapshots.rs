@@ -167,7 +167,7 @@ fn shard_bytes(data: &SharedKeyspace, shards: &[StoredShard], now: SystemTime) -
         }) else {
             continue;
         };
-        let value_bytes = keyspace.peek(&key, now).map(<[u8]>::len).unwrap_or_default();
+        let value_bytes = keyspace.held_bytes(&key, now);
         bytes[index] = bytes[index].saturating_add(key.len().saturating_add(value_bytes));
     }
     bytes
