@@ -76,7 +76,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// How many Recovery Plan Executions the store holds, read straight off the engine:
 /// what a refused start must leave untouched.
-fn stored_executions(engine: &Arc<engine::InMemoryEngine>) -> usize {
+pub(crate) fn stored_executions(engine: &Arc<engine::InMemoryEngine>) -> usize {
     engine
         .state::<DrsState>()
         .lock()
@@ -91,7 +91,11 @@ fn stored_executions(engine: &Arc<engine::InMemoryEngine>) -> usize {
 /// in a given status does — a start refused while one is running, a start served once
 /// none is — drives it here instead of waiting for a span to pass. The span itself is
 /// exercised, unmoved, by `the_terminal_status_is_owed_by_the_clock`.
-fn settle_in(engine: &Arc<engine::InMemoryEngine>, execution_arn: &str, offset: Duration) {
+pub(crate) fn settle_in(
+    engine: &Arc<engine::InMemoryEngine>,
+    execution_arn: &str,
+    offset: Duration,
+) {
     let state = engine.state::<DrsState>();
     let mut store = state.lock();
     let execution = store

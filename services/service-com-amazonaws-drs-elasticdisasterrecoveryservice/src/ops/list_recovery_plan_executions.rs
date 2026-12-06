@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecoveryPlanExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecoveryPlanExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecoveryPlanExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the Recovery Plan Executions this account holds, one page at a time, in the
+//! order they were started — the order the store keys them in (see
+//! `crate::state::recovery_plan_executions`). A READ: it answers from the store and
+//! writes nothing, so what one caller gets is what the next one gets.
+//!
+//! `recoveryPlanArn` and `status` narrow the selection to the executions whose member
+//! equals them, and a request naming both takes the executions matching both. A plan is
+//! a RESOURCE, though, not just a value to match: a `recoveryPlanArn` this account holds
+//! no plan for — one never minted, one under another Region, account or resource type,
+//! or a plan that has been deleted — is the modelled `ResourceNotFoundException` (404)
+//! naming the plan the ARN addresses, the refusal every operation naming a plan's ARN
+//! shares, rather than an empty page that would read as "that plan has no executions".
+//! A `status` no stored execution is in selects nothing and reports an empty list: a
+//! status is a value, and no resource answers to it.
+//!
+//! Each execution is reported as the modelled `RecoveryPlanExecutionSummary` its stored
+//! record renders (`RecoveryPlanExecutionRecord::to_summary`), at ONE reading of the
+//! clock, so the status a page is filtered by is the status that page reports — and a
+//! listed execution cannot disagree with the one `GetRecoveryPlanExecution` reads back.
 //!
 //! ## Shape of an operation
 //!
@@ -78,6 +89,10 @@
 //!   been initialized.
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by the AWS service.
+//! * `ResourceNotFoundException` (HTTP 404) — The resource for this operation was not found.
+//!   Widened in through `extra_errors` (see below): this operation's own `errors` list omits
+//!   the shape, while the service answers a `recoveryPlanArn` naming no plan of this account
+//!   with it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -93,11 +108,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-drs-elasticdisasterreco
 // here — hence the `ListRecoveryPlanExecutionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.drs#ListRecoveryPlanExecutions")]
+//
+// `ResourceNotFoundException` is the one widening, through `extra_errors`: it is a shape
+// this SERVICE models — the refusal every operation naming a Recovery Plan's ARN shares
+// (`crate::state::recovery_plans::not_found`) — that this operation's own list omits,
+// and the service is observed to answer a `recoveryPlanArn` it cannot resolve to a plan
+// of this account with it rather than with an empty page.
+#[smithy_macros::operation_error(
+    "com.amazonaws.drs#ListRecoveryPlanExecutions",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum ListRecoveryPlanExecutionsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
@@ -117,6 +142,10 @@ impl From<ListRecoveryPlanExecutionsErrorModeled> for ListRecoveryPlanExecutions
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
 }
+
+/// Namespaces this operation's `nextToken`, so a token minted by another paginated
+/// DRS operation is refused rather than silently resuming in the wrong collection.
+const PAGE_TOKEN_KIND: &str = "RecoveryPlanExecutions";
 
 /// The `ListRecoveryPlanExecutions` operation.
 ///
@@ -154,18 +183,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecoveryPlanExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecoveryPlanExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecoveryPlanExecutions"))
+        // `ctx` carries request metadata only: this read names no resource, and a
+        // stored execution's ARN already carries the Region of the plan it executes, so
+        // nothing here is read off the request's credential scope.
+        let _ = ctx;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListRecoveryPlanExecutionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the service store is unavailable".to_string(),
+                        retry_after_seconds: 0,
+                    },
+                )
+                .into(),
+            );
+        };
+        // Shared-reference guard only: `@readonly`, so nothing here mutates the store.
+        let store = state.lock();
+
+        // A plan is a resource, so an ARN that scopes this enumeration to one is
+        // resolved against the account's plans FIRST — the one reading every plan
+        // operation performs (`crate::state::recovery_plans`) — and an ARN no live plan
+        // answers to is refused as the missing resource it names. A request naming no
+        // plan scopes the enumeration to the account, and resolves nothing.
+        if let Some(plan_arn) = input.recovery_plan_arn.as_deref() {
+            if store.recovery_plan(plan_arn).is_none() {
+                return Err(
+                    ListRecoveryPlanExecutionsErrorModeled::ResourceNotFoundException(
+                        crate::state::recovery_plans::not_found(plan_arn),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // One reading of the clock for the whole call: an execution's status is a
+        // function of its stored instants and the clock, so filtering and reporting at
+        // one instant is what keeps a page's statuses the statuses it was selected by.
+        let now = ::std::time::SystemTime::now();
+
+        // Only the page itself is rendered to the wire shape: the selection is a list
+        // of borrows over the store's own (start-ordered) key order, narrowed by the
+        // filters the request named.
+        let selected = store
+            .recovery_plan_executions
+            .iter()
+            .filter(|(_, execution)| {
+                input
+                    .recovery_plan_arn
+                    .as_deref()
+                    .is_none_or(|plan_arn| execution.plan_arn == plan_arn)
+                    && input
+                        .status
+                        .as_deref()
+                        .is_none_or(|status| execution.status(now) == status)
+            })
+            .map(|(id, execution)| (id.as_str(), execution));
+
+        let page = crate::state::paginate(
+            PAGE_TOKEN_KIND,
+            selected,
+            input.max_results,
+            input.next_token.as_deref(),
+            |execution| execution.to_summary(now),
+        )
+        .map_err(|message| {
+            ListRecoveryPlanExecutionsErrorModeled::ValidationException(ValidationException {
+                message: Some(message.clone()),
+                code: None,
+                reason: None,
+                field_list: Some(vec![ValidationExceptionField {
+                    name: Some("nextToken".to_string()),
+                    message: Some(message),
+                }]),
+            })
+        })?;
+
+        Ok(ListRecoveryPlanExecutionsOutput {
+            recovery_plan_executions: page.items,
+            next_token: page.next_token,
+        })
     }
 }

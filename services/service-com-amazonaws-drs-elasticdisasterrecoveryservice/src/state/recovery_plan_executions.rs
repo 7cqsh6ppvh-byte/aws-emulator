@@ -52,7 +52,7 @@ use super::recovery_plans::{iso8601, RecoveryPlanRecord};
 use super::ComAmazonawsDrsElasticdisasterrecoveryserviceState;
 use crate::ops::types::{
     ErrorDetail, RecoveryPlanExecution, RecoveryPlanExecutionSourceServer,
-    ResourceNotFoundException, ValidationException,
+    RecoveryPlanExecutionSummary, ResourceNotFoundException, ValidationException,
 };
 
 /// The prefix of every Recovery Plan Execution id. The model declares no id shape for
@@ -253,6 +253,25 @@ impl RecoveryPlanExecutionRecord {
             completed_at: settled.then(|| iso8601(self.settles_at)),
             error_detail: settled.then(not_performed),
             tags: Some(self.tags.clone()),
+        }
+    }
+
+    /// The stored execution as the modelled `RecoveryPlanExecutionSummary` structure —
+    /// the shape the enumeration reports an execution in.
+    ///
+    /// The ONE place a stored execution becomes a wire summary, read off the same
+    /// stored members and the same clock reading [`Self::to_wire`] renders, so an
+    /// execution the enumeration reports cannot disagree with the one the single-
+    /// execution read answers with about any member they share. The summary carries no
+    /// `completedAt` and no `tags`: the model gives it neither.
+    pub fn to_summary(&self, now: SystemTime) -> RecoveryPlanExecutionSummary {
+        RecoveryPlanExecutionSummary {
+            recovery_plan_execution_arn: self.arn.clone(),
+            recovery_plan_arn: self.plan_arn.clone(),
+            mode: self.mode.clone(),
+            status: self.status(now).to_string(),
+            started_at: self.started_at.clone(),
+            error_detail: (!self.is_running(now)).then(not_performed),
         }
     }
 }
