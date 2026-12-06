@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the identifiers this service GENERATES: the form each is spelled in,
-//! and the fact that the service mints them per creation instead of deriving them from the
-//! request.
+//! End-to-end tests for the identifiers this service does not take from the request: the one
+//! it GENERATES per creation, and the one it DERIVES from the thing it identifies.
 //!
-//! RULE — an identifier the caller never sends is minted ONCE, where the resource or the node
-//! it names enters the service's state, persisted with it, and spelled in the form AWS issues
-//! for that class of record: a DATA QUALITY record carries the kind of record it is followed by
-//! a 32-character lowercase hexadecimal token (the grammar the service states for a data
-//! quality run id in its own refusal, `dqrun-`, so a ruleset reads `dqruleset-<token>`), and a
-//! WORKFLOW GRAPH NODE carries an opaque token of the form the model pins for the one generated
-//! id it constrains (`smithy_query shape=SchemaVersionIdString`, length 36 and pattern
-//! `^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`). Either way the value is
-//! stable across reads, no two records or nodes share one, and nothing of the names the request
-//! carried can be read out of it or collide through it: the same names registered again are a
-//! new record with a new identifier.
+//! RULE — an identifier the caller never sends is spelled in the form AWS issues for that
+//! class of record, is stable across reads, and no two records or nodes of one scope share
+//! one. A DATA QUALITY record carries the kind of record it is followed by a 32-character
+//! lowercase hexadecimal token minted per creation (the grammar the service states for a data
+//! quality run id in its own refusal, `dqrun-`, so a ruleset reads `dqruleset-<token>`), and
+//! nothing of the names the request carried can be read out of it: the same names registered
+//! again are a new record with a new identifier. A WORKFLOW GRAPH NODE is identified instead
+//! by what it stands for — "the unique Id assigned to the node within the workflow" names the
+//! KIND of the component and its NAME — so a client can correlate a node, or an edge's
+//! endpoint, with the trigger, job or crawler it represents, and a component that leaves the
+//! graph and is attached again is the same node of it.
 //!
 //! The surfaces under test are the two whose identifier the caller cannot send: the
 //! `Identifier` a data quality ruleset is created with, and the `Node$UniqueId` of a
@@ -38,20 +37,6 @@ use crate::wire::{emulator, ok};
 /// The role ARN every job and crawler below is registered with.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-job-role";
 
-/// The widths of the groups a generated NODE identifier is spelled in, in order: the 8-4-4-4-12
-/// of `SchemaVersionIdString`'s pattern (`smithy_query shape=SchemaVersionIdString`).
-const GENERATED_ID_GROUPS: [usize; 5] = [8, 4, 4, 4, 12];
-
-/// Where the UUID VERSION digit sits in the third group, and the version AWS mints: a
-/// generated identifier is a randomly generated (version-4) UUID, as the schema registry's own
-/// modelled id is.
-const UUID_VERSION_GROUP: usize = 2;
-const UUID_VERSION_DIGIT: char = '4';
-
-/// Where the UUID VARIANT digit sits, and the digits the canonical variant admits.
-const UUID_VARIANT_GROUP: usize = 3;
-const UUID_VARIANT_DIGITS: [char; 4] = ['8', '9', 'a', 'b'];
-
 /// The fixed text a data quality RULESET identifier begins with, written out here rather than
 /// read from the crate's own constant so this suite pins the grammar.
 const RULESET_ID_PREFIX: &str = "dqruleset-";
@@ -67,26 +52,6 @@ fn is_hex_token(token: &str, width: usize) -> bool {
             .all(|digit| matches!(digit, '0'..='9' | 'a'..='f'))
 }
 
-/// Whether `id` is spelled the way AWS spells a generated NODE identifier of this service:
-/// [`GENERATED_ID_GROUPS`] groups of lowercase hexadecimal digits, separated by `-`, carrying
-/// the version and variant digits of a randomly generated UUID.
-fn is_generated_id_form(id: &str) -> bool {
-    let groups: Vec<&str> = id.split('-').collect();
-    if groups.len() != GENERATED_ID_GROUPS.len() {
-        return false;
-    }
-    let spelled = groups
-        .iter()
-        .zip(GENERATED_ID_GROUPS)
-        .all(|(group, width)| is_hex_token(group, width));
-    let version = groups[UUID_VERSION_GROUP].starts_with(UUID_VERSION_DIGIT);
-    let variant = groups[UUID_VARIANT_GROUP]
-        .chars()
-        .next()
-        .is_some_and(|digit| UUID_VARIANT_DIGITS.contains(&digit));
-    spelled && version && variant
-}
-
 /// Assert that `id`, reported for `member` by `operation`, is a data quality identifier: the
 /// kind of record it names, then the token that identifies the one record.
 fn assert_data_quality_id_form(case: &str, operation: &str, member: &str, id: &str) {
@@ -98,14 +63,23 @@ fn assert_data_quality_id_form(case: &str, operation: &str, member: &str, id: &s
     );
 }
 
-/// Assert that `id`, reported for `member` by `operation`, is of the generated-identifier
-/// form.
-fn assert_generated_id_form(case: &str, operation: &str, member: &str, id: &str) {
-    assert!(
-        is_generated_id_form(id),
-        "case {case}: {operation} must report {member} as a randomly generated UUID — \
-         {GENERATED_ID_GROUPS:?} groups of lowercase hexadecimal digits carrying version \
-         {UUID_VERSION_DIGIT} — got {id:?}"
+/// Assert that the `UniqueId` of `node` is DERIVED from the component that node stands for:
+/// the kind of the node, then the name of the component, which is what lets a client correlate
+/// the two.
+fn assert_derived_node_id_form(case: &str, node: &Value, id: &str) {
+    let node_type = node
+        .get("Type")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case}: every node reports a Type, got {node}"));
+    let name = node
+        .get("Name")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case}: every node reports a Name, got {node}"));
+    assert_eq!(
+        id,
+        format!("{node_type}_{name}"),
+        "case {case}: GetWorkflow must report Node.UniqueId as the kind of the node and the \
+         name of the component it stands for, got {id:?} for {node}"
     );
 }
 
@@ -268,7 +242,7 @@ fn node_ids(case: &str, graph: &Value) -> BTreeSet<String> {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case}: every node reports a UniqueId, got {node}"))
             .to_string();
-        assert_generated_id_form(case, "GetWorkflow", "Node.UniqueId", &id);
+        assert_derived_node_id_form(case, &node, &id);
         assert!(
             ids.insert(id.clone()),
             "case {case}: two nodes must not share a UniqueId, got {id:?} again in {graph}"
@@ -289,12 +263,12 @@ fn node_id_of(case: &str, graph: &Value, name: &str) -> String {
         .to_string()
 }
 
-/// Every node of a workflow's graph is addressed by a generated identifier of AWS's form, the
-/// graph's edges reference exactly those identifiers, and the identifiers belong to the
-/// WORKFLOW rather than to the names it is made of: a workflow registered again under the same
-/// name, with the same components attached, reports another set of them.
+/// Every node of a workflow's graph is addressed by an identifier derived from the component
+/// it stands for, the graph's edges reference exactly those identifiers, and the identifiers
+/// are a property of the WORKFLOW's own membership: a workflow registered again under the same
+/// name, with the same components attached, identifies those same nodes the same way.
 #[tokio::test]
-async fn a_graph_node_is_addressed_by_a_generated_id_of_aws_form() {
+async fn a_graph_node_is_addressed_by_an_id_derived_from_its_component() {
     let job = "id-form-first-job";
     let other_job = "id-form-second-job";
     let crawler = "id-form-crawler";
@@ -378,7 +352,6 @@ async fn a_graph_node_is_addressed_by_a_generated_id_of_aws_form() {
                     .unwrap_or_else(|| {
                         panic!("case {case}: an edge reports its {member}, got {edge}")
                     });
-                assert_generated_id_form(case, "GetWorkflow", member, end);
                 assert!(
                     ids.contains(end),
                     "case {case}: {member} {end:?} must name a node of the graph, got {graph}"
@@ -393,29 +366,24 @@ async fn a_graph_node_is_addressed_by_a_generated_id_of_aws_form() {
             "case {case}: two reads of an unchanged graph must agree, got {again}"
         );
 
-        // The ids belong to this workflow's nodes, not to the names: the same components
-        // attached to a workflow registered again under that name are new nodes.
+        // The ids identify the components the graph is MADE of, so a workflow registered
+        // again under that name, with the same components attached, identifies them the same
+        // way: a node is the component it stands for.
         ok(&router, "DeleteWorkflow", &json!({ "Name": workflow })).await;
         ok(&router, "CreateWorkflow", &json!({ "Name": workflow })).await;
         let rebuilt = graph_of(&router, case, &workflow).await;
         let rebuilt_ids = node_ids(case, &rebuilt);
         assert_eq!(
-            rebuilt_ids.len(),
-            ids.len(),
+            rebuilt_ids, ids,
             "case {case}: the components attached to the name are the graph of the workflow \
-             registered under it, got {rebuilt}"
-        );
-        assert!(
-            rebuilt_ids.is_disjoint(&ids),
-            "case {case}: a new workflow's nodes are new nodes, so none of {ids:?} may be \
-             reported again, got {rebuilt}"
+             registered under it, and each is identified by what it is, got {rebuilt}"
         );
     }
 }
 
 /// The nodes a graph holds ids for are the nodes its triggers place in it: a component a
 /// trigger no longer names leaves the graph, the components it still names keep the ids they
-/// were assigned, and a component it newly names is assigned one of its own.
+/// carry, and a component it newly names is a node identified by what it is.
 #[tokio::test]
 async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
     let case = "a trigger whose action is repointed, then deleted and created again";
@@ -470,10 +438,10 @@ async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
          {job_id:?} is still reported in {repointed}"
     );
     let repointed_job_id = node_id_of(case, &repointed, other_job);
-    assert_generated_id_form(case, "GetWorkflow", "Node.UniqueId", &repointed_job_id);
     assert!(
         !first.contains(&repointed_job_id),
-        "case {case}: a component newly named is a new node, got {repointed_job_id:?} twice"
+        "case {case}: the component newly named is its own node, not one the graph already \
+         held, got {repointed_job_id:?} twice"
     );
 
     // The trigger deleted takes the graph with it: nothing places a node any more.
@@ -485,7 +453,8 @@ async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
          edges, got {emptied}"
     );
 
-    // And a trigger created again under that name is a NEW node of the graph.
+    // And a trigger created again under that name places that same node in the graph again:
+    // the node is the component, so it is identified by what it is.
     ok(
         &router,
         "CreateTrigger",
@@ -499,10 +468,9 @@ async fn the_nodes_a_graph_holds_follow_the_triggers_attached_to_it() {
     .await;
     let recreated = graph_of(&router, case, workflow).await;
     let recreated_trigger_id = node_id_of(case, &recreated, trigger);
-    assert_generated_id_form(case, "GetWorkflow", "Node.UniqueId", &recreated_trigger_id);
-    assert_ne!(
+    assert_eq!(
         recreated_trigger_id, trigger_id,
-        "case {case}: a trigger created again is a new node, so its id is a new one, got \
-         {recreated}"
+        "case {case}: a trigger attached again is the same node of the graph, so it is \
+         identified the same way, got {recreated}"
     );
 }

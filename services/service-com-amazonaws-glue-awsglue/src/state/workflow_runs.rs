@@ -368,7 +368,7 @@ pub(super) struct WorkflowGraphBuilder {
 
 impl WorkflowGraphBuilder {
     /// Place the node for the component `name` of type `node_type` under the `UniqueId` the
-    /// workflow assigned it ([`new_workflow_graph_node_id`]), unless it is already placed.
+    /// workflow assigned it ([`workflow_graph_node_id`]), unless it is already placed.
     ///
     /// `trigger` is the stored trigger a TRIGGER node stands for, and `None` for the job and
     /// crawler nodes: "details of the Trigger when the node represents a Trigger"
@@ -455,22 +455,59 @@ pub(super) fn named_components<'a>(
 
 /// `Node$UniqueId`: "the unique Id assigned to the node within the workflow."
 ///
-/// An OPAQUE id: a client correlates nodes with the graph's edges by it and reads nothing
-/// out of it, so it carries neither the kind of the component nor its name. It is MINTED
-/// when the node enters the workflow's graph and stored with the workflow
-/// ([`WorkflowEntry::graph_node_ids`]), so every read of an unchanged graph reports the same
-/// id for a node, two nodes never share one — a job and a trigger of the same name are two
-/// nodes, and the same component in two workflows is two nodes as well — and nothing of the
-/// names the graph is made of can be read out of it or collide through it.
+/// DERIVED from the component the node stands for — the kind of node it is and the name of
+/// that component — and not minted from a generator: the id IDENTIFIES that component inside
+/// the workflow, so a client that correlates a node of the graph (or an edge's endpoint) with
+/// the trigger, job or crawler it represents reads which component it is out of the id it was
+/// given. Every read of an unchanged graph reports the same id for a node, and no two nodes of
+/// one graph share one, because the pair the id is derived from is the key a node is held
+/// under ([`WorkflowEntry::graph_node_ids`]): a job and a trigger of the same name are two
+/// nodes, and so are two components of different names.
 ///
-/// A GENERATED identifier of this service's own form ([`super::new_generated_identifier`]),
-/// which is inside `NameString`'s "len 1..255".
+/// Held inside `NameString`'s "len 1..255" ([`MAX_NODE_ID_CHARS`]), which is what the member
+/// targets: a component's own name is bounded by that same length, so a name at that bound
+/// derives an id that is cut back and ended in a digest of the identity it was cut from
+/// ([`NODE_ID_DIGEST_CHARS`]) — which keeps two such components two nodes.
 ///
 /// This names a RESOURCE, not a credential: a credential would come from the credential
 /// store, never from here.
-pub fn new_workflow_graph_node_id() -> String {
-    super::new_generated_identifier()
+pub fn workflow_graph_node_id(node_type: &str, name: &str) -> String {
+    let derived = format!("{node_type}{NODE_ID_SEPARATOR}{name}");
+    if derived.chars().count() <= MAX_NODE_ID_CHARS {
+        return derived;
+    }
+    // A component named at `NameString`'s own bound derives an id past that bound, so the
+    // derivation is cut back to fit and what the cut dropped is restored by a digest of the
+    // whole identity: two components whose names agree up to the cut are still two nodes.
+    use ::sha2::Digest as _;
+    let digest = ::hex::encode(::sha2::Sha256::digest(derived.as_bytes()));
+    let keep = MAX_NODE_ID_CHARS - NODE_ID_DIGEST_CHARS - 1;
+    let cut = derived
+        .char_indices()
+        .nth(keep)
+        .map_or(derived.len(), |(index, _)| index);
+    format!(
+        "{}{NODE_ID_SEPARATOR}{}",
+        &derived[..cut],
+        &digest[..NODE_ID_DIGEST_CHARS]
+    )
 }
+
+/// What separates the kind of a node from the name of the component it stands for in that
+/// node's id: the one character neither part can contain, since a `NodeType` is one word of
+/// upper-case letters and the separator is no letter.
+///
+/// Public so a test pins the grammar against the derivation rather than restating its widths.
+pub const NODE_ID_SEPARATOR: char = '_';
+
+/// The longest a node's id is: the maximum of `NameString`, the shape `Node$UniqueId` targets
+/// ("len 1..255"). See [`NODE_ID_SEPARATOR`] for why it is public.
+pub const MAX_NODE_ID_CHARS: usize = 255;
+
+/// How many characters of the digest an id too long to carry the whole identity ends in: 64
+/// bits of it, hex-rendered, which two identities of one workflow do not share. See
+/// [`NODE_ID_SEPARATOR`] for why it is public.
+pub const NODE_ID_DIGEST_CHARS: usize = 16;
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///

@@ -2996,7 +2996,7 @@ pub struct ConditionCheckFailureException {
 }
 
 /// Declared from this crate's overlay model (`smithy-model/local-additions.json`): the
-/// connection-type catalog answers with the four capability flags the snapshot does not
+/// connection-type catalog answers with the three capability flags the snapshot does not
 /// bind, beside the type discriminator it writes onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Capabilities",
@@ -3009,7 +3009,6 @@ pub struct Capabilities {
     pub supported_compute_environments: Vec<String>,
     pub supports_catalog_federation: Option<bool>,
     pub supports_custom_http_proxy: Option<bool>,
-    pub supports_resource_retrieval: Option<bool>,
     pub supports_service_managed_authorization: Option<bool>,
     pub __type: Option<String>,
 }

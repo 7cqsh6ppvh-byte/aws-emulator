@@ -233,7 +233,10 @@ fn status_of(document: &Value, export: &str) -> Value {
 
 /// Pull the stored configuration's instants back by `elapsed`, so a suite can observe the
 /// status the clock owes it without sleeping for the span.
-fn rewind(engine: &Arc<engine::InMemoryEngine>, elapsed: Duration) {
+///
+/// Shared with `tests/all/data_catalog_export_reported_members.rs`, which drives the same
+/// clock over the members a read reports per export family.
+pub fn rewind(engine: &Arc<engine::InMemoryEngine>, elapsed: Duration) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let configuration = store

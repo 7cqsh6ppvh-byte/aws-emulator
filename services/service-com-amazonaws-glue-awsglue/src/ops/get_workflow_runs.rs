@@ -233,7 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The key the tokens of this listing are authenticated under, taken off the store
         // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
         // for exactly that).
-        let token_key = store.page_token_key;
+        let token_key = store.page_tokens;
         // A batch of events this workflow's EVENT trigger was holding fires on its own once
         // its window has run out, and the run that firing begins belongs in this history —
         // so it is materialised here, before the history is read, exactly as the statuses

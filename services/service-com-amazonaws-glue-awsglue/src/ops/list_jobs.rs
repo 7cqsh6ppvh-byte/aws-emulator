@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) =
-                    crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
                 else {
                     return Err(ListJobsErrorModeled::InvalidInputException(
                         InvalidInputException {
@@ -248,7 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // listing so only this store can resolve it.
         let next_token = if end < names.len() {
             page.last()
-                .map(|name| crate::state::encode_page_token(&store.page_token_key, &token_scope, name))
+                .map(|name| crate::state::encode_page_token(&store.page_tokens, &token_scope, name))
         } else {
             None
         };

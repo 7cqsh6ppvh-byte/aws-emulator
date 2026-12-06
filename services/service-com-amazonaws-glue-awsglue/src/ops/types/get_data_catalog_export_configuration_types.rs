@@ -16,7 +16,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 pub struct GetDataCatalogExportConfigurationInput {
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetDataCatalogExportConfigurationOutput")]
+/// The export configuration of the account's Data Catalog as this read answers it: the six
+/// members the model declares, in the model's own member order, and the flat setting and
+/// status of each export family appended last.
+///
+/// Member set and order from `smithy_query(query="operation",
+/// operation="GetDataCatalogExportConfiguration")`, plus `ExportSetting`, `Status`,
+/// `LineageExportSetting`, `LineageExportStatus`, `DataQualityExportSetting` and
+/// `DataQualityExportStatus` — members the real service reports and the on-disk model omits,
+/// which is why the schema and the serializer come from `types/recorded_catalog_members.rs`
+/// rather than from the derive (see that module's note).
+///
+/// The model states each export family as a nested structure (`Assets`, `Lineage`,
+/// `DataQuality`, each an `S3TablesExport` setting beside an `S3TablesExportState`) while the
+/// service reports a flat setting and status member per family; both are filled from the ONE
+/// stored record ([`crate::state::DataCatalogExportConfigurationEntry::to_output`]), so the
+/// two halves of one family can never disagree. Each flat member is a bare `String`, so a
+/// read reports the setting and the status of every family whether or not a write ever named
+/// that family: a client reading them can tell a disabled export from an unreported one.
 #[derive(Debug, Clone, Default)]
 pub struct GetDataCatalogExportConfigurationOutput {
     pub created_at: Option<::aws_smithy_types::DateTime>,
@@ -25,7 +42,82 @@ pub struct GetDataCatalogExportConfigurationOutput {
     pub assets: Option<AssetsExportResult>,
     pub lineage: Option<LineageExportResult>,
     pub data_quality: Option<DataQualityExportResult>,
+    pub export_setting: String,
+    pub status: String,
+    pub lineage_export_setting: String,
+    pub lineage_export_status: String,
+    pub data_quality_export_setting: String,
+    pub data_quality_export_status: String,
 }
+
+glue_schema_and_serializer!(
+    GetDataCatalogExportConfigurationOutput,
+    GET_DATA_CATALOG_EXPORT_CONFIGURATION_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#GetDataCatalogExportConfigurationOutput",
+    "com.amazonaws.glue",
+    "GetDataCatalogExportConfigurationOutput",
+    (M_CREATED_AT, created_at, "CreatedAt", 0, opt, timestamp),
+    (M_UPDATED_AT, updated_at, "UpdatedAt", 1, opt, timestamp),
+    (
+        M_S3_TABLES_CONFIGURATION,
+        s3_tables_configuration,
+        "S3TablesConfiguration",
+        2,
+        opt,
+        structure
+    ),
+    (M_ASSETS, assets, "Assets", 3, opt, structure),
+    (M_LINEAGE, lineage, "Lineage", 4, opt, structure),
+    (M_DATA_QUALITY, data_quality, "DataQuality", 5, opt, structure),
+    (
+        M_EXPORT_SETTING,
+        export_setting,
+        "ExportSetting",
+        6,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_STATUS,
+        status,
+        "Status",
+        7,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_LINEAGE_EXPORT_SETTING,
+        lineage_export_setting,
+        "LineageExportSetting",
+        8,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_LINEAGE_EXPORT_STATUS,
+        lineage_export_status,
+        "LineageExportStatus",
+        9,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_DATA_QUALITY_EXPORT_SETTING,
+        data_quality_export_setting,
+        "DataQualityExportSetting",
+        10,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_DATA_QUALITY_EXPORT_STATUS,
+        data_quality_export_status,
+        "DataQualityExportStatus",
+        11,
+        req,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#S3TablesConfigurationResult")]
 #[derive(Debug, Clone, Default)]
@@ -60,4 +152,3 @@ pub struct DataQualityExportResult {
     pub s3_tables_export: Option<String>,
     pub s3_tables_export_state: Option<S3TablesExportState>,
 }
-

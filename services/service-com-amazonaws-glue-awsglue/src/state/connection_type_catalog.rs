@@ -93,7 +93,7 @@ const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
 pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 
 /// The capabilities of a connection type as the catalog REPORTS them: the three supported-*
-/// lists, the four capability flags that follow from them and from what this service can do
+/// lists, the three capability flags that follow from them and from what this service can do
 /// with a connection of the type, and the shape tag ([`CAPABILITIES_TYPE_TAG`]).
 ///
 /// The one place the lists are turned into a reported document, so
@@ -104,18 +104,17 @@ pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
 ///   a federated catalog — so a type usable from that environment supports it;
 /// * a custom HTTP proxy is a route this service holds no configuration of anywhere, so
 ///   nothing is reported as supporting one;
-/// * the entities of a source can be retrieved only where this service has a connector that
-///   reads them, which `entities_retrievable` states
-///   ([`crate::state::entity_source`] for a shipped connector, the registration's own entity
-///   configurations for a registered one);
 /// * authorization is managed by the service where the connection carries no credentials of
 ///   its own, i.e. where it is reached with the caller's own IAM identity.
+///
+/// These THREE are the flags the catalog publishes, and no other is reported: the document
+/// is reference data a client branches on, so a flag the service does not publish is not
+/// filled in here under a value of this emulator's own.
 #[must_use]
 pub fn reported_capabilities(
     supported_authentication_types: Vec<String>,
     supported_data_operations: Vec<String>,
     supported_compute_environments: Vec<String>,
-    entities_retrievable: bool,
 ) -> Capabilities {
     let federated = supported_compute_environments
         .iter()
@@ -129,7 +128,6 @@ pub fn reported_capabilities(
         supported_compute_environments,
         supports_catalog_federation: Some(federated),
         supports_custom_http_proxy: Some(false),
-        supports_resource_retrieval: Some(entities_retrievable),
         supports_service_managed_authorization: Some(service_managed),
         __type: Some(CAPABILITIES_TYPE_TAG.to_string()),
     }
@@ -308,9 +306,8 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
 impl ConnectionTypeEntry {
     /// The capabilities of a connection of this type, as `DescribeConnectionType` and
     /// `ListConnectionTypes` both report them: the credentials this type takes come from its
-    /// own entry, what a job may do with it and which runtimes can use it from the way it
-    /// reaches its source, and whether the entities of that source can be retrieved from
-    /// whether this service has a connector that reads them.
+    /// own entry, and what a job may do with it and which runtimes can use it from the way it
+    /// reaches its source.
     pub fn capabilities(&self) -> Capabilities {
         reported_capabilities(
             self.authentication_types
@@ -319,7 +316,6 @@ impl ConnectionTypeEntry {
                 .collect(),
             self.family.supported_data_operations(),
             self.family.supported_compute_environments(),
-            super::entity_source(self.connection_type).is_some(),
         )
     }
 
@@ -335,12 +331,23 @@ impl ConnectionTypeEntry {
     pub fn summary(&self) -> ConnectionTypeSummary {
         ConnectionTypeSummary {
             connection_type: self.connection_type.to_string(),
-            description: Some(self.family.describe(self.source)),
+            description: Some(self.published_description()),
             capabilities: self.capabilities(),
             display_name: Some(connection_type_display_name(self.connection_type).to_string()),
             vendor: Some(self.connection_type.to_string()),
             categories: self.family.categories(),
         }
+    }
+
+    /// What the catalog publishes about the product a connection of this type reaches: the
+    /// published text recorded for the type ([`connection_type_description`]), and otherwise
+    /// what the catalog does state about it — the product its entry names, reached the way
+    /// its family reaches a source.
+    fn published_description(&self) -> String {
+        connection_type_description(self.connection_type).map_or_else(
+            || self.family.describe(self.source),
+            ToString::to_string,
+        )
     }
 }
 
@@ -778,34 +785,49 @@ const CATEGORY_SAAS: &str = "SAAS";
 /// An engine a catalog view's SQL is validated against.
 const CATEGORY_VIEW_VALIDATION: &str = "VIEW_VALIDATION";
 
-/// The path the logo of `connection_type` is published on.
-fn connection_type_logo_path(connection_type: &str) -> String {
-    format!("/{CONNECTION_TYPE_LOGO_PREFIX}/{connection_type}/{CONNECTION_TYPE_LOGO_FILE}")
+/// The published logo ASSET of `connection_type`: the asset named after the type where the
+/// catalog publishes one of its own for it, and the shared default asset where it does not
+/// ([`has_own_logo_asset`]).
+///
+/// Which of the two a type resolves to is catalog data, so a client that keys on the shared
+/// default asset to detect "this type has no logo of its own" can tell the two cases apart.
+#[must_use]
+pub fn connection_type_logo_asset(connection_type: &str) -> String {
+    if has_own_logo_asset(connection_type) {
+        format!("{connection_type}{CONNECTION_TYPE_LOGO_SUFFIX}")
+    } else {
+        format!("{DEFAULT_LOGO_ASSET}{CONNECTION_TYPE_LOGO_SUFFIX}")
+    }
 }
 
 /// Where the logo of `connection_type` is published, as both reads of a connection type
 /// report it (`ConnectionTypeBrief$LogoUrl`, "the URL of the logo associated with a
-/// connection type"): an address on the endpoint this emulator serves, so a client that
+/// connection type"): the address of that type's published asset
+/// ([`connection_type_logo_asset`]) on the endpoint this emulator serves, so a client that
 /// renders a connection-type tile is led back here and never to a host outside it.
 ///
 /// `endpoint` is the base address of this emulator (`ctx.endpoint()`); the rest of the
-/// address is composed from the type's own name, so the logo of a type is at the same
-/// address on every read and no two types share one.
+/// address is the published asset, so the logo of a type is at the same address on every read
+/// and every type with no logo of its own resolves to the one shared asset.
 #[must_use]
 pub fn connection_type_logo_url(endpoint: &str, connection_type: &str) -> String {
     format!(
-        "{}{}",
+        "{}/{CONNECTION_TYPE_LOGO_PREFIX}/{}",
         endpoint.trim_end_matches('/'),
-        connection_type_logo_path(connection_type)
+        connection_type_logo_asset(connection_type)
     )
 }
 
-/// The first segment of a published logo address: what the address is OF.
+/// The segment of a published logo address that says what the address is OF.
 const CONNECTION_TYPE_LOGO_PREFIX: &str = "connection-types";
 
-/// The last segment of a published logo address. One logo per connection type, so the file
-/// is the logo of the type the segment before it names.
-const CONNECTION_TYPE_LOGO_FILE: &str = "logo.svg";
+/// The asset every connection type the catalog publishes no logo of its own for resolves to:
+/// the catalog's ONE shared default logo, named for what it is.
+const DEFAULT_LOGO_ASSET: &str = "DEFAULTLOGO";
+
+/// What a published logo asset is named with: the image format the catalog publishes its
+/// logos in.
+const CONNECTION_TYPE_LOGO_SUFFIX: &str = ".svg";
 
 /// Whether credentials of one of these authentication types may be held in a Secrets
 /// Manager secret: the two credential kinds the model documents a `SecretArn` as an

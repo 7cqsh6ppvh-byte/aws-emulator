@@ -31,7 +31,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::ops::types::CONNECTION_TYPE_VALUES;
-use service_com_amazonaws_glue_awsglue::state::{encode_page_token, listing_scope, PageTokenKey};
+use service_com_amazonaws_glue_awsglue::state::{encode_page_token, listing_scope, PageTokens};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
@@ -472,7 +472,7 @@ async fn a_continuation_token_this_listing_did_not_mint_is_refused() {
         .to_string();
 
     let scope = listing_scope("ListConnectionTypes", &[]);
-    let minted_elsewhere = encode_page_token(&PageTokenKey::new(), &scope, "SLACK");
+    let minted_elsewhere = encode_page_token(&PageTokens::new(), &scope, "SLACK");
     let rows: Vec<(&str, String)> = vec![
         ("the name of the last type on the page", "SLACK".to_string()),
         ("a registered name", "REST-ledger".to_string()),

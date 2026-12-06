@@ -60,14 +60,13 @@ here is a stub, because the value is written by its own generated type.
 ## The capability flags of a connection type
 
 `Capabilities$SupportsCatalogFederation`, `Capabilities$SupportsCustomHttpProxy`,
-`Capabilities$SupportsResourceRetrieval`,
 `Capabilities$SupportsServiceManagedAuthorization`
 
 - **What AWS does**: both connection-type reads answer the supported authentication types,
-  data operations and compute environments beside four flags, which a client reads to learn
+  data operations and compute environments beside three flags, which a client reads to learn
   whether a connection of the type can be queried through a federated catalog, routed
-  through a proxy of the caller's, asked for the entities of its source, or authorized by
-  the service itself.
+  through a proxy of the caller's, or authorized by the service itself. The recorded
+  catalog carries exactly these three and no other flag, so nothing else is declared here.
 - **Where they are filled**: `crate::state::reported_capabilities`, from the three lists and
   from what this service can do with such a connection — see its own documentation.
 

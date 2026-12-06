@@ -354,7 +354,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let cursor = match input.next_token.as_deref() {
                 Some(token) => {
                     let Some(cursor) =
-                        crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                        crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
                     else {
                         return Err(invalid_input(
                             crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
@@ -415,7 +415,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own read says where the next segment resumes, and the position it named travels
         // inside a token only this store can resolve.
         let next_token = page.resume_from.map(|position| {
-            crate::state::encode_page_token(&state.lock().page_token_key, &token_scope, &position)
+            crate::state::encode_page_token(&state.lock().page_tokens, &token_scope, &position)
         });
 
         Ok(GetEntityRecordsOutput {

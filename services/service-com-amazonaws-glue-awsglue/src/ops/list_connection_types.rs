@@ -270,7 +270,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) =
-                    crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
                 else {
                     return Err(ListConnectionTypesErrorModeled::InvalidInputException(
                         InvalidInputException {
@@ -297,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let cursor = page
                 .last()
                 .map_or_else(String::new, |entry| entry.connection_type().to_string());
-            crate::state::encode_page_token(&store.page_token_key, &token_scope, &cursor)
+            crate::state::encode_page_token(&store.page_tokens, &token_scope, &cursor)
         });
 
         Ok(ListConnectionTypesOutput {

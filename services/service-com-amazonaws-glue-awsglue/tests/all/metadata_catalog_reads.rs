@@ -293,9 +293,11 @@ async fn the_catalog_mints_its_own_identifier_shape_for_a_glossary_and_a_term() 
 // ---------------------------------------------------------------------------
 
 /// Every page `ListGlossaryTerms` answers reports the terms of the glossary the request
-/// names and nothing else: the response binds `Items` and `NextToken` only
-/// (`smithy_query operation=ListGlossaryTerms`), so a page carries no glossary identifier of
-/// its own and a client attributes a page to its glossary from the request it sent.
+/// names, and names that glossary: the response binds `Items` and `NextToken`
+/// (`smithy_query operation=ListGlossaryTerms`) and the service reports the `GlossaryId` the
+/// request's `GlossaryIdentifier` resolved to beside them, so a client paging the terms of
+/// several glossaries attributes every page to its glossary without re-deriving it from its
+/// own request.
 ///
 /// The rows differ along how many terms the glossary holds, whether the page is the first
 /// or a later one, and the page size.
@@ -349,10 +351,11 @@ async fn a_page_of_glossary_terms_reports_the_terms_of_the_glossary_it_names() {
             let mut pages = 0;
             loop {
                 pages += 1;
-                assert!(
-                    page.get("GlossaryId").is_none(),
-                    "case {case} at page size {page_size:?}: page {pages} binds no glossary \
-                     identifier of its own, got {page}"
+                assert_eq!(
+                    page.get("GlossaryId").and_then(Value::as_str),
+                    Some(glossary_id.as_str()),
+                    "case {case} at page size {page_size:?}: page {pages} names the glossary \
+                     its terms belong to, got {page}"
                 );
                 for item in page["Items"].as_array().unwrap_or(&Vec::new()) {
                     listed.push(
@@ -393,6 +396,12 @@ async fn a_page_of_glossary_terms_reports_the_terms_of_the_glossary_it_names() {
         Some(0),
         "case a glossary identifier that resolves to nothing: the page must report no term, \
          got {page}"
+    );
+    assert_eq!(
+        page.get("GlossaryId").and_then(Value::as_str),
+        Some("nosuchglossary"),
+        "case a glossary identifier that resolves to nothing: the page still names the \
+         glossary the request asked for, got {page}"
     );
 }
 

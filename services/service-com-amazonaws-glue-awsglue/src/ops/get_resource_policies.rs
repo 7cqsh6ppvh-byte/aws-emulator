@@ -227,14 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(GetResourcePoliciesOutput {
                 get_resource_policies_response_list: Some(Vec::new()),
                 next_token: Some(crate::state::encode_page_token(
-                    &store.page_token_key,
+                    &store.page_tokens,
                     &token_scope,
                     OPENING_CURSOR,
                 )),
             });
         };
         let Some(cursor) =
-            crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+            crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
         else {
             return Err(GetResourcePoliciesErrorModeled::InvalidInputException(
                 InvalidInputException {
@@ -260,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entries past it, so the walk a client started terminates rather than handing out
         // tokens for ever.
         let next_token = (end < attached.len()).then(|| {
-            crate::state::encode_page_token(&store.page_token_key, &token_scope, &cursor)
+            crate::state::encode_page_token(&store.page_tokens, &token_scope, &cursor)
         });
 
         Ok(GetResourcePoliciesOutput {

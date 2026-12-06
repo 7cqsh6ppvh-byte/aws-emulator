@@ -189,7 +189,6 @@
         },
         "SupportsCatalogFederation": { "target": "com.amazonaws.glue#Bool" },
         "SupportsCustomHttpProxy": { "target": "com.amazonaws.glue#Bool" },
-        "SupportsResourceRetrieval": { "target": "com.amazonaws.glue#Bool" },
         "SupportsServiceManagedAuthorization": { "target": "com.amazonaws.glue#Bool" },
         "__type": { "target": "smithy.api#String" }
       }

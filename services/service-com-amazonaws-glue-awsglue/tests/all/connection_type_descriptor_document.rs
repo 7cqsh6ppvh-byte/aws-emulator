@@ -7,10 +7,11 @@
 //! The rule under test: a read of a connection type answers the WHOLE descriptor recorded
 //! for that type — each property as a descriptor carrying its name, its label, what it is,
 //! whether it is required, how it is supplied, the type of its value, the validations of
-//! that value and the shape tag; the capabilities as the supported lists plus the four
-//! capability flags that follow from them and from what this service can do with such a
-//! connection; and the type's publication (display name, vendor, categories and the address
-//! its logo is published on) beside them — and never a subset of those members. A read of a
+//! that value and the shape tag; the capabilities as the supported lists plus exactly the
+//! three capability flags the catalog publishes, which follow from those lists and from what
+//! this service can do with such a connection; and the type's publication (display name,
+//! vendor, categories and the address of the logo asset published for it) beside them — and
+//! never a subset of those members, nor a flag the catalog does not publish. A read of a
 //! REGISTERED type additionally answers the declaration it was registered with: the
 //! connector's own authentication configuration and its REST configuration.
 //!
@@ -62,16 +63,32 @@ struct Row {
     display_name: &'static str,
     /// The one category token the way it is reached puts it in.
     category: &'static str,
+    /// The logo asset the catalog publishes for it: the type's own where it has one, the
+    /// shared default asset where it has none.
+    logo_asset: &'static str,
     /// Whether a source of it can be queried through a federated catalog.
     catalog_federation: bool,
-    /// Whether the entities it holds can be retrieved through a connector of this service.
-    resource_retrieval: bool,
     /// Whether the service itself authorizes a connection of it.
     service_managed_authorization: bool,
     /// Whether the credentials of such a connection may be held in a secret, which is the
     /// one property of the configuration that carries a validation.
     stores_credentials: bool,
 }
+
+/// The capability flags the catalog publishes, and the only ones either read reports.
+///
+/// Source: the `Capabilities` members the recorded catalog carries
+/// (`smithy_query shape=Capabilities` declares the three supported-* lists; the flags are
+/// recorded behaviour), which this crate declares in its overlay model
+/// (`smithy-model/local-additions.json`).
+const PUBLISHED_CAPABILITY_FLAGS: [&str; 3] = [
+    "SupportsCatalogFederation",
+    "SupportsCustomHttpProxy",
+    "SupportsServiceManagedAuthorization",
+];
+
+/// The asset every type the catalog publishes no logo of its own for resolves to.
+const DEFAULT_LOGO_ASSET: &str = "DEFAULTLOGO.svg";
 
 /// One row per kind of connection type the service ships: the families it is reached by and
 /// the credentials it takes, spanning the types the recorded call asked about and types it
@@ -82,8 +99,18 @@ const ROWS: &[Row] = &[
         connection_type: "ADOBEANALYTICS",
         display_name: "Adobe Analytics",
         category: "SAAS",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
-        resource_retrieval: false,
+        service_managed_authorization: false,
+        stores_credentials: true,
+    },
+    Row {
+        case: "a SaaS source the catalog publishes a logo of its own for",
+        connection_type: "BIGQUERY",
+        display_name: "Google BigQuery",
+        category: "SAAS",
+        logo_asset: "BIGQUERY.svg",
+        catalog_federation: false,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -92,8 +119,8 @@ const ROWS: &[Row] = &[
         connection_type: "DATADOG",
         display_name: "Datadog",
         category: "SAAS",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
-        resource_retrieval: false,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -102,8 +129,8 @@ const ROWS: &[Row] = &[
         connection_type: "MYSQL",
         display_name: "MySQL",
         category: "DATABASE",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: true,
-        resource_retrieval: false,
         service_managed_authorization: false,
         stores_credentials: true,
     },
@@ -112,8 +139,8 @@ const ROWS: &[Row] = &[
         connection_type: "DYNAMODB",
         display_name: "Amazon DynamoDB",
         category: "AWS",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: true,
-        resource_retrieval: true,
         service_managed_authorization: true,
         stores_credentials: false,
     },
@@ -122,8 +149,8 @@ const ROWS: &[Row] = &[
         connection_type: "KAFKA",
         display_name: "Apache Kafka",
         category: "STREAM",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
-        resource_retrieval: false,
         service_managed_authorization: true,
         stores_credentials: true,
     },
@@ -132,8 +159,8 @@ const ROWS: &[Row] = &[
         connection_type: "NETWORK",
         display_name: "Network",
         category: "NETWORK",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: false,
-        resource_retrieval: false,
         service_managed_authorization: false,
         stores_credentials: false,
     },
@@ -142,8 +169,8 @@ const ROWS: &[Row] = &[
         connection_type: "VIEW_VALIDATION_ATHENA",
         display_name: "Amazon Athena",
         category: "VIEW_VALIDATION",
+        logo_asset: DEFAULT_LOGO_ASSET,
         catalog_federation: true,
-        resource_retrieval: false,
         service_managed_authorization: true,
         stores_credentials: false,
     },
@@ -365,12 +392,11 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
     }
 }
 
-/// The capability document carries the four flags beside the supported lists, each
-/// following from what the service records about the type: catalog federation from the
-/// compute environments it is usable from, service-managed authorization from the
-/// credentials it takes, resource retrieval from whether this service has a connector that
-/// reads the entities of its source, and a custom HTTP proxy from nothing, which is why no
-/// type supports one.
+/// The capability document carries exactly the three flags the catalog publishes beside the
+/// supported lists, each following from what the service records about the type: catalog
+/// federation from the compute environments it is usable from, service-managed authorization
+/// from the credentials it takes, and a custom HTTP proxy from nothing, which is why no type
+/// supports one. No other flag is reported, because the catalog publishes no other.
 #[tokio::test]
 async fn the_capability_flags_follow_the_types_own_capabilities() {
     let router = emulator();
@@ -385,7 +411,6 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
         );
         for (member, expected) in [
             ("SupportsCatalogFederation", row.catalog_federation),
-            ("SupportsResourceRetrieval", row.resource_retrieval),
             (
                 "SupportsServiceManagedAuthorization",
                 row.service_managed_authorization,
@@ -398,6 +423,24 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
                 "case {case}: {member} must be reported as {expected}, got {capabilities}"
             );
         }
+        // The published flag set, and nothing beside it: a client branching on a capability
+        // must see the flags the catalog publishes and no flag it does not.
+        let reported: BTreeSet<&str> = capabilities
+            .as_object()
+            .map(|members| {
+                members
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|member| member.starts_with("Supports"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            reported,
+            PUBLISHED_CAPABILITY_FLAGS.iter().copied().collect(),
+            "case {case}: the capabilities must carry exactly the published flags, got \
+             {capabilities}"
+        );
         assert_eq!(
             capabilities
                 .get("SupportsCatalogFederation")
@@ -411,7 +454,9 @@ async fn the_capability_flags_follow_the_types_own_capabilities() {
 
 /// Both reads of a connection type report the same publication: the display name the catalog
 /// records for it, the vendor id of its connector, the categories the way it is reached puts
-/// it in, and the address its logo is published on, which is on this emulator's own endpoint.
+/// it in, and the address of the logo ASSET published for it — the type's own asset where the
+/// catalog holds one, the shared default asset where it does not — on this emulator's own
+/// endpoint.
 #[tokio::test]
 async fn a_connection_types_publication_is_reported_by_both_reads() {
     let router = emulator();
@@ -440,7 +485,7 @@ async fn a_connection_types_publication_is_reported_by_both_reads() {
             "case {case}: the read must publish the type's category tokens, got {read}"
         );
         let logo = read.get("LogoUrl").and_then(Value::as_str).unwrap_or_default();
-        let expected_path = format!("/connection-types/{}/logo.svg", row.connection_type);
+        let expected_path = format!("/connection-types/{}", row.logo_asset);
         assert!(
             logo.ends_with(&expected_path),
             "case {case}: the logo of the type is published at {expected_path}, got {logo}"
@@ -688,13 +733,22 @@ async fn a_registered_connection_type_is_described_with_its_own_declaration() {
         Some("/v2"),
         "case {case}: the REST configuration is reported as it was registered, got {read}"
     );
-    // The entities of the registered source can be retrieved because the registration
-    // declared how to read them; nothing else about the type says so.
+    // Every flag the catalog publishes is reported for a registered type too, and no other.
+    let flags: BTreeSet<&str> = read["Capabilities"]
+        .as_object()
+        .map(|members| {
+            members
+                .keys()
+                .map(String::as_str)
+                .filter(|member| member.starts_with("Supports"))
+                .collect()
+        })
+        .unwrap_or_default();
     assert_eq!(
-        read["Capabilities"]["SupportsResourceRetrieval"].as_bool(),
-        Some(true),
-        "case {case}: a registration declaring entity configurations supports retrieving \
-         them, got {read}"
+        flags,
+        PUBLISHED_CAPABILITY_FLAGS.iter().copied().collect(),
+        "case {case}: a registered type publishes exactly the catalog's own capability \
+         flags, got {read}"
     );
     assert_eq!(
         read.get("DisplayName").and_then(Value::as_str),

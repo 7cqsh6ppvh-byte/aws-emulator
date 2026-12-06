@@ -66,6 +66,11 @@
 //! * `UpdatedAt` (UpdatedAt) — The timestamp at which the export configuration was last
 //!   updated.
 //!
+//! The on-disk model declares the three export families as the nested `Assets`, `Lineage`
+//! and `DataQuality` structures, while the API answers a flat setting and status member per
+//! family beside them; both halves are served from the one record
+//! ([`super::types::GetDataCatalogExportConfigurationOutput`]).
+//!
 //! ## Errors
 //!
 //! * `EntityNotFoundException` (HTTP 400) — A specified entity does not exist

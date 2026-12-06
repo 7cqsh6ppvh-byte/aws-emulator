@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The key the tokens of this listing are authenticated under, taken off the store
         // before the records this read reports are borrowed from it (`PageTokenKey` is
         // `Copy` for exactly that).
-        let token_key = store.page_token_key;
+        let token_key = store.page_tokens;
         // `JobName` is `@required` with `length 1..255`, so an absent or over-long one is
         // refused at the boundary: reaching here, the only question is whether THIS Region
         // holds a job of that name — a job of another Region has no run history here.

@@ -1015,7 +1015,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let start = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) =
-                    crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                    crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
                 else {
                     return Err(invalid_input(
                         crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
@@ -1044,17 +1044,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries none.
         let next_token = if end < matching.len() {
             page.last().map(|(key, _)| {
-                crate::state::encode_page_token(&store.page_token_key, &token_scope, key)
+                crate::state::encode_page_token(&store.page_tokens, &token_scope, key)
             })
         } else {
             None
         };
 
         // `Items` is reported even when the search matched nothing, so a client can tell "no
-        // hit" from "not reported".
+        // hit" from "not reported" — and so is the count of matches, which is the whole
+        // result set and not the page: a client reads it to decide whether to page at all.
         Ok(SearchAssetsOutput {
             items: Some(items),
             next_token,
+            total_count: i32::try_from(matching.len()).unwrap_or(i32::MAX),
         })
     }
 }

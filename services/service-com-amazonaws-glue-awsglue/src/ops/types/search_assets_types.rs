@@ -69,12 +69,46 @@ pub enum SearchMapFilterValue {
     StringValue(String),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#SearchAssetsOutput")]
+/// The page of hits `SearchAssets` answers with: the two members the model declares, in the
+/// model's own member order, and the count of matches appended last.
+///
+/// Member set and order from `smithy_query(query="operation", operation="SearchAssets")`,
+/// plus `TotalCount` — a member the real service reports and the on-disk model omits, which
+/// is why the schema and the serializer come from `types/recorded_catalog_members.rs` rather
+/// than from the derive (see that module's note). It counts the whole result set rather than
+/// the page, and it is a bare `i32` because it is reported whatever its value: a client
+/// reading it can tell "no hit" from "count not reported".
 #[derive(Debug, Clone, Default)]
 pub struct SearchAssetsOutput {
     pub items: Option<Vec<SearchResultItem>>,
     pub next_token: Option<String>,
+    pub total_count: i32,
 }
+
+glue_schema_and_serializer!(
+    SearchAssetsOutput,
+    SEARCH_ASSETS_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#SearchAssetsOutput",
+    "com.amazonaws.glue",
+    "SearchAssetsOutput",
+    (
+        M_ITEMS,
+        items,
+        "Items",
+        0,
+        opt,
+        list_of_struct(SearchResultItem)
+    ),
+    (M_NEXT_TOKEN, next_token, "NextToken", 1, opt, string),
+    (
+        M_TOTAL_COUNT,
+        total_count,
+        "TotalCount",
+        2,
+        req,
+        recorded("com.amazonaws.glue.recorded", integer)
+    ),
+);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#SearchResultItem")]
 #[derive(Debug, Clone, Default)]

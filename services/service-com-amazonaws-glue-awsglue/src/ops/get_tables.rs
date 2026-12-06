@@ -583,8 +583,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // size is served. A size below the modelled minimum names no servable page and is
         // refused as this service's own input error; a size between the modelled maximum
         // and [`MAX_PAGE_SIZE`] is served, because the service serves it.
-        let requested_page_size = input.max_results.unwrap_or(DEFAULT_PAGE_SIZE);
-        if requested_page_size < MIN_PAGE_SIZE {
+        //
+        // A request that names a size while CONTINUING a listing asks for that size from
+        // here on; one that names none is served the size the listing was started with,
+        // which travels inside the token.
+        let requested_page_size = input.max_results;
+        if requested_page_size.is_some_and(|size| size < MIN_PAGE_SIZE) {
             return Err(GetTablesErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(
@@ -595,7 +599,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let page_size = usize::try_from(requested_page_size).unwrap_or(usize::MAX);
+        // The page size in force for this listing: what THIS request named, and otherwise —
+        // once the continuation token is read below — the size the listing was started with.
+        let mut listing_page_size = requested_page_size;
 
         // What the caller holds in this Data Catalog, asked BEFORE the store is locked:
         // Lake Formation reads this same Data Catalog to resolve the resources its grants
@@ -671,8 +677,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // rather than resolved against a name that happens to sort somewhere.
             let start = match input.next_token.as_deref() {
                 Some(token) => {
-                    let Some(cursor) = crate::state::decode_page_token(
-                        &store.page_token_key,
+                    let Some(position) = crate::state::decode_page_position(
+                        &store.page_tokens,
                         &token_scope,
                         token,
                     ) else {
@@ -686,10 +692,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )
                         .into());
                     };
-                    selected.partition_point(|table| table.name.as_str() <= cursor.as_str())
+                    // "The maximum number of tables to return in a single response": the
+                    // size the listing was STARTED with goes on being served while the
+                    // caller just hands the token back, so the sequence of pages a client
+                    // walks is the one it asked for. A continuation that names a size of its
+                    // own asks for that one instead.
+                    listing_page_size = listing_page_size.or(position.page_size);
+                    selected
+                        .partition_point(|table| table.name.as_str() <= position.cursor.as_str())
                 }
                 None => 0,
             };
+            // The page size this call serves: the one in force for this listing, else the
+            // page a request that named none is served.
+            let page_size = usize::try_from(listing_page_size.unwrap_or(DEFAULT_PAGE_SIZE))
+                .unwrap_or(usize::MAX);
             // The page: the next `MaxResults` selected tables, so every page but the last
             // one is full and only the last one is short.
             let page_to = start.saturating_add(page_size).min(selected.len());
@@ -732,10 +749,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a listing the only one without a token.
             let next_token = if page_to < selected.len() {
                 page.last().map(|table| {
-                    crate::state::encode_page_token(
-                        &store.page_token_key,
+                    crate::state::encode_page_token_for_page(
+                        &store.page_tokens,
                         &token_scope,
                         &table.name,
+                        listing_page_size,
                     )
                 })
             } else {

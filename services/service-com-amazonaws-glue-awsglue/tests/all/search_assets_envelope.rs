@@ -6,8 +6,9 @@
 //! RULE: the asset search answers 200 with the page of hits the request matched — `Items`,
 //! present on every answer and empty when nothing matched, beside the `NextToken` that
 //! resumes the walk, which are the two members the response binds
-//! (`smithy_query(query="operation",operation="SearchAssets")`) — and it is served in the
-//! media type of the REST route the model binds it to (`@http POST /search-assets`),
+//! (`smithy_query(query="operation",operation="SearchAssets")`), and the `TotalCount` of
+//! matches the service reports beside them, present whatever its value — and it is served in
+//! the media type of the REST route the model binds it to (`@http POST /search-assets`),
 //! `application/json`, rather than in this service's awsJson1_1 media type, which every
 //! operation the model binds to no route keeps.
 //!
@@ -150,9 +151,11 @@ async fn a_search_reports_the_assets_it_matched() {
             *expected,
             "case {case:?}: with no page size asked for, every hit is on the page, got {body}"
         );
-        assert!(
-            body.get("TotalCount").is_none(),
-            "case {case:?}: the response binds no count of its own, got {body}"
+        assert_eq!(
+            body.get("TotalCount").and_then(Value::as_i64),
+            Some(*expected),
+            "case {case:?}: the response reports how many assets the search matched, zero \
+             included, got {body}"
         );
         assert_eq!(
             media_type, SEARCH_MEDIA_TYPE,

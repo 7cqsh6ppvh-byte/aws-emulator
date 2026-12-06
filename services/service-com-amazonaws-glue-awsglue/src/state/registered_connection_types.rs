@@ -119,13 +119,6 @@ impl RegisteredConnectionTypeEntry {
                     .clone(),
                 family.supported_data_operations(),
                 family.supported_compute_environments(),
-                // The entities of a registered source can be retrieved only where the
-                // registration declared how to read them, which is what its entity
-                // configurations are (`RestConfiguration$EntityConfigurations`).
-                self.rest_configuration
-                    .entity_configurations
-                    .as_ref()
-                    .is_some_and(|configured| !configured.is_empty()),
             ),
             // The name the registration gave the type is the only name it has, so it is
             // also how the type is displayed; a registration states no VENDOR, and the

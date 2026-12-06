@@ -261,6 +261,11 @@ impl DataCatalogExportConfigurationEntry {
     /// catalog metadata" — is the bucket S3 TABLES holds for this account
     /// ([`export_table_bucket_arn`]), so the read names a bucket only while the service that
     /// owns it answers for one, and `None` where it holds none.
+    ///
+    /// Each export family is reported TWICE from the one record: as the nested structure the
+    /// model declares, and as the flat setting and status member the service answers beside
+    /// it ([`crate::ops::types::GetDataCatalogExportConfigurationOutput`]). Both come from the
+    /// same stored setting and the same derived status, so they cannot disagree.
     pub fn to_output(
         &self,
         at: SystemTime,
@@ -291,6 +296,12 @@ impl DataCatalogExportConfigurationEntry {
                     status: Some(self.data_quality.status(at).to_string()),
                 }),
             }),
+            export_setting: self.assets.setting.clone(),
+            status: self.assets.status(at).to_string(),
+            lineage_export_setting: self.lineage.setting.clone(),
+            lineage_export_status: self.lineage.status(at).to_string(),
+            data_quality_export_setting: self.data_quality.setting.clone(),
+            data_quality_export_status: self.data_quality.status(at).to_string(),
         }
     }
 }
@@ -336,6 +347,15 @@ pub fn unconfigured_data_catalog_export(
             s3_tables_export: setting,
             s3_tables_export_state: state,
         }),
+        // The flat setting and status of every family, reported here as they are reported
+        // for a configured catalog: off, and settled there, because nothing has asked for
+        // any of these exports.
+        export_setting: EXPORT_SETTING_DISABLED.to_string(),
+        status: EXPORT_STATUS_DISABLED.to_string(),
+        lineage_export_setting: EXPORT_SETTING_DISABLED.to_string(),
+        lineage_export_status: EXPORT_STATUS_DISABLED.to_string(),
+        data_quality_export_setting: EXPORT_SETTING_DISABLED.to_string(),
+        data_quality_export_status: EXPORT_STATUS_DISABLED.to_string(),
     }
 }
 

@@ -227,6 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListGlossaryTermsOutput {
             items: Some(page),
             next_token,
+            // The page names the glossary it is a page OF: the id the request's
+            // `GlossaryIdentifier` resolved to, so a client paging the terms of several
+            // glossaries keeps the correlation between a page and its glossary without
+            // re-deriving it from its own request.
+            glossary_id: input.glossary_identifier.clone(),
         })
     }
 }

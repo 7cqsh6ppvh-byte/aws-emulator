@@ -230,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The key the tokens of this listing are authenticated under, taken off the store
         // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
         // for exactly that).
-        let token_key = store.page_token_key;
+        let token_key = store.page_tokens;
         let Some(session) = store.session_mut(&region, &input.session_id) else {
             return Err(ListStatementsErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {

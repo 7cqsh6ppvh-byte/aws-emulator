@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
-    decode_page_token, encode_page_token, listing_scope, service_state, PageTokenKey,
+    decode_page_token, encode_page_token, listing_scope, service_state, PageTokens,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -61,12 +61,13 @@ fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// The secret this store's listings mint their tokens under.
-fn store_key(engine: &engine::InMemoryEngine) -> PageTokenKey {
+/// The secret this store's listings mint their tokens under, and the instant it stops
+/// honouring them.
+fn store_tokens(engine: &engine::InMemoryEngine) -> PageTokens {
     service_state(engine)
         .expect("the Glue store is reachable")
         .lock()
-        .page_token_key
+        .page_tokens
 }
 
 /// The scope `GetTables` binds the tokens of one database's listing to.
@@ -255,7 +256,7 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
     } in rows
     {
         let (router, engine) = emulator_with_engine();
-        let key = store_key(&engine);
+        let key = store_tokens(&engine);
         create_database(&router, "logs_db").await;
         for table in *stored {
             create_table(&router, "logs_db", table).await;
@@ -363,7 +364,7 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
 #[tokio::test]
 async fn get_tables_refuses_a_next_token_it_did_not_mint() {
     let (router, engine) = emulator_with_engine();
-    let key = store_key(&engine);
+    let key = store_tokens(&engine);
     create_database(&router, "logs_db").await;
     for table in ["cloudfront_access_logs", "elb_logs", "vpc_flow_logs"] {
         create_table(&router, "logs_db", table).await;
@@ -417,7 +418,7 @@ async fn get_tables_refuses_a_next_token_it_did_not_mint() {
         (
             "a token another store minted",
             encode_page_token(
-                &PageTokenKey::new(),
+                &PageTokens::new(),
                 &table_scope("logs_db"),
                 "cloudfront_access_logs",
             ),
@@ -587,7 +588,7 @@ async fn get_tables_refuses_a_page_size_above_the_largest_page_it_admits() {
 #[tokio::test]
 async fn list_jobs_pages_behind_its_own_tokens_and_refuses_the_rest() {
     let (router, engine) = emulator_with_engine();
-    let key = store_key(&engine);
+    let key = store_tokens(&engine);
     let stored = ["etl_daily", "etl_hourly", "etl_monthly", "etl_weekly"];
     // Created out of order, so the listing's own order is what the walk asserts.
     for name in stored.iter().rev() {
@@ -680,7 +681,7 @@ async fn list_jobs_pages_behind_its_own_tokens_and_refuses_the_rest() {
         ("a token minted for another Region", other_region_token),
         (
             "a token another store minted",
-            encode_page_token(&PageTokenKey::new(), &job_scope(REGION), "etl_daily"),
+            encode_page_token(&PageTokens::new(), &job_scope(REGION), "etl_daily"),
         ),
         (
             "a token minted by the table listing",
