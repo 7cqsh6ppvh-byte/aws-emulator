@@ -335,14 +335,14 @@ async fn a_mentions_group_confidence_is_the_claim_its_links_hold() {
         );
 
         if *size == 1 {
-            // A group of one claims that nothing else in the document mentions its
-            // entity, which is a reading of the document and not an analytic truth —
-            // the grouping's own rules are what found no link — so it is reported
-            // below a certainty like every other confidence of this service.
-            assert!(
-                mention.group_score > 0.0 && mention.group_score < 1.0,
-                "case {case:?}: a group of one claims that the document mentions its \
-                 entity nowhere else, so expected a GroupScore inside (0, 1), got {}",
+            // A group of one claims only that its single mention relates to the entity
+            // that mention names: no coreference link had to be believed for it, and the
+            // group holds no other mention that could turn out to name something else.
+            // Nothing is left open, so it is reported as the certainty it is.
+            assert_eq!(
+                mention.group_score, 1.0,
+                "case {case:?}: a group of one rests on no link at all, so expected a \
+                 GroupScore of 1, got {}",
                 mention.group_score
             );
             opened.push((case, *size, mention.group_score));

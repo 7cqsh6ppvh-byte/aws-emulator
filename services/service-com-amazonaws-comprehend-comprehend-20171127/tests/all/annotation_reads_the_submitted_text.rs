@@ -23,9 +23,10 @@
 //!    complement is a body (what one joins, founds or acquires). `OTHER` stays the
 //!    catch-all for a name no member applies to.
 //! 4. A mention's `GroupScore` is the confidence of a grouping claim, so it follows the
-//!    mention and the links behind it and is never reported as a certainty — a group of
-//!    ONE claims that the document mentions its entity nowhere else, which is a reading
-//!    of the document like any other.
+//!    mention and the links behind it — a group SEVERAL mentions share rests on the
+//!    coreference links that put them there and is reported below a certainty, while a
+//!    group of ONE claims only that its single mention relates to the entity that mention
+//!    names, which rests on no link at all.
 
 use serde_json::{json, Value};
 
@@ -497,7 +498,7 @@ const GROUP_ROWS: &[(&str, &str, &str, usize)] = &[
 ];
 
 #[tokio::test]
-async fn a_mention_group_confidence_follows_the_claim_it_makes_and_is_never_saturated() {
+async fn a_mention_group_confidence_follows_the_claim_it_makes() {
     let comprehend = Comprehend::new();
     let mut reported: Vec<(&str, f64)> = Vec::new();
 
@@ -531,13 +532,23 @@ async fn a_mention_group_confidence_follows_the_claim_it_makes_and_is_never_satu
 
         for (position, mention) in group.iter().enumerate() {
             let group_score = mention["GroupScore"].as_f64().unwrap_or(f64::NAN);
-            // A grouping claim is a reading of the document, so it is reported as a
-            // confidence and never as a certainty.
-            assert!(
-                group_score > 0.0 && group_score < 1.0,
-                "case {case:?}: expected mention {position}'s GroupScore inside (0, 1), \
-                 got {group_score} in {mention}"
-            );
+            // A group several mentions share rests on the links that put them there, so
+            // every mention of it is reported as a confidence; a group of one rests on
+            // no link and reports the certainty that its mention relates to its own
+            // entity.
+            if *size == 1 {
+                assert_eq!(
+                    group_score, 1.0,
+                    "case {case:?}: a group of one rests on no link at all, so expected a \
+                     GroupScore of 1, got {group_score} in {mention}"
+                );
+            } else {
+                assert!(
+                    group_score > 0.0 && group_score < 1.0,
+                    "case {case:?}: expected mention {position}'s GroupScore inside \
+                     (0, 1), got {group_score} in {mention}"
+                );
+            }
             // Text and offsets delimit the same characters of the submitted document.
             let begin = mention["BeginOffset"].as_u64().unwrap_or_default() as usize;
             let end = mention["EndOffset"].as_u64().unwrap_or_default() as usize;
@@ -560,8 +571,8 @@ async fn a_mention_group_confidence_follows_the_claim_it_makes_and_is_never_satu
             .unwrap_or_else(|| panic!("no case {wanted:?} in {reported:?}"))
     };
     // The claim follows the links behind it rather than being one shared literal: a
-    // group of one rests on nothing having linked into it, while a group of several
-    // rests on the weakest link holding it together.
+    // group of one rests on no link at all, while a group of several rests on the
+    // weakest link holding it together.
     assert!(
         score_of("a group of one") > score_of("the same name written twice"),
         "a group several mentions share claims more than a group of one, so expected a \
