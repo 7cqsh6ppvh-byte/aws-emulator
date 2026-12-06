@@ -30,8 +30,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops::types::{
     ContainerRegistryMap, DefinitionRepository, DefinitionRepositoryDetails, ETag, FileInformation,
-    ReadSetFiles, ReadSetS3Access, SequenceInformation, SequenceStoreS3Access, ShareDetails,
-    SseConfig, WorkflowParameter,
+    ImportReferenceSourceItem, ReadSetFiles, ReadSetS3Access, ReferenceFiles, SequenceInformation,
+    SequenceStoreS3Access, ShareDetails, SseConfig, WorkflowParameter,
 };
 
 /// What this service derives from the bytes of a read set it ingested: the per-file
@@ -43,6 +43,10 @@ pub use read_set_ingest::*;
 /// are formed.
 mod reference_stores;
 pub use reference_stores::*;
+
+/// The reference genomes a reference store holds and the import jobs that put them there.
+mod references;
+pub use references::*;
 
 /// The definition archive a workflow create carried, kept so a run has something to carry
 /// out.
@@ -1754,6 +1758,7 @@ pub enum IdempotencyScope {
     StartRun,
     CreateSequenceStore,
     CreateReferenceStore,
+    StartReferenceImportJob,
     CreateRunCache,
     CreateRunGroup,
     StartRunBatch,
@@ -1774,6 +1779,14 @@ pub struct ComAmazonawsOmicsOmicsState {
     /// Every reference store, keyed by its numeric id, in creation order for the same
     /// reason.
     pub reference_stores: BTreeMap<u64, ReferenceStore>,
+    /// Every genome reference, keyed by its numeric id, in creation order for the same
+    /// reason. Each record names the reference store that holds it, so one store's
+    /// references are the records that name it.
+    pub references: BTreeMap<u64, Reference>,
+    /// Every reference import job, keyed by its numeric id, in creation order for the same
+    /// reason. Each record names the reference store it imports into, so one store's jobs
+    /// are the records that name it.
+    pub reference_import_jobs: BTreeMap<u64, ReferenceImportJob>,
     /// Every multipart read set upload, keyed by its numeric upload id, in creation
     /// order for the same reason. Each record names the sequence store it writes into,
     /// so one store's uploads are the records that name it.
@@ -1803,6 +1816,8 @@ pub struct ComAmazonawsOmicsOmicsState {
     next_run_id: u64,
     next_sequence_store_id: u64,
     next_reference_store_id: u64,
+    next_reference_id: u64,
+    next_reference_import_job_id: u64,
     next_multipart_read_set_upload_id: u64,
     next_read_set_id: u64,
     next_run_cache_id: u64,
@@ -1828,6 +1843,9 @@ impl ComAmazonawsOmicsOmicsState {
         for read_set in self.read_sets.values_mut() {
             read_set.settle(now_ms);
         }
+        // A reference import job reaches its terminal status — and its sources become the
+        // references the import read for them — under the same rule.
+        self.settle_reference_imports(now_ms);
         // The batches settle LAST: a batch's own end state is read off the runs it submitted,
         // so it is graded on the statuses every other reader would report, and the runs this
         // settles INTO the store are settled as they are inserted.
@@ -2264,6 +2282,9 @@ impl ComAmazonawsOmicsOmicsState {
             IdempotencyScope::StartRun => self.runs.contains_key(&id),
             IdempotencyScope::CreateSequenceStore => self.sequence_stores.contains_key(&id),
             IdempotencyScope::CreateReferenceStore => self.reference_stores.contains_key(&id),
+            IdempotencyScope::StartReferenceImportJob => {
+                self.reference_import_jobs.contains_key(&id)
+            }
             IdempotencyScope::CreateRunCache => self.run_caches.contains_key(&id),
             IdempotencyScope::CreateRunGroup => self.run_groups.contains_key(&id),
             IdempotencyScope::StartRunBatch => self.run_batches.contains_key(&id),
@@ -2286,6 +2307,7 @@ impl ComAmazonawsOmicsOmicsState {
             let runs = &self.runs;
             let sequence_stores = &self.sequence_stores;
             let reference_stores = &self.reference_stores;
+            let reference_import_jobs = &self.reference_import_jobs;
             let run_caches = &self.run_caches;
             let run_groups = &self.run_groups;
             let run_batches = &self.run_batches;
@@ -2294,6 +2316,9 @@ impl ComAmazonawsOmicsOmicsState {
                 IdempotencyScope::StartRun => runs.contains_key(id),
                 IdempotencyScope::CreateSequenceStore => sequence_stores.contains_key(id),
                 IdempotencyScope::CreateReferenceStore => reference_stores.contains_key(id),
+                IdempotencyScope::StartReferenceImportJob => {
+                    reference_import_jobs.contains_key(id)
+                }
                 IdempotencyScope::CreateRunCache => run_caches.contains_key(id),
                 IdempotencyScope::CreateRunGroup => run_groups.contains_key(id),
                 IdempotencyScope::StartRunBatch => run_batches.contains_key(id),
@@ -2780,6 +2805,9 @@ pub enum AuditOutcome {
     SequenceStoreCreated,
     /// A reference store was minted and stored.
     ReferenceStoreCreated,
+    /// A reference import job was minted and stored against a reference store: the clock
+    /// owes it the terminal status its sources establish.
+    ReferenceImportJobStarted,
     /// A stored sequence store was removed from the store, with everything held inside it.
     SequenceStoreDeleted,
     /// A stored reference store was removed from the store, with the tags held on it.
@@ -2850,6 +2878,7 @@ impl AuditOutcome {
             Self::RunCancelled => "run-cancelled",
             Self::SequenceStoreCreated => "sequence-store-created",
             Self::ReferenceStoreCreated => "reference-store-created",
+            Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::ReferenceStoreDeleted => "reference-store-deleted",
             Self::MultipartReadSetUploadCreated => "multipart-read-set-upload-created",

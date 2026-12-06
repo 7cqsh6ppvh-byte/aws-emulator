@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetReferenceMetadata
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetReferenceMetadata`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports one genome reference from [`crate::state`]: every member below is read off the
+//! reference a `StartReferenceImportJob` source became, and the file blocks report what
+//! that import derived from the BYTES it ingested — each file's length, its parts and the
+//! digest of it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetReferenceMetadata::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting only: this handler writes nothing beyond the status transitions the clock
+//! already owed, so two reads of one reference report the same record. Its own
+//! documentation states that `tags` is not among the members ("This operation does not
+//! return tags").
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +169,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetReferenceMetadata` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetReferenceMetadataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetReferenceMetadata"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            GetReferenceMetadataErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // A reference is held BY a reference store, so there is no reference collection to
+        // reach when the store the path names is not one this emulator holds.
+        if registry.reference_store(&input.reference_store_id).is_none() {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.reference_store_id),
+            );
+            return Err(GetReferenceMetadataErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let Some(reference) = registry.reference(&input.reference_store_id, &input.id) else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(GetReferenceMetadataErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        let response = GetReferenceMetadataOutput {
+            id: reference.id.clone(),
+            arn: reference.arn.clone(),
+            reference_store_id: reference.reference_store_id.clone(),
+            md5: reference.md5.clone(),
+            status: Some(reference.status.clone()),
+            name: Some(reference.name.clone()),
+            description: reference.description.clone(),
+            creation_time: crate::state::timestamp(reference.creation_time_ms),
+            update_time: crate::state::timestamp(reference.update_time_ms),
+            // The source file the import ingested and the index it derived from that
+            // file's records, each reported from the stored bytes.
+            files: reference.files_output(),
+            creation_type: Some(reference.creation_type.clone()),
+            creation_job_id: Some(reference.creation_job_id.clone()),
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&input.id),
+        );
+
+        Ok(response)
     }
 }

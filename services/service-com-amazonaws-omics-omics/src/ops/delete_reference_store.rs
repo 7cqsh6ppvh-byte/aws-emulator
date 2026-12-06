@@ -170,14 +170,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The record goes in one step, under the state module's own rule, so nothing is
         // left holding an id no later call can reach. A store this emulator does not hold
         // is "not found" — which is what a second delete of the same store answers too,
-        // the first having retired it.
+        // the first having retired it. The references the store held and the import jobs
+        // that put them there go with it: each is readable only through the store that
+        // holds it.
         //
-        // No `ConflictException` branch: this operation refuses a store that still holds
-        // reference genomes, and no operation of this emulator stores one yet (the
-        // reference import and the reference reads are still scaffolded), so every store
-        // the registry holds is empty. A reference record this emulator gains is reclaimed
-        // with its store the way `remove_sequence_store` reclaims a sequence store's
-        // contents, and the emptiness check belongs with it.
+        // No `ConflictException` branch yet, although this operation refuses a store that
+        // still holds reference genomes: `DeleteReference` is still a scaffold in this
+        // crate, so nothing can empty a store that an import has filled, and refusing the
+        // store's own delete would leave a store no call could ever retire. The refusal
+        // belongs with the reference delete, where a caller first gains the means to
+        // satisfy it.
         let Some(store) = registry.remove_reference_store(&input.id) else {
             crate::state::audit(
                 Self::NAME,

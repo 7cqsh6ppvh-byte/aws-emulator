@@ -95,9 +95,16 @@ impl ComAmazonawsOmicsOmicsState {
     /// afterwards, so every later call that names it answers "not found" rather than
     /// reporting a store a caller has already retired. The store's own tags go with it —
     /// they live ON the record ([`ReferenceStore::tags`]) — which is the same reclamation
-    /// `DeleteSequenceStore` documents for a sequence store's tags.
+    /// `DeleteSequenceStore` documents for a sequence store's tags, and so do the
+    /// references it held and the import jobs that put them there
+    /// ([`ComAmazonawsOmicsOmicsState::remove_reference_store_contents`]): each lives
+    /// inside the store it names, so a record left behind would be one nothing could ever
+    /// read.
     pub fn remove_reference_store(&mut self, id: &str) -> Option<ReferenceStore> {
-        self.reference_stores.remove(&numeric_id(id)?)
+        let key = numeric_id(id)?;
+        let store = self.reference_stores.remove(&key)?;
+        self.remove_reference_store_contents(key);
+        Some(store)
     }
 
     /// Mint the next reference store id, from [`FIRST_SEQUENCE_STORE_ID`] plus

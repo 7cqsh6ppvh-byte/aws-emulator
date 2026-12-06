@@ -157,21 +157,36 @@ pub fn is_gzip(content: &[u8]) -> bool {
 ///
 /// The decoder reads at most [`MAX_READ_SET_BYTES`], the same ceiling that bounds the
 /// content a store holds, so a small stream that expands without bound cannot be made to
-/// fill this process. A stream that fails to decode yields the stored bytes, which is
-/// what a digest of "the data as ingested" means when nothing could be unframed from it.
+/// fill this process. A stream that fails to decode, or whose expansion is larger than
+/// that ceiling, yields the stored bytes, which is what a digest of "the data as ingested"
+/// means when nothing could be unframed from it.
 pub fn uncompressed_content(content: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    uncompressed_content_within(content, MAX_READ_SET_BYTES)
+        .unwrap_or(std::borrow::Cow::Borrowed(content))
+}
+
+/// The same data, when it fits inside `ceiling` bytes, and `None` when it does not.
+///
+/// What a caller with a BUDGET reads — an ingest that may hold only what is left of a
+/// store's own ceiling ([`crate::state::MAX_REFERENCE_BYTES`]) — so the bound is the
+/// caller's rather than this module's: the decoder is given one byte past `ceiling` and
+/// nothing larger is ever held, which is what keeps the memory one caller-supplied object
+/// can take inside the memory its store is allowed to end up with. A stream that fails to
+/// decode answers `None` too: nothing could be unframed from it.
+pub fn uncompressed_content_within(
+    content: &[u8],
+    ceiling: usize,
+) -> Option<std::borrow::Cow<'_, [u8]>> {
     if !is_gzip(content) {
-        return std::borrow::Cow::Borrowed(content);
+        return (content.len() <= ceiling).then_some(std::borrow::Cow::Borrowed(content));
     }
     use std::io::Read;
     let mut data = Vec::new();
-    let decoded = flate2::read::MultiGzDecoder::new(content)
-        .take(MAX_READ_SET_BYTES as u64)
-        .read_to_end(&mut data);
-    match decoded {
-        Ok(_) => std::borrow::Cow::Owned(data),
-        Err(_) => std::borrow::Cow::Borrowed(content),
-    }
+    flate2::read::MultiGzDecoder::new(content)
+        .take(ceiling as u64 + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() <= ceiling).then_some(std::borrow::Cow::Owned(data))
 }
 
 /// The read and base counts of the FASTQ records `sequence_data` holds — how many reads

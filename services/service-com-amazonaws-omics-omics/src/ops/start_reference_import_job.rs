@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReferenceImportJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartReferenceImportJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Imports reference genomes from Amazon S3 into a reference store and PERSISTS both the
+//! job and its product in [`crate::state`].
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartReferenceImportJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this handler does, in the order it does it:
+//!
+//! 1. resolves the reference store the path names — a job is held BY a store, so an id no
+//!    store carries is the modelled 404 — and answers a replayed `clientToken` with the
+//!    job the first call created, which is what the token is documented for ("To ensure
+//!    that jobs don't run multiple times");
+//! 2. stores the job in the modelled non-terminal `SUBMITTED`, one record per source the
+//!    request named, and answers from that record;
+//! 3. READS each source's FASTA file out of this emulator's own Amazon S3, over the
+//!    in-process hop every emulated service reaches another through, and derives from
+//!    those bytes what the reference will report: the digest of the file as ingested and
+//!    the FASTA index of its records;
+//! 4. arms the clock, which is what moves the job to its terminal status and turns each
+//!    source that was read into a reference of the store
+//!    ([`crate::state::ComAmazonawsOmicsOmicsState::settle_reference_imports`]) — so the
+//!    job's outcome is what its sources established and never a status set for work
+//!    nothing did.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +179,338 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartReferenceImportJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartReferenceImportJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Every string length and pattern on this input — the store id, the role ARN, each
+        // source's `s3://` location and name — is a modelled constraint the centralized
+        // walk has already refused anything outside of, as is the 1..100 length of
+        // `sources`. A source's `tags` map carries NO modelled length, so its bound is
+        // checked here, under the one rule every tag-storing operation in this crate
+        // applies.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            StartReferenceImportJobErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        for source in &input.sources {
+            if let Some(why) = crate::state::tag_bounds_rejection(source.tags.as_ref()) {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(StartReferenceImportJobErrorModeled::ValidationException(
+                    ValidationException { message: why },
+                )
+                .into());
+            }
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+
+        // Resolve the store and any replayed token BEFORE anything is read: a start
+        // against a store this emulator does not hold reads no object, and a replayed
+        // token answers with the job the first call started rather than importing twice.
+        // The same guard reads what is LEFT of the store's byte ceiling, which is the
+        // budget the reads below are bounded by.
+        let mut remaining = {
+            let mut registry = state.lock();
+            registry.settle(crate::state::now_epoch_millis());
+            match resolved(&mut registry, &input) {
+                Ok(Some(job)) => {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        crate::state::AuditOutcome::NoChange,
+                        Some(&job.id),
+                    );
+                    return Ok(job);
+                }
+                Ok(None) => {}
+                Err(refusal) => {
+                    crate::state::audit(
+                        Self::NAME,
+                        ctx,
+                        refused_as(&refusal),
+                        Some(&input.reference_store_id),
+                    );
+                    return Err(refusal.into());
+                }
+            }
+            crate::state::MAX_REFERENCE_BYTES
+                .saturating_sub(registry.reference_bytes_held(&input.reference_store_id))
+        };
+
+        // CARRY THE IMPORT OUT: each source's file is read out of the object store that
+        // holds it, and what the reference reports is derived from those bytes. Nothing
+        // here holds the state guard — the read awaits — and nothing reaches outside this
+        // process: the hop is the emulator's own in-process transport.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartReferenceImportJob"))
+        // Every read is bounded BEFORE it allocates, by what is left of the budget above
+        // and never by more than one file's own ceiling, and the budget is spent down by
+        // what each source really held: a start can therefore never hold more bytes at
+        // once than the store it imports into is allowed to end up with, however many
+        // sources it names and whatever each one expands to. A start with nothing left to
+        // spend is the modelled quota refusal rather than a read nothing could keep.
+        let mut ingested = Vec::with_capacity(input.sources.len());
+        for source in &input.sources {
+            if remaining == 0 {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::QuotaExceeded,
+                    Some(&input.reference_store_id),
+                );
+                return Err(store_is_full(&input.reference_store_id).into());
+            }
+            let read = crate::state::ingest_reference_source(
+                ctx.callback(),
+                &region,
+                &source.source_file,
+                remaining,
+            )
+            .await;
+            if let Ok(held) = &read {
+                remaining = remaining.saturating_sub(held.held_bytes());
+            }
+            ingested.push(read);
+        }
+
+        // The job is stored with what those reads established and with the clock ALREADY
+        // armed, so a job this emulator holds is always one the clock owes its terminal
+        // status: there is no window in which a record exists that nothing will ever
+        // finish. The store and the token are resolved once more, because both can have
+        // changed while the sources were being read.
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+        match resolved(&mut registry, &input) {
+            Ok(Some(job)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NoChange,
+                    Some(&job.id),
+                );
+                return Ok(job);
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    refused_as(&refusal),
+                    Some(&input.reference_store_id),
+                );
+                return Err(refusal.into());
+            }
+        }
+
+        // The content those reads produced is held in this process, so the store's byte
+        // ceiling is checked once more against the registry as it stands now: the budget
+        // above bounded what this request could hold, and this is what bounds what the
+        // STORE ends up holding, whatever else was imported while the sources were read.
+        let ingested_bytes: usize = ingested
+            .iter()
+            .filter_map(|outcome| outcome.as_ref().ok())
+            .map(crate::state::IngestedReference::held_bytes)
+            .sum();
+        let bytes_after =
+            registry.reference_bytes_held(&input.reference_store_id) + ingested_bytes;
+        if bytes_after > crate::state::MAX_REFERENCE_BYTES {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::QuotaExceeded,
+                Some(&input.reference_store_id),
+            );
+            return Err(store_is_full(&input.reference_store_id).into());
+        }
+
+        let (key, id) = registry.next_reference_import_job_id();
+        let job = crate::state::ReferenceImportJob {
+            id: id.clone(),
+            reference_store_id: input.reference_store_id.clone(),
+            role_arn: input.role_arn.clone(),
+            // The job is accepted here and finished by the clock, so it is stored in the
+            // modelled non-terminal status a caller reading it straight away observes. The
+            // terminal status is set by the transition that lands on it (see
+            // `settle_reference_imports`), never here.
+            status: crate::state::REFERENCE_IMPORT_JOB_STATUS_SUBMITTED.to_string(),
+            status_message: None,
+            creation_time_ms: now_ms,
+            completion_time_ms: None,
+            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            region,
+            sources: input
+                .sources
+                .iter()
+                .zip(ingested)
+                .map(|(source, outcome)| crate::state::ReferenceImportSource {
+                    source_file: source.source_file.clone(),
+                    name: source.name.clone(),
+                    description: source.description.clone(),
+                    tags: source
+                        .tags
+                        .clone()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .collect(),
+                    status: crate::state::REFERENCE_IMPORT_SOURCE_STATUS_NOT_STARTED.to_string(),
+                    // What the read established: the content the clock turns into a
+                    // reference, or the reason this source could not be imported.
+                    status_message: outcome.as_ref().err().map(|why| why.to_string()),
+                    reference_id: None,
+                    ingested: outcome.ok(),
+                })
+                .collect(),
+        };
+        let response = reported(&job);
+        registry.reference_import_jobs.insert(key, job);
+        // `clientToken` is optional, so only a request that presented one can be deduped;
+        // nothing is remembered for a request that carried none.
+        if let Some(token) = input.client_token {
+            registry.remember(
+                crate::state::IdempotencyScope::StartReferenceImportJob,
+                token,
+                key,
+            );
+        }
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::ReferenceImportJobStarted,
+            Some(&id),
+        );
+
+        Ok(response)
+    }
+}
+
+/// What the registry says about this start, asked once before any source is read and once
+/// more before the job is stored: `None` to go ahead, the job a replayed `clientToken`
+/// already started, or the modelled refusal.
+///
+/// One function for both, so the two asks cannot disagree about which stores exist, which
+/// token has been seen and which ceilings are met.
+fn resolved(
+    registry: &mut crate::state::ComAmazonawsOmicsOmicsState,
+    input: &StartReferenceImportJobInput,
+) -> Result<Option<StartReferenceImportJobOutput>, StartReferenceImportJobErrorModeled> {
+    // A reference import job is held BY a reference store, so there is no job collection
+    // to reach when the store the path names is not one this emulator holds.
+    if registry.reference_store(&input.reference_store_id).is_none() {
+        return Err(
+            StartReferenceImportJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            ),
+        );
+    }
+
+    // A replayed `clientToken` answers with the job the first call started: same id, same
+    // status, same creation time, and no second import. It answers that way only for the
+    // STORE that job imports into — a job is held by its store, so the same token
+    // presented for another store names no job of that store and starts one.
+    if let Some(token) = input.client_token.as_deref() {
+        if let Some(key) =
+            registry.replayed(crate::state::IdempotencyScope::StartReferenceImportJob, token)
+        {
+            let job = registry.reference_import_jobs.get(&key).ok_or_else(|| {
+                StartReferenceImportJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the import job this clientToken started is no longer held"
+                            .to_string(),
+                    },
+                )
+            })?;
+            if job.reference_store_id == input.reference_store_id {
+                return Ok(Some(reported(job)));
+            }
+        }
+    }
+
+    // Both collections a start grows are finite: one past either ceiling is refused rather
+    // than growing it, the way the service refuses one past its quota.
+    let jobs_held = registry
+        .reference_import_jobs_for(&input.reference_store_id)
+        .count();
+    if jobs_held >= crate::state::MAX_REFERENCE_IMPORT_JOBS {
+        return Err(
+            StartReferenceImportJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "reference store {} already holds the maximum of {} import jobs",
+                        input.reference_store_id,
+                        crate::state::MAX_REFERENCE_IMPORT_JOBS
+                    ),
+                },
+            ),
+        );
+    }
+    let references_after =
+        registry.references_for(&input.reference_store_id).count() + input.sources.len();
+    if references_after > crate::state::MAX_REFERENCES {
+        return Err(
+            StartReferenceImportJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "reference store {} would hold {references_after} references, more than \
+                         the {} this service accepts for one store",
+                        input.reference_store_id,
+                        crate::state::MAX_REFERENCES
+                    ),
+                },
+            ),
+        );
+    }
+    Ok(None)
+}
+
+/// How a start is refused when the reference store it imports into cannot hold what it
+/// would add: the modelled `ServiceQuotaExceededException`, stated once so the refusal
+/// reads the same whether the ceiling was met before a source was read or after.
+fn store_is_full(reference_store_id: &str) -> StartReferenceImportJobErrorModeled {
+    StartReferenceImportJobErrorModeled::ServiceQuotaExceededException(
+        ServiceQuotaExceededException {
+            message: format!(
+                "reference store {reference_store_id} already holds the maximum of {} \
+                 reference bytes this service accepts for one store",
+                crate::state::MAX_REFERENCE_BYTES
+            ),
+        },
+    )
+}
+
+/// The audit outcome one of [`resolved`]'s refusals is recorded under, so the record says
+/// which kind of answer the caller got.
+fn refused_as(refusal: &StartReferenceImportJobErrorModeled) -> crate::state::AuditOutcome {
+    match refusal {
+        StartReferenceImportJobErrorModeled::ResourceNotFoundException(_) => {
+            crate::state::AuditOutcome::NotFound
+        }
+        StartReferenceImportJobErrorModeled::ServiceQuotaExceededException(_) => {
+            crate::state::AuditOutcome::QuotaExceeded
+        }
+        _ => crate::state::AuditOutcome::StoreUnavailable,
+    }
+}
+
+/// This operation's response for `job`, read from the stored record alone, so a fresh
+/// start and a replayed `clientToken` answer with exactly the same members.
+fn reported(job: &crate::state::ReferenceImportJob) -> StartReferenceImportJobOutput {
+    StartReferenceImportJobOutput {
+        id: job.id.clone(),
+        reference_store_id: job.reference_store_id.clone(),
+        role_arn: job.role_arn.clone(),
+        status: job.status.clone(),
+        creation_time: crate::state::timestamp(job.creation_time_ms),
     }
 }

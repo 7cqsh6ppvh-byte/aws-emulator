@@ -38,6 +38,10 @@ flate2 = "1"
 # `noodles-fastq`: the FASTQ record reader the ingested file's reads and bases are counted
 # with, so no FASTQ parser is hand-written here.
 noodles-fastq = "0.24"
+# `noodles-fasta`: the FASTA reader and the FASTA INDEX (`.fai`) writer an imported
+# reference genome is indexed with — a reference store stores reference genomes in FASTA
+# format — so neither that format nor its index is parsed or serialized by hand here.
+noodles-fasta = "0.56"
 # The in-process Amazon S3 client a completed run's outputs are written through (built once
 # in `service-common::s3_client`): only the types that write needs, so no transport, no
 # credentials provider and no retry machinery of this SDK is compiled in. The write is
