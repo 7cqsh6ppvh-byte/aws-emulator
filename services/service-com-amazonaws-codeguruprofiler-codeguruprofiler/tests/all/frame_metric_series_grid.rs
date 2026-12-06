@@ -1189,3 +1189,259 @@ async fn the_series_holds_the_period_over_the_resolution() {
         );
     }
 }
+
+/// One row of the upper-bound table: the resolution asked for, where the period starts
+/// relative to an aligned window of that resolution, and how many whole windows of it the
+/// period covers.
+struct BoundaryCase {
+    label: &'static str,
+    /// `targetResolution` as sent, or `None` to send none — the series is then reported at
+    /// the service's finest aggregation period.
+    requested: Option<&'static str>,
+    /// The reported resolution's length in seconds.
+    step: i64,
+    /// How far past the aligned window beginning at [`DAY_START`] the period starts.
+    /// Always shorter than one step, so the window holding the start is that one.
+    offset: i64,
+    /// How many whole windows of the resolution the period covers: its length is that many
+    /// steps, so the period's end closes the last covered window.
+    windows: i64,
+}
+
+/// The upper-bound table. Rows differ along what the rule generalises over: the resolution
+/// (each of the three the model's `AggregationPeriod` declares, and none asked for),
+/// whether the period's bounds are themselves aligned to that resolution — so the instant
+/// past the last step is the period's own end, or an instant inside the window the period
+/// ends part-way through — and how many windows the period covers, from one up to the
+/// longest period the operation reports over.
+fn boundary_cases() -> Vec<BoundaryCase> {
+    vec![
+        BoundaryCase {
+            label: "five-minute steps over an aligned hour",
+            requested: Some("PT5M"),
+            step: FIVE_MINUTES,
+            offset: 0,
+            windows: 12,
+        },
+        BoundaryCase {
+            label: "five-minute steps over an hour whose bounds are not window-aligned",
+            requested: Some("PT5M"),
+            step: FIVE_MINUTES,
+            offset: 137,
+            windows: 12,
+        },
+        BoundaryCase {
+            label: "five-minute steps over a half hour starting just short of a window",
+            requested: Some("PT5M"),
+            step: FIVE_MINUTES,
+            offset: FIVE_MINUTES - 1,
+            windows: 6,
+        },
+        BoundaryCase {
+            label: "hourly steps over the longest period, aligned",
+            requested: Some("PT1H"),
+            step: HOUR,
+            offset: 0,
+            windows: 24,
+        },
+        BoundaryCase {
+            label: "hourly steps over twenty-three unaligned hours",
+            requested: Some("PT1H"),
+            step: HOUR,
+            offset: HOUR - 1,
+            windows: 23,
+        },
+        BoundaryCase {
+            label: "daily steps over an aligned day",
+            requested: Some("P1D"),
+            step: DAY,
+            offset: 0,
+            windows: 1,
+        },
+        BoundaryCase {
+            label: "daily steps over an unaligned day",
+            requested: Some("P1D"),
+            step: DAY,
+            offset: HOUR,
+            windows: 1,
+        },
+        BoundaryCase {
+            label: "no resolution asked for steps by five minutes",
+            requested: None,
+            step: FIVE_MINUTES,
+            offset: 7,
+            windows: 3,
+        },
+    ]
+}
+
+/// The frame the profile stored INSIDE the last covered window records.
+const INSIDE_FRAME: &str = "Inside";
+
+/// The frame the profile stored at the first instant PAST the last covered window records.
+const PAST_FRAME: &str = "Past";
+
+/// The frame both profiles record beside the one they are named for, so the root frame of
+/// each document records more than the named frame alone.
+const OTHER_FRAME: &str = "Other";
+
+/// The share `AggregatedRelativeTotalTime` reports for a frame credited four of the five
+/// `RUNNABLE` samples a document records: the named frame's count over the root frame's.
+const INSIDE_SHARE: f64 = 0.8;
+
+/// A document recording four `RUNNABLE` samples under `frame` and one under
+/// [`OTHER_FRAME`], so a metric asking about `frame` scores [`INSIDE_SHARE`] and one asking
+/// about any other name has no metric data at all.
+fn profile_recording(frame: &str) -> Vec<u8> {
+    let mut callgraph = serde_json::Map::new();
+    callgraph.insert(frame.to_string(), serde_json::json!({ "RUNNABLE": 4 }));
+    callgraph.insert(OTHER_FRAME.to_string(), serde_json::json!({ "RUNNABLE": 1 }));
+    serde_json::to_vec(&profile_of(serde_json::Value::Object(callgraph)))
+        .expect("a serializable document")
+}
+
+/// A group holding two profiles: one received at `inside_at`, inside the last window the
+/// period covers, recording [`INSIDE_FRAME`], and one received at `boundary` — the first
+/// instant the series does not report on — recording [`PAST_FRAME`].
+async fn group_across_the_boundary(
+    harness: &Harness,
+    name: &str,
+    inside_at: i64,
+    boundary: i64,
+) {
+    create_group(harness, name).await;
+    for frame in [INSIDE_FRAME, PAST_FRAME] {
+        let posted = harness
+            .post_agent_profile(name, "application/json", None, profile_recording(frame))
+            .await;
+        assert_eq!(
+            posted.status,
+            204,
+            "posting the {frame} profile to {name} must succeed, got {} {}",
+            posted.status,
+            String::from_utf8_lossy(&posted.body)
+        );
+    }
+    place_receipts(harness, name, &[inside_at, boundary]);
+}
+
+/// RULE: the series is the requested period sliced into WHOLE windows of the reported
+/// resolution, so its upper bound is HALF-OPEN — the window the last step closes is the
+/// last one ending at or before the period's end, and the window beginning where that one
+/// ends opens no step, however a request names the period and whatever its resolution. So
+/// no instant at or after the period's end is reported, as a step or as an unprocessed
+/// instance, and the data a group holds there is reported in no value position; every
+/// requested metric's `values` carry exactly one position per reported step, because the
+/// two lists are read index by index.
+#[tokio::test]
+async fn the_window_past_the_period_opens_no_step() {
+    let harness = Harness::new();
+
+    for (index, case) in boundary_cases().into_iter().enumerate() {
+        let label = case.label;
+        let name = format!("series-boundary-{index}");
+        let start = DAY_START + case.offset;
+        let end = start + case.windows * case.step;
+        // The windows the period covers, predicted by the one shared reading of the rule,
+        // and the window that begins where the last of them ends: the first instant the
+        // series must not report.
+        let covered = covered_windows(start, end, case.step);
+        let boundary = covered.last().copied().expect("a covered window") + case.step;
+        // Inside the last covered window, and inside the requested period: the step whose
+        // value proves the series still reports the window its end closes.
+        let inside_at = start.max(boundary - case.step) + 30;
+        group_across_the_boundary(&harness, &name, inside_at, boundary).await;
+
+        let mut query = format!("?startTime={}&endTime={}", iso(start), iso(end));
+        if let Some(requested) = case.requested {
+            query.push_str(&format!("&targetResolution={requested}"));
+        }
+        let metrics = [
+            frame_metric(INSIDE_FRAME, &["RUNNABLE"]),
+            frame_metric(PAST_FRAME, &["RUNNABLE"]),
+        ];
+        let answer = frame_metric_data(&harness, &name, &query, &metrics).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {label:?}: expected 200, got {} {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+
+        let reported = end_times(&answer);
+        assert_eq!(
+            reported, covered,
+            "case {label:?}: expected the covered windows {covered:?}, got {reported:?}"
+        );
+        let steps = usize::try_from(case.windows).expect("a small step count");
+        assert_eq!(
+            reported.len(),
+            steps,
+            "case {label:?}: a period of {} windows of {} seconds holds {steps} steps, got \
+             {}: {reported:?}",
+            case.windows,
+            case.step,
+            reported.len()
+        );
+        assert!(
+            reported.iter().all(|at| *at < end),
+            "case {label:?}: no step may begin at or after the period's end {end}, got \
+             {reported:?}"
+        );
+        assert!(
+            !reported.contains(&boundary),
+            "case {label:?}: the window beginning at {boundary} is not covered by the \
+             period, so it opens no step, got {reported:?}"
+        );
+
+        let unprocessed = unprocessed_end_times(&answer);
+        let past: Vec<i64> = unprocessed
+            .values()
+            .flatten()
+            .copied()
+            .filter(|at| *at >= boundary)
+            .collect();
+        assert!(
+            past.is_empty(),
+            "case {label:?}: no instance at or past {boundary} may be reported, got {past:?} \
+             in {unprocessed:?}"
+        );
+
+        assert_eq!(
+            datum_count(&answer),
+            metrics.len(),
+            "case {label:?}: expected one datum per requested metric, got {}",
+            datum_count(&answer)
+        );
+        for (position, metric) in metrics.iter().enumerate() {
+            let (echoed, values) = datum(&answer, position);
+            assert_eq!(
+                &echoed, metric,
+                "case {label:?}: datum {position} must answer for the metric asked about, \
+                 got {echoed:?}"
+            );
+            assert_eq!(
+                values.len(),
+                reported.len(),
+                "case {label:?}: metric {position} is read index by index against the steps, \
+                 so it carries one position per step, got {} for {}: {values:?}",
+                values.len(),
+                reported.len()
+            );
+            for step in 0..values.len() {
+                // The profile stored inside the last covered window scores its step; the
+                // profile stored at the boundary belongs to no step of the series, so the
+                // metric asking about ITS frame has no data anywhere.
+                let expected = (position == 0 && step + 1 == reported.len())
+                    .then_some(INSIDE_SHARE);
+                assert_value(
+                    &values,
+                    step,
+                    expected,
+                    &format!("{label} / metric {position} / step {step}"),
+                );
+            }
+        }
+    }
+}
