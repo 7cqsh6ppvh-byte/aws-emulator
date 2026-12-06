@@ -33,7 +33,7 @@ const REASON_MISSING: &str = "Missing";
 /// Values that satisfy the modelled `@length` of a query member (`1..200` on
 /// Geocode, SearchText, Autocomplete and Suggest alike) while spelling no word at
 /// all: the separator classes a caller can type.
-const WORDLESS: [(&str, &str); 6] = [
+pub(crate) const WORDLESS: [(&str, &str); 6] = [
     ("spaces", "   "),
     ("single-space", " "),
     ("tab-and-newline", "\t\n"),
