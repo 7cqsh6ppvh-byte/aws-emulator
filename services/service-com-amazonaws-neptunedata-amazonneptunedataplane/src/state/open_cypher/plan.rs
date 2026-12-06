@@ -38,7 +38,7 @@ use ::serde_json::Value;
 use super::super::property_graph::PropertyGraph;
 use super::{
     aggregates, nesting_depth, validated, writes_the_graph, Budget, QueryFailure, QueryRun,
-    MAX_QUERY_CHARS, MAX_QUERY_NESTING_DEPTH, MAX_QUERY_WORK_UNITS, QUERY_STACK_BYTES,
+    MAX_QUERY_CHARS, MAX_QUERY_NESTING_DEPTH, MAX_QUERY_WORK_UNITS,
 };
 
 /// The modes `explainMode` takes.
@@ -205,40 +205,31 @@ pub fn explain_query(
     // function's, never the store's: it is dropped when the report is written, which is
     // what makes an explain a read.
     let mut scratch = PropertyGraph::default();
-    ::std::thread::scope(|scope| {
-        // Parsing and evaluation both descend through the query, so they run on a thread
-        // with a stack sized for the text this engine admits — the same stack the query
-        // endpoint gives a run.
-        let planned = ::std::thread::Builder::new()
-            .stack_size(QUERY_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let parsed = ::opencypher::parse(source).map_err(|refused| {
-                    QueryFailure::Malformed {
-                        reason: super::super::open_cypher_parse_failure(
-                            source,
-                            &refused.message,
-                            refused.span.start..refused.span.end,
-                        ),
-                    }
-                })?;
-                validated(&parsed, &parameters)?;
-                let measured = if mode.measured() {
-                    Some(evaluated(graph, &mut scratch, source, &parsed, &parameters, deadline)?)
-                } else {
-                    None
-                };
-                report(source, &parsed, graph, &parameters, mode, measured.as_ref())
-            });
-        match planned {
-            Ok(handle) => handle.join().unwrap_or_else(|_| {
-                Err(QueryFailure::Interrupted(
-                    "the openCypher engine did not finish explaining this query".to_string(),
-                ))
-            }),
-            Err(refused) => Err(QueryFailure::Interrupted(format!(
-                "the openCypher engine could not start a run: {refused}"
-            ))),
-        }
+    // Parsing and evaluation both descend through the query, so they run on a thread with a
+    // stack sized for the text this engine admits — the same thread, with the same
+    // containment of a run that ends without an answer, the query endpoint gives a run.
+    super::on_query_thread(super::EXPLAIN_UNFINISHED, || {
+        let parsed = ::opencypher::parse(source).map_err(|refused| QueryFailure::Malformed {
+            reason: super::super::open_cypher_parse_failure(
+                source,
+                &refused.message,
+                refused.span.start..refused.span.end,
+            ),
+        })?;
+        validated(&parsed, &parameters)?;
+        let measured = if mode.measured() {
+            Some(evaluated(
+                graph,
+                &mut scratch,
+                source,
+                &parsed,
+                &parameters,
+                deadline,
+            )?)
+        } else {
+            None
+        };
+        report(source, &parsed, graph, &parameters, mode, measured.as_ref())
     })
 }
 

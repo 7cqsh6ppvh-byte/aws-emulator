@@ -210,6 +210,12 @@ pub const MAX_REGEX_PROGRAM_BYTES: usize = 1 << 20;
 /// cause.
 pub const QUERY_STACK_BYTES: usize = 32 * 1024 * 1024;
 
+/// What a run that ended without an answer is reported as, by the endpoint that ran it:
+/// the query endpoint, and the explain endpoint whose report needs the same run.
+pub(super) const QUERY_UNFINISHED: &str = "the openCypher engine did not finish this query";
+pub(super) const EXPLAIN_UNFINISHED: &str =
+    "the openCypher engine did not finish explaining this query";
+
 /// Why a query this data plane was handed could not be answered.
 ///
 /// Each variant is a different fact about the REQUEST, which is why they are kept apart:
@@ -532,6 +538,48 @@ pub fn nesting_depth(query: &str) -> usize {
     deepest
 }
 
+/// Run `work` on a thread of this engine's own, and answer what it answered.
+///
+/// TWO things this is what gives a run. The thread carries a stack sized for the text this
+/// engine admits ([`QUERY_STACK_BYTES`]), so a deeply nested query cannot overflow the
+/// stack the request arrived on. And a run that ends WITHOUT an answer becomes one here:
+/// `unfinished` is reported to the single caller whose query ended that way, so neither the
+/// store's lock nor the process is lost with it.
+///
+/// Containing that inside the thread is what makes it hold: a scope records a thread that
+/// unwound and ends by raising it again — joining the thread reads the payload but clears
+/// nothing — so the unwind has to be turned into an answer before the thread ends. The
+/// borrows the closure carries are asserted unwind-safe because nothing outside this call
+/// observes them afterwards: the caller is handed the failure, and a run that did not
+/// finish writes nothing back to the store (every writing run is applied to a copy that
+/// only a finished run installs).
+fn on_query_thread<T: Send>(
+    unfinished: &str,
+    work: impl FnOnce() -> Result<T, QueryFailure> + Send,
+) -> Result<T, QueryFailure> {
+    ::std::thread::scope(|scope| {
+        // ONE thread per run, and a run only starts once its caller holds the store's
+        // lock, so this engine never has more than one evaluation in flight.
+        let started = ::std::thread::Builder::new()
+            .stack_size(QUERY_STACK_BYTES)
+            .spawn_scoped(scope, || {
+                ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| Err(QueryFailure::Interrupted(unfinished.to_string())))
+            });
+        match started {
+            // The join is the second line of defence: the answer is already a `Result`
+            // whatever the run did, so this arm is reached only if the thread ended in a
+            // way the containment above cannot see.
+            Ok(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err(QueryFailure::Interrupted(unfinished.to_string()))),
+            Err(refused) => Err(QueryFailure::Interrupted(format!(
+                "the openCypher engine could not start a run: {refused}"
+            ))),
+        }
+    })
+}
+
 /// The rows `query` answers with, as this service spells them on the wire, after applying
 /// whatever `query` writes to `graph`.
 ///
@@ -540,10 +588,10 @@ pub fn nesting_depth(query: &str) -> usize {
 ///
 /// A query that WRITES is applied to a copy of the graph and replaces the stored one only
 /// once the whole query has succeeded, so a query that fails part-way changes nothing.
-/// Parsing and evaluation happen on a thread of this engine's own ([`QUERY_STACK_BYTES`]),
-/// so a deeply nested query cannot overflow the stack the request arrived on, and a run
-/// that ends without an answer is reported as a server-side failure rather than taking
-/// the process with it.
+/// Parsing and evaluation happen on a thread of this engine's own (see
+/// [`on_query_thread`]), so a deeply nested query cannot overflow the stack the request
+/// arrived on, and a run that ends without an answer is reported as a server-side failure
+/// rather than taking the process with it.
 pub fn run_query(
     graph: &mut PropertyGraph,
     source: &str,
@@ -566,62 +614,43 @@ pub fn run_query(
     }
 
     let mut working = PropertyGraph::default();
-    let answered = ::std::thread::scope(|scope| {
-        // ONE thread per run, and a run only starts once its caller holds the store's
-        // lock, so this engine never has more than one evaluation in flight. The thread
-        // is what gives the run a stack of its own, and what keeps a run that ends
-        // without an answer from taking the process with it: the panic is reported as a
-        // server-side failure to the one caller whose query caused it.
-        let run = ::std::thread::Builder::new()
-            .stack_size(QUERY_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let parsed = ::opencypher::parse(source).map_err(|refused| {
-                    // The refusal is worded the way the openCypher endpoint words one,
-                    // from the parser's own report: what it could not read, what it
-                    // expected there, and where in THIS query it stopped.
-                    QueryFailure::Malformed {
-                        reason: super::open_cypher_parse_failure(
-                            source,
-                            &refused.message,
-                            refused.span.start..refused.span.end,
-                        ),
-                    }
-                })?;
-                // Semantic checks a query is refused by BEFORE it is evaluated, so what
-                // the engine answers does not depend on whether the graph happens to
-                // hold a row the clause in question would have been evaluated for.
-                validated(&parsed, &parameters)?;
-                let writes = writes_the_graph(&parsed);
-                if writes {
-                    // The copy is what makes the whole query atomic: it is written to,
-                    // and only a query that finished replaces the stored graph.
-                    working = graph.clone();
-                }
-                let target: &mut PropertyGraph = if writes { &mut working } else { &mut *graph };
-                let mut run = QueryRun {
-                    graph: target,
+    let answered = on_query_thread(QUERY_UNFINISHED, || {
+        let parsed = ::opencypher::parse(source).map_err(|refused| {
+            // The refusal is worded the way the openCypher endpoint words one, from the
+            // parser's own report: what it could not read, what it expected there, and
+            // where in THIS query it stopped.
+            QueryFailure::Malformed {
+                reason: super::open_cypher_parse_failure(
                     source,
-                    parameters,
-                    budget: Budget::of(MAX_QUERY_WORK_UNITS, deadline),
-                    // A query answered through the query endpoint is run UNTRACED: the
-                    // per-operator measurements only an explain reports are only taken
-                    // when one is asked for.
-                    trace: None,
-                };
-                let result = run.execute(&parsed)?;
-                let rendered = run.rendered(&result)?;
-                Ok((writes, rendered))
-            });
-        match run {
-            Ok(handle) => handle.join().unwrap_or_else(|_| {
-                Err(QueryFailure::Interrupted(
-                    "the openCypher engine did not finish this query".to_string(),
-                ))
-            }),
-            Err(refused) => Err(QueryFailure::Interrupted(format!(
-                "the openCypher engine could not start a run: {refused}"
-            ))),
+                    &refused.message,
+                    refused.span.start..refused.span.end,
+                ),
+            }
+        })?;
+        // Semantic checks a query is refused by BEFORE it is evaluated, so what the engine
+        // answers does not depend on whether the graph happens to hold a row the clause in
+        // question would have been evaluated for.
+        validated(&parsed, &parameters)?;
+        let writes = writes_the_graph(&parsed);
+        if writes {
+            // The copy is what makes the whole query atomic: it is written to, and only a
+            // query that finished replaces the stored graph.
+            working = graph.clone();
         }
+        let target: &mut PropertyGraph = if writes { &mut working } else { &mut *graph };
+        let mut run = QueryRun {
+            graph: target,
+            source,
+            parameters,
+            budget: Budget::of(MAX_QUERY_WORK_UNITS, deadline),
+            // A query answered through the query endpoint is run UNTRACED: the
+            // per-operator measurements only an explain reports are only taken when one is
+            // asked for.
+            trace: None,
+        };
+        let result = run.execute(&parsed)?;
+        let rendered = run.rendered(&result)?;
+        Ok((writes, rendered))
     });
     let (writes, rendered) = answered?;
     if writes {
@@ -1936,11 +1965,82 @@ pub fn open_cypher_unsupported(clause: &str) -> UnsupportedOperationException {
     }
 }
 
-/// The `FailureByQueryException` payload for a run this engine could not carry out at
-/// all — a server-side failure, not anything the caller sent.
+/// The `FailureByQueryException` payload for a query that FAILED: a run this engine could
+/// not carry out at all, or one the submitted query halted itself. `reason` is reported as
+/// it stands, with nothing added, because it is what a client reads as the failure's
+/// message.
 pub fn engine_failure(reason: &str) -> FailureByQueryException {
     FailureByQueryException {
         detailed_message: reason.to_string(),
         request_id: super::new_request_id(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a run that ends WITHOUT an answer is answered as interrupted, to the one
+    /// caller whose query ended that way — it never leaves the engine, so the store the
+    /// caller's lock protects is still usable and the next run answers normally.
+    ///
+    /// This is a unit test rather than a request: no query this engine admits ends a run
+    /// that way, so the only way to prove the containment holds is to end one here.
+    #[test]
+    fn a_run_that_ends_without_an_answer_is_reported_as_interrupted() {
+        /// Every way a run can end, with what the caller must be handed for it.
+        enum Ending {
+            Answered,
+            Refused,
+            Unfinished,
+        }
+        let hushed = ::std::panic::take_hook();
+        ::std::panic::set_hook(Box::new(|_| ()));
+        let endings = [
+            ("an answered run", Ending::Answered),
+            ("a refused run", Ending::Refused),
+            ("a run that ended without an answer", Ending::Unfinished),
+        ];
+        let mut answers = Vec::new();
+        for (case, ending) in endings {
+            // The borrow the closure carries is the one a run carries: it must be left
+            // usable whichever way the run ended.
+            let mut reached = String::new();
+            let answered = on_query_thread(QUERY_UNFINISHED, || {
+                reached.push_str(case);
+                match ending {
+                    Ending::Answered => Ok(42_usize),
+                    Ending::Refused => Err(QueryFailure::Constraint("refused".to_string())),
+                    Ending::Unfinished => panic!("this run ends without an answer"),
+                }
+            });
+            assert_eq!(
+                reached, case,
+                "case {case:?}: the run must have started, and it reached {reached:?}"
+            );
+            answers.push((case, answered));
+        }
+        ::std::panic::set_hook(hushed);
+
+        for (case, answered) in answers {
+            match (case, answered) {
+                ("an answered run", Ok(answer)) => assert_eq!(
+                    answer, 42,
+                    "case {case:?}: the run's own answer must be handed back, got {answer}"
+                ),
+                ("a refused run", Err(QueryFailure::Constraint(reason))) => assert_eq!(
+                    reason, "refused",
+                    "case {case:?}: the run's own refusal must be handed back, got {reason:?}"
+                ),
+                ("a run that ended without an answer", Err(QueryFailure::Interrupted(reason))) => {
+                    assert_eq!(
+                        reason, QUERY_UNFINISHED,
+                        "case {case:?}: the caller must be told the run did not finish, got \
+                         {reason:?}"
+                    );
+                }
+                (case, answered) => panic!("case {case:?}: unexpected answer {answered:?}"),
+            }
+        }
     }
 }

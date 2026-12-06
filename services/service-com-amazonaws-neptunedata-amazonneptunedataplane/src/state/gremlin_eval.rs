@@ -17,6 +17,9 @@
 //! what the endpoint answers with. A step this engine does not evaluate yet stops the run
 //! and is reported as exactly that ([`TraversalFailure::NotEvaluated`]) — never as an
 //! empty answer, which a caller cannot tell from a traversal that really matched nothing.
+//! A traversal that ends ITSELF, by a traverser reaching the step written to do so, stops
+//! the run too and reports the message that step carries
+//! ([`TraversalFailure::Failed`]) — which is the query's own answer, not a refusal.
 //!
 //! What bounds one run: the work budget, the descent and the deadline of
 //! [`super::Budget`], which the openCypher evaluation is bounded by too, so one query
@@ -81,6 +84,12 @@ pub const DEFAULT_VERTEX_LABEL: &str = "vertex";
 /// interoperability uses for a multi-labelled node.
 pub const LABEL_SEPARATOR: &str = "::";
 
+/// What a `fail()` written with no message reports.
+///
+/// Source: the message Apache TinkerPop's `FailStep` is constructed with when the step
+/// names none, which is what the failure then carries.
+pub const FAIL_STEP_MESSAGE: &str = "fail() Step Triggered";
+
 /// Why a traversal this engine READ could not be answered.
 ///
 /// Each variant is a different fact about the request, so each is reported through its own
@@ -91,6 +100,10 @@ pub enum TraversalFailure {
     /// request: the traversal is a valid one, and answering it with an empty result or
     /// with another error class would claim something that is not so.
     NotEvaluated { step: String },
+    /// The traversal HALTED ITSELF: a traverser reached the step whose whole purpose is to
+    /// end the run, so the run ended with the message that step carries. The query was
+    /// evaluated — this is the answer it asked for, not a refusal of the request.
+    Failed { message: String },
     /// The traversal cannot be evaluated as written: a step applied to a value it does not
     /// take, or an argument that is not one the step accepts.
     Refused(String),
@@ -134,6 +147,12 @@ pub fn traversal_refusal(failure: TraversalFailure) -> TraversalRefusal {
         TraversalFailure::NotEvaluated { step } => TraversalRefusal::NotEvaluated(format!(
             "the Gremlin step {step}() is not evaluated by this emulator yet"
         )),
+        // A traversal that halted itself reports the message IT carried, with nothing
+        // added: the text is the caller's own statement of why the run must stop, and it is
+        // what a client reads as the failure's message.
+        TraversalFailure::Failed { message } => {
+            TraversalRefusal::Modeled(QueryRefusal::Failure(super::engine_failure(&message)))
+        }
         TraversalFailure::Refused(reason) => {
             TraversalRefusal::Modeled(QueryRefusal::Malformed(super::malformed_gremlin_query(
                 &reason,
@@ -463,6 +482,7 @@ impl Run<'_> {
                 "dedup" => deduplicated(&self.budget, stream)?,
                 "property" => self.write_property(step, stream)?,
                 "drop" => self.drop_elements(stream)?,
+                "fail" => self.failed(step, stream)?,
                 // A modulator or a step label configures the step it follows, and this
                 // engine evaluates neither yet; so does every step not named above.
                 _ => {
@@ -1037,6 +1057,35 @@ impl Run<'_> {
             }
         }
         Ok(Vec::new())
+    }
+
+    /// `fail(message?)`: the step that ENDS the traversal as soon as a traverser reaches
+    /// it, reporting the message it carries.
+    ///
+    /// Source: Apache TinkerPop's `GraphTraversal.fail(String)`, whose step throws on the
+    /// first traverser that reaches it — so a stream that is empty by the time the step runs
+    /// triggers nothing and the traversal goes on, exactly as the step's filter position
+    /// says.
+    ///
+    /// The run ending here is what discards what the traversal wrote: a traversal that
+    /// writes is applied to a copy of the graph and only a traversal that FINISHED replaces
+    /// the stored one (see [`measured_traversal`]), so the elements this one added are never
+    /// committed and a later read sees only what traversals before it committed.
+    fn failed(&mut self, step: &Call, stream: Vec<Item>) -> Result<Vec<Item>, TraversalFailure> {
+        let message = match step.arguments() {
+            [] => FAIL_STEP_MESSAGE.to_string(),
+            [Argument::Text(message)] => message.clone(),
+            _ => {
+                return Err(TraversalFailure::Refused(
+                    "fail() takes the message the failure reports, as a string".to_string(),
+                ))
+            }
+        };
+        if stream.is_empty() {
+            return Ok(stream);
+        }
+        self.budget.charge(1)?;
+        Err(TraversalFailure::Failed { message })
     }
 
     /// The text arguments a step was applied to.
