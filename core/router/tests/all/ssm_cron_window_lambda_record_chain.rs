@@ -33,9 +33,14 @@
 //! Every read that waits looks AGAIN until the condition holds or a generous deadline passes,
 //! and nothing here sleeps for a transition or asserts on elapsed time.
 //!
-//! The suite is a TABLE: the rows differ along the interval the cron expression states, which of
-//! its fields carries the "no specific value" wildcard, how long the window has been scheduled
-//! for, how long it is open for, and whether the task names a registered target or none at all.
+//! Each suite here is a TABLE. The first one's rows differ along the interval the cron expression
+//! states, which of its fields carries the "no specific value" wildcard, how long the window has
+//! been scheduled for, how long it is open for, and whether the task names a registered target or
+//! none at all. The second one takes the reading a client takes of a window it has only just
+//! created — nothing of the window is moved, so the run is the one the FIRST occurrence of its
+//! schedule owes — and its rows differ along the cron interval, how long the window is open for,
+//! how much of its end stops scheduling, and whether the register states a `ServiceRoleArn` at
+//! all.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -66,6 +71,12 @@ const MANAGED_WINDOW_POLICY: &str =
 /// The trust policy a maintenance window's service role carries: the service that runs the task
 /// is the principal that assumes it.
 const SSM_TRUST_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"ssm.amazonaws.com"},"Action":"sts:AssumeRole"}]}"#;
+
+/// The service principal the role Systems Manager keeps for its own maintenance window tasks is
+/// linked to, and the name AWS publishes that role under — the role a register that states no
+/// `ServiceRoleArn` leaves its task running as.
+const SSM_PRINCIPAL: &str = "ssm.amazonaws.com";
+const SSM_SERVICE_LINKED_ROLE: &str = "AWSServiceRoleForAmazonSSM";
 
 /// The runtime the function below runs on, and how long Lambda allows it to run.
 const RUNTIME: &str = "python3.12";
@@ -428,11 +439,20 @@ fn is_terminal(status: &str) -> bool {
     )
 }
 
-/// Look at `window_id`'s runs again until the OLDEST one has settled, and answer it.
+/// Look at `window_id`'s runs again until the OLDEST of them satisfies `reached`, and answer it.
 ///
-/// The oldest is the one every occurrence of a row has had time to settle: a schedule naming an
-/// occurrence a minute keeps opening runs, so a newer one may still be going.
-async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str) -> Value {
+/// The oldest is the run of the first occurrence, which is the one a client that has just created
+/// the window is waiting on and the one every row has given time: a schedule naming an occurrence
+/// a minute keeps opening runs, so a newer one may still be going. `what` is what a row was
+/// waiting for, named in the assertion that fails at the deadline — the CONDITION is what this
+/// waits for, never a span of time.
+async fn oldest_run_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    window_id: &str,
+    what: &str,
+    reached: impl Fn(&Value) -> bool,
+) -> Value {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
         let listed = runs(router, case, window_id).await;
@@ -444,22 +464,45 @@ async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str) -
             );
         }
         // The oldest by the instant it STARTED rather than by its place in the listing: what a
-        // row asserts about is the run whose occurrence has had time to settle, which is the
-        // earliest one however the listing happens to order them.
+        // row asserts about is the run of the window's first occurrence, which is the earliest
+        // one however the listing happens to order them.
         let oldest = listed
             .iter()
             .min_by(|left, right| start_time_of(left).total_cmp(&start_time_of(right)))
             .cloned();
-        if let Some(oldest) = oldest.filter(|run| is_terminal(&status_of(run))) {
+        if let Some(oldest) = oldest.filter(&reached) {
             return oldest;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the schedule to open a run that settles, with nothing but \
-             the clock running, got {listed:?}"
+            "case {case:?}: expected {what}, with nothing but the clock running, got {listed:?}"
         );
         ::tokio::time::sleep(POLL_PAUSE).await;
     }
+}
+
+/// The oldest run of `window_id` once it has SETTLED.
+async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str) -> Value {
+    oldest_run_until(
+        router,
+        case,
+        window_id,
+        "the schedule to open a run that settles",
+        |run| is_terminal(&status_of(run)),
+    )
+    .await
+}
+
+/// The oldest run of `window_id` as soon as its schedule has opened one, whatever it has got to.
+async fn opened_run(router: &MultiServiceRouter, case: &str, window_id: &str) -> Value {
+    oldest_run_until(
+        router,
+        case,
+        window_id,
+        "the window to open the run its first occurrence owes it",
+        |_| true,
+    )
+    .await
 }
 
 /// Whether the parameter `name` is held, which is how a function that really ran is observed.
@@ -647,173 +690,473 @@ async fn drive_rows() {
             .unwrap_or_else(|| panic!("case {case:?}: a run reports its id, got {run}"))
             .to_string();
 
-        // The run names the ONE task execution it dispatched, for the one task registered.
-        let read_run = ssm(
-            &router,
-            case,
-            "GetMaintenanceWindowExecution",
-            &json!({ "WindowExecutionId": run_id }),
-        )
-        .await;
+        // The three levels the run wrote, walked through the reads of them: the ids agree
+        // ([`chain_of`]), and what this row adds is what the REGISTRATION stated.
+        let chain = chain_of(&router, case, &run_id).await;
         assert_eq!(
-            read_run["WindowExecutionId"].as_str(),
-            Some(run_id.as_str()),
-            "case {case:?}: a read reports the id it was asked for, got {read_run}"
-        );
-        assert_eq!(
-            status_of(&read_run),
+            status_of(&chain.run),
             status_of(&run),
-            "case {case:?}: a read and a listing report one run, got {read_run}"
-        );
-        let task_ids: Vec<String> = read_run["TaskIds"]
-            .as_array()
-            .map(|ids| {
-                ids.iter()
-                    .map(|id| id.as_str().unwrap_or_default().to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(
-            task_ids.len(),
-            1,
-            "case {case:?}: expected the one task execution of the one registered task, got \
-             {read_run}"
-        );
-        let task_execution_id = task_ids[0].clone();
-
-        // The task execution the run named: the run's id beside its own, and the registered
-        // task's type and ARN.
-        let read_task = ssm(
-            &router,
-            case,
-            "GetMaintenanceWindowExecutionTask",
-            &json!({ "WindowExecutionId": run_id, "TaskId": task_execution_id }),
-        )
-        .await;
-        assert_eq!(
-            read_task["WindowExecutionId"].as_str(),
-            Some(run_id.as_str()),
-            "case {case:?}: a task execution names its run, got {read_task}"
+            "case {case:?}: a read and a listing report one run, got {}",
+            chain.run
         );
         assert_eq!(
-            read_task["TaskExecutionId"].as_str(),
-            Some(task_execution_id.as_str()),
-            "case {case:?}: a task execution reports the id it was asked for, got {read_task}"
-        );
-        assert_eq!(
-            read_task["Type"].as_str(),
+            chain.task["Type"].as_str(),
             Some("LAMBDA"),
-            "case {case:?}: a task execution reports the type registered, got {read_task}"
+            "case {case:?}: a task execution reports the type registered, got {}",
+            chain.task
         );
         assert_eq!(
-            read_task["TaskArn"].as_str(),
+            chain.task["TaskArn"].as_str(),
             Some(function_arn.as_str()),
-            "case {case:?}: a task execution names the task that ran, got {read_task}"
+            "case {case:?}: a task execution names the task that ran, got {}",
+            chain.task
         );
         assert_eq!(
-            read_task["ServiceRole"].as_str(),
+            chain.task["ServiceRole"].as_str(),
             Some(role_arn.as_str()),
-            "case {case:?}: a task execution reports the role it ran as, got {read_task}"
+            "case {case:?}: a task execution reports the role it ran as, got {}",
+            chain.task
         );
         assert_eq!(
-            status_of(&read_task),
+            status_of(&chain.task),
             "SUCCESS",
-            "case {case:?}: the dispatched task ran to the end, got {read_task}"
-        );
-
-        // The invocations that task execution ran: one dispatch, whichever target it reached.
-        let listed = ssm(
-            &router,
-            case,
-            "DescribeMaintenanceWindowExecutionTaskInvocations",
-            &json!({ "WindowExecutionId": run_id, "TaskId": task_execution_id }),
-        )
-        .await;
-        let identities = listed["WindowExecutionTaskInvocationIdentities"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(
-            identities.len(),
-            1,
-            "case {case:?}: expected the one dispatch of the task, got {listed}"
-        );
-        let identity = identities[0].clone();
-        assert_eq!(
-            identity["WindowExecutionId"].as_str(),
-            Some(run_id.as_str()),
-            "case {case:?}: an invocation names its run, got {identity}"
+            "case {case:?}: the dispatched task ran to the end, got {}",
+            chain.task
         );
         assert_eq!(
-            identity["TaskExecutionId"].as_str(),
-            Some(task_execution_id.as_str()),
-            "case {case:?}: an invocation names the task execution that ran it, got {identity}"
-        );
-        assert_eq!(
-            identity["TaskType"].as_str(),
-            Some("LAMBDA"),
-            "case {case:?}: an invocation reports the task's type, got {identity}"
-        );
-        assert_eq!(
-            identity["WindowTargetId"].as_str().map(str::to_string),
+            chain.identity["WindowTargetId"].as_str().map(str::to_string),
             target_id,
             "case {case:?}: an invocation names the registered target it ran against, and none \
-             where the task named none, got {identity}"
+             where the task named none, got {}",
+            chain.identity
         );
-        let invocation_id = identity["InvocationId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: an invocation reports its id, got {identity}"))
-            .to_string();
-
-        // And the single read of that invocation: the same three ids, and the same type.
-        let read_invocation = ssm(
-            &router,
-            case,
-            "GetMaintenanceWindowExecutionTaskInvocation",
-            &json!({
-                "WindowExecutionId": run_id,
-                "TaskId": task_execution_id,
-                "InvocationId": invocation_id,
-            }),
-        )
-        .await;
+        for reported in [&chain.identity, &chain.invocation] {
+            assert_eq!(
+                reported["TaskType"].as_str(),
+                Some("LAMBDA"),
+                "case {case:?}: an invocation reports the task's type, got {reported}"
+            );
+        }
         assert_eq!(
-            read_invocation["WindowExecutionId"].as_str(),
-            Some(run_id.as_str()),
-            "case {case:?}: a read of an invocation names its run, got {read_invocation}"
-        );
-        assert_eq!(
-            read_invocation["TaskExecutionId"].as_str(),
-            Some(task_execution_id.as_str()),
-            "case {case:?}: a read of an invocation names its task execution, got \
-             {read_invocation}"
-        );
-        assert_eq!(
-            read_invocation["InvocationId"].as_str(),
-            Some(invocation_id.as_str()),
-            "case {case:?}: a read of an invocation reports the id it was asked for, got \
-             {read_invocation}"
-        );
-        assert_eq!(
-            read_invocation["TaskType"].as_str(),
-            Some("LAMBDA"),
-            "case {case:?}: a read of an invocation reports the task's type, got {read_invocation}"
-        );
-        assert_eq!(
-            status_of(&read_invocation),
-            status_of(&identity),
-            "case {case:?}: a read and a listing report one invocation, got {read_invocation}"
+            status_of(&chain.invocation),
+            status_of(&chain.identity),
+            "case {case:?}: a read and a listing report one invocation, got {}",
+            chain.invocation
         );
         assert!(
-            read_invocation["ExecutionId"]
+            chain.invocation["ExecutionId"]
                 .as_str()
                 .is_some_and(|id| !id.is_empty()),
-            "case {case:?}: a dispatch that really ran reports the action that handled it, got \
-             {read_invocation}"
+            "case {case:?}: a dispatch that really ran reports the action that handled it, got {}",
+            chain.invocation
         );
 
         // The function itself: it wrote the parameter its payload named, so the dispatch really
         // reached it rather than being reported as having run.
+        assert!(
+            parameter_held(&router, case, &marker).await,
+            "case {case:?}: the dispatched function ran, so it wrote {marker}"
+        );
+    }
+}
+
+/// The three record levels of ONE run of a window, as the five reads of that surface report
+/// them.
+struct Chain {
+    /// What `GetMaintenanceWindowExecution` reports for the run.
+    run: Value,
+    /// What `GetMaintenanceWindowExecutionTask` reports for the one task execution it names.
+    task: Value,
+    /// The one identity `DescribeMaintenanceWindowExecutionTaskInvocations` lists for it.
+    identity: Value,
+    /// What `GetMaintenanceWindowExecutionTaskInvocation` reports for that identity.
+    invocation: Value,
+    /// The id of that task execution, which every level of the chain states.
+    task_execution_id: String,
+    /// The id of that invocation, which the two invocation reads state.
+    invocation_id: String,
+}
+
+/// Walk the chain of the run `run_id` through the reads of it, asserting the one thing all of
+/// them state: the ids AGREE — the run names the task execution it dispatched, both the listing
+/// of its task executions and the single read of one report its run's id beside that same id,
+/// and the invocation reports that pair beside its own `InvocationId`, which its single read
+/// answers for.
+async fn chain_of(router: &MultiServiceRouter, case: &str, run_id: &str) -> Chain {
+    let run = ssm(
+        router,
+        case,
+        "GetMaintenanceWindowExecution",
+        &json!({ "WindowExecutionId": run_id }),
+    )
+    .await;
+    assert_eq!(
+        run["WindowExecutionId"].as_str(),
+        Some(run_id),
+        "case {case:?}: a read of a run reports the id it was asked for, got {run}"
+    );
+    let task_ids: Vec<String> = run["TaskIds"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .map(|id| id.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        task_ids.len(),
+        1,
+        "case {case:?}: expected the one task execution of the one registered task, got {run}"
+    );
+    let task_execution_id = task_ids[0].clone();
+
+    // The listing of what the run dispatched names that same task execution, and only it.
+    let listed_tasks = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowExecutionTasks",
+        &json!({ "WindowExecutionId": run_id }),
+    )
+    .await;
+    let dispatched: Vec<&str> = listed_tasks["WindowExecutionTaskIdentities"]
+        .as_array()
+        .map(|identities| {
+            identities
+                .iter()
+                .filter_map(|identity| identity["TaskExecutionId"].as_str())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        dispatched,
+        vec![task_execution_id.as_str()],
+        "case {case:?}: the listing of a run's task executions names the one it dispatched, got \
+         {listed_tasks}"
+    );
+    for identity in listed_tasks["WindowExecutionTaskIdentities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+    {
+        assert_eq!(
+            identity["WindowExecutionId"].as_str(),
+            Some(run_id),
+            "case {case:?}: a listed task execution names its run, got {identity}"
+        );
+    }
+
+    let task = ssm(
+        router,
+        case,
+        "GetMaintenanceWindowExecutionTask",
+        &json!({ "WindowExecutionId": run_id, "TaskId": task_execution_id }),
+    )
+    .await;
+    assert_eq!(
+        task["WindowExecutionId"].as_str(),
+        Some(run_id),
+        "case {case:?}: a task execution names its run, got {task}"
+    );
+    assert_eq!(
+        task["TaskExecutionId"].as_str(),
+        Some(task_execution_id.as_str()),
+        "case {case:?}: a task execution reports the id it was asked for, got {task}"
+    );
+
+    let listed = ssm(
+        router,
+        case,
+        "DescribeMaintenanceWindowExecutionTaskInvocations",
+        &json!({ "WindowExecutionId": run_id, "TaskId": task_execution_id }),
+    )
+    .await;
+    let identities = listed["WindowExecutionTaskInvocationIdentities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        identities.len(),
+        1,
+        "case {case:?}: expected the one dispatch of the one registered task, got {listed}"
+    );
+    let identity = identities[0].clone();
+    assert_eq!(
+        identity["WindowExecutionId"].as_str(),
+        Some(run_id),
+        "case {case:?}: an invocation names its run, got {identity}"
+    );
+    assert_eq!(
+        identity["TaskExecutionId"].as_str(),
+        Some(task_execution_id.as_str()),
+        "case {case:?}: an invocation names the task execution that ran it, got {identity}"
+    );
+    let invocation_id = identity["InvocationId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: an invocation reports its id, got {identity}"))
+        .to_string();
+
+    let invocation = ssm(
+        router,
+        case,
+        "GetMaintenanceWindowExecutionTaskInvocation",
+        &json!({
+            "WindowExecutionId": run_id,
+            "TaskId": task_execution_id,
+            "InvocationId": invocation_id,
+        }),
+    )
+    .await;
+    assert_eq!(
+        invocation["WindowExecutionId"].as_str(),
+        Some(run_id),
+        "case {case:?}: a read of an invocation names its run, got {invocation}"
+    );
+    assert_eq!(
+        invocation["TaskExecutionId"].as_str(),
+        Some(task_execution_id.as_str()),
+        "case {case:?}: a read of an invocation names its task execution, got {invocation}"
+    );
+    assert_eq!(
+        invocation["InvocationId"].as_str(),
+        Some(invocation_id.as_str()),
+        "case {case:?}: a read of an invocation reports the id it was asked for, got {invocation}"
+    );
+
+    Chain {
+        run,
+        task,
+        identity,
+        invocation,
+        task_execution_id,
+        invocation_id,
+    }
+}
+
+/// One row of the fresh-window table below.
+struct FreshRow {
+    /// What a failing assertion calls this row.
+    case: &'static str,
+    /// The recurring `cron(...)` expression the window is scheduled on, whose next occurrence
+    /// therefore stands at most its own interval ahead of the clock.
+    schedule: &'static str,
+    /// "The duration of the maintenance window in hours".
+    duration: i64,
+    /// "The number of hours before the end of the maintenance window that Amazon Web Services
+    /// Systems Manager stops scheduling new tasks for execution".
+    cutoff: i64,
+    /// Whether the register STATES a `ServiceRoleArn`, rather than leaving the task to the
+    /// account's service-linked role.
+    names_role: bool,
+}
+
+/// RULE: a client that has just created a window on a recurring `cron(...)` schedule and
+/// registered a targetless `LAMBDA` task with it reads that window's own run history and finds
+/// the chain — nothing of the window is moved and nothing else is called first. The run its
+/// first occurrence owes is opened as that occurrence comes within reach
+/// (`crate::…::maintenance_window_runs::FIRST_RUN_LEAD`), and from the instant it is opened all
+/// three levels are readable and link by id, with `LAMBDA` reported everywhere the surface
+/// states a type and the role the task runs as being the one the register stated — or the
+/// account's service-linked role, because "if you do not specify a service role ARN, Systems
+/// Manager uses a service-linked role in your account"
+/// (`RegisterTaskWithMaintenanceWindowRequest$ServiceRoleArn`). The run then settles on what the
+/// dispatch came to, and the function it names really ran.
+///
+/// This is the reading the recorded client takes, so none of these rows ages the window: the
+/// suite above pins the same chain for occurrences already passed, and these pin it for a window
+/// a client has only just created. The rows differ along the interval the cron expression states,
+/// how long the window is open for, how much of its end stops scheduling, and whether the
+/// register states a service role at all.
+#[test]
+fn a_fresh_cron_windows_lambda_chain_is_readable_without_ageing() {
+    driven("the fresh cron-window lambda rows", drive_fresh_rows());
+}
+
+/// The rows of that table: one window each, created and read exactly as a client would.
+async fn drive_fresh_rows() {
+    let setup = "the fresh cron-window lambda rows";
+    let (router, _engine) = build_router();
+    let function_arn = deployed_function(&router, setup).await;
+    let role_arn = window_service_role(&router, setup, "fresh-cron-window-lambda-role").await;
+    // The role a task whose register named none runs as, assembled from the fixed parts: the
+    // `aws` partition, IAM (global, so no Region), this account, the reserved
+    // service-linked-role path under the Systems Manager service principal, and the role name
+    // AWS publishes for it.
+    let service_linked = format!(
+        "arn:aws:iam::{}:role/aws-service-role/{SSM_PRINCIPAL}/{SSM_SERVICE_LINKED_ROLE}",
+        ::engine::EMULATOR_ACCOUNT_ID
+    );
+
+    let rows = [
+        FreshRow {
+            case: "a cron naming every minute, no service role stated",
+            schedule: "cron(0/1 * * * ? *)",
+            duration: 1,
+            cutoff: 0,
+            names_role: false,
+        },
+        FreshRow {
+            case: "a cron naming every fifth minute, no service role stated",
+            schedule: "cron(0/5 * * * ? *)",
+            duration: 2,
+            cutoff: 1,
+            names_role: false,
+        },
+        FreshRow {
+            case: "a cron naming every minute, the window's own service role stated",
+            schedule: "cron(0/1 * * * ? *)",
+            duration: 24,
+            cutoff: 23,
+            names_role: true,
+        },
+    ];
+
+    for (ordinal, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let marker = format!("/fresh-cron-window/marker-{ordinal}");
+        let created = ssm(
+            &router,
+            case,
+            "CreateMaintenanceWindow",
+            &json!({
+                "Name": format!("fresh-cron-window-lambda-{ordinal}"),
+                "Schedule": row.schedule,
+                "Duration": row.duration,
+                "Cutoff": row.cutoff,
+                "AllowUnassociatedTargets": true,
+            }),
+        )
+        .await;
+        let window_id = created["WindowId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the create reports a WindowId, got {created}"))
+            .to_string();
+
+        // The registration a client makes for serverless housekeeping: no target at all, and no
+        // bound to go with one, so the task is the targetless `LAMBDA` task the model admits.
+        let mut register = json!({
+            "WindowId": window_id,
+            "TaskArn": function_arn,
+            "TaskType": "LAMBDA",
+            "Priority": 1,
+            "TaskInvocationParameters": { "Lambda": { "Payload": payload(&marker) } },
+        });
+        if row.names_role {
+            register["ServiceRoleArn"] = json!(role_arn);
+        }
+        let registered = ssm(
+            &router,
+            case,
+            "RegisterTaskWithMaintenanceWindow",
+            &register,
+        )
+        .await;
+        assert!(
+            registered["WindowTaskId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "case {case:?}: the register reports the task's id, got {registered}"
+        );
+
+        // Nothing is moved and nothing else is called: the window's own run history is read.
+        let opened = opened_run(&router, case, &window_id).await;
+        assert_eq!(
+            opened["WindowId"].as_str(),
+            Some(window_id.as_str()),
+            "case {case:?}: a run names the window it is a run of, got {opened}"
+        );
+        let run_id = opened["WindowExecutionId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a run reports its id, got {opened}"))
+            .to_string();
+
+        // The chain is readable from the instant the run opens, whatever it has got to.
+        let chain = chain_of(&router, case, &run_id).await;
+        let expected_role = if row.names_role {
+            role_arn.clone()
+        } else {
+            service_linked.clone()
+        };
+        assert_eq!(
+            chain.task["Type"].as_str(),
+            Some("LAMBDA"),
+            "case {case:?}: a task execution reports the type registered, got {}",
+            chain.task
+        );
+        assert_eq!(
+            chain.task["TaskArn"].as_str(),
+            Some(function_arn.as_str()),
+            "case {case:?}: a task execution names the task that ran, got {}",
+            chain.task
+        );
+        assert_eq!(
+            chain.task["ServiceRole"].as_str(),
+            Some(expected_role.as_str()),
+            "case {case:?}: a task execution reports the role it ran as, got {}",
+            chain.task
+        );
+        for reported in [&chain.identity, &chain.invocation] {
+            assert_eq!(
+                reported["TaskType"].as_str(),
+                Some("LAMBDA"),
+                "case {case:?}: an invocation reports the task's type, got {reported}"
+            );
+            assert_eq!(
+                reported["WindowTargetId"].as_str(),
+                None,
+                "case {case:?}: the task named no target, so its invocation names none, got \
+                 {reported}"
+            );
+        }
+        for reported in [&chain.run, &chain.task, &chain.identity, &chain.invocation] {
+            let status = status_of(reported);
+            assert!(
+                EXECUTION_STATUSES.contains(&status.as_str()),
+                "case {case:?}: {status:?} is no modelled execution status, got {reported}"
+            );
+        }
+
+        // And the run the client is waiting on settles on what its dispatch came to, with the
+        // chain reporting the same three ids once it has: the dispatch really invoked the
+        // function, which is observable as the parameter that function's own run wrote.
+        let settled = settled_run(&router, case, &window_id).await;
+        assert_eq!(
+            settled["WindowExecutionId"].as_str(),
+            Some(run_id.as_str()),
+            "case {case:?}: the run the window opened first is the one that settles first, got \
+             {settled}"
+        );
+        assert_eq!(
+            status_of(&settled),
+            "SUCCESS",
+            "case {case:?}: the dispatch of this run was performed, got {settled}"
+        );
+        let after = chain_of(&router, case, &run_id).await;
+        assert_eq!(
+            (
+                after.task_execution_id.as_str(),
+                after.invocation_id.as_str()
+            ),
+            (
+                chain.task_execution_id.as_str(),
+                chain.invocation_id.as_str()
+            ),
+            "case {case:?}: a settled run reports the records it opened with, got {} and {}",
+            after.task,
+            after.invocation
+        );
+        assert_eq!(
+            status_of(&after.invocation),
+            "SUCCESS",
+            "case {case:?}: the invocation ran the function to the end, got {}",
+            after.invocation
+        );
+        assert!(
+            after.invocation["ExecutionId"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "case {case:?}: a dispatch that really ran reports the action that handled it, got {}",
+            after.invocation
+        );
         assert!(
             parameter_held(&router, case, &marker).await,
             "case {case:?}: the dispatched function ran, so it wrote {marker}"
