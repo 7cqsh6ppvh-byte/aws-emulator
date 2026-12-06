@@ -207,6 +207,67 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// One validation result as the operation's own events report it: the resource it is about, the
+/// event type, the validation's name, its status, how its failure was handled, what it reported
+/// and the JSON pointer of the element it judged.
+pub(crate) type ValidationResult = (String, String, String, String, String, String, String);
+
+/// Every validation result a `DescribeEvents` answer carries, in the order it reports them.
+///
+/// `pub(crate)` so the suite over the nested structures of ANOTHER type's declaration
+/// (`nested_required_alarm_members.rs`) reads one of this stage's results exactly as this one
+/// does, rather than spelling the reading again.
+pub(crate) fn reported_validation_results(events: &str) -> Vec<ValidationResult> {
+    xml_blocks(events, "member")
+        .iter()
+        .filter(|event| xml_text(event, "ValidationName").is_some())
+        .map(|event| {
+            (
+                xml_text(event, "LogicalResourceId").unwrap_or_default(),
+                xml_text(event, "EventType").unwrap_or_default(),
+                xml_text(event, "ValidationName").unwrap_or_default(),
+                xml_text(event, "ValidationStatus").unwrap_or_default(),
+                xml_text(event, "ValidationFailureMode").unwrap_or_default(),
+                xml_text(event, "ValidationStatusReason").unwrap_or_default(),
+                xml_text(event, "ValidationPath").unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// The results this stage must report for the `(member, pointer)` pairs a row expects of the
+/// resource `logical_id`: one FAILED result per missing member, handled by failing, reading the
+/// sentence the stage reports for a property that is not there.
+pub(crate) fn expected_validation_results(
+    logical_id: &str,
+    missing: &[(&str, &str)],
+) -> Vec<ValidationResult> {
+    missing
+        .iter()
+        .map(|(member, path)| {
+            (
+                logical_id.to_string(),
+                VALIDATION_ERROR.to_string(),
+                PROPERTY_VALIDATION.to_string(),
+                "FAILED".to_string(),
+                "FAIL".to_string(),
+                format!("Required property [{member}] not found"),
+                (*path).to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The summary the STACK itself reports for a failed pre-deployment validation: how many errors
+/// the stage found, and that the detail of each is on the operation's own events.
+pub(crate) fn validation_failure_summary(errors: usize) -> String {
+    format!(
+        "Validation failed with {errors} error(s). Call DescribeEvents to retrieve the full list \
+         of issues with resource and property details, resolve each error, then retry the \
+         operation."
+    )
+}
+
 /// Every row: the declaration whose nested structure lacks a required member records the
 /// validation result naming that member at that structure's pointer and nothing is provisioned
 /// for the resource, and the declaration whose structures are complete records no result of
@@ -234,37 +295,8 @@ async fn a_nested_structure_missing_a_required_member_fails_the_operation() {
             code, 200,
             "case {case:?}: the operation's events must be readable, got {code} {events}"
         );
-        let reported: Vec<(String, String, String, String, String, String, String)> =
-            xml_blocks(&events, "member")
-                .iter()
-                .filter(|event| xml_text(event, "ValidationName").is_some())
-                .map(|event| {
-                    (
-                        xml_text(event, "LogicalResourceId").unwrap_or_default(),
-                        xml_text(event, "EventType").unwrap_or_default(),
-                        xml_text(event, "ValidationName").unwrap_or_default(),
-                        xml_text(event, "ValidationStatus").unwrap_or_default(),
-                        xml_text(event, "ValidationFailureMode").unwrap_or_default(),
-                        xml_text(event, "ValidationStatusReason").unwrap_or_default(),
-                        xml_text(event, "ValidationPath").unwrap_or_default(),
-                    )
-                })
-                .collect();
-        let expected: Vec<(String, String, String, String, String, String, String)> = row
-            .missing
-            .iter()
-            .map(|(missing, path)| {
-                (
-                    row.logical_id.to_string(),
-                    VALIDATION_ERROR.to_string(),
-                    PROPERTY_VALIDATION.to_string(),
-                    "FAILED".to_string(),
-                    "FAIL".to_string(),
-                    format!("Required property [{missing}] not found"),
-                    (*path).to_string(),
-                )
-            })
-            .collect();
+        let reported = reported_validation_results(&events);
+        let expected = expected_validation_results(row.logical_id, row.missing);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected the validation results {expected:?}, got {reported:?}"
@@ -305,12 +337,7 @@ async fn a_nested_structure_missing_a_required_member_fails_the_operation() {
                 .into_iter()
                 .map(|event| event.reason)
                 .collect();
-            let summary = format!(
-                "Validation failed with {} error(s). Call DescribeEvents to retrieve the full \
-                 list of issues with resource and property details, resolve each error, then \
-                 retry the operation.",
-                row.missing.len()
-            );
+            let summary = validation_failure_summary(row.missing.len());
             assert!(
                 reasons.contains(&summary),
                 "case {case:?}: expected the stack to report {summary:?}, got {reasons:?}"

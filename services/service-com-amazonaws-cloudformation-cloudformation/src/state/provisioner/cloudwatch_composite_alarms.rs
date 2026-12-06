@@ -70,13 +70,17 @@ const COMPOSITE_ALARM_TYPE: &str = "CompositeAlarm";
 const TAGS_PROPERTY: &str = "Tags";
 
 /// Every property `AWS::CloudWatch::CompositeAlarm` publishes, each a member of
-/// `PutCompositeAlarm` under the same name, in the order AWS's resource reference lists them.
+/// `PutCompositeAlarm` under the same name, in alphabetical order.
 ///
-/// Source: that reference's property list against `PutCompositeAlarm`'s member list
-/// (`smithy_query(query="operation",operation="PutCompositeAlarm")`). The alarm's own
-/// `AlarmName` is in it because a template may state one; it travels as the NAME the resource
-/// was given rather than as a member of its own ([`put_composite_alarm`]).
+/// Source: `PutCompositeAlarm`'s own member list
+/// (`smithy_query(query="operation",operation="PutCompositeAlarm")`) — the type's property set
+/// IS that list, so EVERY member the call takes is a property a template may declare and this
+/// arm applies, rather than a subset of it: a member of the call left out here is one a
+/// conforming declaration is refused for, which fails the resource and rolls the whole stack
+/// back. The alarm's own `AlarmName` is in it because a template may state one; it travels as
+/// the NAME the resource was given rather than as a member of its own ([`put_composite_alarm`]).
 const COMPOSITE_ALARM_PROPERTIES: &[&str] = &[
+    "ActionConfiguration",
     "ActionsEnabled",
     "ActionsSuppressor",
     "ActionsSuppressorExtensionPeriod",
@@ -212,14 +216,14 @@ fn composite_alarm_request(name: &str, properties: &Value) -> Map<String, Value>
 /// What `PutCompositeAlarm` models each member this type declares as, where that is not text.
 ///
 /// Source: that call's own member list
-/// (`smithy_query(query="operation",operation="PutCompositeAlarm")`) — `ActionsEnabled` is a
-/// boolean and the two suppression periods are integers; every other member of it, the alarm
-/// rule and the action lists included, is text. A tag set is a collection of TEXT whose keys
-/// are the requester's, so a value in it that merely reads as a number stays the text it was
-/// declared as.
+/// (`smithy_query(query="operation",operation="PutCompositeAlarm")`) — `ActionsEnabled` and a
+/// tag propagation's `Enabled` are booleans and the two suppression periods are integers; every
+/// other member of it, the alarm rule and the action lists included, is text. A tag set is a
+/// collection of TEXT whose keys are the requester's, so a value in it that merely reads as a
+/// number stays the text it was declared as.
 fn composite_alarm_scalar(member: &str) -> ModelledScalar {
     match member {
-        "ActionsEnabled" => ModelledScalar::Boolean,
+        "ActionsEnabled" | "Enabled" => ModelledScalar::Boolean,
         "ActionsSuppressorExtensionPeriod" | "ActionsSuppressorWaitPeriod" => {
             ModelledScalar::Number
         }

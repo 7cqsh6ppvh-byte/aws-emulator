@@ -270,6 +270,85 @@ pub const NESTED_REQUIRED_MEMBERS: &[NestedRequiredMembers] = &[
         list: true,
         required: &["Name", "Value"],
     },
+    // An alarm's `ActionConfiguration` carries "settings that change the content of the
+    // notifications and events that an alarm sends", whose one member is the
+    // `AlarmTagsPropagation` that "includes the alarm's tags in the notifications that the alarm
+    // sends" (`smithy_query(shape="ActionConfiguration")` of the `cloudwatch` model) — and that
+    // structure declares `Enabled` required: "set to true to include the alarm's tags. Set to
+    // false to stop including them", so a declaration stating the propagation without it says
+    // neither. Both alarm types whose own put takes the member are held to it.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["ActionConfiguration", "AlarmTagsPropagation"],
+        list: false,
+        required: &["Enabled"],
+    },
+    NestedRequiredMembers {
+        resource_type:
+            crate::state::provisioner::cloudwatch_composite_alarms::CLOUDWATCH_COMPOSITE_ALARM,
+        structure: &["ActionConfiguration", "AlarmTagsPropagation"],
+        list: false,
+        required: &["Enabled"],
+    },
+    // An `AWS::CloudWatch::Alarm`'s `Dimensions` are the dimensions of the metric the alarm
+    // watches, each a `Dimension` (`smithy_query(shape="Dimension")` of the `cloudwatch`
+    // model): "a dimension is a name/value pair that is part of the identity of a metric", so
+    // both members are required of every element of that list — a dimension stating one of them
+    // identifies no series the alarm could evaluate.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["Dimensions"],
+        list: true,
+        required: &["Name", "Value"],
+    },
+    // ...and its `Metrics` are the queries a metric math alarm evaluates, each a
+    // `MetricDataQuery` whose `Id` is required: the id is "a short name used to tie this object
+    // to the results in the response" and what the other queries of the array refer to it by, so
+    // a query stating none can neither be returned nor referenced.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["Metrics"],
+        list: true,
+        required: &["Id"],
+    },
+    // ...the `MetricStat` inside such a query, which "defines the metric to be returned, along
+    // with the statistics, period, and units" and declares all three of the metric, the
+    // granularity it is returned at and the statistic computed over it required.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["Metrics", "MetricStat"],
+        list: false,
+        required: &["Metric", "Period", "Stat"],
+    },
+    // ...and the dimensions of THAT metric, which are the same `Dimension` the alarm's own
+    // property states, three levels down.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["Metrics", "MetricStat", "Metric", "Dimensions"],
+        list: true,
+        required: &["Name", "Value"],
+    },
+    // ...the `WarmUpConfiguration` that delays the alarm's evaluation after it is created, whose
+    // `WarmUpPeriodDurationInMinutes` is required: that length IS the warm-up
+    // ("the alarm stays in INSUFFICIENT_DATA for this duration",
+    // `smithy_query(shape="WarmUpConfiguration")`), so a declaration stating the configuration
+    // without it delays nothing.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["WarmUpConfiguration"],
+        list: false,
+        required: &["WarmUpPeriodDurationInMinutes"],
+    },
+    // ...and the PromQL criteria its `EvaluationCriteria` may state, whose `Query` is required:
+    // "the PromQL query that the alarm evaluates" (`smithy_query(shape="AlarmPromQLCriteria")`)
+    // is what decides the alarm's contributors, the periods beside it only saying how long one
+    // has to breach.
+    NestedRequiredMembers {
+        resource_type: crate::state::provisioner::cloudwatch_alarms::CLOUDWATCH_ALARM,
+        structure: &["EvaluationCriteria", "PromQLCriteria"],
+        list: false,
+        required: &["Query"],
+    },
 ];
 
 /// Every member a resource's declaration does not carry in a nested structure it STATES that

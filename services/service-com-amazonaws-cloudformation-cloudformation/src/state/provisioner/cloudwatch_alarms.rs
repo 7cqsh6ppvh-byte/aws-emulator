@@ -75,13 +75,17 @@ const ALARM_TYPES: &[&str] = &["MetricAlarm", "CompositeAlarm", "LogAlarm"];
 const TAGS_PROPERTY: &str = "Tags";
 
 /// Every property `AWS::CloudWatch::Alarm` publishes, each a member of `PutMetricAlarm`
-/// under the same name, in the order AWS's resource reference lists them.
+/// under the same name, in alphabetical order.
 ///
-/// Source: that reference's property list against `PutMetricAlarm`'s member list
-/// (`smithy_query(query="operation",operation="PutMetricAlarm")`). The alarm's own
-/// `AlarmName` is in it because a template may state one; it travels as the NAME the
+/// Source: `PutMetricAlarm`'s own member list
+/// (`smithy_query(query="operation",operation="PutMetricAlarm")`) — the type's property set IS
+/// that list, so EVERY member the call takes is a property a template may declare and this arm
+/// applies, rather than a subset of it: a member of the call left out here is one a conforming
+/// declaration is refused for, which fails the resource and rolls the whole stack back. The
+/// alarm's own `AlarmName` is in it because a template may state one; it travels as the NAME the
 /// resource was given rather than as a member of its own ([`put_metric_alarm`]).
 const ALARM_PROPERTIES: &[&str] = &[
+    "ActionConfiguration",
     "ActionsEnabled",
     "AlarmActions",
     "AlarmDescription",
@@ -90,7 +94,10 @@ const ALARM_PROPERTIES: &[&str] = &[
     "DatapointsToAlarm",
     "Dimensions",
     "EvaluateLowSampleCountPercentile",
+    "EvaluationCriteria",
+    "EvaluationInterval",
     "EvaluationPeriods",
+    "EvaluationWindow",
     "ExtendedStatistic",
     "InsufficientDataActions",
     "MetricName",
@@ -104,6 +111,7 @@ const ALARM_PROPERTIES: &[&str] = &[
     "ThresholdMetricId",
     "TreatMissingData",
     "Unit",
+    "WarmUpConfiguration",
 ];
 
 /// The SCALAR properties a drift read reports back, each the member of the same name on
@@ -118,6 +126,7 @@ const REPORTED_PROPERTIES: &[&str] = &[
     "ComparisonOperator",
     "DatapointsToAlarm",
     "EvaluateLowSampleCountPercentile",
+    "EvaluationInterval",
     "EvaluationPeriods",
     "ExtendedStatistic",
     "MetricName",
@@ -243,17 +252,28 @@ fn alarm_request(name: &str, properties: &Value) -> Map<String, Value> {
 /// What `PutMetricAlarm` models each member this type declares as, where that is not text.
 ///
 /// Source: that call's own member list and the shapes under it
-/// (`smithy_query(query="closure",operation="PutMetricAlarm")`) — `ActionsEnabled` and a
-/// query's `ReturnData` are booleans, `Period` (the alarm's own and the one inside a
-/// `MetricStat` or a `MetricDataQuery`), `EvaluationPeriods`, `DatapointsToAlarm` are integers
-/// and `Threshold` a double. A tag set is a collection of TEXT whose keys are the requester's,
-/// so a value in it that merely reads as a number stays the text it was declared as.
+/// (`smithy_query(query="closure",operation="PutMetricAlarm")`) — `ActionsEnabled`, a query's
+/// `ReturnData`, a tag propagation's `Enabled` and a warm-up's
+/// `OnlyStartEvaluatingAfterWarmUpPeriodEnds` are booleans; `Period` (the alarm's own and the
+/// one inside a `MetricStat` or a `MetricDataQuery`), `EvaluationPeriods`,
+/// `DatapointsToAlarm`, `EvaluationInterval`, a warm-up's `WarmUpPeriodDurationInMinutes` and a
+/// PromQL criteria's `PendingPeriod` and `RecoveryPeriod` are integers, and `Threshold` a
+/// double. A tag set is a collection of TEXT whose keys are the requester's, so a value in it
+/// that merely reads as a number stays the text it was declared as.
 fn alarm_scalar(member: &str) -> ModelledScalar {
     match member {
-        "ActionsEnabled" | "ReturnData" => ModelledScalar::Boolean,
-        "DatapointsToAlarm" | "EvaluationPeriods" | "Period" | "Threshold" => {
-            ModelledScalar::Number
-        }
+        "ActionsEnabled"
+        | "ReturnData"
+        | "Enabled"
+        | "OnlyStartEvaluatingAfterWarmUpPeriodEnds" => ModelledScalar::Boolean,
+        "DatapointsToAlarm"
+        | "EvaluationPeriods"
+        | "Period"
+        | "Threshold"
+        | "EvaluationInterval"
+        | "WarmUpPeriodDurationInMinutes"
+        | "PendingPeriod"
+        | "RecoveryPeriod" => ModelledScalar::Number,
         TAGS_PROPERTY => ModelledScalar::TextThroughout,
         _ => ModelledScalar::AsWritten,
     }
