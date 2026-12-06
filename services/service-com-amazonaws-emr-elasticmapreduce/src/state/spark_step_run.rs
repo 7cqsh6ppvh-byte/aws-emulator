@@ -298,12 +298,10 @@ impl ClusterRecord {
     /// answered for, or is stopping owes nothing.
     fn owed_step_applications(&self) -> Vec<StepApplicationPlan> {
         // The engine the cluster runs, as its own release ships it: an application is told
-        // the version of Spark it is running on rather than one this emulator spells.
-        let spark_version = self
-            .release_label
-            .as_deref()
-            .and_then(|label| release_application_version(label, SPARK_APPLICATION_NAME))
-            .map(str::to_string);
+        // the version of Spark it is running on rather than one this emulator spells
+        // ([`ClusterRecord::installed_spark_version`], the one home for what Spark a cluster
+        // installed, which is also what its nodes' own `spark-submit` reports).
+        let spark_version = self.installed_spark_version().map(str::to_string);
         // The Spark properties the configuration in force on this cluster's nodes sets, which
         // every application it runs is submitted with
         // ([`ClusterRecord::node_configurations`]).

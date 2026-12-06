@@ -209,6 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // One entry per requested id, in request order: "A list of CancelStepsInfo,
             // which shows the status of specified cancel requests for each StepID
             // specified." (`CancelStepsOutput$CancelStepsInfoList` doc.)
+            //
+            // A cancel the service accepts for a step that is still RUNNING reaches the WORK
+            // that step is doing, which is what `StepCancellationOption` is for — "the option
+            // to choose to cancel RUNNING steps"
+            // (`CancelSteps$StepCancellationOption` doc), whether by interrupting the step's
+            // process or by terminating it. Either way the work it had not yet done does not
+            // happen: the step stops being owed the performance of what it submitted
+            // ([`crate::state::StepRecord::awaits_command`]), so none of the effects that
+            // were still ahead of it land. Which signal the option names changes nothing a
+            // client can observe here, because the node performs a step's command as one
+            // piece of work rather than as a process a signal arrives in the middle of.
             let mut info = Vec::with_capacity(input.step_ids.len());
             for step_id in &input.step_ids {
                 let (status, reason) = match cluster.step_mut(step_id) {

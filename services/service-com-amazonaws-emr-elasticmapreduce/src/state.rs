@@ -317,6 +317,12 @@ pub use hadoop_paths::*;
 mod hadoop_cli;
 pub use hadoop_cli::*;
 
+/// The SPARK COMMAND a cluster's nodes provide to a step's command line — `spark-submit`,
+/// which reports the version of Spark the cluster's release installed — split out and
+/// re-exported the same way.
+mod spark_cli;
+pub use spark_cli::*;
+
 /// The AT-REST ENCRYPTION the EMRFS writes of a cluster apply, as its security configuration
 /// selects it — split out and re-exported the same way.
 mod emrfs_encryption;

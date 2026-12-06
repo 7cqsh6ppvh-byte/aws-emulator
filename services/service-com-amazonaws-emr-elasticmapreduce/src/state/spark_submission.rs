@@ -641,12 +641,10 @@ fn refusal_against(
 impl ClusterRecord {
     /// Whether a `spark-submit` submitted to this cluster reaches a Spark to submit it: the
     /// cluster's own release is what installs one, so a release that ships no Spark has no
-    /// `spark-submit` on its nodes ([`release_application_version`]).
+    /// `spark-submit` on its nodes ([`ClusterRecord::installed_spark_version`], the one home
+    /// for what Spark a cluster installed).
     fn ships_spark(&self) -> bool {
-        self.release_label
-            .as_deref()
-            .and_then(|label| release_application_version(label, SPARK_APPLICATION_NAME))
-            .is_some()
+        self.installed_spark_version().is_some()
     }
 }
 

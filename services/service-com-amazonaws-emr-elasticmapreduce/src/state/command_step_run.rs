@@ -9,8 +9,10 @@
 //! [`super::step_command_transfers`]'s and [`super::step_catalog_cli`]'s. This module is only
 //! about when that answer is given
 //! and what one call may spend giving it: a step's command is owed an answer from the instant
-//! its cluster STARTED the step, and the answer is given by the next operation that reports
-//! that step or its cluster, with no store guard held — exactly as a submitted Spark
+//! its execution SPAN has passed ([`STEP_RUN_SPAN`]) — the work it does is the step's own
+//! execution, so nothing of it is owed while the step is still RUNNING — and the answer is
+//! given by the next operation that reports that step or its cluster, with no store guard held
+//! — exactly as a submitted Spark
 //! application's run is ([`super::spark_step_run`]).
 //!
 //! A step whose command has no answer yet does not END ([`StepRecord::awaits_command`]): the
@@ -64,17 +66,42 @@ struct StepCommandPlan {
     execution_role_arn: Option<String>,
 }
 
+impl StepRecord {
+    /// Whether the work this step's command does is DUE at `now`: the step's execution span
+    /// has passed ([`STEP_RUN_SPAN`], the span its cluster's runner gives it from the instant
+    /// it started).
+    ///
+    /// A step that is still RUNNING has not done its work yet, so its command's effects are
+    /// not owed: what a command writes is owed at the instant the step's execution ENDS, and
+    /// an operation that reports the step before then may not make an effect visible that the
+    /// clock has not made due. That is also what makes a cancellation reach the work: "you can
+    /// cancel steps that are in a `PENDING` or `RUNNING` state" (`CancelSteps` doc) and
+    /// `StepCancellationOption` cancels one "to choose to cancel RUNNING steps"
+    /// (`CancelSteps$StepCancellationOption` doc) by stopping the process it is running — so a
+    /// cancel the service accepts while the step is still RUNNING settles the step without the
+    /// command ever being performed ([`StepRecord::awaits_command`] answers `false` for a step
+    /// that is stopping), and the work the command had not yet done does not happen.
+    ///
+    /// A step whose execution never started is owed nothing: there is no process on the node
+    /// yet, which is why a pending step's cancel leaves nothing behind either.
+    fn command_work_is_due(&self, now: SystemTime) -> bool {
+        self.start_date_time
+            .is_some_and(|started| now >= started + STEP_RUN_SPAN)
+    }
+}
+
 impl ClusterRecord {
     /// Every command of this cluster that has no answer yet, in queue order: which step
     /// submitted it, what it is, and the runtime role it carries of its own.
     ///
-    /// A step is owed an answer once the cluster has STARTED it and nothing has answered for
-    /// it yet ([`StepRecord::awaits_command`]); a step that has not started, has already been
-    /// answered for, or is stopping is owed none.
-    fn unanswered_step_commands(&self) -> Vec<StepCommandPlan> {
+    /// A step is owed an answer once the work its command does is DUE
+    /// ([`StepRecord::command_work_is_due`]) and nothing has answered for it yet
+    /// ([`StepRecord::awaits_command`]); a step whose execution span has not passed, one that
+    /// has already been answered for, and one that is stopping are owed none.
+    fn unanswered_step_commands(&self, now: SystemTime) -> Vec<StepCommandPlan> {
         self.steps
             .iter()
-            .filter(|step| step.awaits_command() && step.start_date_time.is_some())
+            .filter(|step| step.awaits_command() && step.command_work_is_due(now))
             .filter_map(|step| {
                 Some(StepCommandPlan {
                     step_id: step.id.clone(),
@@ -86,7 +113,7 @@ impl ClusterRecord {
     }
 }
 
-/// Answer for every command of the cluster `cluster_id` whose step has started, and record
+/// Answer for every command of the cluster `cluster_id` whose work has come due, and record
 /// what each answered.
 ///
 /// WHAT A COMMAND REACHES: a parse, a fixed allow-list of session-local utilities
@@ -107,9 +134,9 @@ impl ClusterRecord {
 /// outcomes, and this answers nothing at all for a cluster id this account holds no cluster
 /// under.
 ///
-/// Every transition this leads to was owed whether or not anybody called — the command was
-/// owed from the instant the cluster STARTED the step — so a reporting operation may apply
-/// it: what it adds is the step's own answer, which is what the step then ends in
+/// Every transition this leads to was owed whether or not anybody called — the command's work
+/// was owed from the instant the step's execution span passed — so a reporting operation may
+/// apply it: what it adds is the step's own answer, which is what the step then ends in
 /// ([`StepRecord::run_between`]). What ONE call answers for is bounded
 /// ([`MAX_COMMANDS_RESOLVED_PER_CALL`], [`COMMAND_CALL_CEILING`]); a step whose turn did not
 /// come stays owed an answer and the next call gives it.
@@ -126,10 +153,11 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
     let job_flow_role: String = {
         let mut store = state.lock();
         // The queue is run up to this instant first, so a step whose turn has come is
-        // STARTED and its command is among the unanswered ones.
+        // STARTED and the command of one whose execution span has passed is among the
+        // unanswered ones.
         run_due_steps(engine, &mut store, cluster_id, now);
         match store.clusters.get(cluster_id) {
-            Some(cluster) if !cluster.unanswered_step_commands().is_empty() => {
+            Some(cluster) if !cluster.unanswered_step_commands(now).is_empty() => {
                 cluster.job_flow_role.clone().unwrap_or_default()
             }
             _ => return,
@@ -181,7 +209,7 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
             store
                 .clusters
                 .get(cluster_id)
-                .map(|cluster| cluster.unanswered_step_commands())
+                .map(|cluster| cluster.unanswered_step_commands(now))
                 .unwrap_or_default()
                 .into_iter()
                 .find(|plan| !attempted.contains(&plan.step_id))
@@ -243,6 +271,16 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
                 Box::new(step_dist_cp(cli.clone())) as Box<dyn EnvironmentPrograms>,
             );
             let node_programs = ::service_common::posix_shell_session::layered(tools, interpreter);
+            // Spark's own commands, on the nodes of a cluster whose release installed Spark
+            // ([`super::spark_cli`]) — so a command line asking the node which engine it has
+            // is answered by the engine the control plane reports for that cluster.
+            let node_programs = match cluster_spark_cli(cluster) {
+                Some(spark) => ::service_common::posix_shell_session::layered(
+                    Box::new(spark) as Box<dyn EnvironmentPrograms>,
+                    node_programs,
+                ),
+                None => node_programs,
+            };
             // The cluster's own filesystem over Amazon S3 writes under the encryption its
             // security configuration selected, so the program EMRFS reaches the store through
             // is the command's own CLI applying it ([`super::emrfs_encryption`]).
