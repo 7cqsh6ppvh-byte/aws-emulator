@@ -800,6 +800,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // This service is now answering on this engine, which is what makes its store
+        // the records of a mounted service rather than one the engine default-created
+        // on somebody's first touch of it. Recorded here, at the one constructor every
+        // emulator builds this service through, because another service's read of those
+        // records may only report them while this one is answering for them
+        // (`state::mounted_service_state`).
+        crate::state::mark_mounted(&*engine);
         // Every operation this model binds, each in the composition its class calls for
         // (see [`Self::served`]). The three lists together are the whole surface
         // `OPERATION_INPUTS` names, so an operation added to the model and left out of

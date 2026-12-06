@@ -781,6 +781,15 @@ pub struct ComAmazonawsSignerWallabyserviceState {
     pub job_id_seq: u64,
     /// The counter permission-policy revision ids are minted from.
     pub permission_revision_seq: u64,
+    /// Whether THIS service — the only writer of a record above — is actually
+    /// answering on the engine holding this store, set once by
+    /// [`crate::EmulatedService::new`] through [`mark_mounted`].
+    ///
+    /// Private, because it is not a record of the service: it is the one fact a
+    /// store's own contents can never show, since an engine builds a service's
+    /// store on first touch whether or not that service was ever built on it. Read
+    /// it through [`mounted_service_state`].
+    service_mounted: bool,
 }
 
 impl ComAmazonawsSignerWallabyserviceState {
@@ -2887,10 +2896,47 @@ pub fn to_timestamp(time: SystemTime) -> ::aws_smithy_types::DateTime {
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.
+///
+/// This service's OWN handlers reach their store through here: a request they serve is
+/// proof that this service is answering on that engine. A read belonging to ANOTHER
+/// service goes through [`mounted_service_state`] instead, which is the same store plus
+/// the one fact this one cannot establish.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsSignerWallabyserviceState>> {
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsSignerWallabyserviceState>)
+}
+
+/// Record that this service is MOUNTED on `engine`: built on it, and so answering for
+/// the records its store holds.
+///
+/// Called once per engine by [`crate::EmulatedService::new`], which is how every
+/// emulator — the assembled one and a test's — builds this service. Nothing else writes
+/// it, and no record of the store is touched: a store seeded before the service was
+/// built keeps everything it holds.
+pub fn mark_mounted<Eng: Send + Sync + 'static>(engine: &Eng) {
+    if let Some(state) = service_state(engine) {
+        state.lock().service_mounted = true;
+    }
+}
+
+/// This service's store, for a READER IN ANOTHER SERVICE that may report these records
+/// only while this service is answering for them: `Some` on an engine this service was
+/// built on, `None` on one it was not.
+///
+/// [`service_state`] cannot answer that question. The engine creates a service's store on
+/// first touch, initialising it with `Default`, so a reader asking for a store nobody
+/// mounted is handed a fresh empty one and cannot tell it from the store of a service
+/// that has recorded nothing — and "nothing recorded" is an answer about this service's
+/// resources, which only this service can give. A reader that goes through here is
+/// therefore told it could not reach the records, rather than reporting that there are
+/// none: the records of a service nobody mounted are absent, not empty.
+pub fn mounted_service_state<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+) -> Option<::engine::ServiceState<ComAmazonawsSignerWallabyserviceState>> {
+    let state = service_state(engine)?;
+    let mounted = state.lock().service_mounted;
+    mounted.then_some(state)
 }

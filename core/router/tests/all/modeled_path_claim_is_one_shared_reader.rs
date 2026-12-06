@@ -25,10 +25,17 @@
 //! the router's own `404 UnknownService` — never a peer's answer for an endpoint it does
 //! not serve.
 //!
-//! Only these two services are mounted: the question is which segments each one publishes,
-//! and a peer sharing either signing name would answer for its own path space instead of
-//! leaving the unpublished rows unclaimed. What either endpoint ANSWERS beyond being
-//! served is its own suite's subject
+//! Only these three services are mounted: the question is which segments each one
+//! publishes, and a peer sharing either ROUTE KEY would answer for its own path space
+//! instead of leaving the unpublished rows unclaimed. The AWS Signer CONTROL plane is
+//! mounted beside them because it OWNS the revocation records the data plane's one route
+//! reports — the data plane holds none of its own, so a `/revocations` read on an engine
+//! that service is not mounted on cannot report those records at all and answers the
+//! modelled server error instead of being served. It is mounted on the same engine, the
+//! way `core/router/src/lib.rs` mounts the pair, and it claims only the route key of its
+//! own endpoint (`signer`), so every row below is signed for an endpoint it does not
+//! claim and the claims the rows assert are untouched. What either endpoint ANSWERS
+//! beyond being served is its own suite's subject
 //! (`all/signer_data_plane_endpoint_claim.rs`, `all/ses_family_signing_name_routing.rs`).
 //!
 //! The request builders here are this suite's own rather than the Signer claim suite's:
@@ -205,12 +212,19 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The two services, over ONE engine, the way `core/router/src/lib.rs` mounts them.
+/// The services, over ONE engine, the way `core/router/src/lib.rs` mounts them.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // These rows exercise claiming and handler behaviour, not SigV4.
     router.set_request_authentication(false);
+    // The owner of the revocation records the data plane's one route reports (see the
+    // module docs): it claims only its own endpoint's route key, so it claims none of the
+    // rows below, and with it on the engine the served row reaches the records it reports
+    // rather than a store nobody wrote.
+    router.register_service(
+        service_com_amazonaws_signer_wallabyservice::EmulatedService::new(Arc::clone(&engine)),
+    );
     router.register_service(
         service_com_amazonaws_signerdata_signerdataplane::EmulatedService::new(Arc::clone(&engine)),
     );

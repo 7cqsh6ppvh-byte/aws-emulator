@@ -39,10 +39,17 @@
 //! which takes the same shared engine and hands back the same kind of guard:
 //!
 //! ```ignore
-//!     let state = signer_revocations::service_state(&*self.engine)
+//!     let state = signer_revocations::mounted_service_state(&*self.engine)
 //!         .ok_or(/* a modelled server error */)?;
 //!     let answer = state.lock().revoked_entities(/* ... */);
 //! ```
+//!
+//! That accessor is the one that answers for an engine the owning service was never
+//! built on, which a plain `service_state` cannot: the engine creates a service's store
+//! on first touch, so the records of a service nobody mounted read as a store holding
+//! nothing — and on a revocation check, reporting "nothing is revoked" out of records
+//! this read itself brought into existence is the fail-open answer the design exists to
+//! prevent.
 //!
 //! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only —
 //! headers, URI, method, and anything middleware placed in `ctx.parts().extensions`.
@@ -121,6 +128,11 @@ use ::service_com_amazonaws_signer_wallabyservice::state as signer_input_rules;
 /// rather than through a registry of its own that nothing writes: a store private to
 /// this crate could only ever answer that nothing is revoked, which on a revocation
 /// check is a fail-open answer.
+///
+/// Reached through `mounted_service_state`, the accessor that answers for an engine that
+/// service was never built on: the engine creates a service's store on first touch, so a
+/// plain `service_state` would hand this read an empty store nobody wrote and let it
+/// report that nothing is revoked — the same fail-open answer, from the other direction.
 use ::service_com_amazonaws_signer_wallabyservice::state as signer_revocations;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -225,9 +237,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        let state = signer_revocations::service_state(&*self.engine)
-            .ok_or_else(|| server_error(crate::state::NO_REVOCATION_RECORDS))?;
 
         // Signer is regional: the profile version and the signing job a request names
         // are the ones held by the region whose endpoint it was signed for, and no other
@@ -345,6 +354,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // revocation on a signing profile or on a signing job's signature and holds
         // none on a platform, so no record this reading resolves is keyed by it and no
         // answer can report it as a revoked entity.
+        //
+        // The records this read reports, reached only after the request's own values
+        // have been judged — a request this endpoint could not act on is refused for
+        // what it carried whatever state the engine holds.
+        //
+        // Reached through the accessor that answers whether the service that OWNS those
+        // records is answering on this engine: this endpoint writes no revocation and
+        // keeps none, so an engine carrying no Signer control plane carries no
+        // revocation records at all. That is a failure to reach them — the modelled 500
+        // — and never a 200 reporting that nothing the request named is revoked, which
+        // on a revocation check is the fail-open answer this design exists to prevent.
+        let state = signer_revocations::mounted_service_state(&*self.engine)
+            .ok_or_else(|| server_error(crate::state::NO_REVOCATION_RECORDS))?;
+
         let revoked_entities = state.lock().revoked_entities(
             &region,
             &input.signature_timestamp,

@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_signer_wallabyservice::EmulatedService as SignerControlPlane;
+use service_com_amazonaws_signerdata_signerdataplane::state::NO_REVOCATION_RECORDS;
 use service_com_amazonaws_signerdata_signerdataplane::EmulatedService;
 
 /// The region every request below is signed for: the region whose endpoint is addressed,
@@ -373,34 +374,10 @@ impl Emulator {
         self.control_plane("GET", &path, None).await
     }
 
-    /// `GET /revocations?…`, returning the whole response.
-    ///
-    /// Names and values go onto the query string EXACTLY as the caller gives them: this
-    /// is the wire, so a test row states the wire form it wants (every value the tables
-    /// below use is query-legal as written — RFC 3986 lets a query carry `:` and `/`
-    /// unescaped, which is how an SDK sends an ARN — and the rows that need an escape
-    /// write it, `%20`, themselves). No codec here, hand-rolled or otherwise.
+    /// `GET /revocations?…`, returning the whole response — the one wire form every
+    /// read below is sent in ([`revocation_read`]).
     async fn send(&self, params: &[(&str, String)]) -> http::Response<bytes::Bytes> {
-        let query = params
-            .iter()
-            .map(|(name, value)| format!("{name}={value}"))
-            .collect::<Vec<_>>()
-            .join("&");
-        let mut uri = format!("https://data-signer.{REGION}.amazonaws.com/revocations");
-        if !query.is_empty() {
-            uri.push('?');
-            uri.push_str(&query);
-        }
-        let request = http::Request::builder()
-            .method("GET")
-            .uri(&uri)
-            .header("host", format!("data-signer.{REGION}.amazonaws.com"))
-            // Signed for THIS endpoint's own name, which is the key the router resolves
-            // the data plane from and the scope this endpoint reads its region off.
-            .header("authorization", authorization("data-signer"))
-            .body(bytes::Bytes::new())
-            .expect("build the GetRevocationStatus request");
-        self.router.dispatch(request).await
+        revocation_read(&self.router, params).await
     }
 
     /// The same read, as the status and the raw body bytes.
@@ -416,14 +393,7 @@ impl Emulator {
         &self,
         params: &[(&str, String)],
     ) -> (u16, Option<String>, Value) {
-        let response = self.send(params).await;
-        let status = response.status().as_u16();
-        let error_type = response
-            .headers()
-            .get("x-amzn-errortype")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-        (status, error_type, parse_body(params, &response.into_body()))
+        answered(params, self.send(params).await)
     }
 
     /// The same read, with the body parsed as JSON (restJson1).
@@ -431,6 +401,59 @@ impl Emulator {
         let (status, body) = self.get_raw(params).await;
         (status, parse_body(params, &body))
     }
+}
+
+/// One `GET /revocations?…` at this data plane's own endpoint, dispatched through
+/// `router`.
+///
+/// Names and values go onto the query string EXACTLY as the caller gives them: this is
+/// the wire, so a test row states the wire form it wants (every value the tables below
+/// use is query-legal as written — RFC 3986 lets a query carry `:` and `/` unescaped,
+/// which is how an SDK sends an ARN — and the rows that need an escape write it, `%20`,
+/// themselves). No codec here, hand-rolled or otherwise.
+///
+/// A free function over the router rather than a method, because the tables below drive
+/// the same read against routers carrying DIFFERENT services (see [`NoControlPlane`]),
+/// and one request form has to reach every one of them.
+async fn revocation_read(
+    router: &MultiServiceRouter,
+    params: &[(&str, String)],
+) -> http::Response<bytes::Bytes> {
+    let query = params
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
+    let mut uri = format!("https://data-signer.{REGION}.amazonaws.com/revocations");
+    if !query.is_empty() {
+        uri.push('?');
+        uri.push_str(&query);
+    }
+    let request = http::Request::builder()
+        .method("GET")
+        .uri(&uri)
+        .header("host", format!("data-signer.{REGION}.amazonaws.com"))
+        // Signed for THIS endpoint's own name, which is the key the router resolves the
+        // data plane from and the scope this endpoint reads its region off.
+        .header("authorization", authorization("data-signer"))
+        .body(bytes::Bytes::new())
+        .expect("build the GetRevocationStatus request");
+    router.dispatch(request).await
+}
+
+/// One answer, as the status, the `x-amzn-errortype` it names (the header restJson1
+/// resolves an error shape from) and its body parsed as JSON.
+fn answered(
+    params: &[(&str, String)],
+    response: http::Response<bytes::Bytes>,
+) -> (u16, Option<String>, Value) {
+    let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    (status, error_type, parse_body(params, &response.into_body()))
 }
 
 /// One response body, as the JSON a restJson1 answer carries (`Null` for an empty body).
@@ -1851,6 +1874,178 @@ async fn an_arn_refusal_takes_its_place_in_the_order_the_model_declares_the_memb
     }
 }
 
+// ---------------------------------------------------------------------------
+// The records this read reports belong to the service that writes them
+// ---------------------------------------------------------------------------
+
+/// An emulator carrying ONLY this data plane: one engine, this service mounted on it,
+/// and NO AWS Signer control plane — the only writer of a Signer revocation — anywhere
+/// on it.
+///
+/// Every other harness in this file mounts both views of the one API on one engine, the
+/// way the assembled emulator does, so on that engine the revocation records always
+/// exist. This one is the engine on which they do not exist at all, which is the only
+/// shape that can ask the read what it answers when it cannot reach them.
+struct NoControlPlane {
+    router: MultiServiceRouter,
+}
+
+impl NoControlPlane {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(engine));
+        Self { router }
+    }
+
+    /// The same `GET /revocations` read the mounted emulator answers, sent in the same
+    /// wire form: the status, the error type the answer names and its body.
+    async fn get_with_error_type(
+        &self,
+        params: &[(&str, String)],
+    ) -> (u16, Option<String>, Value) {
+        answered(params, revocation_read(&self.router, params).await)
+    }
+}
+
+/// RULE: what this read reports are the records of ANOTHER service — the one whose
+/// operations write them — so on an engine that service is not mounted on there are no
+/// such records to report: the read answers the modelled `InternalServiceErrorException`
+/// (HTTP 500) saying it could not reach them, and never a 200 reporting that nothing the
+/// request named is revoked, which would be an answer about records nobody holds.
+///
+/// The rows span what the answer generalises over: which of the two entities a request
+/// names has a record, how many certificate hashes it carries beside them, and whether
+/// the signature's instant falls inside a revocation's effect. Each row is asked TWICE,
+/// once on an engine carrying only this endpoint and once on one carrying both views of
+/// the API, so every row shows the two engines answering the SAME request differently —
+/// and no row can pass against a read that answers out of whatever store the engine
+/// happens to create for it.
+#[tokio::test]
+async fn the_records_of_an_unmounted_control_plane_are_absent_not_empty() {
+    let mounted = Emulator::new();
+    let unmounted = NoControlPlane::new();
+
+    // Seeded through the control plane's own endpoint, the only writer of a Signer
+    // revocation — so the engine that carries it holds records to report, and the engine
+    // that does not carry it can hold none.
+    let revoked = mounted.put_profile("absent_records", JOB_PLATFORM).await;
+    let revoked_job_id = mounted.start_job(&revoked).await;
+    mounted
+        .revoke_profile(&revoked, at_offset_millis(-3_600_000))
+        .await;
+    mounted.revoke_signature(&revoked_job_id).await;
+    let revoked_job = job_arn(&revoked_job_id);
+
+    // A profile whose revocation takes effect an hour AFTER the instant the requests
+    // below were signed at, so its record exists and leaves that signature trusted.
+    let later = mounted.put_profile("later_effect", JOB_PLATFORM).await;
+    mounted
+        .revoke_profile(&later, at_offset_millis(3_600_000))
+        .await;
+
+    // (case, signatureTimestamp, profileVersionArn, jobArn, certificateHashes, what an
+    // engine carrying the records reports)
+    type Row = (
+        &'static str,
+        SystemTime,
+        String,
+        String,
+        Vec<String>,
+        Vec<String>,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "both entities revoked",
+            base_instant(),
+            revoked.version_arn.clone(),
+            revoked_job.clone(),
+            vec![certificate_hash("absent-a")],
+            vec![revoked.version_arn.clone(), revoked_job.clone()],
+        ),
+        (
+            "only the profile version revoked",
+            base_instant(),
+            revoked.version_arn.clone(),
+            job_arn("absent_records_no_job"),
+            vec![certificate_hash("absent-b"), certificate_hash("absent-c")],
+            vec![revoked.version_arn.clone()],
+        ),
+        (
+            "only the signature revoked",
+            base_instant(),
+            profile_version_arn("absent_records_no_profile"),
+            revoked_job.clone(),
+            vec![
+                certificate_hash("absent-d"),
+                certificate_hash("absent-e"),
+                certificate_hash("absent-f"),
+            ],
+            vec![revoked_job.clone()],
+        ),
+        (
+            "identifiers nothing was created under",
+            base_instant(),
+            profile_version_arn("absent_records_nowhere"),
+            job_arn("absent_records_nowhere"),
+            vec![certificate_hash("absent-g")],
+            Vec::new(),
+        ),
+        (
+            "a signature made before its profile's revocation takes effect",
+            base_instant(),
+            later.version_arn.clone(),
+            job_arn("absent_records_nowhere"),
+            vec![certificate_hash("absent-h")],
+            Vec::new(),
+        ),
+    ];
+
+    for (case, signed_at, profile, job, hashes, reported) in rows {
+        let request = params(signed_at, PLATFORM, &profile, &job, &hashes);
+
+        // The engine carrying no writer of these records: the read says so.
+        let (status, error_type, body) = unmounted.get_with_error_type(&request).await;
+        assert_eq!(
+            status, 500,
+            "case {case:?}: an engine carrying no Signer control plane must answer HTTP \
+             500, got {status} with {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some("InternalServiceErrorException"),
+            "case {case:?}: expected the modelled InternalServiceErrorException, got \
+             {error_type:?} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            code, "InternalServiceErrorException",
+            "case {case:?}: expected the modelled error shape, got {body}"
+        );
+        assert_eq!(
+            message, NO_REVOCATION_RECORDS,
+            "case {case:?}: the 500 must say the revocation records are not on this \
+             engine, got {message:?}"
+        );
+        assert!(
+            body.get("revokedEntities").is_none(),
+            "case {case:?}: a read that could not reach the records must report no \
+             revokedEntities at all, got {body}"
+        );
+
+        // The engine carrying both views of the one API: the read answers from the
+        // records, for the very same request.
+        let (status, body) = mounted.get(&request).await;
+        assert_eq!(
+            revoked_entities(status, &body, case),
+            reported,
+            "case {case:?}: an engine carrying the records must report exactly the \
+             entities whose records leave this signature untrusted, got {body}"
+        );
+    }
+}
+
 /// Whether `value` falls inside the character class the member publishes:
 /// `GetRevocationStatusRequest$platformId` is `@pattern("^[a-zA-Z0-9_-]+$")`
 /// (`smithy_query(query="operation", operation="GetRevocationStatus")`). A value outside
@@ -1970,6 +2165,112 @@ async fn an_unpublished_platform_id_is_refused_alike_at_both_endpoints() {
             (status, code.as_str(), message.as_str()),
             "case {case}: both endpoints of the route must refuse one request alike, got \
              {other_status} with {other_body}"
+        );
+    }
+}
+
+/// RULE: a request outside this route's published contract is refused for the value it
+/// carried, whatever state the engine holds — the request's own values are judged before
+/// any record is reached, so being unable to reach the records never turns a 400 about
+/// the request into a 500 about the emulator.
+///
+/// The rows span the classes of value this route refuses (the timestamp, the list that
+/// carries nothing, each ARN member, an entry that identifies no certificate), each
+/// asked on the engine that carries no records at all; the last row is a request the
+/// route admits, which is the one that reaches the records and cannot.
+#[tokio::test]
+async fn a_request_outside_the_contract_is_refused_before_the_records_are_reached() {
+    let unmounted = NoControlPlane::new();
+    let not_an_arn = "a".repeat(68);
+    let good_profile = profile_version_arn("unreached");
+    let good_job = job_arn("unreached");
+    let good_hash = certificate_hash("unreached");
+
+    let present = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the present is after the epoch")
+        .as_secs();
+    let future = UNIX_EPOCH + Duration::from_secs(present + 3_600);
+
+    // (case, signatureTimestamp, profileVersionArn, jobArn, certificateHashes, the
+    // status this engine answers, the error shape it names)
+    type Row<'a> = (
+        &'static str,
+        SystemTime,
+        &'a str,
+        &'a str,
+        Vec<String>,
+        u16,
+        &'static str,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a signatureTimestamp the present has not reached",
+            future,
+            &good_profile,
+            &good_job,
+            vec![good_hash.clone()],
+            400,
+            "ValidationException",
+        ),
+        (
+            "a certificateHashes carrying nothing",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            Vec::new(),
+            400,
+            "ValidationException",
+        ),
+        (
+            "a profileVersionArn that is no Signer ARN",
+            base_instant(),
+            &not_an_arn,
+            &good_job,
+            vec![good_hash.clone()],
+            400,
+            "ValidationException",
+        ),
+        (
+            "a jobArn that is no Signer ARN",
+            base_instant(),
+            &good_profile,
+            &not_an_arn,
+            vec![good_hash.clone()],
+            400,
+            "ValidationException",
+        ),
+        (
+            "a certificate hash that identifies no certificate",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            vec!["not-a-digest".to_string()],
+            400,
+            "ValidationException",
+        ),
+        (
+            "a request this route admits",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            vec![good_hash.clone()],
+            500,
+            "InternalServiceErrorException",
+        ),
+    ];
+
+    for (case, signed_at, profile, job, hashes, expected_status, expected_shape) in rows {
+        let request = params(signed_at, PLATFORM, profile, job, &hashes);
+        let (status, error_type, body) = unmounted.get_with_error_type(&request).await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {status} with {body}"
+        );
+        assert_eq!(
+            error_type.as_deref(),
+            Some(expected_shape),
+            "case {case:?}: expected {expected_shape}, got {error_type:?} with {body}"
         );
     }
 }
