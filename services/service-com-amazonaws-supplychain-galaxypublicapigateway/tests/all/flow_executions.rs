@@ -25,7 +25,11 @@
 //! * a flow WRITE begins the runs the flow's new definition owes — one over each distinct
 //!   data-lake dataset the flow comes to read, in progress from that write and settling to
 //!   SUCCEEDED when the clock owes it — and a source this service holds no data at begins
-//!   none.
+//!   none;
+//! * a dataset an end names by identifier is resolved against the data lake of the INSTANCE
+//!   the call addresses, so an identifier naming a dataset of another instance's lake
+//!   resolves to nothing — no `datasetId` on that end and no run over it — exactly as an
+//!   identifier the addressed lake holds no dataset under does.
 //!
 //! The executions the cases read are seeded into the shared store through the same
 //! `state::service_state` accessor the handler reads it through: a flow execution is
@@ -230,6 +234,19 @@ impl Emulator {
     async fn delete_flow(&self, instance_id: &str, name: &str) -> (u16, Value) {
         self.send(
             "DELETE",
+            &format!(
+                "/api/data-integration/instance/{instance_id}/data-integration-flows/{name}"
+            ),
+            None,
+        )
+        .await
+    }
+
+    /// `GetDataIntegrationFlow` for one (instance, flow) pair — the read that reports each
+    /// dataset end's identity.
+    async fn get_flow(&self, instance_id: &str, name: &str) -> (u16, Value) {
+        self.send(
+            "GET",
             &format!(
                 "/api/data-integration/instance/{instance_id}/data-integration-flows/{name}"
             ),
@@ -1921,5 +1938,265 @@ async fn a_run_begun_at_the_cap_drops_the_instances_oldest_run() {
     assert!(
         kept.iter().all(|record| record.execution_id != oldest),
         "case \"a run begun at the cap\": the dropped run must be gone from the store"
+    );
+}
+
+/// A flow definition over `sources` that WRITES into the dataset `target` names, so one
+/// request exercises both dataset ends of the pipeline.
+fn flow_request_to_dataset(sources: Vec<Value>, target: &str) -> Value {
+    json!({
+        "sources": sources,
+        "transformation": { "transformationType": "NONE" },
+        "target": {
+            "targetType": "DATASET",
+            "datasetTarget": { "datasetIdentifier": target },
+        },
+    })
+}
+
+/// One dataset end of a flow read, by the JSON pointer it sits at.
+fn dataset_end(case: &str, body: &Value, pointer: &str) -> Value {
+    body.pointer(pointer).cloned().unwrap_or_else(|| {
+        panic!("case {case:?}: the flow read carries no end at {pointer}: {body}")
+    })
+}
+
+/// The `datasetId` one dataset end reports, or `None` when it reports none.
+fn end_dataset_id(end: &Value) -> Option<String> {
+    end.get("datasetId")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// One row of the instance-boundary table: how a dataset end's identifier is spelled, and
+/// whether it names a dataset of the data lake of the instance the call addresses.
+struct BoundaryRow {
+    case: String,
+    identifier: String,
+    resolves: bool,
+}
+
+/// RULE: a resource an instance-scoped request names by identifier is resolved against the
+/// addressed instance alone — a dataset ARN spells the instance that owns the dataset, so an
+/// identifier naming a dataset of another instance's data lake names nothing the addressed
+/// lake holds and resolves exactly as an identifier that lake holds no dataset under does:
+/// the end reports no `datasetId`, and a source end begins no run.
+///
+/// The rows differ along what the rule generalises over: which instance the identifier's ARN
+/// names (the addressed one, another live one, one nobody created), how the ARN is spelled
+/// (with the account and without, both forms the identifier admits), and which namespace the
+/// named dataset lives in (one a caller created, one every instance comes with) — with a
+/// row whose identifier the addressed lake holds nothing under as the baseline the
+/// cross-instance rows must be indistinguishable from.
+#[tokio::test]
+async fn a_dataset_end_resolves_only_within_the_instance_the_call_addresses() {
+    let emulator = Emulator::new();
+    let addressed = emulator.given_instance().await;
+    let other = emulator.given_instance().await;
+    emulator.given_namespace(&addressed, "warehouse").await;
+    emulator.given_namespace(&other, "warehouse").await;
+    // The SAME namespace and dataset name under both instances, so the two identifiers
+    // differ in nothing but the instance their ARN names.
+    let own = emulator
+        .given_dataset(&addressed, "warehouse", "orders")
+        .await;
+    let foreign = emulator.given_dataset(&other, "warehouse", "orders").await;
+    // Another instance's dataset in a namespace every instance comes with.
+    let foreign_predefined = emulator.given_dataset(&other, "default", "product").await;
+    // A UUID of the modelled shape that no instance of this store was created under.
+    let unknown_instance = "00000000-0000-4000-8000-000000000000";
+
+    // The other instance's dataset IS resolvable — through a flow of the instance that owns
+    // it. So what the addressed instance reports about it below is about the instance
+    // boundary, not about a dataset nothing holds.
+    let (status, body) = emulator
+        .create_flow(
+            &other,
+            "owning-flow",
+            flow_request_to_dataset(vec![dataset_source("orders", &foreign)], &foreign),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the owning instance\": CreateDataIntegrationFlow expected 200, got {status} \
+         with {body}"
+    );
+    let (status, body) = emulator.get_flow(&other, "owning-flow").await;
+    assert_eq!(
+        status, 200,
+        "case \"the owning instance\": GetDataIntegrationFlow expected 200, got {status} with \
+         {body}"
+    );
+    let foreign_id = end_dataset_id(&dataset_end(
+        "the owning instance",
+        &body,
+        "/flow/sources/0/datasetSource",
+    ));
+    assert!(
+        foreign_id.as_deref().is_some_and(is_modelled_uuid),
+        "case \"the owning instance\": the end must report the id of the dataset its own lake \
+         holds, got {foreign_id:?}"
+    );
+    let owning_runs = emulator.stored_runs(&other, "owning-flow");
+    assert_eq!(
+        run_datasets(&owning_runs),
+        vec![foreign.clone()],
+        "case \"the owning instance\": the write must begin the run over its own dataset, got \
+         {owning_runs:?}"
+    );
+
+    let rows = [
+        BoundaryRow {
+            case: "this instance's dataset".to_string(),
+            identifier: own.clone(),
+            resolves: true,
+        },
+        BoundaryRow {
+            case: "this instance's dataset spelled without the account".to_string(),
+            identifier: format!("arn:aws:scn/{addressed}/namespaces/warehouse/datasets/orders"),
+            resolves: true,
+        },
+        BoundaryRow {
+            case: "another instance's dataset of the same namespace and name".to_string(),
+            identifier: foreign.clone(),
+            resolves: false,
+        },
+        BoundaryRow {
+            case: "another instance's dataset spelled without the account".to_string(),
+            identifier: format!("arn:aws:scn/{other}/namespaces/warehouse/datasets/orders"),
+            resolves: false,
+        },
+        BoundaryRow {
+            case: "another instance's dataset of a pre-defined namespace".to_string(),
+            identifier: foreign_predefined.clone(),
+            resolves: false,
+        },
+        BoundaryRow {
+            case: "a dataset of an instance nobody created".to_string(),
+            identifier: format!(
+                "arn:aws:scn:{REGION}:{ACCOUNT}:instance/{unknown_instance}/namespaces/\
+                 warehouse/datasets/orders"
+            ),
+            resolves: false,
+        },
+        BoundaryRow {
+            case: "this instance's identifier the lake holds nothing under".to_string(),
+            identifier: format!(
+                "arn:aws:scn:{REGION}:{ACCOUNT}:instance/{addressed}/namespaces/warehouse/\
+                 datasets/shipments"
+            ),
+            resolves: false,
+        },
+    ];
+
+    // The id the addressed instance's own dataset is reported by, collected across the rows:
+    // one dataset keeps one id, however many ends name it.
+    let mut own_id: Option<String> = None;
+    let mut expected_runs = 0usize;
+
+    for (index, row) in rows.iter().enumerate() {
+        let BoundaryRow {
+            case,
+            identifier,
+            resolves,
+        } = row;
+        let flow = format!("boundary-flow-{index}");
+        let (status, body) = emulator
+            .create_flow(
+                &addressed,
+                &flow,
+                flow_request_to_dataset(vec![dataset_source("orders", identifier)], identifier),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateDataIntegrationFlow expected 200, got {status} with {body}"
+        );
+
+        // What the WRITE began: a run only over a dataset the addressed lake holds, and that
+        // run names the dataset by the ARN the dataset itself carries.
+        let begun = emulator.stored_runs(&addressed, &flow);
+        let expected_datasets: Vec<String> = if *resolves {
+            vec![own.clone()]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            run_datasets(&begun),
+            expected_datasets,
+            "case {case:?}: the write must begin a run only over a dataset of the addressed \
+             instance's lake, got {begun:?}"
+        );
+        for record in &begun {
+            assert_begun_run(case, record);
+        }
+        if *resolves {
+            expected_runs += 1;
+        }
+
+        // And what the flow read reports for each end of the pipeline.
+        let (status, body) = emulator.get_flow(&addressed, &flow).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetDataIntegrationFlow expected 200, got {status} with {body}"
+        );
+        for (end_case, pointer) in [
+            ("source", "/flow/sources/0/datasetSource"),
+            ("target", "/flow/target/datasetTarget"),
+        ] {
+            let end = dataset_end(case, &body, pointer);
+            assert_eq!(
+                end.get("datasetIdentifier").and_then(Value::as_str),
+                Some(identifier.as_str()),
+                "case {case:?}, {end_case}: the end must echo the identifier it was written \
+                 with, got {end}"
+            );
+            let reported = end_dataset_id(&end);
+            if *resolves {
+                let dataset_id = reported.clone().unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}, {end_case}: an end naming a dataset of this lake must \
+                         report that dataset's id, got {end}"
+                    )
+                });
+                assert!(
+                    is_modelled_uuid(&dataset_id),
+                    "case {case:?}, {end_case}: the dataset's id must be of the modelled UUID \
+                     shape, got {dataset_id:?}"
+                );
+                match &own_id {
+                    Some(seen) => assert_eq!(
+                        seen, &dataset_id,
+                        "case {case:?}, {end_case}: one dataset must keep one id, got \
+                         {dataset_id:?}"
+                    ),
+                    None => own_id = Some(dataset_id),
+                }
+            } else {
+                assert_eq!(
+                    reported, None,
+                    "case {case:?}, {end_case}: an identifier naming no dataset of the \
+                     addressed instance's lake must report no id, got {end}"
+                );
+            }
+        }
+    }
+
+    // The addressed instance's dataset and the other's are two datasets, so the ids they are
+    // reported by differ — the cross-instance rows above report none, not this one's.
+    assert_ne!(
+        own_id, foreign_id,
+        "the two instances' datasets must be reported by different ids, got {own_id:?}"
+    );
+    // Nothing the cross-instance rows named got a run, in either instance.
+    assert_eq!(
+        emulator.stored_instance_run_count(&addressed),
+        expected_runs,
+        "only a source naming a dataset of the addressed instance's lake may begin a run"
+    );
+    assert_eq!(
+        emulator.stored_instance_run_count(&other),
+        1,
+        "a flow of another instance must not add runs to the instance that owns the dataset"
     );
 }

@@ -256,16 +256,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An event of the type that names its own target dataset is recorded against THAT
         // dataset, so a target the instance's data lake does not hold names nothing to load
         // into and the event is not recorded at all. Every other event type is loaded into
-        // the dataset the service keeps for it, which no request addresses.
+        // the dataset the service keeps for it, which no request addresses. The identifier is
+        // resolved against the ADDRESSED instance's data lake, so one naming a dataset of
+        // another instance names nothing this send can load into either.
         let dataset_target_details = match input.dataset_target {
             Some(target) => {
-                let resolved = crate::state::tagged_resource(&target.dataset_identifier)
-                    .and_then(|named| match named {
-                        crate::state::TaggedResource::Dataset(key) => Some(key),
-                        _ => None,
-                    })
-                    .filter(|key| store.datasets.contains_key(key));
-                if resolved.is_none() {
+                if store
+                    .instance_dataset(&input.instance_id, &target.dataset_identifier)
+                    .is_none()
+                {
                     return Err(
                         SendDataIntegrationEventErrorModeled::ResourceNotFoundException(
                             ResourceNotFoundException {

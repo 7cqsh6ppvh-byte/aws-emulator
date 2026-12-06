@@ -1644,6 +1644,33 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         self.namespace_datasets_from(instance_id, namespace, "").count()
     }
 
+    /// The dataset of `instance_id`'s data lake that `dataset_identifier` names, or `None`
+    /// when that lake holds no such dataset.
+    ///
+    /// The one resolution of a dataset an instance-scoped REQUEST names by identifier, so
+    /// every operation that takes one resolves it the same way. A dataset is addressed by
+    /// its instance ([`DatasetKey`] puts the `instanceId` first) and its ARN spells that
+    /// instance ([`tagged_resource`] reads it out of both admitted forms), so the identifier
+    /// is resolved THROUGH the instance the call addresses: one naming a dataset of another
+    /// instance's data lake names nothing this lake holds, and resolves exactly as an
+    /// identifier this lake holds no dataset under does. Anything else would let a call
+    /// addressed to one instance reach across the boundary every other per-instance lookup
+    /// in this store keeps.
+    pub fn instance_dataset(
+        &self,
+        instance_id: &str,
+        dataset_identifier: &str,
+    ) -> Option<&DataLakeDatasetRecord> {
+        let key = match tagged_resource(dataset_identifier)? {
+            TaggedResource::Dataset(key) => key,
+            _ => return None,
+        };
+        if key.0 != instance_id {
+            return None;
+        }
+        self.datasets.get(&key)
+    }
+
     /// Drop every dataset of `instance_id`: a dataset is addressed by its instance, so
     /// none of them outlives the instance whose deletion removed it.
     pub fn drop_instance_datasets(&mut self, instance_id: &str) {
@@ -1745,7 +1772,8 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                         DataIntegrationFlowDatasetSourceWire {
                             dataset_identifier: configuration.dataset_identifier.clone(),
                             options: configuration.options.clone(),
-                            dataset_id: self.dataset_id(&configuration.dataset_identifier),
+                            dataset_id: self
+                                .dataset_id(&record.instance_id, &configuration.dataset_identifier),
                             dataset_type: flow_dataset_end_type(&configuration.dataset_identifier),
                         }
                     }),
@@ -1759,7 +1787,8 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
                     DataIntegrationFlowDatasetTargetWire {
                         dataset_identifier: configuration.dataset_identifier.clone(),
                         options: configuration.options.clone(),
-                        dataset_id: self.dataset_id(&configuration.dataset_identifier),
+                        dataset_id: self
+                            .dataset_id(&record.instance_id, &configuration.dataset_identifier),
                         dataset_type: flow_dataset_end_type(&configuration.dataset_identifier),
                     }
                 }),
@@ -1793,15 +1822,13 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     }
 
     /// The id the dataset `dataset_identifier` names owns
-    /// ([`DataLakeDatasetRecord::dataset_id`]), or `None` when this instance's data lake
+    /// ([`DataLakeDatasetRecord::dataset_id`]), or `None` when `instance_id`'s data lake
     /// holds no such dataset — there is then no dataset to have an id.
-    pub fn dataset_id(&self, dataset_identifier: &str) -> Option<String> {
-        let key = match tagged_resource(dataset_identifier)? {
-            TaggedResource::Dataset(key) => key,
-            _ => return None,
-        };
-        self.datasets
-            .get(&key)
+    ///
+    /// Resolved through [`Self::instance_dataset`], so the identifier is read against the
+    /// data lake of the instance the call addresses and nothing outside it.
+    pub fn dataset_id(&self, instance_id: &str, dataset_identifier: &str) -> Option<String> {
+        self.instance_dataset(instance_id, dataset_identifier)
             .map(|record| record.dataset_id.clone())
     }
 
@@ -1887,16 +1914,19 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .get(&flow_execution_key(instance_id, flow_name, execution_id))
     }
 
-    /// The source one run over `source` reports, or `None` when this service holds nothing
-    /// at that source for a run to have read.
+    /// The source one run of a flow of `instance_id` over `source` reports, or `None` when
+    /// this service holds nothing at that source for a run to have read.
     ///
     /// A DATASET source names a dataset of this instance's data lake, whose data the service
     /// already holds, so a run over it reports that dataset by the ARN the DATASET itself
     /// carries ([`DataLakeDatasetRecord::arn`]) — the full `arn:aws:scn:<region>:<account>:\
     /// instance/<instanceId>/namespaces/<namespace>/datasets/<dataset>` form the execution
     /// shape's `datasetIdentifier` is patterned on, whichever of the two forms the flow's own
-    /// configuration spelled ([`tagged_resource`] reads both). An identifier naming no
-    /// dataset of this store names no data to read, and so no run.
+    /// configuration spelled ([`tagged_resource`] reads both). The identifier is resolved
+    /// against the data lake of the flow's OWN instance ([`Self::instance_dataset`]), so an
+    /// identifier naming no dataset of that lake — one the lake holds nothing under, and one
+    /// naming a dataset of another instance's lake alike — names no data to read, and so no
+    /// run.
     ///
     /// An S3 source is different in KIND, not merely unresolved: a run over it reports the
     /// OBJECT it read (`DataIntegrationFlowS3Source` requires a `key`, "The S3 object key of
@@ -1906,17 +1936,14 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// source has no run until then.
     pub fn flow_source_run_info(
         &self,
+        instance_id: &str,
         source: &DataIntegrationFlowSource,
     ) -> Option<DataIntegrationFlowExecutionSourceInfo> {
         if source.source_type != FLOW_ENDPOINT_TYPE_DATASET {
             return None;
         }
         let identifier = &source.dataset_source.as_ref()?.dataset_identifier;
-        let key = match tagged_resource(identifier)? {
-            TaggedResource::Dataset(key) => key,
-            _ => return None,
-        };
-        let dataset = self.datasets.get(&key)?;
+        let dataset = self.instance_dataset(instance_id, identifier)?;
         Some(DataIntegrationFlowExecutionSourceInfo {
             source_type: FLOW_ENDPOINT_TYPE_DATASET.to_string(),
             s3_source: None,
@@ -1980,7 +2007,7 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
         let sources: Vec<DataIntegrationFlowExecutionSourceInfo> = flow
             .sources
             .iter()
-            .filter_map(|source| self.flow_source_run_info(source))
+            .filter_map(|source| self.flow_source_run_info(instance_id, source))
             .collect();
         let mut started = 0;
         for source_info in sources {

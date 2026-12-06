@@ -835,3 +835,137 @@ async fn a_payload_that_is_not_the_documented_json_is_refused() {
         );
     }
 }
+
+/// RULE: a `datasetTarget` is resolved against the data lake of the INSTANCE the send
+/// addresses, so an identifier naming a dataset of another instance's lake names nothing
+/// this one holds and is refused exactly as an identifier nothing was ever created under is
+/// — while the same identifier, sent to the instance that owns the dataset, is accepted.
+///
+/// The rows differ along the namespace the other instance's dataset lives in: the two
+/// namespaces every instance comes with and one the caller created.
+#[tokio::test]
+async fn a_target_naming_another_instances_dataset_is_refused_and_records_nothing() {
+    let emulator = Emulator::new();
+    let addressed = emulator.given_instance("addressed instance").await;
+    let owner = emulator.given_instance("owning instance").await;
+    emulator
+        .given_namespace("owning instance", &owner, "orders")
+        .await;
+
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    for (case, namespace, name) in [
+        ("a pre-defined namespace", "default", "product"),
+        ("the service's own namespace", "asc", "inbound_order"),
+        ("a namespace this caller created", "orders", "lines"),
+    ] {
+        rows.push((
+            case,
+            emulator.given_dataset(case, &owner, namespace, name).await,
+        ));
+    }
+
+    let mut accepted = 0;
+    for (case, arn) in rows {
+        // Sent to the instance the identifier does NOT belong to: refused, and nothing
+        // recorded.
+        let group = format!("group-{case}");
+        let (status, body) = emulator
+            .send_event(
+                &addressed,
+                json!({
+                    "eventType": DATASET_EVENT_TYPE,
+                    "eventGroupId": group,
+                    "data": one_record().to_string(),
+                    "datasetTarget": {
+                        "datasetIdentifier": arn,
+                        "operationType": "APPEND",
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: a target of another instance's lake expected 404, got {status} with \
+             {body}"
+        );
+        assert_eq!(
+            error_code(case, &body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException envelope, got {body}"
+        );
+        let expected = target_not_valid_sentence(&arn);
+        let message = message_of(case, &body);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+        assert_eq!(
+            emulator.stored_events(&addressed),
+            0,
+            "case {case:?}: the refused send must record no event"
+        );
+
+        // The SAME identifier, sent to the instance whose lake holds that dataset: accepted,
+        // so the refusal above is about the instance boundary and not about the ARN.
+        let (status, body) = emulator
+            .send_event(
+                &owner,
+                json!({
+                    "eventType": DATASET_EVENT_TYPE,
+                    "eventGroupId": format!("owned-{case}"),
+                    "data": one_record().to_string(),
+                    "datasetTarget": {
+                        "datasetIdentifier": arn,
+                        "operationType": "APPEND",
+                    },
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the owning instance's own target expected 200, got {status} with \
+             {body}"
+        );
+        let event_id = event_id_of(case, &body);
+        accepted += 1;
+        assert_eq!(
+            emulator.stored_events(&owner),
+            accepted,
+            "case {case:?}: the accepted send must record exactly one event"
+        );
+
+        let (status, body) = emulator.get_event(&owner, &event_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetDataIntegrationEvent expected 200, got {status} with {body}"
+        );
+        let event = event_of(case, &body);
+        assert_eq!(
+            event
+                .get("datasetTargetDetails")
+                .and_then(|details| details.get("datasetIdentifier"))
+                .and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {case:?}: the recorded event must name the dataset it was loaded into, got \
+             {event}"
+        );
+        assert_eq!(
+            load_status(case, &event),
+            DATASET_LOAD_STATUS_SUCCEEDED,
+            "case {case:?}: the load into a dataset the lake holds must have succeeded, got \
+             {event}"
+        );
+
+        // The refused send is not readable from the instance it addressed either: that
+        // instance holds no event at all.
+        let (status, body) = emulator.list_events(&addressed).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListDataIntegrationEvents expected 200, got {status} with {body}"
+        );
+        assert!(
+            !body.to_string().contains(group.as_str()),
+            "case {case:?}: the refused send must leave no event to list, got {body}"
+        );
+    }
+}
