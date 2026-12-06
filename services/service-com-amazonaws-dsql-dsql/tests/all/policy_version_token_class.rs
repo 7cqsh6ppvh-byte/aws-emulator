@@ -12,13 +12,17 @@
 //!
 //! * it is a decimal number, so a client can parse it and compare two of them to tell
 //!   which document is newer;
-//! * the first document a cluster takes reads back under the first version, and every
-//!   write after it answers the version before it incremented by one — whichever entry
-//!   point attached the document and whether or not two writes carry the same document;
-//! * a version is one CLUSTER's: the counter a cluster's writes walk is its own, so two
-//!   clusters count their own writes and a version of one names nothing on the other;
+//! * every write after a cluster's first answers the version before it advanced by one —
+//!   whichever entry point attached the document and whether or not two writes carry the
+//!   same document;
+//! * a version is one CLUSTER's: the sequence a cluster's writes walk is its own, so two
+//!   clusters walk their own and a version of one names nothing on the other;
 //! * it is the exact string `GetClusterPolicy` reports and the conditional write and
 //!   delete are compared against.
+//!
+//! WHERE a cluster's sequence starts — at the cluster's own creation point, so the first
+//! version is a position in the cluster's history rather than a count of its writes — is
+//! pinned by `tests/all/policy_version_change_sequence.rs`.
 //!
 //! The refusal WORDING of a claim the cluster does not hold is pinned by
 //! `tests/all/policy_version_conflict_and_lockout.rs`, whose sentence this suite
@@ -41,12 +45,50 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 /// How often [`settled`] looks again while it waits for that transition.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// The version the FIRST policy document a cluster takes is stored under: a version
-/// number counts from one.
+/// A cluster's policy version as a test follows it across that cluster's writes: the
+/// version its last policy write answered, and what the next one must answer.
 ///
-/// Shared with `tests/all/policy_version_counts_landed_writes.rs`, which walks the same
-/// counter over the calls that do NOT land a document.
-pub(crate) const FIRST_VERSION: u64 = 1;
+/// A version is a position in ONE cluster's change sequence, so a test learns where that
+/// cluster's sequence stands by reading the first version the cluster issues and holds
+/// every version after it to the one before it advanced by one. Shared with
+/// `tests/all/policy_version_counts_landed_writes.rs` and
+/// `tests/all/policy_version_counts_only_policy_writes.rs`, which walk the same sequence
+/// over the calls that do NOT land a document.
+#[derive(Debug, Default)]
+pub(crate) struct VersionSequence {
+    issued: Option<u64>,
+}
+
+impl VersionSequence {
+    /// Follow `version`, which `write` answered, and assert it continues this cluster's
+    /// sequence: the cluster's FIRST version is wherever its sequence stands, and every
+    /// version after it is the one before it advanced by one.
+    pub(crate) fn advanced(&mut self, case: &str, write: &str, version: &str) -> u64 {
+        let number = version_number(case, write, version);
+        match self.issued {
+            None => assert!(
+                number > 0,
+                "case {case:?}: {write} must answer a position in the cluster's version \
+                 sequence, got {version:?}"
+            ),
+            Some(issued) => assert_eq!(
+                number,
+                issued + 1,
+                "case {case:?}: {write} must answer version {}, got {version:?}",
+                issued + 1
+            ),
+        }
+        self.issued = Some(number);
+        number
+    }
+
+    /// The version this cluster's last policy write answered, or a panic when no write
+    /// of it has been followed yet.
+    pub(crate) fn issued(&self, case: &str) -> u64 {
+        self.issued
+            .unwrap_or_else(|| panic!("case {case:?}: no policy write of this cluster was followed"))
+    }
+}
 
 /// Wait for a cluster's `CREATING -> ACTIVE` transition by asking for the cluster's
 /// status until it has moved — the CONDITION, never a fixed duration — bounded by
@@ -167,10 +209,9 @@ fn write_cases() -> Vec<WriteCase> {
     ]
 }
 
-/// RULE: a cluster's policy writes walk that cluster's own version numbers — the first
-/// document reads back under version one and every write after it answers the version
-/// before it incremented by one — and the version a write answers is the exact string
-/// `GetClusterPolicy` reports back beside the document it stored.
+/// RULE: a cluster's policy writes walk that cluster's own version sequence — every
+/// write answers the version before it advanced by one — and the version a write answers
+/// is the exact string `GetClusterPolicy` reports back beside the document it stored.
 #[tokio::test]
 async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
     let dsql = Dsql::new();
@@ -188,8 +229,9 @@ async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
     }
 
     for (case, identifier) in cases.iter().zip(&clusters) {
-        // The writes of this cluster, counted from the first one: the count IS the
-        // version, whichever entry point made the write.
+        // The writes of this cluster, followed from the first one: each takes the
+        // position after the one before it, whichever entry point made the write.
+        let mut sequence = VersionSequence::default();
         let mut written = 0_u64;
 
         if case.inline_first {
@@ -200,12 +242,7 @@ async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
                 "case {:?}: the inline policy must be readable, got {} {:?}",
                 case.name, read.status, read.body
             );
-            assert_version(
-                case.name,
-                "the inline attach",
-                &read.str("policyVersion"),
-                FIRST_VERSION,
-            );
+            sequence.advanced(case.name, "the inline attach", &read.str("policyVersion"));
         }
 
         for (round, document_round) in case.put_rounds.iter().enumerate() {
@@ -213,7 +250,7 @@ async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
             let write = format!("write #{round} (document {document_round})");
             written += 1;
             let version = put(&dsql, case.name, identifier, &document).await;
-            assert_version(case.name, &write, &version, FIRST_VERSION + written - 1);
+            sequence.advanced(case.name, &write, &version);
 
             // The version is the string the READ reports, beside the document it was
             // stored with.
@@ -243,9 +280,9 @@ async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
     }
 }
 
-/// RULE, the per-cluster half: the counter a cluster's policy writes walk is that
-/// cluster's own, so two clusters driven through the same calls count their own writes —
-/// and a version drawn for one cluster is no claim about the other's policy.
+/// RULE, the per-cluster half: the sequence a cluster's policy writes walk is that
+/// cluster's own, so two clusters driven through the same calls walk their own — and a
+/// version drawn for one cluster is no claim about the other's policy.
 #[tokio::test]
 async fn a_version_counts_the_writes_of_one_cluster() {
     let dsql = Dsql::new();
@@ -257,17 +294,19 @@ async fn a_version_counts_the_writes_of_one_cluster() {
     settled(&dsql, case, &second).await;
 
     // The inline attach of the first cluster and the put onto the second are each that
-    // cluster's FIRST policy write, so each answers the first version: the counter is
-    // the cluster's, not the store's.
+    // cluster's FIRST policy write, so each answers a position in its OWN sequence.
+    let mut first_sequence = VersionSequence::default();
+    let mut second_sequence = VersionSequence::default();
     let inline = dsql.get_policy(&first).await.str("policyVersion");
-    assert_version(case, "the inline attach", &inline, FIRST_VERSION);
+    first_sequence.advanced(case, "the inline attach", &inline);
     let attached = put(&dsql, case, &second, &benign_document(0)).await;
-    assert_version(case, "the put onto the second cluster", &attached, FIRST_VERSION);
+    second_sequence.advanced(case, "the put onto the second cluster", &attached);
 
-    // ... and a write of one cluster does not move the other's counter: the next write
-    // of the first cluster takes its own second version.
+    // ... and a write of one cluster does not move the other's sequence: the next write
+    // of the first cluster takes the position after its own inline attach, and the
+    // second cluster's policy stays where its own write left it.
     let replaced = put(&dsql, case, &first, &benign_document(1)).await;
-    assert_version(case, "the replacement on the first cluster", &replaced, FIRST_VERSION + 1);
+    first_sequence.advanced(case, "the replacement on the first cluster", &replaced);
     let read = dsql.get_policy(&second).await;
     assert_eq!(
         (read.status, read.str("policyVersion")),
@@ -275,6 +314,11 @@ async fn a_version_counts_the_writes_of_one_cluster() {
         "case {case:?}: the other cluster's policy must be untouched, got {} {:?}",
         read.status,
         read.body
+    );
+    assert_eq!(
+        second_sequence.issued(case),
+        version_number(case, "the second cluster's read", &read.str("policyVersion")),
+        "case {case:?}: the second cluster must still stand where its own write left it"
     );
 }
 
@@ -345,7 +389,7 @@ async fn a_conditional_write_naming_an_unattached_version_is_refused() {
         ] {
             let document = benign_document(0);
             let attached = put(&dsql, case.name, identifier, &document).await;
-            assert_version(case.name, "the attach", &attached, FIRST_VERSION);
+            let attached_number = version_number(case.name, "the attach", &attached);
             let claimed = (case.claimed)(identifier, &attached);
             assert_ne!(
                 claimed, attached,
@@ -429,13 +473,13 @@ async fn a_conditional_write_naming_an_unattached_version_is_refused() {
                     )
                     .await
                     .body,
-                    FIRST_VERSION + 1,
+                    attached_number + 1,
                 ),
                 _ => (
                     dsql.delete_policy(identifier, &format!("?expected-policy-version={attached}"))
                         .await
                         .body,
-                    FIRST_VERSION,
+                    attached_number,
                 ),
             };
             let served_version = served

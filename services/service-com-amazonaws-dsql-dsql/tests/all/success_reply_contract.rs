@@ -550,9 +550,10 @@ async fn a_policy_read_renders_the_stored_document_in_the_services_own_form() {
 }
 
 /// RULE: a `policyVersion` names ONE stored policy document of ONE cluster — every read
-/// of that policy reports it unchanged, each write of a cluster takes the next of that
-/// cluster's own version numbers, and a version is read against the cluster the call
-/// addressed, so a version another cluster's policy holds is no claim about this one.
+/// of that policy reports it unchanged, each write of a cluster takes the next position
+/// in that cluster's own version sequence, and a version is read against the cluster the
+/// call addressed, so a version another cluster's policy holds is no claim about this
+/// one.
 #[tokio::test]
 async fn a_policy_version_names_one_stored_policy_document() {
     let region = "us-west-2";
@@ -586,12 +587,13 @@ async fn a_policy_version_names_one_stored_policy_document() {
         settled(&dsql, identifier).await;
     }
 
-    // The first cluster takes one document, the second three: the version each write
-    // answers is that cluster's own write count.
+    // The first cluster takes one document, the second three: each write answers the
+    // position after the one before it in that cluster's own sequence.
     let mut current: Vec<String> = Vec::new();
     for (cluster, writes) in identifiers.iter().zip([1_usize, 3]) {
         let mut issued: BTreeSet<String> = BTreeSet::new();
         let mut attached = String::new();
+        let mut previous: Option<u64> = None;
         for round in 0..writes {
             let action = match round % 2 {
                 0 => "dsql:DbConnect",
@@ -607,13 +609,23 @@ async fn a_policy_version_names_one_stored_policy_document() {
                 put.status, put.body
             );
             let version = put.str("policyVersion");
-            assert_eq!(
-                version,
-                (round + 1).to_string(),
-                "case cluster {cluster:?} round {round}: a write takes the next of this \
-                 cluster's version numbers, got {:?}",
-                put.body
-            );
+            let number = version.parse::<u64>().unwrap_or_else(|_| {
+                panic!(
+                    "case cluster {cluster:?} round {round}: a write must answer a decimal \
+                     version, got {:?}",
+                    put.body
+                )
+            });
+            if let Some(previous) = previous {
+                assert_eq!(
+                    number,
+                    previous + 1,
+                    "case cluster {cluster:?} round {round}: a write takes the next position \
+                     in this cluster's version sequence, got {:?}",
+                    put.body
+                );
+            }
+            previous = Some(number);
             assert!(
                 issued.insert(version.clone()),
                 "case cluster {cluster:?} round {round}: version {version:?} was already \

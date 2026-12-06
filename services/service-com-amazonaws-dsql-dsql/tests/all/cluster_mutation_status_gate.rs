@@ -134,9 +134,9 @@ fn stored_cluster(identifier: &str, status: &str) -> Cluster {
             document: allow("dsql:DbConnect"),
             version: SEEDED_POLICY_VERSION.to_string(),
         }),
-        // The versions the seeded policy's own write and the writes before it took,
-        // so a write this cluster DOES take carries the next one.
-        policy_versions_issued: 3,
+        // The position the seeded policy's own write took in this cluster's change
+        // sequence, so a write this cluster DOES take takes the next one.
+        last_policy_version: 3,
         streams: Default::default(),
         pending: settles_to.map(|next_status| PendingTransition {
             due_at: SystemTime::now() + NOT_DUE_YET,

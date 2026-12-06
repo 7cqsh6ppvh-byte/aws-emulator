@@ -5,21 +5,21 @@
 //! `GetClusterPolicyOutput$policyVersion` is "the version of the policy document. This
 //! version number is incremented each time the policy is updated"
 //! (`smithy_query(query="doc", shape="GetClusterPolicyOutput", member="policyVersion")`),
-//! so the member is a decimal counter of the policy writes that LANDED on one cluster.
-//! Two consequences a client depends on, and neither is pinned by the sibling suites:
+//! so the member advances with the policy writes that LANDED on one cluster. Two
+//! consequences a client depends on, and neither is pinned by the sibling suites:
 //!
-//! * a call that changes nothing takes no number of its own — a refused conditional
+//! * a call that changes nothing takes no version of its own — a refused conditional
 //!   write, a refused conditional delete, a document the service will not apply, a
 //!   `clientToken` retry the service replays, and a write that lands on ANOTHER
-//!   cluster all leave this cluster's counter where it was, so the next write that does
-//!   land answers the attached version incremented by one and nothing in between is
+//!   cluster all leave this cluster's sequence where it was, so the next write that does
+//!   land answers the attached version advanced by one and nothing in between is
 //!   skipped;
 //! * a removal does not rewind the sequence: the write after it answers the removed
-//!   version incremented by one, so a version a cluster has issued names at most one
+//!   version advanced by one, so a version a cluster has issued names at most one
 //!   document it ever held and a client comparing two versions can always tell which
 //!   document is newer.
 //!
-//! `tests/all/policy_version_token_class.rs` pins the counter over the writes that DO
+//! `tests/all/policy_version_token_class.rs` pins the sequence over the writes that DO
 //! land (and shares this suite's helpers); `tests/all/cluster_policy.rs` pins that a
 //! version is never issued twice; `tests/all/policy_version_conflict_and_lockout.rs`
 //! pins the WORDING of the refusals a claim earns, whose sentence this suite reuses.
@@ -31,9 +31,7 @@ use serde_json::json;
 
 use crate::harness::{policy_document, Dsql};
 use crate::policy_version_conflict_and_lockout::{benign_document, version_message};
-use crate::policy_version_token_class::{
-    assert_version, put, settled, version_number, FIRST_VERSION,
-};
+use crate::policy_version_token_class::{assert_version, put, settled, version_number, VersionSequence};
 
 /// A document that is no policy document at all, so the service will not apply it —
 /// the form `tests/all/fixed_refusal_sentences.rs` pins the refusal of.
@@ -134,9 +132,9 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: a cluster's `policyVersion` counts the policy writes that LANDED on that
-/// cluster, so a call that changes nothing takes no number of its own and the next
-/// write that lands answers the attached version incremented by one.
+/// RULE: a cluster's `policyVersion` advances with the policy writes that LANDED on
+/// that cluster, so a call that changes nothing takes no version of its own and the next
+/// write that lands answers the attached version advanced by one.
 #[tokio::test]
 async fn a_call_that_changes_nothing_takes_no_version_of_the_policy() {
     let dsql = Dsql::new();
@@ -162,14 +160,18 @@ async fn a_call_that_changes_nothing_takes_no_version_of_the_policy() {
         .last()
         .cloned()
         .expect("the table creates at least one cluster");
+    // The cluster the one row that writes somewhere else writes to, followed on its
+    // own: its sequence is its own, and the table sends it exactly one write.
+    let mut other_sequence = VersionSequence::default();
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.name;
         let identifier = &clusters[index];
 
-        // The writes that land first: each takes the next version of this cluster's
-        // policy, and each carries its own `clientToken` so the retry row can repeat
-        // the last of them exactly.
+        // The writes that land first: each takes the next position in this cluster's
+        // own sequence, and each carries its own `clientToken` so the retry row can
+        // repeat the last of them exactly.
+        let mut sequence = VersionSequence::default();
         let mut issued: Vec<String> = Vec::new();
         let mut attached_document = String::new();
         let mut last_request = json!({});
@@ -186,11 +188,10 @@ async fn a_call_that_changes_nothing_takes_no_version_of_the_policy() {
                 answer.status, answer.body
             );
             let version = answer.str("policyVersion");
-            assert_version(
+            sequence.advanced(
                 case,
                 &format!("the write #{round} that lands"),
                 &version,
-                FIRST_VERSION + round,
             );
             issued.push(version);
             attached_document = document;
@@ -281,11 +282,10 @@ async fn a_call_that_changes_nothing_takes_no_version_of_the_policy() {
                     "case {case:?}: the other cluster's write must answer 200, got {} {:?}",
                     answer.status, answer.body
                 );
-                assert_version(
+                other_sequence.advanced(
                     case,
                     "the other cluster's own first write",
                     &answer.str("policyVersion"),
-                    FIRST_VERSION,
                 );
             }
         }
@@ -327,18 +327,18 @@ async fn a_call_that_changes_nothing_takes_no_version_of_the_policy() {
     }
 
     // The other cluster took exactly the writes the table sent it — one — so a write
-    // of one cluster never moved another cluster's counter either.
+    // of one cluster never moved another cluster's sequence either.
     let read = dsql.get_policy(&other).await;
     assert_version(
         "the other cluster",
         "its only write",
         &read.str("policyVersion"),
-        FIRST_VERSION,
+        other_sequence.issued("the other cluster"),
     );
 }
 
 /// RULE, the removal half: a removal does not rewind the sequence — the write after it
-/// answers the removed version incremented by one — so no version a cluster has issued
+/// answers the removed version advanced by one — so no version a cluster has issued
 /// names a second document.
 #[tokio::test]
 async fn a_removal_does_not_rewind_the_version_sequence() {
@@ -363,19 +363,15 @@ async fn a_removal_does_not_rewind_the_version_sequence() {
 
     for (rounds, identifier) in cycles.iter().zip(&clusters) {
         let case = format!("{rounds} attach/remove cycles");
+        let mut sequence = VersionSequence::default();
         let mut removed_versions: Vec<String> = Vec::new();
 
         for round in 0..*rounds {
             let document = benign_document(round as usize);
             let attached = put(&dsql, &case, identifier, &document).await;
-            // Each cycle's attach continues the cluster's own count: the removals
-            // before it took no number, and gave none back.
-            assert_version(
-                &case,
-                &format!("the attach of cycle #{round}"),
-                &attached,
-                FIRST_VERSION + round,
-            );
+            // Each cycle's attach continues the cluster's own sequence: the removals
+            // before it took no version, and gave none back.
+            sequence.advanced(&case, &format!("the attach of cycle #{round}"), &attached);
 
             let answer = dsql
                 .delete_policy(identifier, &format!("?expected-policy-version={attached}"))

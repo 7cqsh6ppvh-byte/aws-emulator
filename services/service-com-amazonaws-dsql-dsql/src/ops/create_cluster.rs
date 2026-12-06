@@ -511,9 +511,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.metric_groups.as_deref(),
             ),
             policy: None,
-            // No policy written yet, so no version issued: a document supplied inline
-            // below takes the cluster's first one.
-            policy_versions_issued: 0,
+            // The cluster's policy versions are positions in its own change
+            // sequence, so the sequence starts where the cluster does: a document
+            // supplied inline below takes the position right after it
+            // (`crate::state::change_sequence_position`).
+            last_policy_version: crate::state::change_sequence_position(now),
             streams: std::collections::BTreeMap::new(),
             pending: None,
             identifier: identifier.clone(),

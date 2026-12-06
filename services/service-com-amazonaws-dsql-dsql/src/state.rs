@@ -254,8 +254,9 @@ pub struct PendingTransition {
 pub struct ClusterPolicy {
     /// The `PolicyDocument` verbatim.
     pub document: String,
-    /// The `PolicyVersion` this document was stored under: the decimal count of the
-    /// policy writes the cluster has taken, as [`Cluster::attach_policy`] draws it.
+    /// The `PolicyVersion` this document was stored under: the position in the
+    /// cluster's own change sequence the write that stored it took, as
+    /// [`Cluster::attach_policy`] draws it.
     pub version: String,
 }
 
@@ -413,12 +414,14 @@ pub struct Cluster {
     pub metric_groups: std::collections::BTreeSet<String>,
     /// The resource-based policy currently attached, if any.
     pub policy: Option<ClusterPolicy>,
-    /// How many policy documents this cluster has taken, which is the version the
-    /// last of them was stored under ([`Cluster::attach_policy`]). Kept on the
-    /// cluster rather than read off [`Self::policy`], so a version this cluster has
-    /// already issued is never issued again for another document — a policy removed
-    /// and a policy attached in its place are two writes and carry two versions.
-    pub policy_versions_issued: u64,
+    /// The position in this cluster's own change sequence its policy stands at: the
+    /// version the last policy write took ([`Cluster::attach_policy`]), and where the
+    /// cluster itself was created ([`change_sequence_position`]) while it has taken
+    /// none. Kept on the cluster rather than read off [`Self::policy`], so a version
+    /// this cluster has already issued is never issued again for another document — a
+    /// policy removed and a policy attached in its place are two writes and carry two
+    /// versions.
+    pub last_policy_version: u64,
     /// The cluster's CDC streams, keyed by `StreamId`. Bounded by
     /// [`MAX_STREAMS_PER_CLUSTER`], which `CreateStream` checks before it
     /// inserts.
@@ -444,16 +447,16 @@ impl Cluster {
     /// "The version of the policy document. This version number is incremented each
     /// time the policy is updated" (`GetClusterPolicyOutput$policyVersion`), and
     /// "the version of the policy after it has been updated or created"
-    /// (`PutClusterPolicyOutput$policyVersion`): a version is a decimal COUNTER of
-    /// this cluster's policy writes, so the first document a cluster takes reads back
-    /// under `1` and every write after it answers the previous number incremented by
-    /// one. A client can therefore compare two versions to tell which document is
-    /// newer, and name the version it is replacing in `expectedPolicyVersion` or
-    /// `expected-policy-version`.
+    /// (`PutClusterPolicyOutput$policyVersion`): a version is a decimal POSITION in
+    /// this cluster's own change sequence ([`change_sequence_position`]), which the
+    /// cluster carries from the moment it was created and which each policy write
+    /// advances by one. A client can therefore compare two versions to tell which
+    /// document is newer, and name the version it is replacing in
+    /// `expectedPolicyVersion` or `expected-policy-version`.
     ///
-    /// The counter counts WRITES rather than the document in place
-    /// ([`Self::policy_versions_issued`]), so a version names at most one document
-    /// this cluster ever held.
+    /// The sequence advances per WRITE rather than per document in place
+    /// ([`Self::last_policy_version`]), so a version names at most one document this
+    /// cluster ever held, and it is never rewound: a removal gives no version back.
     ///
     /// The one place a cluster's policy is written, so no entry point can store a
     /// document under a version of its own: `CreateCluster` attaches a document
@@ -461,8 +464,8 @@ impl Cluster {
     /// every later attach goes through
     /// [`ComAmazonawsDsqlDsqlState::attach_cluster_policy`], which calls this.
     pub fn attach_policy(&mut self, document: String) -> String {
-        self.policy_versions_issued = self.policy_versions_issued.saturating_add(1);
-        let version = self.policy_versions_issued.to_string();
+        self.last_policy_version = self.last_policy_version.saturating_add(1);
+        let version = self.last_policy_version.to_string();
         self.policy = Some(ClusterPolicy {
             document,
             version: version.clone(),
@@ -3292,6 +3295,25 @@ pub fn encode_instant(at: SystemTime) -> String {
         .map(|since| since.as_nanos())
         .unwrap_or_default()
         .to_string()
+}
+
+/// The position in a cluster's change sequence the instant `at` names: the
+/// microseconds since the epoch at that instant.
+///
+/// A cluster's policy versions are positions in that sequence, so the sequence a
+/// cluster's policy writes walk starts where the cluster itself does
+/// ([`Cluster::last_policy_version`]) rather than at one: the version a write
+/// answers is a point in the cluster's history, not the number of writes it has
+/// taken, which is why two clusters driven through the same calls report different
+/// versions and why a version cannot be named without first reading it.
+///
+/// An instant before the epoch cannot arise here — every instant this service
+/// stores is a clock reading of this process — and takes position `0`.
+pub fn change_sequence_position(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_micros()).ok())
+        .unwrap_or_default()
 }
 
 /// Read back an instant [`encode_instant`] wrote, or `None` for a string it did

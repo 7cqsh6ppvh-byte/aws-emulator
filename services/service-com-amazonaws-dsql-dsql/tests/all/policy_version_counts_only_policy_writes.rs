@@ -8,19 +8,20 @@
 //! `PutClusterPolicyOutput$policyVersion` "the version of the policy after it has been
 //! updated or created"
 //! (`smithy_query(query="doc",shape="GetClusterPolicyOutput",member="policyVersion")`).
-//! The member is therefore a decimal counter of the policy WRITES one cluster has
+//! The member is therefore a position in the sequence of policy WRITES one cluster has
 //! taken, which has two halves this suite asserts together:
 //!
-//! * the first document a cluster takes reads back under the first version as a decimal
-//!   number a client can parse, including when `CreateCluster` attached it inline — the
-//!   one entry point that stores a policy before the cluster is in the store;
+//! * the first document a cluster takes reads back under the version that write took, as
+//!   a decimal number a client can parse, including when `CreateCluster` attached it
+//!   inline — the one entry point that stores a policy before the cluster is in the
+//!   store;
 //! * nothing but a policy write moves that number: a read of the policy, a read of the
 //!   cluster or its endpoint service, an update of the cluster and a tag write all leave
 //!   it where it is, so the next write that lands answers the version a client read
-//!   incremented by one and a client can name the version it is replacing in
+//!   advanced by one and a client can name the version it is replacing in
 //!   `expectedPolicyVersion`.
 //!
-//! The sibling suites walk the counter over the POLICY calls: `tests/all/
+//! The sibling suites walk the sequence over the POLICY calls: `tests/all/
 //! policy_version_token_class.rs` over the writes that land (whose helpers this suite
 //! shares) and `tests/all/policy_version_counts_landed_writes.rs` over the policy calls
 //! that do not. What is new here is the rest of the cluster's surface: an operation that
@@ -34,7 +35,7 @@ use serde_json::json;
 
 use crate::harness::{percent_encode_label, policy_document, Dsql, TAG_MUTATION_SUCCESS_STATUS};
 use crate::policy_version_conflict_and_lockout::benign_document;
-use crate::policy_version_token_class::{assert_version, settled, version_number, FIRST_VERSION};
+use crate::policy_version_token_class::{assert_version, settled, version_number};
 
 /// The tag a row's tag write puts on the cluster and takes off again. Inside
 /// `TagKey`/`TagValue`'s published form (`smithy_query(query="shape",
@@ -187,10 +188,9 @@ async fn exercise(dsql: &Dsql, case: &str, identifier: &str, arn: &str, unrelate
     }
 }
 
-/// RULE: a cluster's `policyVersion` is the decimal count of the policy writes that
-/// landed on it — the inline attach at create reads back under the first version — and
-/// an operation that stores no policy document takes no version, so the next write that
-/// lands answers the version the caller read incremented by one.
+/// RULE: a cluster's `policyVersion` advances with the policy writes that landed on it,
+/// and an operation that stores no policy document takes no version, so the next write
+/// that lands answers the version the caller read advanced by one.
 #[tokio::test]
 async fn only_a_policy_write_moves_a_clusters_policy_version() {
     let dsql = Dsql::new();
@@ -223,7 +223,8 @@ async fn only_a_policy_write_moves_a_clusters_policy_version() {
         let inline = benign_document(row.document);
 
         // The inline attach is this cluster's FIRST policy write, so the reader reports
-        // the document it was given under the first version — a decimal number.
+        // the document it was given under the version that write took — a decimal
+        // number.
         let read = dsql.get_policy(identifier).await;
         assert_eq!(
             read.status, 200,
@@ -231,7 +232,7 @@ async fn only_a_policy_write_moves_a_clusters_policy_version() {
             read.status, read.body
         );
         let attached = read.str("policyVersion");
-        assert_version(case, "the inline attach", &attached, FIRST_VERSION);
+        version_number(case, "the inline attach", &attached);
         assert_eq!(
             policy_document(&read.str("policy")),
             policy_document(&inline),
@@ -258,7 +259,7 @@ async fn only_a_policy_write_moves_a_clusters_policy_version() {
             read.str("policy")
         );
 
-        // ... so the next write that DOES land continues the cluster's own count from
+        // ... so the next write that DOES land continues the cluster's own sequence from
         // the version the caller read, which it can name as the version it replaces.
         let replacement = benign_document(row.document + 1);
         let written = dsql
