@@ -98,6 +98,11 @@ pkcs1 = "0.7"
 pkcs8 = "0.10"
 # The validity window rcgen stamps on that certificate, converted from `SystemTime`.
 time = { version = "0.3", default-features = false, features = ["std"] }
+# The Account API owns which Regions this account has turned on (`EnableRegion` /
+# `GetRegionOptStatus`): the Region gate ahead of every operation reads that service's own
+# store, so a Region the account has not opted into serves no request here
+# (`state::region_opt_in`).
+service-com-amazonaws-account-account = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

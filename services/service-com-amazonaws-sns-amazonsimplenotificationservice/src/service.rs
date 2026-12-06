@@ -56,6 +56,18 @@
 //! service answers with passes: [`WithRequestId`], the wrapper
 //! `override_operation` hands the router in place of each modelled operation, and
 //! `override_routing_error` for the one failure that names no operation at all.
+//!
+//! ## The Region a request was addressed to
+//!
+//! Amazon SNS is reached through a REGIONAL endpoint, and an account reaches a Region only
+//! once that Region is turned on for it. A request addressed to a Region the account has not
+//! turned on is therefore refused ahead of every operation, in [`WithRequestId`] — the one
+//! layer every request this service claims passes through — rather than in a handler: it is a
+//! fact of the endpoint the request reached and not of the operation it named. Which Regions
+//! are on for the account is the Account API's own state, read through
+//! [`crate::state::region_opt_in`]; what is held to it is a CLIENT's request, so the call one
+//! emulated service makes into this one in-process is not (see
+//! [`addresses_a_region_the_account_cannot_use`]).
 
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
@@ -335,6 +347,25 @@ fn throttled_response() -> RtResponse {
     resp
 }
 
+/// The answer this endpoint gives a request addressed to a Region the account has not turned
+/// on: the awsQuery error document of the Region-admission refusal
+/// ([`crate::state::region_opt_in`]), in the same envelope every other refusal of this
+/// service is stated in.
+fn region_not_enabled_response() -> RtResponse {
+    let body = aws_smithy_schema_server::query_error_body(
+        false,
+        crate::state::region_opt_in::REGION_NOT_ENABLED_CODE,
+        crate::state::region_opt_in::REGION_NOT_ENABLED_MESSAGE,
+    );
+    let status = ::aws_smithy_runtime_api::http::StatusCode::try_from(
+        crate::state::region_opt_in::REGION_NOT_ENABLED_STATUS,
+    )
+    .expect("the refusal's status is a valid constant");
+    let mut resp = RtResponse::new(status, SdkBody::from(body));
+    resp.headers_mut().insert("content-type", "text/xml");
+    resp
+}
+
 /// Whether `req` addresses an account this endpoint does not serve, and so is refused
 /// before any operation of this service reads it.
 fn addresses_another_account(req: &RtRequest, ctx: &OperationContext<'_>) -> bool {
@@ -347,6 +378,33 @@ fn addresses_another_account(req: &RtRequest, ctx: &OperationContext<'_>) -> boo
     crate::state::account_resolution::addresses_another_account(body, &region)
 }
 
+/// Whether the Region `req` is addressed to is one this account has not turned on, and so is
+/// refused before anything of the request is read
+/// ([`crate::state::region_opt_in::region_is_enabled_for_account`]).
+///
+/// The opt-in is a fact of the account's own CREDENTIAL at a regional front door, so what is
+/// held to it is a CLIENT's request. The call one emulated service makes INTO this one
+/// in-process is not that: it is this process reaching its own store on behalf of a client it
+/// already served elsewhere, presenting the emulator's own root credential — the same reason
+/// no document of this account is in force on such a call
+/// ([`crate::state::authorization`]). Nothing a client sends can claim to be one: the marker
+/// is the chain-depth extension the framework stamps on every in-process callback, which an
+/// external request carries none of ([`crate::state::authorization::is_in_process_call`]).
+fn addresses_a_region_the_account_cannot_use<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+) -> bool {
+    if crate::state::authorization::is_in_process_call(ctx) {
+        return false;
+    }
+    let region = crate::state::request_region(ctx.parts());
+    !crate::state::region_opt_in::region_is_enabled_for_account(
+        engine,
+        &region,
+        ::std::time::SystemTime::now(),
+    )
+}
+
 impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
     fn run<'r>(
         &'r self,
@@ -355,7 +413,19 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for WithRequestId<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // The request RATE is decided first of all: a published quota is a property of
+            // The REGION the request was addressed to is decided first of all: Amazon SNS is
+            // reached through a REGIONAL endpoint, and a Region the account has not turned on
+            // serves it nothing at all — every request addressed there is refused rather than
+            // answered with an empty result, which is what lets a client tell "this Region is
+            // not available to me" from "this Region holds nothing of mine". It belongs here
+            // rather than in any one handler because it is a fact of the ENDPOINT the request
+            // reached, not of the operation it named, and it is read before the quota below
+            // because a request the endpoint does not serve at all performs nothing and
+            // consumes nothing ([`crate::state::region_opt_in`]).
+            if addresses_a_region_the_account_cannot_use(&*self.engine, ctx) {
+                return with_request_id(region_not_enabled_response());
+            }
+            // The request RATE is decided next: a published quota is a property of
             // the endpoint the request reached rather than of any operation's own work, so a
             // call past it is refused before anything of the request is read and performs
             // nothing at all. The operation it names is the request's own routing key, which

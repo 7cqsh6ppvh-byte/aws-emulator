@@ -24,6 +24,9 @@ pub mod notification_signature;
 /// Which ACCOUNT the ARNs a request carries address, and what this endpoint answers a
 /// request addressing an account it does not serve.
 pub mod account_resolution;
+/// Whether the regional endpoint a request reached serves this account at all: the Region
+/// opt-in the Account API owns, read ahead of every operation.
+pub mod region_opt_in;
 /// Whether IAM lets a signed request perform the action it asks for on the topic it
 /// addresses: the caller's identity-based policies read together with the topic's own
 /// access policy.
