@@ -55,7 +55,7 @@ use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
     Dimensions, Filters, HistoricalMetric, HistoricalMetricData, HistoricalMetricResult,
-    InvalidParameterException, InvalidRequestException, QueueReference,
+    InvalidParameterException, QueueReference,
 };
 
 use super::{ChatContactRecord, InstanceRecord};
@@ -545,7 +545,7 @@ pub fn issue_metric_page_token(cursor: &str, request_digest: &str, now: SystemTi
 /// A token this service did not issue, one issued longer than [`METRIC_PAGE_TOKEN_TTL`] ago and
 /// one issued for a request carrying different parameters all name no position in THIS report,
 /// so each is refused rather than read as a restart from the beginning
-/// ([`super::next_token_not_issued`], the one sentence every paginated operation of this service
+/// ([`super::invalid_next_token`], the one sentence every paginated operation of this service
 /// states for that cause).
 ///
 /// The instant the token carries comes off the request, so the expiry is computed with checked
@@ -555,8 +555,8 @@ pub fn metric_page_cursor(
     token: &str,
     request_digest: &str,
     now: SystemTime,
-) -> Result<String, InvalidRequestException> {
-    let refused = super::next_token_not_issued;
+) -> Result<String, InvalidParameterException> {
+    let refused = super::invalid_next_token;
     let decoded = super::decode_page_token(token).ok_or_else(refused)?;
     let mut parts = decoded.splitn(3, ':');
     let issued_at = parts
@@ -578,14 +578,16 @@ pub fn metric_page_cursor(
     Ok(cursor.to_string())
 }
 
-/// What one contact of an instance carries that a historical metric is counted off.
+/// One contact of an instance, as both metric endpoints count it: the queue it is waiting in,
+/// the channel it was started on, the channel subtype its segment attributes name, when it
+/// arrived and when its own window closed. A routing profile and an agent are no member of it,
+/// because no operation of this service hands a contact to one.
 ///
-/// It is the contact as this service RECORDS it: the queue it is waiting in, the channel it was
-/// started on, the channel subtype its segment attributes name, when it arrived and when its
-/// own window closed. A routing profile and an agent are no member of it, because no operation
-/// of this service hands a contact to one.
+/// It is reached by the real-time endpoint beside this one
+/// ([`super::current_metrics`]) as well, so the two count ONE set of facts off one set of
+/// records rather than each reading the store its own way.
 #[derive(Debug, Clone)]
-struct ContactFacts {
+pub(super) struct ContactFacts {
     /// The queue this contact is waiting in, or `None` for an instance holding no queue it
     /// could be waiting in (`super::InstanceRecord::default_queue`).
     queue: Option<QueueFacts>,
@@ -646,6 +648,22 @@ impl ContactFacts {
     fn waited(&self) -> f64 {
         self.disconnected_at
             .duration_since(self.arrived_at)
+            .unwrap_or_default()
+            .as_secs_f64()
+    }
+
+    /// Whether this contact is still waiting in its queue at `now`: it has arrived and neither a
+    /// call nor the close of its own window has disconnected it yet. That is what the real-time
+    /// endpoint counts, so it is derived from the same two stored instants the historical
+    /// endpoint counts off.
+    pub(super) fn waiting_at(&self, now: SystemTime) -> bool {
+        self.arrived_at <= now && self.disconnected_at > now
+    }
+
+    /// How long this contact has been waiting at `now`, in seconds. Zero for a contact that has
+    /// not arrived yet, because no instant of it has elapsed.
+    pub(super) fn age_at(&self, now: SystemTime) -> f64 {
+        now.duration_since(self.arrived_at)
             .unwrap_or_default()
             .as_secs_f64()
     }
@@ -789,15 +807,19 @@ impl CountedContacts {
 
 /// One result: the dimension values it is reported under, in the order the request listed its
 /// groupings.
+///
+/// Both metric endpoints report their results under the same dimensions, off the same contact
+/// facts, so the grouping lives here once and the real-time endpoint beside this one
+/// ([`super::current_metrics`]) groups with it.
 #[derive(Debug, Clone, Default)]
-struct DimensionGroup {
+pub(super) struct DimensionGroup {
     values: Vec<DimensionValue>,
 }
 
 impl DimensionGroup {
     /// The dimension values `contact` carries for `groupings`, or `None` when it carries none
     /// for one of them — such a contact is accounted for by no result of that report.
-    fn of(contact: &ContactFacts, groupings: &[String]) -> Option<Self> {
+    pub(super) fn of(contact: &ContactFacts, groupings: &[String]) -> Option<Self> {
         let mut values = Vec::new();
         for grouping in groupings {
             values.push(DimensionValue::of(contact, grouping)?);
@@ -808,7 +830,7 @@ impl DimensionGroup {
     /// The key this result pages by: its dimension values in grouping order. The summary of a
     /// request with no grouping has no values, so its key is empty — and it is the only result,
     /// so no page ever cuts after it.
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         self.values
             .iter()
             .map(DimensionValue::key)
@@ -818,7 +840,7 @@ impl DimensionGroup {
 
     /// The modelled `Dimensions` this result reports, or `None` for the summary of a request
     /// that grouped by nothing, which the operation documents as carrying no dimensions.
-    fn dimensions(&self) -> Option<Dimensions> {
+    pub(super) fn dimensions(&self) -> Option<Dimensions> {
         if self.values.is_empty() {
             return None;
         }
@@ -949,7 +971,10 @@ impl InstanceRecord {
     /// A contact of a channel this endpoint does not serve is out of its scope whatever the
     /// filter says, because the endpoint publishes the channels it serves
     /// ([`SUPPORTED_METRIC_CHANNELS`]).
-    fn contacts_in_filter(&self, filters: &Filters) -> Vec<ContactFacts> {
+    ///
+    /// Both metric endpoints narrow by the same filter off the same records, so the real-time
+    /// endpoint beside this one ([`super::current_metrics`]) reads its contacts here too.
+    pub(super) fn contacts_in_filter(&self, filters: &Filters) -> Vec<ContactFacts> {
         if named(filters.routing_profiles.as_ref())
             || named(filters.routing_step_expressions.as_ref())
             || named(filters.agent_statuses.as_ref())
@@ -1196,7 +1221,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("case {case:?}: expected a refusal"));
             assert_eq!(
                 refusal.message.as_deref(),
-                Some(super::super::NEXT_TOKEN_NOT_ISSUED_MESSAGE),
+                Some(super::super::INVALID_NEXT_TOKEN_MESSAGE),
                 "case {case:?}: expected the token refusal's sentence, got {:?}",
                 refusal.message
             );

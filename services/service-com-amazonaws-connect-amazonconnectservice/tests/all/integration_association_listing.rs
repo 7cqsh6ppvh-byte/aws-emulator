@@ -22,6 +22,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::INTEGRATION_TYPE_VALUES;
+use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 
 use super::harness::{connect_managed, Answer, Connect, ABSENT_ID, RESOURCE_NOT_FOUND};
 
@@ -582,7 +583,7 @@ async fn a_listing_the_service_cannot_serve_is_refused() {
             query: Query::default().after("not-a-token").render(),
             status: 400,
             code: "InvalidRequestException",
-            message: "NextToken is not a token this service issued",
+            message: connect_state::INVALID_NEXT_TOKEN_MESSAGE,
         },
         Refusal {
             case: "an identifier of the minted form that names no instance",

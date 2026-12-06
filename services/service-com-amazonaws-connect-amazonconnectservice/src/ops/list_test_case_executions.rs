@@ -222,10 +222,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A cursor this service never issued names no position in the scan, so it is refused as
+        // the parameter this operation cannot act on rather than read as a restart from the
+        // beginning: the modelled `InvalidParameterException` (HTTP 400) in the one sentence
+        // every paginated operation of this service states for that cause.
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                ListTestCaseExecutionsErrorModeled::InvalidRequestException(
-                    crate::state::next_token_not_issued(),
+                ListTestCaseExecutionsErrorModeled::InvalidParameterException(
+                    crate::state::invalid_next_token(),
                 )
             })?),
             None => None,

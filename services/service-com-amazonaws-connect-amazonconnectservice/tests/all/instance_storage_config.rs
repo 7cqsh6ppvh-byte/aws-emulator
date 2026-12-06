@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::{
     INSTANCE_STORAGE_RESOURCE_TYPE_VALUES, STORAGE_TYPE_VALUES,
 };
+use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 use service_com_amazonaws_connect_amazonconnectservice::state::STORAGE_TYPE_CONFIG_MEMBERS;
 
 use super::harness::{connect_managed, looks_like_a_uuid, Answer, Connect};
@@ -757,9 +758,15 @@ async fn an_unknown_instance_or_an_unissued_token_is_refused() {
             answer.status, answer.body
         );
         assert!(
-            answer.error_code.contains("InvalidRequestException"),
-            "case {token:?}: expected InvalidRequestException, got {:?} {}",
+            answer.error_code.contains("InvalidParameterException"),
+            "case {token:?}: expected InvalidParameterException, got {:?} {}",
             answer.error_code,
+            answer.body
+        );
+        assert_eq!(
+            answer.body["Message"].as_str(),
+            Some(connect_state::INVALID_NEXT_TOKEN_MESSAGE),
+            "case {token:?}: expected the invalid-NextToken sentence, got {}",
             answer.body
         );
     }

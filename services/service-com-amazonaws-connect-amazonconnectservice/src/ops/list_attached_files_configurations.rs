@@ -168,21 +168,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // A cursor this service never issued names no position in the scan, so it is
-        // refused as the malformed request it is rather than read as a restart from the
+        // A cursor this service never issued names no position in the scan, so it is refused as
+        // the parameter this operation cannot act on rather than read as a restart from the
         // beginning.
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                // The same refusal every paginated operation of this service states for a
+                // token it cannot resume from (`crate::state::invalid_next_token`).
                 ListAttachedFilesConfigurationsErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        // The same sentence every paginated operation of this service states
-                        // for a token it cannot resume from
-                        // (`crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE`), under the modelled
-                        // class this operation answers it with.
-                        message: Some(
-                            crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string(),
-                        ),
-                    },
+                    crate::state::invalid_next_token(),
                 )
             })?),
             None => None,

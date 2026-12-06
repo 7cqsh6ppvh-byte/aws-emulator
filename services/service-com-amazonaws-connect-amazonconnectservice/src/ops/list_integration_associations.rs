@@ -190,15 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // A cursor this service never issued names no position in the scan, so it is refused
-        // as the malformed request it is rather than read as a restart from the beginning.
+        // A cursor this service never issued names no position in the scan, so it is refused as
+        // the parameter this operation cannot act on rather than read as a restart from the
+        // beginning, in the one sentence every paginated operation of this service states for
+        // that cause. This operation's model declares no `InvalidParameterException`, so it
+        // states that sentence under its modelled `InvalidRequestException` (HTTP 400).
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListIntegrationAssociationsErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some("NextToken is not a token this service issued".to_string()),
-                        reason: None,
-                    },
+                    crate::state::invalid_next_token_request(),
                 )
             })?),
             None => None,

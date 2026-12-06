@@ -32,6 +32,7 @@
 
 use serde_json::Value;
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::INSTANCE_ATTRIBUTE_TYPE_VALUES;
+use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 use service_com_amazonaws_connect_amazonconnectservice::state::INSTANCE_ATTRIBUTE_TYPES_BEYOND_THE_MODEL;
 
 use super::harness::{connect_managed, query, Answer, Connect};
@@ -479,8 +480,8 @@ async fn a_listing_the_service_cannot_serve_is_refused_by_its_class() {
             label: live_id.clone(),
             token: Some("not-a-cursor"),
             status: 400,
-            code: "InvalidRequestException",
-            message: "NextToken is not a token this service issued".to_string(),
+            code: "InvalidParameterException",
+            message: connect_state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
         },
     ];
 

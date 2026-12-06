@@ -128,16 +128,18 @@ pub use refusals::{
     addressed_instance_not_found, at_least_rule, at_most_rule, constraint_violation,
     element_member_path, enum_value_set_rule, instance_id_is_not_valid, instance_label_refusal,
     instance_not_found, instance_not_owned, invalid_enum_value, invalid_parameter, invalid_request,
-    invalid_request_body, length_at_least_rule, mandatory_parameter_values,
+    invalid_next_token, invalid_next_token_request, invalid_request_body, length_at_least_rule,
+    mandatory_parameter_values,
     max_results_above_maximum,
     max_results_below_minimum, missing_mandatory_parameter, missing_required_parameter,
-    next_token_not_issued, not_null_rule, page_size_below_minimum,
+    not_null_rule, page_size_below_minimum,
     referenced_resource_not_found, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, value_above_maximum_length, value_below_minimum_length,
     RetiredInstanceSentence,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
-    INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE, MAX_RESULT_100_MAXIMUM,
-    MAX_RESULT_100_MINIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE, QUEUE_NAME_MAX_LENGTH,
+    INVALID_NEXT_TOKEN_MESSAGE, INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE,
+    MAX_RESULT_100_MAXIMUM,
+    MAX_RESULT_100_MINIMUM, QUEUE_NAME_MAX_LENGTH,
     QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, REFERENCED_RESOURCE_NOT_FOUND_MESSAGE,
     RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
 };
@@ -172,6 +174,19 @@ pub use historical_metrics::{
     METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_PARAMETER, SERVICE_LEVEL_METRIC,
     SERVICE_LEVEL_THRESHOLD_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE, SUPPORTED_METRIC_CHANNELS,
     TIME_RANGE_EXCEEDS_MESSAGE,
+};
+
+/// What the real-time metric endpoint reports — the metrics a request may ask for, the value each
+/// of them has as far as this service's records account for it, and the order and the page its
+/// results are reported in: one concern of its own, so its own file, re-exported so a handler
+/// reaches it through `crate::state` like everything else here.
+mod current_metrics;
+pub use current_metrics::{
+    current_metric_request_digest, current_metrics_refusal, sort_criteria_refusal,
+    CurrentMetricReportPage, CurrentMetricReportRequest, CURRENT_METRICS_PARAMETER,
+    CURRENT_METRICS_PER_REQUEST_MAXIMUM, CURRENT_METRIC_IDS_PER_REQUEST_MAXIMUM,
+    DEFAULT_SORT_BY_METRIC, GET_CURRENT_METRIC_DATA_DEFAULT_PAGE_SIZE, SORT_CRITERIA_PARAMETER,
+    SORT_ORDER_ASCENDING, UNSORTABLE_CURRENT_METRICS,
 };
 
 /// The test-case executions an instance holds, the filters a listing of them applies and the

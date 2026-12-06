@@ -16,6 +16,7 @@ use std::collections::BTreeSet;
 
 use engine::EMULATOR_ACCOUNT_ID;
 use serde_json::{json, Value};
+use service_com_amazonaws_connect_amazonconnectservice::state as connect_state;
 
 use super::harness::{connect_managed, ids_of, looks_like_a_uuid, query, Answer, Connect};
 
@@ -624,9 +625,15 @@ async fn page_size_bounds_and_foreign_tokens_are_refused() {
             answer.status, answer.body
         );
         assert_eq!(
-            answer.error_code, "InvalidRequestException",
-            "case {token:?}: expected InvalidRequestException, got {:?} {}",
+            answer.error_code, "InvalidParameterException",
+            "case {token:?}: expected InvalidParameterException, got {:?} {}",
             answer.error_code, answer.body
+        );
+        assert_eq!(
+            answer.body["Message"].as_str(),
+            Some(connect_state::INVALID_NEXT_TOKEN_MESSAGE),
+            "case {token:?}: expected the invalid-NextToken sentence, got {}",
+            answer.body
         );
     }
 }

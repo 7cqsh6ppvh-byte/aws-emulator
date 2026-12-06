@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCurrentMetricData
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCurrentMetricData`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCurrentMetricData::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! RULE: this operation reports the real-time metrics of ONE instance, counted off the contacts
+//! that instance is holding right now.
 //!
-//! RULE (the half that IS written): this operation judges its own `Groupings` member ahead of
-//! anything it reads, because the limit on how many dimensions one metric request may aggregate by
-//! is one Amazon Connect states in its own published sentence
-//! (`crate::state::metric_requests`), shared with the historical endpoint beside it. The metric
-//! RESULTS are what is still scaffolded; that request rule is not, so a request that breaks it is
-//! answered with the modelled 400 rather than with the 501 below.
+//! Its parts each live where the rule they apply does:
+//!
+//! * its own `Groupings` member is judged ahead of anything it reads, because the limit on how
+//!   many dimensions one metric request may aggregate by is one Amazon Connect states in its own
+//!   published sentence (`crate::state::metric_requests`), shared with the historical endpoint
+//!   beside it;
+//! * the metric list is held to what each metric publishes — the unit it is reported in, and how
+//!   many entries may reference a metric by id (`crate::state::current_metrics`);
+//! * the filter it narrows by has to name a queue, the rule `Filters$Queues` publishes for this
+//!   endpoint in particular (`crate::state::queue_filter_refusal`);
+//! * the order the results are asked for is held to the one rule its own member publishes — two
+//!   of the metrics cannot be sorted on;
+//! * the results are the dimension rows the contacts waiting in this instance's queues fill, with
+//!   each requested metric reported as far as this service's records account for it
+//!   (`crate::state::current_metrics`); and
+//! * one page of them is cut by `MaxResults`, with a `NextToken` handed back only while rows
+//!   remain — a token that names no position in THIS report is refused rather than read as a
+//!   restart from the beginning.
 //!
 //! ## Shape of an operation
 //!
@@ -209,9 +215,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (ctx, &self.engine);
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
 
         // The grouping list is judged by this operation rather than at the request boundary
         // (`skip_validation` in `super::types::get_current_metric_data_types`), because the
@@ -220,6 +225,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled 400 each is live beside the historical endpoint's copy of them in
         // `crate::state`.
         match crate::state::groupings_refusal(input.groupings.as_deref()) {
+            Some(crate::state::MetricRequestRefusal::Request(refusal)) => {
+                return Err(
+                    GetCurrentMetricDataErrorModeled::InvalidRequestException(refusal).into(),
+                )
+            }
+            Some(crate::state::MetricRequestRefusal::Parameter(refusal)) => {
+                return Err(
+                    GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+                )
+            }
+            None => {}
+        }
+        // How many metrics one report reports, how many of them may be referenced by id, and
+        // whether the list carries any at all are judged here
+        // (`crate::state::current_metrics_refusal`): every result of a page reports every metric
+        // asked for, and each metric is reported in the one unit its own catalog entry publishes.
+        match crate::state::current_metrics_refusal(&input.current_metrics) {
             Some(crate::state::MetricRequestRefusal::Request(refusal)) => {
                 return Err(
                     GetCurrentMetricDataErrorModeled::InvalidRequestException(refusal).into(),
@@ -241,15 +263,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
             );
         }
-        // Implement `GetCurrentMetricData` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCurrentMetricDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCurrentMetricData"))
+        // The order the results are asked for, held to the one rule its own member publishes:
+        // two of the metrics cannot be sorted on at all.
+        if let Some(refusal) = crate::state::sort_criteria_refusal(input.sort_criteria.as_deref()) {
+            return Err(
+                GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+            );
+        }
+
+        // A `NextToken` names a position in the report THESE parameters produce, for the five
+        // minutes its own member publishes, so the digest of the request is what a resuming call
+        // is checked against. A token that names no position in THIS report is a parameter this
+        // operation cannot act on, so it is refused under the modelled
+        // `InvalidParameterException` in the one sentence every paginated operation of this
+        // service states for that cause.
+        let mut request = crate::state::CurrentMetricReportRequest {
+            filters: &input.filters,
+            groupings: input.groupings.as_deref().unwrap_or_default(),
+            metrics: &input.current_metrics,
+            sort_criteria: input.sort_criteria.as_deref().unwrap_or_default(),
+            cursor: None,
+            max_results: input.max_results,
+            now,
+        };
+        let digest = crate::state::current_metric_request_digest(&input.instance_id, &request);
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(
+                crate::state::metric_page_cursor(token, &digest, now)
+                    .map_err(GetCurrentMetricDataErrorModeled::InvalidParameterException)?,
+            ),
+            None => None,
+        };
+        request.cursor = cursor.as_deref();
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetCurrentMetricDataErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        let store = state.lock();
+        // The metrics belong to an instance, so there is nothing to report until this account
+        // holds that instance, and the refusal is the one the historical endpoint beside this one
+        // states for an identifier this account does not own.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            GetCurrentMetricDataErrorModeled::ResourceNotFoundException(
+                crate::state::instance_not_owned(
+                    ::engine::emulator_account_id(),
+                    &input.instance_id,
+                ),
+            )
+        })?;
+
+        // Reporting only: every result and every value is derived from what is already stored and
+        // from the clock, so answering this changes nothing a later caller sees. The page is cut
+        // under the store's guard; the metrics it reports are built once that guard is released,
+        // so no caller's report holds the shared store while its answer is assembled.
+        let page = instance.current_metric_page(&request);
+        drop(store);
+
+        Ok(GetCurrentMetricDataOutput {
+            // Always serialized, so a page beyond the last result is reported as the empty list
+            // rather than as an absent member.
+            metric_results: Some(page.results(&input.current_metrics)),
+            // The page carries the key it was cut after while results remain; the token this
+            // operation hands back carries that key with the expiry and the request digest its
+            // own member publishes.
+            next_token: page
+                .cut_after()
+                .map(|key| crate::state::issue_metric_page_token(key, &digest, now)),
+            // "The time at which the metrics were retrieved and cached for pagination": the
+            // instant this call reports over, which is the one every value above was derived at.
+            data_snapshot_time: Some(crate::state::to_date_time(now)),
+            approximate_total_count: Some(page.approximate_total_count()),
+        })
     }
 }

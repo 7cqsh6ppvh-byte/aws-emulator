@@ -417,23 +417,47 @@ pub fn page_size_below_minimum(member: &str, minimum: i32) -> InvalidRequestExce
     }
 }
 
-/// The sentence this service states for a page token it cannot resume a scan from, which every
+/// The `Message` Connect states for a page token that names no position in a scan, which every
 /// paginated operation of this service answers for that one cause.
-pub const NEXT_TOKEN_NOT_ISSUED_MESSAGE: &str = "NextToken is not a token this service issued";
+///
+/// Entirely fixed text: the rejected token is NOT quoted back, and neither is the member's
+/// value, so nothing the caller sent is reflected into the body. The sentence instead states
+/// where the value the caller must send comes from — the `NextToken` of the previous response —
+/// which is the whole point of it: a cursor the service cannot resume from is asked for again,
+/// not corrected in place.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid NextToken. The value of NextToken in the request must be the value of the NextToken returned in the response from the previous request.";
 
 /// Connect's refusal for a `NextToken` that names no position in a scan: the modelled
-/// `InvalidRequestException` (HTTP 400) carrying [`NEXT_TOKEN_NOT_ISSUED_MESSAGE`].
+/// `InvalidParameterException` (HTTP 400) carrying [`INVALID_NEXT_TOKEN_MESSAGE`].
 ///
-/// Entirely fixed text — the token is never quoted back. It lives beside this service's other
-/// refusal wordings so the one cause has the one sentence across every paginated operation
-/// rather than a copy per operation, and it answers every way a token can fail to name a
-/// position: it is not a token this service ever handed out, the window it was issued for has
-/// passed, or it was issued for a request carrying different parameters — in each case the
-/// caller has to ask for the page again rather than correct the token.
+/// A page cursor is a PARAMETER the service cannot act on rather than a request whose form it
+/// cannot read, so this is the invalid-parameter class every paginated operation of this service
+/// that models it answers the cause with — the one an operation whose model omits that shape
+/// states as [`invalid_next_token_request`] instead, in the same sentence.
+///
+/// It lives beside this service's other refusal wordings so the one cause has the one sentence
+/// across every paginated operation rather than a copy per operation, and it answers every way a
+/// token can fail to name a position: it is not a token this service ever handed out, the window
+/// it was issued for has passed, or it was issued for a request carrying different parameters —
+/// in each case the caller has to ask for the page again rather than correct the token.
 #[must_use]
-pub fn next_token_not_issued() -> InvalidRequestException {
+pub fn invalid_next_token() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
+    }
+}
+
+/// The same refusal of the same cause, in the same sentence, for an operation whose model
+/// declares NO `InvalidParameterException`: the modelled `InvalidRequestException` (HTTP 400)
+/// carrying [`INVALID_NEXT_TOKEN_MESSAGE`].
+///
+/// Which of the two 400 shapes an operation answers with follows its own error set, so this is
+/// reached only where [`invalid_next_token`]'s shape is not among an operation's modelled
+/// errors; the sentence does not change with the shape, because the cause has not changed.
+#[must_use]
+pub fn invalid_next_token_request() -> InvalidRequestException {
     InvalidRequestException {
-        message: Some(NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string()),
+        message: Some(INVALID_NEXT_TOKEN_MESSAGE.to_string()),
         reason: None,
     }
 }

@@ -38,7 +38,7 @@ use service_com_amazonaws_connect_amazonconnectservice::state::{
     self as connect_state, ChatContactRecord, CHAT_CHANNEL, CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE,
     HISTORICAL_METRICS_PARAMETER, HISTORICAL_METRICS_PER_REQUEST_MAXIMUM,
     METRIC_TIME_INTERVAL_MESSAGE, METRIC_TIME_RANGE_MESSAGE, METRIC_WINDOW_INTERVAL,
-    METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE,
+    METRIC_WINDOW_MAXIMUM, INVALID_NEXT_TOKEN_MESSAGE, START_TIME_WITHIN_24_HOURS_MESSAGE,
     TIME_RANGE_EXCEEDS_MESSAGE,
 };
 
@@ -47,8 +47,6 @@ use super::harness::{connect_managed, Answer, Connect, ABSENT_ID, FLOW_CONTENT};
 /// The modelled 400s this operation answers, and the 404 it answers for an instance it could
 /// not resolve.
 const INVALID_PARAMETER_SHAPE: &str = "InvalidParameterException";
-/// See [`INVALID_PARAMETER_SHAPE`].
-const INVALID_REQUEST_SHAPE: &str = "InvalidRequestException";
 /// See [`INVALID_PARAMETER_SHAPE`].
 const NOT_FOUND_SHAPE: &str = "ResourceNotFoundException";
 
@@ -845,14 +843,14 @@ async fn pages_are_cut_by_max_results_and_resumed_only_from_this_reports_token()
         let answer = connect.metric_data(&instance_id, request).await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (400, INVALID_REQUEST_SHAPE),
-            "case {case:?}: expected HTTP 400 {INVALID_REQUEST_SHAPE}, got {} {}",
+            (400, INVALID_PARAMETER_SHAPE),
+            "case {case:?}: expected HTTP 400 {INVALID_PARAMETER_SHAPE}, got {} {}",
             answer.status,
             answer.body
         );
         assert_eq!(
             answer.body["Message"].as_str(),
-            Some(NEXT_TOKEN_NOT_ISSUED_MESSAGE),
+            Some(INVALID_NEXT_TOKEN_MESSAGE),
             "case {case:?}: expected the token refusal's sentence, got {}",
             answer.body
         );

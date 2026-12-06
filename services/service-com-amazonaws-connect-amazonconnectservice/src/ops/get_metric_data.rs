@@ -258,7 +258,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `NextToken` names a position in the report THESE parameters produce, for the five
         // minutes its own member publishes, so the digest of the request is what a resuming
-        // call is checked against.
+        // call is checked against. A token that names no position in THIS report is a parameter
+        // this operation cannot act on, so it is refused under the modelled
+        // `InvalidParameterException`.
         let mut request = crate::state::MetricReportRequest {
             filters: &input.filters,
             groupings: input.groupings.as_deref().unwrap_or_default(),
@@ -272,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(
                 crate::state::metric_page_cursor(token, &digest, now)
-                    .map_err(GetMetricDataErrorModeled::InvalidRequestException)?,
+                    .map_err(GetMetricDataErrorModeled::InvalidParameterException)?,
             ),
             None => None,
         };
