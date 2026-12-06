@@ -1131,6 +1131,16 @@ impl Provisioner {
             Self::RamPermission => {
                 ram_permission_removal(ctx, region, physical_resource_id).await
             }
+            // `DeleteClientVpnEndpoint` leaves the endpoint `deleting` — a state of its own in
+            // `ClientVpnEndpointStatusCode` — and Amazon EC2 goes on reporting the endpoint in
+            // it until the take-down is through, so the endpoint is still there when the delete
+            // answers and the deletion is finished once that service reports it `deleted` or no
+            // longer holds it ([`client_vpn::client_vpn_endpoint_removal`]). Which is what keeps
+            // a teardown from deleting the VPC the endpoint is still placed in. (An AUTHORIZATION
+            // RULE needs no arm: `RevokeClientVpnIngress` takes the grant off as it answers.)
+            Self::Ec2ClientVpnEndpoint => {
+                Box::pin(client_vpn_endpoint_removal(ctx, region, physical_resource_id)).await
+            }
             _ => Ok(Removal::Gone),
         }
     }

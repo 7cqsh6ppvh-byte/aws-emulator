@@ -176,6 +176,12 @@ const CLIENT_VPN_AUTHORIZATION_RULE_PROPERTIES: &[&str] = &[
 /// carries the request's own id.
 const INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND: &str = "InvalidClientVpnEndpointId.NotFound";
 
+/// The terminal `ClientVpnEndpointStatusCode` of an endpoint whose take-down is through:
+/// "`deleted`: The Client VPN endpoint has been deleted", the last of the states that enum
+/// declares ("pending-associate | available | deleting | deleted"). An endpoint reported in any
+/// other code is one Amazon EC2 still holds ([`client_vpn_endpoint_removal`]).
+const CLIENT_VPN_ENDPOINT_STATUS_DELETED: &str = "deleted";
+
 /// The code it answers for an authorization rule an endpoint does not have, which the revoke
 /// on the way out judges the same way.
 const INVALID_CLIENT_VPN_AUTHORIZATION_RULE_NOT_FOUND: &str =
@@ -373,6 +379,55 @@ pub(super) async fn delete_client_vpn_endpoint(
     {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// Whether Amazon EC2 has finished removing the Client VPN endpoint a stack deleted.
+///
+/// `DeleteClientVpnEndpoint` does not take the endpoint away while the caller waits:
+/// `ClientVpnEndpointStatusCode` carries a state of its own for an endpoint on the way out —
+/// "`deleting`: The Client VPN endpoint is being deleted" — and that service goes on reporting
+/// the endpoint in it until the take-down is through. So the removal is finished only in an
+/// endpoint it reports [`CLIENT_VPN_ENDPOINT_STATUS_DELETED`], the terminal code of that enum,
+/// or in one it no longer holds at all ([`INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND`], judged on
+/// the CODE and never on a message that carries the request's own values).
+///
+/// Which is what keeps a teardown from deleting the VPC the endpoint is placed in while Amazon
+/// EC2 is still taking that endpoint down, and what makes a stack reported deleted a stack whose
+/// endpoint is really gone.
+pub(super) async fn client_vpn_endpoint_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    match call_query(
+        ctx,
+        EC2_SIGNING_NAME,
+        region,
+        EC2_API_VERSION,
+        "DescribeClientVpnEndpoints",
+        &[(
+            "ClientVpnEndpointId.1".to_string(),
+            physical_resource_id.to_string(),
+        )],
+    )
+    .await
+    {
+        Ok(answered) => {
+            // An answer that reports no endpoint at all holds none of this one either.
+            if xml_element(&answered, "clientVpnEndpointId").is_none_or(|id| id.is_empty()) {
+                return Ok(Removal::Gone);
+            }
+            let code = xml_element(&answered, "code").unwrap_or_default();
+            if code == CLIENT_VPN_ENDPOINT_STATUS_DELETED {
+                return Ok(Removal::Gone);
+            }
+            Ok(Removal::Pending(code))
+        }
+        Err(refusal) if refusal.code == INVALID_CLIENT_VPN_ENDPOINT_ID_NOT_FOUND => {
+            Ok(Removal::Gone)
+        }
         Err(refusal) => Err(refusal),
     }
 }
