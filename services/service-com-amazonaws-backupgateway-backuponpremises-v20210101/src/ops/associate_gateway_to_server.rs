@@ -204,10 +204,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )?;
         }
 
-        // The region the records of this endpoint are keyed under, handed to the store,
-        // where both ends are resolved IN ORDER.
-        let region = crate::state::request_region(ctx.parts());
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AssociateGatewayToServerErrorModeled::InternalServerException(
                 InternalServerException {
@@ -227,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // associations of one gateway cannot both pass the already-associated check.
         let mut store = state.lock();
         let associated = store
-            .associate_gateway_to_server(&input.gateway_arn, &input.server_arn, &region)
+            .associate_gateway_to_server(&input.gateway_arn, &input.server_arn)
             .map_err(|refusal| match refusal {
                 // Either end naming no record is the same condition every other operation
                 // of this service refuses for an ARN it holds nothing under: a missing

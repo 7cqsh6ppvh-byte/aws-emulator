@@ -2222,15 +2222,18 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// `server_arn`, and hand back the gateway as it is now STORED — cloned off the record
     /// in the map after the write, so the ARN a caller gets is the key the store holds.
     ///
-    /// Both ARNs have to name a record this store really holds IN `region`, the region the
-    /// request was addressed to: an association is a link between two existing resources of
-    /// one regional endpoint, so an ARN naming a gateway or a server this service does not
-    /// have — or one it holds in ANOTHER region, which this endpoint resolves no more than
-    /// a record it never held ([`arn_is_in_region`]) — is refused and NOTHING is written
+    /// Both ARNs have to name a record this store really holds: an association is a link
+    /// between two existing resources of one regional endpoint, so an ARN naming a gateway
+    /// or a server this service does not have is refused and NOTHING is written
     /// ([`AssociationRefusal::NoSuchGateway`], [`AssociationRefusal::NoSuchServer`]). The
     /// gateway is resolved first, so a request that names neither is answered for the
-    /// gateway — one answer, not one that depends on which map was consulted first; the
-    /// region scope is part of resolving each end, so it does not change that order.
+    /// gateway — one answer, not one that depends on which map was consulted first.
+    ///
+    /// Whether either ARN is in scope for the request at all — this endpoint's region, and
+    /// the kind of resource the member that carried it names — is settled before this is
+    /// reached, in the ONE place this service decides it ([`resolve_resource_arn`]), exactly
+    /// as for every other method here that takes a single ARN: an out-of-scope ARN never
+    /// gets as far as the store.
     ///
     /// A gateway backs up the machines of ONE hypervisor, so a gateway already associated
     /// with a different server is refused too
@@ -2246,15 +2249,13 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         &mut self,
         gateway_arn: &str,
         server_arn: &str,
-        region: &str,
     ) -> Result<StoredGateway, AssociationRefusal> {
-        if !(arn_is_in_region(gateway_arn, region) && self.gateways.contains_key(gateway_arn)) {
+        if !self.gateways.contains_key(gateway_arn) {
             return Err(AssociationRefusal::NoSuchGateway);
         }
         let server = self
             .hypervisors
             .get(server_arn)
-            .filter(|_| arn_is_in_region(server_arn, region))
             .ok_or(AssociationRefusal::NoSuchServer)?;
         // The link is to the record's own ARN — the key this store holds the hypervisor
         // under — and not to the string the request spelled. Both are read before the
