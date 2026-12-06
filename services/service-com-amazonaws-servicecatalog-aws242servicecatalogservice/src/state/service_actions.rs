@@ -30,9 +30,8 @@ use super::{
 /// "operations performed might not have valid results. Wait for an AVAILABLE status before
 /// performing operations", `PLAN_IN_PROGRESS`: "resources have not yet been created" — and
 /// `ERROR` as a provisioned product whose "stack is not running". So an execution is
-/// accepted from the stable statuses and refused with the `InvalidStateException` this
-/// operation models ("an attempt was made to modify a resource that is in a state that is
-/// not valid") from every other.
+/// accepted from the stable statuses and refused from every other
+/// ([`service_action_not_executable_message`]).
 pub const SERVICE_ACTION_EXECUTABLE_PROVISIONED_PRODUCT_STATUSES: &[&str] = &[
     super::PROVISIONED_PRODUCT_STATUS_AVAILABLE,
     super::PROVISIONED_PRODUCT_STATUS_TAINTED,
@@ -116,6 +115,20 @@ pub fn service_action_not_associated_message(
     format!(
         "ServiceAction: {service_action_id} is not associated with ProvisionedProduct \
          {provisioned_product_id}"
+    )
+}
+
+/// The sentence an execution of a self-service action is refused with when the provisioned
+/// product it was asked for is not in a status that allows actions
+/// ([`SERVICE_ACTION_EXECUTABLE_PROVISIONED_PRODUCT_STATUSES`]): the operation its last
+/// record describes is still in flight, or its resources are not standing.
+///
+/// One sentence covers the whole class — it names both reasons — and the only variable part
+/// is the action the request asked to execute.
+pub fn service_action_not_executable_message(service_action_id: &str) -> String {
+    format!(
+        "Can't execute action {service_action_id} because it's still under change or its \
+         status does not allow Actions."
     )
 }
 

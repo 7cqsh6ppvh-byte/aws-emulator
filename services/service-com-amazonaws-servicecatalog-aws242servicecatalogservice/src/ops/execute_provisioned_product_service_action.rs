@@ -220,16 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // operation is still in flight is being changed already — "operations
             // performed might not have valid results. Wait for an AVAILABLE status before
             // performing operations" — and one whose resources are not standing has
-            // nothing for the action to be performed on.
+            // nothing for the action to be performed on. Nothing of this request is
+            // written for such a refusal: the provisioned product keeps the status it had
+            // and its history keeps only the records of the operations that did happen.
             let status = state.provisioned_product_status(&provisioned, now);
             if !crate::state::SERVICE_ACTION_EXECUTABLE_PROVISIONED_PRODUCT_STATUSES
                 .contains(&status)
             {
-                return Err(invalid_state(format!(
-                    "A self-service action cannot be executed for provisioned product {} in \
-                     status {status}.",
-                    provisioned.name
-                )));
+                return Err(not_executable(
+                    crate::state::service_action_not_executable_message(&input.service_action_id),
+                ));
             }
 
             let record_id = state.next_record_id();
@@ -401,13 +401,15 @@ fn not_found(message: String) -> ExecuteProvisionedProductServiceActionError {
     .into()
 }
 
-/// This operation's state error: the provisioned product the request names exists, but not
-/// in a state an action can be executed on it.
-fn invalid_state(message: String) -> ExecuteProvisionedProductServiceActionError {
-    ExecuteProvisionedProductServiceActionErrorModeled::InvalidStateException(
-        InvalidStateException {
-            message: Some(message),
-        },
-    )
-    .into()
+/// This operation's state refusal: the provisioned product the request names exists, but is
+/// not in a status that allows a self-service action to be executed on it.
+///
+/// Service Catalog refuses that with HTTP 400 and the error code `ValidationException`,
+/// which this operation's model does not declare — RECORDED BEHAVIOUR (corpus
+/// `simparity-behavioral-aws-v1`, check
+/// `servicecatalog.service-action-rejected-while-provisioned-product-under-change`) — so it
+/// is answered through the channel that carries an error the model does not list, not as the
+/// modelled `InvalidStateException`.
+fn not_executable(message: String) -> ExecuteProvisionedProductServiceActionError {
+    crate::scaffolded::Scaffolded::validation(message)
 }

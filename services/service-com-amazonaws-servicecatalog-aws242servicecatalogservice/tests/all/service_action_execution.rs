@@ -861,12 +861,17 @@ async fn a_service_action_cannot_be_executed_while_an_operation_is_in_flight() {
     );
     assert_eq!(
         error_code(&refused),
-        "InvalidStateException",
-        "expected the modelled state error, got {refused}"
+        "ValidationException",
+        "expected the refusal Service Catalog answers a status that allows no action with, got \
+         {refused}"
     );
-    assert!(
-        message(&refused).contains("UNDER_CHANGE"),
-        "the refusal must name the status the provisioned product is in, got {refused}"
+    assert_eq!(
+        message(&refused),
+        format!(
+            "Can't execute action {action_id} because it's still under change or its status \
+             does not allow Actions."
+        ),
+        "the refusal must name the action asked for, got {refused}"
     );
 }
 
