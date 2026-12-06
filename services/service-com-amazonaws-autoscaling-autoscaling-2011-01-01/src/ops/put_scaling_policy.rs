@@ -528,6 +528,18 @@ fn check_policy_input(
     {
         return Err(refuse(policies::too_many_step_adjustments_message()));
     }
+    // "The upper and lower bound can't be null in the same step adjustment"
+    // (`StepAdjustment`): a bound a step leaves out is unbounded on that side, so a step
+    // stating neither selects every breach rather than an interval of the metric line.
+    // A rule about ONE step, so it is read before the rules that weigh the set.
+    if members.step
+        && input
+            .step_adjustments
+            .as_ref()
+            .is_some_and(|steps| policies::step_states_no_interval(steps))
+    {
+        return Err(refuse(policies::STEP_ADJUSTMENT_UNBOUNDED_MESSAGE));
+    }
     // "The ranges of your step adjustments can't overlap" (`StepAdjustment`): the policy
     // answers ONE adjustment for a breach, so two of its intervals covering the same metric
     // value would leave the adjustment for that value undefined. Refused on the request, so
@@ -539,6 +551,17 @@ fn check_policy_input(
             .is_some_and(|steps| policies::step_adjustments_overlap(steps))
     {
         return Err(refuse(policies::STEP_ADJUSTMENT_OVERLAP_MESSAGE));
+    }
+    // The other half of that sentence — "… or have a gap": the steps describe one run of the
+    // metric line, so a breach landing between two of their intervals would select no
+    // adjustment at all. Refused on the same request, for the same reason.
+    if members.step
+        && input
+            .step_adjustments
+            .as_ref()
+            .is_some_and(|steps| policies::step_adjustments_leave_a_gap(steps))
+    {
+        return Err(refuse(policies::STEP_ADJUSTMENT_GAP_MESSAGE));
     }
     if members.target_tracking {
         let Some(configuration) = input.target_tracking_configuration.as_ref() else {

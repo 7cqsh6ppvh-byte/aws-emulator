@@ -459,6 +459,29 @@ pub const MAX_STEP_ADJUSTMENTS: usize = 20;
 /// adjustment of the request appears in it.
 pub const STEP_ADJUSTMENT_OVERLAP_MESSAGE: &str = "StepAdjustment intervals cannot overlap.";
 
+/// The sentence a put whose step adjustments leave a stretch of the metric line between two
+/// of their intervals uncovered is refused with.
+///
+/// The other half of the one rule the overlap sentence states half of — "the ranges of your
+/// step adjustments can't overlap or have a gap" (`StepAdjustment`): a breach landing between
+/// two of the policy's intervals selects no adjustment at all, so the policy could not answer
+/// it, exactly as two intervals meeting leave the adjustment for a shared value undefined.
+/// Wholly fixed text, for the same reason [`STEP_ADJUSTMENT_OVERLAP_MESSAGE`] is: the defect
+/// is the SHAPE of the set, and which stretch is uncovered is nothing the caller has to be
+/// told to fix it.
+pub const STEP_ADJUSTMENT_GAP_MESSAGE: &str =
+    "StepAdjustment intervals cannot have gaps between them.";
+
+/// The sentence a put carrying a step that states NEITHER of its bounds is refused with.
+///
+/// "The upper and lower bound can't be null in the same step adjustment" (`StepAdjustment`):
+/// a step states the stretch of the metric line it selects breaches in, and a bound it leaves
+/// out is unbounded on that side ([`step_interval`]) — so a step stating neither names the
+/// whole line rather than an interval of it. Wholly fixed text: it states the rule and quotes
+/// no value of the request.
+pub const STEP_ADJUSTMENT_UNBOUNDED_MESSAGE: &str =
+    "Both lower and upper bounds of a StepAdjustment cannot be left unspecified.";
+
 /// The interval ONE step adjustment selects breaches in, as the two numbers on the metric
 /// line it lies between.
 ///
@@ -486,12 +509,59 @@ fn step_interval(step: &StepAdjustment) -> (f64, f64) {
 /// their lower bound and each is weighed against the one before it, so one pass over the
 /// (quota-bounded, [`MAX_STEP_ADJUSTMENTS`]) set answers for every pair of them.
 ///
-/// A step stating neither bound covers the whole line and a step stating one covers
-/// everything on that side ([`step_interval`]), so the same comparison catches a duplicated
-/// step, two unbounded-below steps and two unbounded-above steps as well as two overlapping
-/// bounded ones.
+/// A step stating one bound covers everything on that side ([`step_interval`]), so the same
+/// comparison catches a duplicated step, two unbounded-below steps and two unbounded-above
+/// steps — which is the model's "at most, one step adjustment can have a null lower bound"
+/// and its upper-bound twin — as well as two overlapping bounded ones.
 #[must_use]
 pub fn step_adjustments_overlap(steps: &[StepAdjustment]) -> bool {
+    sorted_step_intervals(steps)
+        .windows(2)
+        .any(|pair| pair[1].0 < pair[0].1 || (pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1))
+}
+
+/// Whether the intervals in `steps` leave a stretch of the metric line between two of them
+/// uncovered, so a breach of a value in that stretch selects no adjustment at all.
+///
+/// "The ranges of your step adjustments can't overlap or have a gap" (`StepAdjustment`): the
+/// steps of one policy describe ONE run of the metric line between them, so where a step
+/// stops the next one has to start. Decided on the request's own numbers, over the same
+/// ordering [`step_adjustments_overlap`] reads: the intervals are weighed in ascending order
+/// of their lower bound, and a next interval STARTING above where the one before it stopped is
+/// the uncovered stretch. ONE pass answers for the whole (quota-bounded,
+/// [`MAX_STEP_ADJUSTMENTS`]) set.
+///
+/// A gap is a relation BETWEEN two intervals, so a policy carrying one step has none: where
+/// the single interval stops is where the policy stops answering, which is the policy's reach
+/// rather than a hole in it.
+#[must_use]
+pub fn step_adjustments_leave_a_gap(steps: &[StepAdjustment]) -> bool {
+    sorted_step_intervals(steps)
+        .windows(2)
+        .any(|pair| pair[1].0 > pair[0].1)
+}
+
+/// Whether one of `steps` states NEITHER of its bounds, so it names no interval of the metric
+/// line.
+///
+/// "The upper and lower bound can't be null in the same step adjustment" (`StepAdjustment`):
+/// a bound the request leaves out is unbounded on that side ([`step_interval`]), so a step
+/// stating neither reaches every value the metric can take. A rule about ONE step rather than
+/// about the set, so it is answered per step and holds however many the request carries.
+#[must_use]
+pub fn step_states_no_interval(steps: &[StepAdjustment]) -> bool {
+    steps.iter().any(|step| {
+        step.metric_interval_lower_bound.is_none() && step.metric_interval_upper_bound.is_none()
+    })
+}
+
+/// The intervals of `steps` ([`step_interval`]) ordered along the metric line: ascending by
+/// lower bound, and by upper bound where two intervals start at the same value.
+///
+/// THE ONE ordering the rules about the SET are read over ([`step_adjustments_overlap`] and
+/// [`step_adjustments_leave_a_gap`]), so the two cannot disagree about which intervals are
+/// neighbours: each weighs every neighbouring pair once, which answers for the whole set.
+fn sorted_step_intervals(steps: &[StepAdjustment]) -> Vec<(f64, f64)> {
     let mut intervals: Vec<(f64, f64)> = steps.iter().map(step_interval).collect();
     intervals.sort_by(|left, right| {
         left.0
@@ -499,8 +569,6 @@ pub fn step_adjustments_overlap(steps: &[StepAdjustment]) -> bool {
             .then_with(|| left.1.total_cmp(&right.1))
     });
     intervals
-        .windows(2)
-        .any(|pair| pair[1].0 < pair[0].1 || (pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1))
 }
 
 /// The sentence a put carrying more steps than that is refused with, stating the quota it
