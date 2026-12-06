@@ -38,6 +38,7 @@ pub(crate) const INVALID_NEXT_TOKEN: &str =
 /// is exactly what a caller reads off the source: the rows cover the live spelling, the
 /// neighbouring layout versions, and no prefix at all.
 const ASSEMBLED_PREFIXES: &[&str] = &[
+    "pinpointsmsvoice:configuration-sets:4:",
     "pinpointsmsvoice:configuration-sets:2:",
     "pinpointsmsvoice:configuration-sets:1:",
     "pinpointsmsvoice:configuration-sets:0:",

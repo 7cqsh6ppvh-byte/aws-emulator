@@ -103,8 +103,11 @@ const MAX_PAGE_SIZE: usize = 1_000;
 ///
 /// The region the cursor was issued for travels inside those bytes after this prefix,
 /// because a position in a listing is a position in ONE region's listing: a token minted
-/// for one region names no position in another's.
-const TOKEN_SCOPE: &str = "pinpointsmsvoice:configuration-sets:3:";
+/// for one region names no position in another's. It travels as the fixed-width stand-in
+/// [`cursor_scope`] writes, and the version here names that layout: a cursor of the earlier
+/// one, which joined the region label verbatim, carries a field this layout does not read,
+/// so it is refused rather than read as a position under this one.
+const TOKEN_SCOPE: &str = "pinpointsmsvoice:configuration-sets:4:";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -340,8 +343,9 @@ fn parse_page_size(raw: &str) -> Option<usize> {
 /// Mint the opaque `NextToken` for a page of `region`'s listing whose last entry was
 /// `after`.
 ///
-/// The cursor travels inside the token — [`TOKEN_SCOPE`], the region the listing was of,
-/// and then the exclusive-start name, which is enough to resume because the stored order
+/// The cursor travels inside the token — [`TOKEN_SCOPE`], the stand-in for the region the
+/// listing was of ([`cursor_scope`]), and then the exclusive-start name, which is enough to
+/// resume because the stored order
 /// of one region's partition is total — behind the authenticator this store's `key` puts
 /// over it. That authenticator is what makes the token THIS store's: the key is drawn from
 /// the system's randomness, stays in memory and is never reported, so no caller can produce
@@ -354,14 +358,29 @@ fn encode_token(key: &crate::state::PageTokenKey, region: &str, after: &str) -> 
     hex::encode(key.mint(&cursor_scope(region, after)))
 }
 
-/// The bytes a cursor of `region`'s listing is minted and verified over: the scope, the
-/// region and the exclusive-start name. Written once, so the mint and the verify cannot
-/// disagree about the layout.
+/// The bytes a cursor of `region`'s listing is minted and verified over: the scope, a
+/// fixed-width stand-in for the region whose listing it is, and the exclusive-start name.
+/// Written once, so the mint and the verify cannot disagree about the layout.
 ///
-/// A region label carries no `:`, so the region and the name that follows it cannot be read
-/// as each other.
+/// The region travels DIGESTED — `service_common::page_tokens::scope_digest`, this
+/// workspace's one stand-in for the sequence a cursor belongs to — and not verbatim,
+/// because the region is REQUEST TEXT: it is read out of the SigV4 credential scope and
+/// used exactly as signed ([`crate::state::request_region`]), and the framework's parser of
+/// that scope admits any non-empty field, so a region label can itself carry the `:` this
+/// layout separates its fields with. Joined verbatim, `<region>:<after>` has more than one
+/// reading — a label ending in `:<text>` and the name after it read back as a shorter label
+/// and a longer name — and a cursor minted for one region would then name a position in
+/// ANOTHER region's listing, which is the one thing a scoped cursor must never do. The
+/// digest is the same 64 characters for every label and carries no `:`, so the field
+/// boundary is where this layout says it is whatever the label holds, and the size of an
+/// issued token is a property of this service rather than of the request that asked for it.
+/// Nothing reads the region back OUT of a cursor: a verify only compares the stand-in the
+/// token carries with the stand-in of the region replaying it ([`decode_token`]).
 fn cursor_scope(region: &str, after: &str) -> String {
-    format!("{TOKEN_SCOPE}{region}:{after}")
+    format!(
+        "{TOKEN_SCOPE}{}:{after}",
+        ::service_common::page_tokens::scope_digest(region)
+    )
 }
 
 /// The inverse of [`encode_token`]; `None` for anything THIS store did not mint for
@@ -375,7 +394,10 @@ fn cursor_scope(region: &str, after: &str) -> String {
 /// silently get a listing resumed after a position this service never handed out.
 ///
 /// A token this store minted for ANOTHER region's listing is rejected the same way: it
-/// names a position among that region's sets, which is not a position among these.
+/// names a position among that region's sets, which is not a position among these. That
+/// holds for every region label a request can be signed for, because the cursor's fields
+/// are composed so that no label's own text can be read as the boundary between them
+/// ([`cursor_scope`]).
 ///
 /// What is accepted is exactly what [`encode_token`] WRITES, character for character: the
 /// decoder's acceptance set is the minter's output set and nothing wider. Verifying the
