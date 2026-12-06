@@ -58,10 +58,13 @@ const PATH_VALUE_MIN: usize = 0;
 /// `HeaderParametersMap`: keys target `HeaderKey` (`@length 0..512`,
 /// `@pattern ^[!#$%&'*+-.^_`|~0-9a-zA-Z]+$`) and values target `HeaderValue`
 /// (`@length 0..512`, `@pattern ^[ \t]*[\x20-\x7E]+([ \t]+[\x20-\x7E]+)*[ \t]*$`) —
-/// `smithy_query(query="shape", shape="HeaderParametersMap,HeaderKey,HeaderValue")`.
+/// `smithy_query(query="shape", shape="HeaderParametersMap,HeaderKey,HeaderValue")`. The KEY
+/// shape's expression is the one this service publishes as the model declares it, the
+/// whole-value pair included (`src/state/published_pattern.rs` holds that reference data);
+/// every other expression below is quoted without the pair.
 const HEADER_MAX: usize = 512;
 const HEADER_MIN: usize = 0;
-const HEADER_KEY_PATTERN_BODY: &str = r"[!#$%&'*+-.^_`|~0-9a-zA-Z]+";
+const HEADER_KEY_PATTERN_BODY: &str = r"^[!#$%&'*+-.^_`|~0-9a-zA-Z]+$";
 const HEADER_VALUE_PATTERN_BODY: &str = r"[ \t]*[\x20-\x7E]+([ \t]+[\x20-\x7E]+)*[ \t]*";
 
 /// `QueryStringParametersMap`: keys target `QueryStringKey` (`@length 0..512`,
@@ -142,6 +145,15 @@ fn account() -> String {
 /// the target kind these rows use, because none of them is about the target's own resource.
 fn queue_arn(name: &str) -> String {
     format!("arn:aws:sqs:{REGION}:{}:{name}", account())
+}
+
+/// The ARN of an api destination of this service — the target class `HttpParameters`
+/// configures a delivery to, which is what a row carrying that block has to name.
+fn api_destination_arn() -> String {
+    format!(
+        "arn:aws:events:{REGION}:{}:api-destination/map-target/0000-1111",
+        account()
+    )
 }
 
 /// The whole message a refusal of ONE constraint carries: the counted envelope over one
@@ -269,6 +281,12 @@ struct Row {
 }
 
 /// The `Target` the row writes: the map it carries, under the member tree it sits at.
+///
+/// The target's ARN is the one its own map BELONGS to: `HttpParameters` configures a
+/// delivery to an API Gateway endpoint or an API destination and is refused outright on a
+/// target of any other class (`tests/all/target_parameter_block_applicability.rs` is that
+/// rule's own table), so these rows carry it on an api destination and the transformer's
+/// rows — a member every class of target shares — on a queue.
 fn target_with(row: &Row, id: &str) -> Value {
     let map: Value = row
         .entries
@@ -283,9 +301,11 @@ fn target_with(row: &Row, id: &str) -> Value {
                 json!({ "InputPathsMap": map, "InputTemplate": TEMPLATE });
         }
         "httpParameters.headerParameters" => {
+            target["Arn"] = json!(api_destination_arn());
             target["HttpParameters"] = json!({ "HeaderParameters": map });
         }
         "httpParameters.queryStringParameters" => {
+            target["Arn"] = json!(api_destination_arn());
             target["HttpParameters"] = json!({ "QueryStringParameters": map });
         }
         other => panic!("case {:?}: no map is written at {other}", row.case),

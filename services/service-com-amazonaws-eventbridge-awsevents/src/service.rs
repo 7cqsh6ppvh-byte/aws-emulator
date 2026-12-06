@@ -82,6 +82,12 @@ mod dead_letter_destination;
 /// the collection sat at, over the element shape's whole set — and how that clause is built.
 mod collection_element_refusals;
 
+/// How `PutTargets` is served so that the refusals this service words ITSELF about a
+/// target's members — the keys of its maps, its path parameters and the parameter block its
+/// own resource can have no use for — are answered in the order this API answers them, ahead
+/// of the framework's constraint walk.
+mod target_parameter_block_gate;
+
 /// This front door's AUDIT leg: every control-plane call it serves is a management event of
 /// this service, recorded in the account's event history where CloudTrail's `LookupEvents`
 /// reads it.

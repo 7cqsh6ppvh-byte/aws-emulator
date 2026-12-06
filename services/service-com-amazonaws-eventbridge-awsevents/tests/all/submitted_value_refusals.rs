@@ -618,12 +618,14 @@ async fn a_schedule_is_accepted_only_on_the_default_event_bus() {
 /// refused request leaves the rule's targets as they were.
 ///
 /// The rows differ along the SERVICE the target belongs to, spanning the classes
-/// that documentation enumerates (a state machine, a data stream, an EC2 instance,
-/// an API Gateway API), the classes whose delivery IS such a call (an Amazon ECS
+/// that documentation enumerates (a state machine, a data stream, an EC2 instance),
+/// the classes whose delivery IS such a call (an Amazon ECS
 /// cluster, which EventBridge runs a task in with `ecs:RunTask`, and an event bus
 /// — of another account, of another Region, and of this account and Region alike)
 /// against the targets it does not name (a queue, a topic, a function, a log
-/// group) and against another resource of a service that is in the list (an
+/// group), against the API Gateway stage the sentence DOES name and this operation
+/// stores without one, and against another resource of a service that is in the
+/// list (an
 /// activity of Step Functions, an api destination of this service), which is not
 /// one of them. An ECS ARN that names something OTHER than a cluster is refused as
 /// an ARN that names nothing a rule could invoke, whatever role it carries, which
@@ -681,9 +683,13 @@ async fn put_targets_requires_a_role_for_the_targets_it_assumes_one_for() {
             true,
         ),
         (
+            // An API Gateway stage, which the sentence names and this operation does
+            // NOT require the role of: such a target is accepted carrying none and
+            // stored, so which identity signs the HTTP request it is reached over is
+            // settled when the rule fires rather than when the target is written.
             "an API Gateway API",
             format!("arn:aws:execute-api:{REGION}:{account}:abc123/prod/POST/orders"),
-            true,
+            false,
         ),
         (
             // Another resource of a service the list names, which the list does

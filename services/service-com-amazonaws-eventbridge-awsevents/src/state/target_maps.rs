@@ -148,6 +148,33 @@ pub fn value_constraints(map_path: &str) -> Option<Vec<ViolationKind>> {
     ::service_common::validation_message::element_constraint_set(map.declared_in, map.member)
 }
 
+/// Whether a constraint reported at `path` is one this API judges only AFTER the parameter
+/// BLOCK the member belongs to is one the target can use, rather than ahead of it.
+///
+/// RULE: a target's own members are judged before the block each belongs to — a member
+/// outside a modelled bound, a map's KEYS and the values of a query string alike — and the
+/// VALUE of a HEADER parameter is judged after it: a target carrying `HttpParameters` it can
+/// have no use for is refused for the BLOCK even when a header value inside it is past the
+/// length its own shape declares, while the same target with an over-long query-string value
+/// is refused for the value. The two are ordered here, beside the maps themselves, so the one
+/// place that knows which member a reported path belongs to ([`map_of_entry`]) is the one
+/// place that answers it.
+///
+/// Nothing about the CHECK changes: a header value is held to every constraint its shape
+/// declares, by the same walk, for every target that can use the block it sits in. Only WHICH
+/// refusal a request earns when both are owed is decided here
+/// (`crate::service`'s parameter-block gate asks it; the handler never sees such a request,
+/// since the walk refuses it first).
+#[must_use]
+pub fn judged_after_the_parameter_block(path: &str) -> bool {
+    map_of_entry(path).is_some_and(|map| map.ends_with(HEADER_PARAMETERS_MEMBER))
+}
+
+/// The member the headers a target sends sit at, as a violation path spells it — the one map
+/// whose VALUES are judged after the block they belong to
+/// ([`judged_after_the_parameter_block`]).
+const HEADER_PARAMETERS_MEMBER: &str = "httpParameters.headerParameters";
+
 /// Why one map of the target at `index` of the request holds a KEY its own key shape does not
 /// admit, or `None` when every key of every map it carries is admissible.
 ///

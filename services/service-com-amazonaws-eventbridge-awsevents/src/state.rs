@@ -4898,6 +4898,14 @@ pub mod target_account;
 /// to satisfy, and the shapes its VALUE set is read off the model with.
 pub mod target_maps;
 
+/// Which PARAMETER BLOCK of a target applies to which kind of resource, and the refusal a
+/// target carrying one that cannot apply to its own earns.
+pub mod target_parameter_blocks;
+
+/// The expression a target's PATH PARAMETER values have to satisfy — the one the engine the
+/// boundary walk compiles a `@pattern` with cannot read — and where a clause about it sits.
+pub mod target_path_parameters;
+
 /// Whether the caller may HAND this service the IAM role a request names — the
 /// `iam:PassRole` pass every operation that takes a role ARN makes.
 pub mod pass_role;

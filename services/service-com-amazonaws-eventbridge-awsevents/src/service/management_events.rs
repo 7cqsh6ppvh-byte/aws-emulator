@@ -349,7 +349,6 @@ pub(super) fn audited_table<Eng: Send + Sync + 'static>(
         put_partner_events::PutPartnerEvents => mutates,
         put_permission::PutPermission => mutates,
         put_rule::PutRule => mutates,
-        put_targets::PutTargets => mutates,
         remove_permission::RemovePermission => mutates,
         remove_targets::RemoveTargets => mutates,
         start_replay::StartReplay => mutates,
@@ -361,6 +360,24 @@ pub(super) fn audited_table<Eng: Send + Sync + 'static>(
         update_connection::UpdateConnection => mutates,
         update_endpoint::UpdateEndpoint => mutates,
         update_event_bus::UpdateEventBus => mutates,
+    );
+    // The one row served behind one more wrapper: the refusals this service words ITSELF
+    // about a `PutTargets` target's members — the KEYS of its maps, its path parameters and
+    // the parameter BLOCK its own resource can have no use for — are answered AHEAD of the
+    // framework's constraint walk, in the order this API answers them, because that walk
+    // would otherwise refuse the request before any of them is reached (see
+    // [`super::target_parameter_block_gate`]). The audited call stays innermost, inside this
+    // service's own refusal wrapper, exactly as every row above is served: a record still
+    // reports the operation's own input and output, and a refusal of a collection member
+    // still states the collection the request carried.
+    table.serve_behind(
+        crate::ops::put_targets::PutTargets::new(Arc::clone(engine)),
+        mutates(),
+        |audited, _pre_dispatch| {
+            super::target_parameter_block_gate::StatingTheRefusalsThisServiceWordsItself::new(
+                super::QuotingSubmittedValues::new(audited),
+            )
+        },
     );
     table.finish()
 }

@@ -213,6 +213,30 @@ pub fn reserved_tag_key_removal_violation(keys: &[String]) -> Option<String> {
         .then(|| SYSTEM_TAGS_REFUSAL.to_string())
 }
 
+/// Largest number of targets ONE request of this service may name, whichever rule
+/// it writes and whether it adds them or removes them.
+///
+/// "The maximum number of entries per request is 10" (`PutTargets`), and
+/// `RemoveTargets` holds a request's `Ids` to the same ten. The model states it
+/// nowhere — both lists are modelled `@length` 1..100 (`smithy_query(query="shape",
+/// shape="TargetList,TargetIdList")`) — so the boundary validator passes a longer
+/// list and the limit is charged here.
+const MAX_TARGETS_PER_REQUEST: usize = 10;
+
+/// Why a request naming `count` targets names more than one request may carry, or
+/// `None` when it is within the limit.
+///
+/// Charged on the LIST the request carried, before the rule's own total
+/// ([`super::MAX_TARGETS_PER_RULE`]) is looked at and before the rule is resolved: a
+/// caller that sent too many entries has to split its request, which is true whichever
+/// rule it named and whatever that rule already holds. Both target operations ask it,
+/// so one request's list is held to one limit however it is spent.
+pub fn target_count_violation(count: usize) -> Option<String> {
+    (count > MAX_TARGETS_PER_REQUEST).then(|| {
+        format!("At most {MAX_TARGETS_PER_REQUEST} targets allowed for each request.")
+    })
+}
+
 /// Why one target of a `PutTargets` request cannot be installed as given, or
 /// `None` when it can.
 ///
@@ -823,15 +847,13 @@ pub fn target_role_violation(target: &Target) -> Option<String> {
 /// reaching a bus target is a `events:PutEvents` on that bus, which EventBridge
 /// makes as the role the target hands it ([`invoked_under_a_named_role`] reads the
 /// class through the one place that holds it).
-const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
+const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 4] = [
     // "Step Functions state machines"
     ("states", Some("stateMachine")),
     // "Kinesis Data Streams"
     ("kinesis", Some("stream")),
     // "EC2 instances"
     ("ec2", Some("instance")),
-    // "API Gateway APIs", whose invocation ARNs are of the `execute-api` service
-    ("execute-api", None),
     // An Amazon ECS task, which EventBridge starts by calling Amazon ECS
     // `RunTask` on the CLUSTER the target names ("contains the Amazon ECS task
     // definition and task count to be used, if the event target is an Amazon ECS
@@ -840,6 +862,13 @@ const ROLE_INVOKED_TARGETS: [(&str, Option<&str>); 5] = [
     // target naming none names nothing for EventBridge to call ECS as.
     (ECS_ARN_NAMESPACE, Some(ECS_CLUSTER_RESOURCE)),
 ];
+
+// An API GATEWAY stage target is NOT one of them, though the sentence above names API
+// Gateway APIs among the classes a role is specified for: this operation ACCEPTS such a
+// target carrying no `RoleArn` and stores it, so the role is a prerequisite of the
+// invocation rather than a member this call requires. What `PutTargets` refuses is the
+// target it could never deliver to at all; an endpoint reached over HTTP is addressed by the
+// ARN alone, and which identity signs that request is settled when the rule fires.
 
 /// Whether the target `arn` names a resource of one of [`ROLE_INVOKED_TARGETS`],
 /// or an event bus — the class EventBridge reaches by PUBLISHING onto it.

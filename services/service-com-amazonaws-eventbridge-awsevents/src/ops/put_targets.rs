@@ -9,9 +9,16 @@
 //! is the order [`super::list_targets_by_rule`] pages through. Because `Id` is
 //! that key, a single request carrying one `Id` twice is refused whole (400
 //! `ValidationException`) before anything is stored — as is a request carrying
-//! an ARN-valued target member that holds no ARN, or a target that names none of
+//! an ARN-valued target member that holds no ARN, a request naming more targets than
+//! one request may carry, or a target that names none of
 //! the parameters its own kind of resource can only be delivered to with
 //! ([`crate::state::request_validation`]).
+//!
+//! A parameter BLOCK configures a delivery to ONE class of resource, so a target carrying
+//! one that cannot apply to the resource its own `Arn` names is refused whole too
+//! ([`crate::state::target_parameter_blocks`]) — once every constraint the request's own
+//! members are held to has been met, and ahead of everything this call resolves, which is
+//! why `crate::service` serves this operation behind that check as well.
 //!
 //! A target whose ARN names a resource of ANOTHER account is refused for the access it
 //! asks for: a rule reaches ONE destination of another account, that account's own event
@@ -203,20 +210,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
-        // The one CONSTRAINT class the walk in front of this handler cannot reach: a map's
-        // KEYS, which that walk treats as path segments rather than as constrained leaves
-        // (`vendor/smithy-schema-server/src/constraints.rs`). It is a constraint of the
-        // MODEL, so it is stated where that walk would have stated it — before the request's
-        // own resources are resolved and before any rule of this service is read — and at the
-        // member the map sat at ([`crate::state::target_maps`]). Reported in the request's own
-        // order, so the first offending map a caller sent is the one named.
+        // The CONSTRAINT classes the walk in front of this handler cannot reach: a map's
+        // KEYS, which that walk treats as path segments rather than as constrained leaves,
+        // and the expression a nested collection's element shape declares where no engine
+        // that walk compiles a `@pattern` with can read it
+        // (`vendor/smithy-schema-server/src/constraints.rs`). Each is a constraint of the
+        // MODEL, so both are stated where that walk would have stated them — before the
+        // request's own resources are resolved, before any rule of this service is read, and
+        // before the parameter BLOCK each map belongs to is judged — and at the member the
+        // collection sat at ([`crate::state::target_maps`],
+        // [`crate::state::target_path_parameters`]). Reported in the request's own order, so
+        // the first offending target a caller sent is the one named.
         if let Some(violation) = input
             .targets
             .iter()
             .enumerate()
             .find_map(|(index, target)| {
-                crate::state::target_maps::key_violation(index, target)
+                crate::state::target_maps::key_violation(index, target).or_else(|| {
+                    crate::state::target_path_parameters::element_violation(index, target)
+                })
             })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
+        // WHICH parameter block a target may carry at all: a block configures a delivery
+        // to ONE class of resource, so one that cannot apply to the resource the target's
+        // `Arn` names is refused ([`crate::state::target_parameter_blocks`]). The same check
+        // is made AHEAD of the framework's constraint walk, where `crate::service` serves
+        // this operation behind it, because that walk refuses a request before any handler
+        // runs: the verdict on the block is reached once every constraint the request's own
+        // members are held to has been met, and before anything this call resolves for the
+        // request. It is asked here too, so the handler holds to the rule on its own.
+        if let Some(violation) =
+            crate::state::target_parameter_blocks::request_violation(&input.targets)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
+        // How many targets ONE request may name, whichever rule it writes: a limit on the
+        // request rather than on the rule, so it is charged on the list the request carried
+        // before the rule is resolved ([`crate::state::request_validation`]).
+        if let Some(violation) =
+            crate::state::request_validation::target_count_violation(input.targets.len())
         {
             return Err(crate::scaffolded::Scaffolded::validation(violation));
         }
