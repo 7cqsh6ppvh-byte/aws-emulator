@@ -17,13 +17,20 @@ pub struct GetSAMLProviderInput {
     pub saml_provider_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#GetSAMLProviderResponse")]
+// `SAMLKeyHashes` is dropped from the derive and written beside the rendered members
+// instead: IAM names its element `SAMLKeyHash` on the wire and the model carries no
+// `@xmlName` saying so, which the derive takes every element name from. See
+// `super::saml_key_hash_wire`, the module that writes it and the one this operation
+// answers through.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iam#GetSAMLProviderResponse",
+    unsupported = ["SAMLKeyHashes"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSAMLProviderOutput {
     pub saml_provider_uuid: Option<String>,
     pub saml_metadata_document: Option<String>,
     pub context_provider: Option<ContextProvider>,
-    pub saml_key_hashes: Option<Vec<SAMLKeyHashEntry>>,
     pub create_date: Option<::aws_smithy_types::DateTime>,
     pub valid_until: Option<::aws_smithy_types::DateTime>,
     pub tags: Option<Vec<Tag>>,

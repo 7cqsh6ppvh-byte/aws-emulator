@@ -189,6 +189,7 @@ pub mod reset_service_specific_credential_types;
 pub mod resync_mfa_device_types;
 pub mod send_delegation_token_types;
 pub mod set_default_policy_version_types;
+pub mod saml_key_hash_wire;
 pub mod set_security_token_service_preferences_types;
 pub mod shared_types;
 pub mod simulate_custom_policy_types;
@@ -430,6 +431,7 @@ pub use get_role_template_version_types::*;
 pub use get_role_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_saml_provider_types::*;
+pub use saml_key_hash_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_server_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

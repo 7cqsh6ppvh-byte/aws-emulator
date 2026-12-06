@@ -173,24 +173,7 @@ async fn get_role_resolves_the_role_every_service_keeps_provisioned() {
         let document: serde_json::Value = serde_json::from_str(&role.trust_policy)
             .unwrap_or_else(|error| panic!("case {case:?}: {error} in {:?}", role.trust_policy));
         let statement = &document["Statement"][0];
-        assert_eq!(
-            statement["Effect"],
-            serde_json::json!("Allow"),
-            "case {case:?}: expected an Allow statement, got {:?}",
-            statement["Effect"]
-        );
-        assert_eq!(
-            statement["Principal"]["Service"],
-            serde_json::json!([*service_principal]),
-            "case {case:?}: expected the trust policy to name the service principal, got {:?}",
-            statement["Principal"]["Service"]
-        );
-        assert_eq!(
-            statement["Action"],
-            serde_json::json!(["sts:AssumeRole"]),
-            "case {case:?}: expected sts:AssumeRole to be granted, got {:?}",
-            statement["Action"]
-        );
+        crate::service_linked_roles::assert_trusts_the_service(case, statement, service_principal);
 
         read_ids.push(role.role_id);
     }

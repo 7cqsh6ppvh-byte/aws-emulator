@@ -52,6 +52,9 @@ pub mod role_templates;
 /// What this account knows about a role having been USED, which is the detail a reader of a
 /// role reports as its `RoleLastUsed`: recorded by the service that acted as the role.
 pub mod role_use;
+/// The trust-policy document a service-linked role carries: the text the linked service
+/// publishes for its own role, which is not uniform across services.
+pub mod service_linked_role_trust_documents;
 pub mod service_specific_credential_mint;
 pub mod signin_session_duration;
 pub mod simulated_decisions;
@@ -100,6 +103,7 @@ pub use policy_statement_grammar::*;
 pub use reported_entities::*;
 pub use reported_services::*;
 pub use role_templates::*;
+pub use service_linked_role_trust_documents::*;
 pub use service_specific_credential_mint::*;
 pub use signin_session_duration::*;
 pub use ssh_public_keys::*;
@@ -2268,30 +2272,6 @@ pub fn service_linked_role_policy(service_principal: &str) -> Option<&'static Aw
 /// `pathType`'s required form (`^(\u002F)|(\u002F[\u0021-\u007E]+\u002F)$`).
 pub fn service_linked_role_path(service_principal: &str) -> String {
     format!("{SERVICE_LINKED_ROLE_PATH_PREFIX}{service_principal}/")
-}
-
-/// The trust policy of a service-linked role: the one statement that lets the
-/// service principal the role is linked to assume it.
-///
-/// Computed from the principal, so the document a read returns says which service
-/// controls the role rather than being a fixed blob.
-///
-/// The TEXT is the service's own, not a caller's, and a read of such a role reports it as the
-/// service wrote it — so its shape and its spacing are part of what the document is. RECORDED
-/// behaviour (the wire corpus `simparity-wire-aws-v1` records `CreateServiceLinkedRole` answering
-/// with it): a space follows every `:` and `,` between the JSON tokens, the statement states the
-/// action it allows first and names no `Sid`, and both the action and the service principal are
-/// written as one-element ARRAYS — `{"Action": ["sts:AssumeRole"], …, "Principal": {"Service":
-/// ["<service principal>"]}}` — which is the form a policy linter reading those members as lists
-/// expects. The PRINCIPAL is written by the JSON serializer, so a value carrying a quote or a
-/// backslash is escaped rather than breaking the document.
-pub fn service_linked_role_trust_policy(service_principal: &str) -> String {
-    let principal = ::serde_json::Value::String(service_principal.to_string()).to_string();
-    format!(
-        "{{\"Version\": \"{POLICY_LANGUAGE_VERSION}\", \"Statement\": \
-         [{{\"Action\": [\"sts:AssumeRole\"], \"Effect\": \"Allow\", \
-         \"Principal\": {{\"Service\": [{principal}]}}}}]}}"
-    )
 }
 
 /// Write the service-linked role `role_name`, linked to `service_principal`, into this

@@ -14,6 +14,44 @@
 
 use crate::user_lifecycle::{account_id, call, element, elements, error_code, router};
 
+/// Assert that `statement` is the one statement that lets `service_principal` assume a
+/// service-linked role: an `Allow` that names that principal as the trusted service and
+/// grants `sts:AssumeRole`.
+///
+/// Each of the two members may be spelled as a SCALAR or as a one-element list — "a
+/// string-or-array element" is how the policy grammar admits both, and the text of a
+/// service-linked role's trust document is the linked SERVICE's, so which spelling it uses
+/// is that service's choice rather than a rule about the statement (the texts themselves are
+/// driven by `tests/all/role_trust_document_forms.rs` and
+/// `tests/all/service_linked_role_trust_documents.rs`). What every such document has to say
+/// is asserted here.
+pub(crate) fn assert_trusts_the_service(
+    case: &str,
+    statement: &serde_json::Value,
+    service_principal: &str,
+) {
+    assert_eq!(
+        statement["Effect"],
+        serde_json::json!("Allow"),
+        "case {case:?}: expected an Allow statement, got {:?}",
+        statement["Effect"]
+    );
+    let named = |member: &serde_json::Value, value: &str| -> bool {
+        member == &serde_json::json!(value) || member == &serde_json::json!([value])
+    };
+    assert!(
+        named(&statement["Principal"]["Service"], service_principal),
+        "case {case:?}: expected the trust policy to name the service principal \
+         {service_principal:?}, got {:?}",
+        statement["Principal"]["Service"]
+    );
+    assert!(
+        named(&statement["Action"], "sts:AssumeRole"),
+        "case {case:?}: expected sts:AssumeRole to be granted, got {:?}",
+        statement["Action"]
+    );
+}
+
 /// One create: the service principal, the optional `CustomSuffix` and
 /// `Description`, and the role name the request therefore names.
 ///
@@ -221,24 +259,7 @@ async fn create_service_linked_role_persists_the_role_and_get_role_returns_it() 
         let document: serde_json::Value = serde_json::from_str(&policy)
             .unwrap_or_else(|error| panic!("case {label:?}: {error} in {policy:?}"));
         let statement = &document["Statement"][0];
-        assert_eq!(
-            statement["Effect"],
-            serde_json::json!("Allow"),
-            "case {label:?}: expected an Allow statement, got {:?}",
-            statement["Effect"]
-        );
-        assert_eq!(
-            statement["Principal"]["Service"],
-            serde_json::json!([case.service_principal]),
-            "case {label:?}: expected the trust policy to name the service principal, got {:?}",
-            statement["Principal"]["Service"]
-        );
-        assert_eq!(
-            statement["Action"],
-            serde_json::json!(["sts:AssumeRole"]),
-            "case {label:?}: expected sts:AssumeRole to be granted, got {:?}",
-            statement["Action"]
-        );
+        assert_trusts_the_service(label, statement, case.service_principal);
 
         // A `Description` is reported when it was supplied and by neither call
         // when it was not.

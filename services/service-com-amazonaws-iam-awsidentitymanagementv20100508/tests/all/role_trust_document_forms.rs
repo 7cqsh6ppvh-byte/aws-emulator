@@ -15,11 +15,12 @@
 //!   are URL-encoded compliant with RFC 3986", `GetRole`), so this suite reads each of them
 //!   through the runtime's own URI decoder. The ORDER half of that rendering is driven over its
 //!   own table in `tests/all/trust_policy_element_order.rs`.
-//! * the trust document of a SERVICE-LINKED role is the one statement that lets the linked
-//!   service assume it, written as the SERVICE writes it rather than as a caller's document is
-//!   rendered — a space after each `:` and `,`, the statement's action first, and the action and
-//!   the service principal each spelled as a one-element array — since what a client hashes or
-//!   diffs to detect drift is the document's text.
+//! * the trust document of a SERVICE-LINKED role is the text the LINKED SERVICE publishes for
+//!   its own role rather than a caller's document rendered: for a service that publishes none,
+//!   the one statement IAM writes to let that service assume the role — a space after each `:`
+//!   and `,`, the statement's action first, and the action and the service principal each
+//!   spelled as a one-element array — and for a service that publishes its own text, that text
+//!   byte for byte, since what a client hashes or diffs to detect drift is the document's text.
 //!
 //! No single recorded request is the specification, so every suite here is a TABLE whose rows
 //! differ along what the rule generalises over: the spacing of the submitted document, the list
@@ -234,13 +235,15 @@ async fn the_stored_rendering_is_a_fixed_point_of_a_write_back() {
     }
 }
 
-/// The trust document of a service-linked role linked to `service_principal`: the one statement
-/// that lets that service assume it, as the SERVICE writes it.
+/// The trust document IAM renders for a service-linked role whose service publishes no text of
+/// its own: the one statement that lets `service_principal` assume the role.
 ///
 /// RECORDED behaviour (the wire corpus `simparity-wire-aws-v1`, the service-linked-role
 /// fixtures): the text carries a space after each `:` and `,`, its statement states the action it
 /// allows first and names no `Sid`, and both the action and the service principal are written as
-/// one-element ARRAYS — so a client reading those members as lists reads lists.
+/// one-element ARRAYS — so a client reading those members as lists reads lists. A service whose
+/// own published text differs is driven by `tests/all/service_linked_role_trust_documents.rs`,
+/// which owns that rule.
 fn service_linked_trust_document(service_principal: &str) -> String {
     format!(
         r#"{{"Version": "2012-10-17", "Statement": [{{"Action": ["sts:AssumeRole"], "Effect": "Allow", "Principal": {{"Service": ["{service_principal}"]}}}}]}}"#
@@ -255,7 +258,10 @@ async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_
     let router = router();
     // Rows differ along the service a role is linked to: a plain service principal, a second
     // one, a principal carrying a namespace segment, and a role asked for under a custom
-    // suffix (source: the published names `tests/all/service_linked_roles.rs` pins).
+    // suffix (source: the published names `tests/all/service_linked_roles.rs` pins). Every row
+    // names a service that publishes no document of its own, so the rendering is what each
+    // must report; the published-text rows live in
+    // `tests/all/service_linked_role_trust_documents.rs`.
     let rows: [(&str, &str, Option<&str>); 4] = [
         ("a plain service principal", "ecs.amazonaws.com", None),
         (
@@ -270,7 +276,7 @@ async fn a_service_linked_roles_trust_document_names_its_service_in_the_order_a_
         ),
         (
             "a role asked for under a custom suffix",
-            "autoscaling.amazonaws.com",
+            "cloudtrail.amazonaws.com",
             Some("probe"),
         ),
     ];
