@@ -370,6 +370,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A lineage event arrives through `PostLineageEvent`; a freshly created domain
             // has had none posted to it.
             lineage_events: std::collections::BTreeMap::new(),
+            // A lineage node is built by the PROCESSING of a posted event; a freshly
+            // created domain has had none posted to it, so its lineage graph is empty.
+            lineage_nodes: std::collections::BTreeMap::new(),
             // A data source is created by `CreateDataSource`; a freshly created domain
             // holds none.
             data_sources: std::collections::BTreeMap::new(),

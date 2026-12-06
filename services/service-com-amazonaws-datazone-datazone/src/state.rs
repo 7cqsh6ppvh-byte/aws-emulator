@@ -103,6 +103,14 @@ pub use metadata_generation_runs::*;
 mod lineage;
 pub use lineage::*;
 
+/// Data lineage NODES: the graph a processed lineage event contributes to, the versions
+/// each node keeps, and the lookup every node operation resolves an identifier with. A
+/// concern of its own, so it lives in its own module beside this one; everything it
+/// declares is re-exported here, so a handler reaches it as `crate::state::…` like the rest
+/// of the store.
+mod lineage_nodes;
+pub use lineage_nodes::*;
+
 /// Data sources: the record one import of technical metadata into a project keeps, the
 /// statuses the clock owes it and the view a listing reports it with. A concern of its
 /// own, so it lives in its own module beside this one; everything it declares is
@@ -462,6 +470,13 @@ pub struct Domain {
     /// every listing iterates in one stable order and a pagination token can resume from a
     /// key. Bounded by [`MAX_LINEAGE_EVENTS_PER_DOMAIN`].
     pub lineage_events: BTreeMap<String, LineageEvent>,
+    /// The data lineage NODES this domain's processed lineage events have built, keyed by
+    /// their `LineageNodeId` — one of the two identifiers `GetLineageNode` and
+    /// `ListLineageNodeHistory` address a node by ([`LineageNode::addressed_by`]) — so the
+    /// graph goes with the domain when it is deleted. A `BTreeMap` so every listing
+    /// iterates in one stable order. Bounded by [`MAX_LINEAGE_NODES_PER_DOMAIN`], and each
+    /// node's history by [`MAX_LINEAGE_NODE_VERSIONS`].
+    pub lineage_nodes: BTreeMap<String, LineageNode>,
     /// The data sources created in this domain, keyed by their `DataSourceId` — the
     /// identifier `GetDataSource` addresses one by, which names no project, so the data
     /// sources of every project in the domain share one namespace and each record carries
@@ -3287,9 +3302,54 @@ impl ComAmazonawsDatazoneDatazoneState {
             // or it has finished ([`settle_data_source_runs`]).
             settle_data_source_runs(domain, now);
         }
+        // The lineage graph the events whose processing has just completed contribute:
+        // owed at the same instant that processing finished, and in a pass of its own
+        // because a new node needs an id from [`Self::mint_id`].
+        self.record_processed_lineage_nodes(now);
         // A token naming a domain that has just disappeared can never be replayed
         // into anything, so it is released with the domain.
         self.bound_idempotency();
+    }
+
+    /// Record the lineage NODES every processed lineage event of every domain contributes,
+    /// for the events whose nodes are still owed.
+    ///
+    /// The event's processing is what builds the graph, so this is owed at the instant that
+    /// processing reached its terminal status whether or not anybody called: a reporting
+    /// operation materialises it through [`Self::settle_clock`] and builds nothing of its
+    /// own. Each event is recorded exactly once ([`LineageEvent::nodes_recorded`]), so a
+    /// second settle at the same instant adds no second version of a node.
+    fn record_processed_lineage_nodes(&mut self, now: i64) {
+        let domain_ids: Vec<String> = self.domains.keys().cloned().collect();
+        for domain_id in domain_ids {
+            // One pass per event still owing its nodes, oldest first, so a domain several
+            // spans behind builds its graph in the order its events happened.
+            loop {
+                let next = self
+                    .domains
+                    .get(&domain_id)
+                    .and_then(next_unrecorded_lineage_event);
+                let Some(event) = next else { break };
+                // The ids the nodes this event is the first to name need, minted from the
+                // one id source this store has before the domain is borrowed to write
+                // them.
+                let needed = self
+                    .domains
+                    .get(&domain_id)
+                    .map_or(0, |domain| missing_lineage_node_count(domain, &event));
+                let minted: Vec<String> = (0..needed).map(|_| self.mint_id(now)).collect();
+                let Some(domain) = self.domains.get_mut(&domain_id) else {
+                    break;
+                };
+                record_lineage_nodes(domain, &event, minted);
+                // Marked AFTER the graph is written, and the one thing that ends this
+                // loop: an event whose record vanished mid-pass is not retried either.
+                let Some(stored) = domain.lineage_events.get_mut(&event.id) else {
+                    break;
+                };
+                stored.nodes_recorded = true;
+            }
+        }
     }
 
     /// Whether a request scoped to the domain `domain_identifier` is authorized.
@@ -3801,6 +3861,7 @@ pub enum ResourceKind {
     Subscription,
     MetadataGenerationRun,
     LineageEvent,
+    LineageNode,
     DataSourceRun,
     Notebook,
 }
@@ -3827,6 +3888,7 @@ impl ResourceKind {
             Self::Subscription => "Subscription",
             Self::MetadataGenerationRun => "Metadata generation run",
             Self::LineageEvent => "Lineage event",
+            Self::LineageNode => "Lineage node",
             Self::DataSourceRun => "Data source run",
             Self::Notebook => "Notebook",
         }

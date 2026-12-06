@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListLineageNodeHistory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListLineageNodeHistory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListLineageNodeHistory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the HISTORY of one data lineage node: every version of the node this domain's
+//! processed lineage events have built, each one standing at the instant of the event that
+//! made it (`crate::state::LineageNodeVersion`). The node is addressed either by the
+//! identifier this service minted for it or by the `sourceIdentifier` the events name it by
+//! (`crate::state::LineageNode::addressed_by`), and a domain that holds no such node has no
+//! history to list, which is the `ResourceNotFoundException` this operation models.
 //!
 //! ## Shape of an operation
 //!
@@ -157,6 +155,18 @@ impl<Eng> ListLineageNodeHistory<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50 on
+/// `MaxResults`, smithy_query operation="ListLineageNodeHistory"). A request naming no
+/// `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListLineageNodeHistory<Eng>
 {
@@ -174,18 +184,170 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListLineageNodeHistory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListLineageNodeHistoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListLineageNodeHistory"))
+        use crate::state::{
+            decode_page_token, encode_page_token, lineage_node, lineage_version_page_key,
+            lineage_version_resume_key, now_ms, ResourceKind, SORT_ORDER_DESCENDING,
+        };
+        let _ = ctx;
+
+        // `direction` and `sortOrder` target enum SHAPES, whose member sets the request
+        // walk does not check, so the members the model declares are checked here rather
+        // than taken: a filter no version can satisfy and an order that is no order are
+        // both bad input, and this operation models `ValidationException` for exactly that.
+        for (member, named, known) in [
+            ("direction", input.direction.as_deref(), EDGE_DIRECTION_VALUES),
+            ("sortOrder", input.sort_order.as_deref(), SORT_ORDER_VALUES),
+        ] {
+            if let Some(named) = named {
+                if !known.contains(&named) {
+                    return Err(ListLineageNodeHistoryErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!("{member} must be one of {}", known.join(", ")),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListLineageNodeHistoryErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — here, the graph the events whose processing has finished
+        // contribute.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any pagination token is decoded or any node looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListLineageNodeHistoryErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled
+        // length, so it is refused HERE — by the handler, after authorization — and not by
+        // the validation stage. It carries the key the previous page ended on, and the
+        // refusal is the one wording every paginated operation of this service answers.
+        let resume_after: Option<(i64, String)> = match input.next_token.as_deref() {
+            Some(token) => Some(
+                decode_page_token(token)
+                    .as_deref()
+                    .and_then(lineage_version_resume_key)
+                    .ok_or_else(|| {
+                        ListLineageNodeHistoryErrorModeled::ValidationException(
+                            ValidationException {
+                                message: crate::state::MALFORMED_PAGINATION_TOKEN_MESSAGE
+                                    .to_string(),
+                            },
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        // `DESCENDING` walks the same history backwards; a request naming no order is
+        // answered in the order the node keys its versions under, the event instant.
+        let descending = input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING);
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListLineageNodeHistoryErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        // The node whose history this is. A domain that holds no node the identifier
+        // addresses has no history to list, which is the miss this operation models —
+        // never an empty page, which would claim a node exists.
+        let node = lineage_node(domain, &input.identifier).ok_or_else(|| {
+            ListLineageNodeHistoryErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::LineageNode.not_found_message(),
+                },
+            )
+        })?;
+
+        // The versions the request asks for, in event order: the window the timestamp
+        // bounds name — compared at the WHOLE-SECOND resolution every instant this service
+        // reports is rendered in, so a bound and the `eventTimestamp` it is compared with
+        // are the same kind of value, and no bound is ever silently dropped — and the side
+        // of the graph `direction` asks about. The key is the one the node holds its
+        // versions under, so a page's token (which carries it) resumes exactly after the
+        // version this page ended on however the node has changed.
+        let mut ordered: Vec<(String, &crate::state::LineageNodeVersion)> = node
+            .versions
+            .values()
+            .filter(|version| {
+                input
+                    .event_timestamp_gte
+                    .as_ref()
+                    .map(::aws_smithy_types::DateTime::secs)
+                    .is_none_or(|from| version.event_timestamp_ms.div_euclid(1000) >= from)
+            })
+            .filter(|version| {
+                input
+                    .event_timestamp_lte
+                    .as_ref()
+                    .map(::aws_smithy_types::DateTime::secs)
+                    .is_none_or(|until| version.event_timestamp_ms.div_euclid(1000) <= until)
+            })
+            .filter(|version| {
+                input
+                    .direction
+                    .as_deref()
+                    .is_none_or(|direction| version.has_neighbor(direction))
+            })
+            .map(|version| (lineage_version_page_key(version), version))
+            .collect();
+        if descending {
+            ordered.reverse();
+        }
+        // Resume AFTER the key the previous page ended on, in whichever direction this page
+        // runs — located by comparison, so a version recorded between two pages cannot make
+        // the next page skip or repeat a different one.
+        let start = match resume_after {
+            Some((instant, event)) => ordered.partition_point(|(_, version)| {
+                let position = (version.event_timestamp_ms, version.source_event_id.as_str());
+                let after = (instant, event.as_str());
+                if descending {
+                    position >= after
+                } else {
+                    position <= after
+                }
+            }),
+            None => 0,
+        };
+        let remaining = &ordered[start..];
+
+        let nodes: Vec<LineageNodeSummary> = remaining
+            .iter()
+            .take(page_size)
+            .map(|(_, version)| node.version_summary(version))
+            .collect();
+        // A token only when a version is left over, and it names the key this page ended
+        // on, so the next call resumes exactly after it.
+        let next_token = remaining
+            .get(page_size)
+            .and(remaining.get(page_size - 1))
+            .map(|(key, _)| encode_page_token(key));
+
+        Ok(ListLineageNodeHistoryOutput {
+            nodes: Some(nodes),
+            next_token,
+        })
     }
 }

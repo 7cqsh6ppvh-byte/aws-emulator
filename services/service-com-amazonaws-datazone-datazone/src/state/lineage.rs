@@ -21,10 +21,9 @@
 //!
 //! What the terminal status reports HERE is the event record: the payload was read as a run
 //! event and is stored, so every operation addressed by the event's own identifier serves
-//! it. The lineage NODES a run event contributes to are the subject of the node operations,
-//! which are still scaffolds with issues of their own — each answers 501, so none of them
-//! reports a node this store does not hold, and the handler that implements them owns the
-//! node-building half of processing rather than inheriting it from this status.
+//! it. Reaching it is also what builds the lineage NODES the event contributes to
+//! ([`super::record_lineage_nodes`]), which is the other half of processing it: the graph a
+//! node operation reports holds exactly the nodes the processed events named.
 
 use super::{date_time, Domain};
 
@@ -172,6 +171,18 @@ pub struct LineageEvent {
     /// The `@idempotencyToken` the post carried, so a replay of that post answers with
     /// this event instead of recording a second one.
     pub client_token: Option<String>,
+    /// When the event's processing reached its terminal status: the instant the clock OWED
+    /// that step, not the instant a caller happened to settle it, so what the processing
+    /// produced reports a clock-derived time. `None` while the event is still being
+    /// processed.
+    pub processing_completed_at_ms: Option<i64>,
+    /// Whether the lineage NODES this event contributes have been recorded
+    /// ([`super::record_lineage_nodes`]).
+    ///
+    /// Building the graph is the last step of processing the event, so it is owed once the
+    /// processing status is terminal; this is what makes it happen EXACTLY once, however
+    /// many times the clock is settled afterwards.
+    pub nodes_recorded: bool,
 }
 
 impl LineageEvent {
@@ -260,6 +271,11 @@ pub fn accepted_lineage_event(
         created_by,
         created_at_ms: now,
         client_token,
+        // The nodes a run event contributes are built by its PROCESSING, which has not
+        // started yet: a freshly accepted event has contributed none and has completed
+        // nothing.
+        nodes_recorded: false,
+        processing_completed_at_ms: None,
     }
 }
 
@@ -267,9 +283,10 @@ pub fn accepted_lineage_event(
 /// an accepted event starts being processed, and one being processed succeeds.
 ///
 /// What the move reports is the event RECORD — read as a run event, stored, and served by
-/// every operation addressed by its identifier. The nodes a run event contributes to belong
-/// to the node operations, which are still scaffolds (see this module's own documentation),
-/// so nothing here claims a node exists.
+/// every operation addressed by its identifier. The NODES the event contributes are
+/// recorded by [`super::ComAmazonawsDatazoneDatazoneState::settle_clock`] once this has
+/// moved the event to its terminal status, in a pass of its own because a node this store
+/// does not hold yet needs a minted id.
 ///
 /// Writes exactly what was already owed at this instant whether or not anybody called,
 /// which is what lets a reporting operation reach it. An event several spans behind
@@ -287,6 +304,9 @@ pub fn settle_lineage_events(domain: &mut Domain, now: i64) {
                 LINEAGE_EVENT_PROCESSING_STATUS_PROCESSING => {
                     event.processing_status = LINEAGE_EVENT_PROCESSING_STATUS_SUCCESS.to_string();
                     event.status_due_ms = None;
+                    // The instant this step was DUE, which is when processing finished
+                    // whether or not anybody called then.
+                    event.processing_completed_at_ms = Some(due_at);
                 }
                 // No terminal status owes the clock anything.
                 _ => event.status_due_ms = None,
