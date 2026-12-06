@@ -76,11 +76,21 @@ pub use network_migration_insights::*;
 mod imports;
 pub use imports::*;
 
+/// The EXPORT concern: the export task `StartExport` records, the inventory sheet it writes
+/// out of the account's waves, applications and source servers, and what it ran into.
+/// Re-exported like every other part of this state.
+mod exports;
+pub use exports::*;
+
 /// The INVENTORY SHEET an import reads: the ONE reading of what each column of the import
 /// template names. Re-exported, so a handler reaches it through `crate::state` like every
 /// other part of this state.
 pub mod import_sheet;
 pub use import_sheet::{SheetFault, SheetRow};
+
+/// WRITING that same sheet, which is what an export delivers. Re-exported like every other
+/// part of this state.
+pub mod export_sheet;
 
 use crate::ops::types::{
     ApplicationAggregatedStatus, CidrMapping, ConflictException, ConnectorSsmCommandConfig,
@@ -409,6 +419,11 @@ pub struct ComAmazonawsMgnApplicationmigrationserviceState {
     /// The `importID`s in the order the imports were started, so `ListImports` pages in a
     /// stable order and a `nextToken` resumes where the previous page stopped.
     pub import_order: Vec<String>,
+    /// Every export task, by `exportID`.
+    pub exports: HashMap<String, ExportRecord>,
+    /// The `exportID`s in the order the exports were started, so `ListExports` pages in a
+    /// stable order and a `nextToken` resumes where the previous page stopped.
+    pub export_order: Vec<String>,
 }
 
 impl ComAmazonawsMgnApplicationmigrationserviceState {

@@ -31,6 +31,11 @@ csv = "1.4"
 # IAM, which owns them (`src/state/account_initialization.rs`). Only the generated client
 # is needed — the emulator supplies the transport.
 aws-sdk-iam = { version = "1", default-features = false }
+# The AWS SDK for Amazon S3, driven over the same in-process callback: `StartExport` writes
+# the inventory sheet it exports into the object store that owns objects
+# (`src/ops/start_export.rs`), through the tree's shared client construction. Only the
+# generated client is needed — the emulator supplies the transport.
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # The tree's shared in-process IAM client and Region-label reading.
 service-common = { path = "../common" }
 # IAM's OWN spelling of a service-linked role's path and of the policy language version,

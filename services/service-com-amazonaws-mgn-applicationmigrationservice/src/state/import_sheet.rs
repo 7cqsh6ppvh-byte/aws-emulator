@@ -58,6 +58,38 @@ const DESCRIPTION_LABELS: &[&str] = &["description"];
 /// its application.
 const ID_LABELS: &[&str] = &["id", "source-server-id"];
 
+/// Every column of this template, in the order the published template lays them out — the
+/// order an export writes its header row in ([`super::export_sheet`]).
+pub const SHEET_COLUMNS: &[SheetColumn] = &[
+    SheetColumn::WaveName,
+    SheetColumn::WaveDescription,
+    SheetColumn::ApplicationName,
+    SheetColumn::ApplicationDescription,
+    SheetColumn::SourceServerId,
+];
+
+/// The heading the template publishes for `column`: the namespace label, the entity label
+/// and the property label, in the spelling the published template uses.
+///
+/// The one place a heading is SPELLED, as [`column_of`] is the one place a heading is read,
+/// and both work off the same labels — so what an export writes is what an import
+/// recognises.
+#[must_use]
+pub fn heading_of(column: SheetColumn) -> String {
+    let (entity, property) = match column {
+        SheetColumn::WaveName => (WAVE_LABELS, NAME_LABELS),
+        SheetColumn::WaveDescription => (WAVE_LABELS, DESCRIPTION_LABELS),
+        SheetColumn::ApplicationName => (APPLICATION_LABELS, NAME_LABELS),
+        SheetColumn::ApplicationDescription => (APPLICATION_LABELS, DESCRIPTION_LABELS),
+        SheetColumn::SourceServerId => (SOURCE_SERVER_LABELS, ID_LABELS),
+    };
+    // The first label of each set is the one the published template spells; the others are
+    // further spellings a sheet written by hand is read by.
+    let entity = entity.first().copied().unwrap_or_default();
+    let property = property.first().copied().unwrap_or_default();
+    format!("{COLUMN_NAMESPACE}{COLUMN_SEPARATOR}{entity}{COLUMN_SEPARATOR}{property}")
+}
+
 /// Which property of which entity one column of an inventory sheet carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SheetColumn {
@@ -335,6 +367,21 @@ mod tests {
             "a row whose other columns are empty places only its wave, got {:?}",
             rows[1]
         );
+    }
+
+    /// RULE: the heading the template publishes for a column is a heading that column is
+    /// read back from, for every column the template publishes.
+    #[test]
+    fn every_published_heading_reads_back_as_its_own_column() {
+        for column in SHEET_COLUMNS.iter().copied() {
+            let heading = heading_of(column);
+            let actual = column_of(&heading);
+            assert_eq!(
+                actual,
+                Some(column),
+                "case {column:?} ({heading:?}): expected {column:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a file that is no inventory sheet is read as the fault it is — no header row,

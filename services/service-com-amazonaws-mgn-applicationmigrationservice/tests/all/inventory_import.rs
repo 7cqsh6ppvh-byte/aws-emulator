@@ -151,6 +151,29 @@ impl Imports {
         self.router.dispatch(request).await.status().as_u16()
     }
 
+    /// `GetObject` through the object store's own front door: the status the store answered
+    /// and the bytes it served, as text.
+    pub(crate) async fn object(&self, key: &str) -> (u16, String) {
+        let host = format!("s3.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("GET")
+            .uri(format!("https://{host}/{BUCKET}/{key}"))
+            .header("host", host)
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLEEXAMPLE/20260101/{REGION}/s3/\
+                     aws4_request, SignedHeaders=host, Signature=0000"
+                ),
+            )
+            .body(bytes::Bytes::new())
+            .expect("a well-formed S3 request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let served = response.into_body();
+        (status, String::from_utf8_lossy(&served).to_string())
+    }
+
     /// `PutObject` of an inventory sheet, through the object store's own front door.
     pub(crate) async fn stage(&self, key: &str, sheet: &str) {
         let status = self
@@ -259,9 +282,15 @@ impl Imports {
         body["items"].as_array().cloned().unwrap_or_default()
     }
 
+    /// This service's store in the engine the emulator is assembled on, for the records a
+    /// client has no implemented reader for yet.
+    pub(crate) fn store(&self) -> engine::ServiceState<MgnState> {
+        service_state(&*self.engine).expect("this service has a store in this engine")
+    }
+
     /// Register a source server in the account, as an agent installation would: an import
     /// maps source servers to applications but never registers one.
-    fn register_source_server(&self, source_server_id: &str) {
+    pub(crate) fn register_source_server(&self, source_server_id: &str) {
         let store: engine::ServiceState<MgnState> =
             service_state(&*self.engine).expect("this service has a store in this engine");
         let stored = store.lock().insert_source_server(SourceServer {

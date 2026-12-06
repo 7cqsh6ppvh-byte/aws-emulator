@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartExport
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartExport`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Writes this account's migration plan — its waves, its applications and its source servers
+//! — into the Amazon S3 object the request names, and answers the modelled `ExportTask` that
+//! records it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartExport::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An export is the mirror of an import: where `StartImport` READS one comma-separated
+//! object into the account's records, this writes those records into one such object, in the
+//! same template (`crate::state::export_sheet`, over the columns
+//! `crate::state::import_sheet` reads) — so a sheet this service exports is a sheet it
+//! imports again. The object is written through this emulator's own Amazon S3
+//! (`service_common::s3_client`, the one construction of that hop), because Amazon S3 is the
+//! service that owns objects: a task reports an export only for a sheet that store took.
+//!
+//! The sheet is written as the export starts, so what the task's summary reports is what the
+//! store held at that moment; what the clock owes is the task's own settlement, read from
+//! `crate::state::EXPORT_SETTLES_AFTER` rather than stored, so a caller that reads the task
+//! straight after starting it still sees it running. A destination the object store would
+//! not take the sheet into leaves the task settling `FAILED`, carrying the one error that
+//! says why — the task is still the answer, because the request itself was well formed.
+//!
+//! `s3BucketOwner` is the account the request expects to own that bucket, so it travels to
+//! the object store as the expected bucket owner of the write and the store decides: a
+//! bucket owned by another account takes no export.
+//!
+//! Application Migration Service is account-scoped, so this operation — which models
+//! `UninitializedAccountException` — refuses with it, ahead of any other check, while the
+//! account is uninitialized. The export store is bounded by `crate::state::EXPORT_QUOTA` and
+//! refuses past it with the modelled `ServiceQuotaExceededException` (402).
 //!
 //! ## Shape of an operation
 //!
@@ -86,12 +104,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `StartExportError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#StartExport")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this
+// operation does not list: `InternalServerException` (HTTP 500) is the only honest
+// answer when the engine carries no store for this service.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#StartExport",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum StartExportErrorModeled {
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     UninitializedAccountException(UninitializedAccountException),
     ValidationException(ValidationException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -145,18 +170,199 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartExport` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartExportErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartExport"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartExportErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        // `StartExport` models no `accountID`, so the export runs for the account the
+        // request is signed for.
+        let account = crate::state::account_key(None);
+        let region = crate::state::request_region(ctx.parts());
+        let started_at = ::std::time::SystemTime::now();
+        let bucket = input.s3_bucket.clone();
+        let key = input.s3_key.clone();
+        let bucket_owner = input.s3_bucket_owner.clone();
+        // Stored sorted, so the tags a read reports are in one stable order.
+        let tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.clone().unwrap_or_default().into_iter().collect();
+
+        // The checks that decide whether this call runs at all, and the sheet itself, are
+        // taken under the store, which is released again before the object store is asked
+        // anything: nothing here holds a store guard across a hop.
+        let (rows, counts) = {
+            let store = state.lock();
+
+            // The account gate is evaluated ahead of every other check, so an
+            // uninitialized account is told so rather than being told about a bucket or a
+            // quota.
+            if !store.is_initialized(&account) {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &bucket,
+                    "refused: UninitializedAccountException",
+                );
+                return Err(StartExportErrorModeled::UninitializedAccountException(
+                    crate::state::uninitialized_account(),
+                )
+                .into());
+            }
+
+            // The store is bounded per account AND in total, and the bound is read ahead of
+            // writing anything: see `crate::state::EXPORT_QUOTA`.
+            if store.export_store_is_full(&account) {
+                crate::state::audit(
+                    ctx.parts(),
+                    Self::NAME,
+                    &account,
+                    &bucket,
+                    "refused: ServiceQuotaExceededException",
+                );
+                return Err(StartExportErrorModeled::ServiceQuotaExceededException(
+                    crate::state::export_quota_exceeded(&account),
+                )
+                .into());
+            }
+
+            store.export_sheet_rows(&account)
+        };
+
+        // The sheet is the object's BYTES, so it is stored where those live — this
+        // emulator's own Amazon S3, over the in-process callback — and what that store
+        // ANSWERED decides what the task reports.
+        let failure = match crate::state::export_sheet::write_sheet(&rows) {
+            Some(sheet) => {
+                deliver(ctx, &region, &bucket, &key, bucket_owner.as_deref(), sheet).await
+            }
+            None => Some(crate::state::ExportFailure::of_the_export(
+                crate::state::unwritable_destination_raw_error(&bucket, &key),
+            )),
+        };
+
+        let mut store = state.lock();
+        // Re-read under the borrow the record is written with: both gates hold however many
+        // exports are in flight.
+        if !store.is_initialized(&account) {
+            return Err(StartExportErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+        if store.export_store_is_full(&account) {
+            return Err(StartExportErrorModeled::ServiceQuotaExceededException(
+                crate::state::export_quota_exceeded(&account),
+            )
+            .into());
+        }
+
+        let export_id = store.mint_export_id();
+        let unstored = failure.is_some();
+        let export = crate::state::ExportRecord {
+            arn: crate::state::export_arn(&region, &export_id),
+            export_id,
+            account_id: account.clone(),
+            s3_bucket: bucket,
+            s3_key: key,
+            s3_bucket_owner: bucket_owner,
+            tags,
+            started_at,
+            settles_at: started_at + crate::state::EXPORT_SETTLES_AFTER,
+            // An export that stored no sheet carries the counts of the sheet it could not
+            // store: the summary says what the export was of, and the status says whether
+            // there is an object to find.
+            counts,
+            failures: failure.into_iter().collect(),
+            unstored,
+        };
+
+        let started = export.to_shape(started_at);
+        // The store answers whether it took the record, and a success is reported only for
+        // a record it holds.
+        if !store.insert_export(export) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                started.export_id.as_deref().unwrap_or_default(),
+                "refused: InternalServerException",
+            );
+            return Err(StartExportErrorModeled::InternalServerException(
+                crate::state::export_not_stored(),
+            )
+            .into());
+        }
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            started.export_id.as_deref().unwrap_or_default(),
+            if unstored {
+                "started: the sheet was not stored"
+            } else {
+                "started"
+            },
+        );
+        Ok(StartExportOutput {
+            export_task: Some(started),
+        })
     }
+}
+
+/// Store `sheet` as the object `bucket`/`key` through this emulator's own Amazon S3,
+/// answering what the export ran into, or `None` when the store took the object.
+///
+/// The hop is the ONE construction of the in-process Amazon S3 client this tree keeps
+/// (`service_common::s3_client`): the transport is the emulator's own callback, so no socket
+/// is opened, no name is resolved and the only caller-supplied values that reach it are the
+/// bucket name, the object key and the expected owner — the Region is narrowed to a Region
+/// LABEL (`service_common::arn::region_label`) before it can reach the endpoint's authority.
+/// What the store's refusal ESTABLISHED is read by the one classification of such an answer
+/// (`service_common::s3_object_read::answered_refusal`), so this service does not decide for
+/// itself what a code meant.
+///
+/// Call it with NO state guard held — it awaits.
+async fn deliver(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    bucket: &str,
+    key: &str,
+    bucket_owner: Option<&str>,
+    sheet: String,
+) -> Option<crate::state::ExportFailure> {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    // The Region reaches the endpoint URL's authority, so a value that is not a Region
+    // LABEL is no address to write to and nothing is asked of any store for it.
+    let Some(region) = ::service_common::arn::region_label(region) else {
+        return Some(crate::state::ExportFailure::of_the_export(
+            crate::state::unwritable_destination_raw_error(bucket, key),
+        ));
+    };
+    let mut write = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .put_object()
+        .bucket(bucket)
+        .key(key)
+        .content_type(crate::state::EXPORT_SHEET_MEDIA_TYPE)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            sheet.into_bytes(),
+        ));
+    // The account the request expects to own the destination: the object store compares it
+    // with the bucket's owner and refuses a write to a bucket owned by anyone else.
+    if let Some(owner) = bucket_owner {
+        write = write.expected_bucket_owner(owner);
+    }
+    let Err(error) = write.send().await else {
+        return None;
+    };
+    let raw_error = match ::service_common::s3_object_read::answered_refusal(&error) {
+        ObjectRead::Absent => crate::state::absent_destination_raw_error(bucket, key),
+        ObjectRead::Denied => crate::state::denied_destination_raw_error(bucket, key),
+        // The store answered something else about the destination, nothing answered the
+        // write, or — for a write — it served an answer this classification only reaches
+        // for a read: either way the sheet is not stored.
+        ObjectRead::Unreadable | ObjectRead::Unanswered | ObjectRead::Served(_) => {
+            crate::state::unwritable_destination_raw_error(bucket, key)
+        }
+    };
+    Some(crate::state::ExportFailure::of_the_export(raw_error))
 }
