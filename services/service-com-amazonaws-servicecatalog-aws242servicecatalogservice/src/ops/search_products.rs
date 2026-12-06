@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchProducts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchProducts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchProducts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -151,18 +141,431 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchProducts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchProductsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // WHO is asking: this is the END-USER search ("the products to which the caller
+        // has access"), and an end user reaches a product only through a LAUNCH PATH,
+        // which is dependent on a principal as well as on a product and a portfolio.
+        // Resolved against the account's identity records BEFORE this service's own store
+        // is locked, so no two stores are held at once.
+        let caller = crate::state::request_caller_principal(&*self.engine, ctx);
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // The search terms, read off the filter map before anything is matched.
+        let filters = SearchFilters::from_request(input.filters.as_ref())?;
+
+        // "The sort field. If no value is specified, the results are not sorted."
+        let sort_by = input
+            .sort_by
+            .as_deref()
+            .filter(|field| !field.is_empty())
+            .map(|field| {
+                PRODUCT_VIEW_SORT_BY_VALUES
+                    .contains(&field)
+                    .then_some(field)
+                    .ok_or_else(|| {
+                        invalid_parameters(format!(
+                            "Invalid SortBy {field}: the valid values are {}.",
+                            PRODUCT_VIEW_SORT_BY_VALUES.join(", ")
+                        ))
+                    })
+            })
+            .transpose()?;
+
+        // A page token is this service's own opaque cursor: the position in the RESULT
+        // the next page resumes at, because that result is the caller's own filter and
+        // sort order rather than a range of the store. Anything that is not one of ours
+        // is a bad parameter.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+            {
+                Some(offset) => offset,
+                None => {
+                    return Err(invalid_parameters(
+                        "PageToken is not a valid page token.".to_string(),
+                    ))
+                }
+            },
+            None => 0,
+        };
+
+        // `PageSize` is modelled `0..100` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining result is returned, which the
+        // account's product quota (`crate::state::MAX_PRODUCTS`) already bounds, so one
+        // small request cannot ask for an unbounded response.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_PRODUCTS
+        };
+
+        // Every product this caller can see, read into the modelled view under the lock
+        // and matched outside it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchProducts"))
+        // A pure read: this operation reports the products `CreateProduct` and
+        // `CopyProduct` stored and writes nothing, page tokens included — a token is
+        // derived from the position it resumes at, so handing one back records nothing.
+        // The stored set is bounded by the account's product quota, and the guard is
+        // dropped before any matching or sorting runs, so one caller's search never holds
+        // up another request.
+        let mut matched: Vec<Candidate> = {
+            let state = state.lock();
+            state
+                .products
+                .values()
+                .filter_map(|product| {
+                    // A product no portfolio carries for this principal is outside the
+                    // catalog this search can see, exactly as `DescribeProduct` — the
+                    // end-user read of one product — cannot see it. The ADMIN search,
+                    // `SearchProductsAsAdmin`, is what reads a product that sits in no
+                    // portfolio.
+                    let paths = state.launch_paths(&product.id, &caller);
+                    (!paths.is_empty()).then(|| Candidate::of(product, paths.len()))
+                })
+                .collect()
+        };
+        // "If no search filters are specified, the output includes all products to which
+        // the caller has access": a filter NARROWS that set, so a product is reported only
+        // when it satisfies every filter the request carries.
+        matched.retain(|candidate| filters.selects(candidate));
+
+        // Sorted by the field the request names, in the order it asks for. With no sort
+        // field "the results are not sorted": they come out in the store's own order
+        // (ascending product id), which is stable across calls — what makes the cursor
+        // above resume exactly where the previous page stopped.
+        if let Some(field) = sort_by {
+            matched.sort_by(|left, right| {
+                left.sort_key(field)
+                    .cmp(&right.sort_key(field))
+                    // Two products that sort equal are ordered by the one value no two
+                    // of them share, so a page cursor resumes deterministically.
+                    .then_with(|| left.product_id.cmp(&right.product_id))
+            });
+            if input.sort_order.as_deref() == Some(SORT_ORDER_DESCENDING) {
+                matched.reverse();
+            }
+        }
+
+        // The aggregations describe the whole result the filters selected, not the page
+        // the cursor stops at, so paging through a search reports the same counts
+        // throughout.
+        let product_view_aggregations = aggregations(&matched);
+
+        let total_matched = matched.len();
+        let product_view_summaries: Vec<ProductViewSummary> = matched
+            .into_iter()
+            .skip(resume_at)
+            .take(page_size)
+            .map(|candidate| candidate.summary)
+            .collect();
+        // More remain: hand back a cursor that resumes after this page. "If there are no
+        // additional results, this value is null."
+        let next_page_token = (resume_at + product_view_summaries.len() < total_matched).then(|| {
+            crate::state::encode_page_cursor(
+                &(resume_at + product_view_summaries.len()).to_string(),
+            )
+        });
+
+        Ok(SearchProductsOutput {
+            product_view_summaries: Some(product_view_summaries),
+            product_view_aggregations: Some(product_view_aggregations),
+            next_page_token,
+        })
     }
+}
+
+/// `SortOrder`'s descending value (`smithy_query query="shape" shape="SortOrder"`:
+/// `ASCENDING` | `DESCENDING`).
+const SORT_ORDER_DESCENDING: &str = "DESCENDING";
+
+/// The `ProductViewFilterBy` key whose values are matched against the product view's
+/// TEXT rather than against one member of it.
+const FILTER_BY_FULL_TEXT_SEARCH: &str = "FullTextSearch";
+
+/// The `ProductViewFilterBy` key selecting on `ProductViewSummary$Owner`.
+const FILTER_BY_OWNER: &str = "Owner";
+
+/// The `ProductViewFilterBy` key selecting on `ProductViewSummary$Type`.
+const FILTER_BY_PRODUCT_TYPE: &str = "ProductType";
+
+/// The `ProductViewFilterBy` key selecting on the product a product was COPIED FROM.
+const FILTER_BY_SOURCE_PRODUCT_ID: &str = "SourceProductId";
+
+/// The most filter values one search may carry, over all of its keys.
+///
+/// The model constrains `ProductViewFilters` neither in entries nor in values, and each
+/// value is matched against every stored product this caller can see — so this is the
+/// EMULATOR's bound on the one factor of that product a request chooses freely, and it is
+/// checked before any matching runs. Finite and small: more values than a product has
+/// matchable attributes cannot narrow a result further.
+const MAX_FILTER_VALUES: usize = 20;
+
+/// The `ProductViewAggregationType` key grouping a result by the product's owner.
+///
+/// `ProductViewAggregationType` is an open string in the model, and an aggregation is
+/// "a single product view aggregation value/count pair, containing metadata about each
+/// product to which the calling user has access" — so one key per ATTRIBUTE of a product
+/// view a catalog search groups by.
+const AGGREGATION_OWNER: &str = "Owner";
+
+/// The `ProductViewAggregationType` key grouping a result by the product's type; see
+/// [`AGGREGATION_OWNER`].
+const AGGREGATION_PRODUCT_TYPE: &str = "ProductType";
+
+/// The `ProductViewAggregationType` key grouping a result by the product's vendor, which
+/// is the distributor a product view carries (`ProductViewSummary$Distributor`: "The
+/// distributor of the product"); see [`AGGREGATION_OWNER`].
+const AGGREGATION_VENDOR: &str = "Vendor";
+
+/// The `ProductViewAggregationType` keys a product search reports its result under.
+const AGGREGATION_TYPES: &[&str] =
+    &[AGGREGATION_OWNER, AGGREGATION_PRODUCT_TYPE, AGGREGATION_VENDOR];
+
+/// The search terms one request carries, by the product-view attribute each one selects
+/// on.
+///
+/// Built once per request, so the filter map is validated before any product is read and
+/// each stored product is matched against the terms rather than against the map.
+#[derive(Debug, Default)]
+struct SearchFilters<'a> {
+    /// `FullTextSearch`: matched against the product view's text.
+    full_text: Vec<&'a str>,
+    /// `Owner`: matched against `ProductViewSummary$Owner`.
+    owners: Vec<&'a str>,
+    /// `ProductType`: matched against `ProductViewSummary$Type`.
+    product_types: Vec<&'a str>,
+    /// `SourceProductId`: matched against the products a product's versions were copied
+    /// from.
+    source_product_ids: Vec<&'a str>,
+}
+
+impl<'a> SearchFilters<'a> {
+    /// The terms the request's `Filters` map carries, refusing a key the model does not
+    /// admit and a request carrying more values than [`MAX_FILTER_VALUES`].
+    ///
+    /// `ProductViewFilters` is keyed by `ProductViewFilterBy`
+    /// (`smithy_query query="shape" shape="ProductViewFilterBy"`), so a filter under any
+    /// other key names no search this operation can run.
+    fn from_request(
+        filters: Option<&'a std::collections::HashMap<String, Vec<String>>>,
+    ) -> Result<Self, SearchProductsError> {
+        let mut terms = Self::default();
+        let mut count = 0usize;
+        for (key, values) in filters.into_iter().flatten() {
+            let bucket = match key.as_str() {
+                FILTER_BY_FULL_TEXT_SEARCH => &mut terms.full_text,
+                FILTER_BY_OWNER => &mut terms.owners,
+                FILTER_BY_PRODUCT_TYPE => &mut terms.product_types,
+                FILTER_BY_SOURCE_PRODUCT_ID => &mut terms.source_product_ids,
+                other => {
+                    return Err(invalid_parameters(format!(
+                        "Invalid Filters key {other}: the accepted keys are {}.",
+                        PRODUCT_VIEW_FILTER_BY_VALUES.join(", ")
+                    )))
+                }
+            };
+            // An empty value selects nothing of its own — every product carries it — so
+            // it is dropped rather than widening the result to the whole catalog.
+            bucket.extend(
+                values
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|value| !value.is_empty()),
+            );
+            count += values.len();
+        }
+        if count > MAX_FILTER_VALUES {
+            return Err(invalid_parameters(format!(
+                "A search cannot carry more than {MAX_FILTER_VALUES} Filters values."
+            )));
+        }
+        Ok(terms)
+    }
+
+    /// Whether `candidate` satisfies every filter this request carries.
+    ///
+    /// The keys NARROW one another — a product is selected only when each key it carries
+    /// matches — and the values under ONE key widen it, because a key names one attribute
+    /// and a product carries one value for it: a product matching any value of that key
+    /// matches the key.
+    fn selects(&self, candidate: &Candidate) -> bool {
+        // An attribute-keyed filter selects the products whose attribute IS the value;
+        // `FullTextSearch` is the one that searches, matching a term that appears
+        // ANYWHERE in the product view's text, case-insensitively.
+        key_selects(&self.full_text, |term| {
+            candidate
+                .searchable_text
+                .iter()
+                .any(|text| contains_ignoring_case(text, term))
+        }) && key_selects(&self.owners, |owner| {
+            candidate.summary.owner.as_deref() == Some(owner)
+        }) && key_selects(&self.product_types, |product_type| {
+            candidate.summary.r#type.as_deref() == Some(product_type)
+        }) && key_selects(&self.source_product_ids, |source| {
+            candidate
+                .source_product_ids
+                .iter()
+                .any(|copied_from| copied_from == source)
+        })
+    }
+}
+
+/// Whether one filter key selects a product: a key carrying no value selects every
+/// product (it narrows nothing), and one carrying values selects a product that matches
+/// any of them.
+fn key_selects(values: &[&str], mut matches: impl FnMut(&str) -> bool) -> bool {
+    values.is_empty() || values.iter().any(|value| matches(value))
+}
+
+/// Whether `haystack` contains `needle`, ignoring ASCII case.
+///
+/// A byte-window comparison rather than two lowercased copies: a term is matched against
+/// every searchable value of every product this caller can see, so matching one allocates
+/// nothing and a term longer than the text it is matched against costs nothing at all.
+fn contains_ignoring_case(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// One product this search can see, read out of the store with everything matching,
+/// sorting and aggregating it needs — so the store's lock is held for the read alone.
+#[derive(Debug)]
+struct Candidate {
+    /// The product's id, the one value no two products share: the tie-breaker every
+    /// sort falls back on.
+    product_id: String,
+    /// The product as this search reports it.
+    summary: ProductViewSummary,
+    /// The text a `FullTextSearch` term is matched against: the product view's own
+    /// user-facing text.
+    searchable_text: Vec<String>,
+    /// The products this product's versions were copied from, which is what a
+    /// `SourceProductId` filter selects on.
+    source_product_ids: Vec<String>,
+    /// How many versions the product carries — `ProductViewSortBy$VersionCount`.
+    version_count: usize,
+    /// When the product was created — `ProductViewSortBy$CreationDate`.
+    created_time: ::std::time::SystemTime,
+}
+
+impl Candidate {
+    /// Read one stored product into a candidate. `launch_paths` is how many paths this
+    /// caller reaches it through, which is what the view's `HasDefaultPath` is derived
+    /// from, so the search reports the same view of a product the end-user reads do.
+    fn of(product: &crate::state::Product, launch_paths: usize) -> Self {
+        let summary = product.view_summary_with_paths(launch_paths);
+        // The product view's own text, which is what a catalog search over products
+        // searches: the name, the owner, the short description and the distributor a
+        // product view carries. A member the product does not carry contributes nothing.
+        let searchable_text = [
+            summary.name.clone(),
+            summary.owner.clone(),
+            summary.short_description.clone(),
+            summary.distributor.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        Self {
+            product_id: product.id.clone(),
+            summary,
+            searchable_text,
+            source_product_ids: product
+                .provisioning_artifacts
+                .values()
+                .filter_map(|artifact| artifact.copied_from.as_ref())
+                .map(|lineage| lineage.source_product_id.clone())
+                .collect(),
+            version_count: product.provisioning_artifacts.len(),
+            created_time: product.created_time,
+        }
+    }
+
+    /// This candidate's value for the sort field `field`, which
+    /// [`PRODUCT_VIEW_SORT_BY_VALUES`] has already been checked to admit.
+    ///
+    /// One orderable key for every field: `Title` orders by the product's name,
+    /// `VersionCount` by how many versions it carries and `CreationDate` by when it was
+    /// created — each as a value whose own ordering IS the field's, so one comparison
+    /// sorts any of them.
+    fn sort_key(&self, field: &str) -> SortKey<'_> {
+        match field {
+            SORT_BY_TITLE => SortKey::Text(self.summary.name.as_deref().unwrap_or_default()),
+            SORT_BY_VERSION_COUNT => SortKey::Count(self.version_count),
+            _ => SortKey::Instant(self.created_time),
+        }
+    }
+}
+
+/// `ProductViewSortBy`'s value ordering by the product's name.
+const SORT_BY_TITLE: &str = "Title";
+
+/// `ProductViewSortBy`'s value ordering by how many versions the product carries.
+const SORT_BY_VERSION_COUNT: &str = "VersionCount";
+
+/// One product's value for the field a search sorts by.
+///
+/// A sort compares two candidates' keys for the SAME field, so the variants are never
+/// mixed; each one orders the way its own field does — text lexicographically, a count
+/// and an instant numerically — rather than through a rendering of it, so `VersionCount`
+/// does not order 10 before 9.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey<'a> {
+    Text(&'a str),
+    Count(usize),
+    Instant(::std::time::SystemTime),
+}
+
+/// The `ProductViewAggregations` of a result: for each [`AGGREGATION_TYPES`] key, every
+/// distinct value the matched products carry for it and how many carry it.
+///
+/// Each key is reported even when no matched product carries a value for it, so the shape
+/// of the response does not depend on what the catalog happens to hold. The values of one
+/// key come out in ascending value order, which is stable across calls: two searches over
+/// the same state report the same aggregations.
+fn aggregations(
+    matched: &[Candidate],
+) -> std::collections::HashMap<String, Vec<ProductViewAggregationValue>> {
+    AGGREGATION_TYPES
+        .iter()
+        .map(|aggregation| {
+            let mut counts: std::collections::BTreeMap<&str, i32> =
+                std::collections::BTreeMap::new();
+            for candidate in matched {
+                let value = match *aggregation {
+                    AGGREGATION_OWNER => candidate.summary.owner.as_deref(),
+                    AGGREGATION_PRODUCT_TYPE => candidate.summary.r#type.as_deref(),
+                    // The vendor of a product is its distributor, which a product view
+                    // carries only when the product named one.
+                    _ => candidate.summary.distributor.as_deref(),
+                };
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
+                    *counts.entry(value).or_default() += 1;
+                }
+            }
+            let values = counts
+                .into_iter()
+                .map(|(value, count)| ProductViewAggregationValue {
+                    value: Some(value.to_string()),
+                    // "An approximate count of the products that match the value": this
+                    // store holds the whole catalog, so the count is the exact one.
+                    approximate_count: count,
+                })
+                .collect();
+            ((*aggregation).to_string(), values)
+        })
+        .collect()
+}
+
+/// This operation's parameter error, carrying `message`.
+fn invalid_parameters(message: String) -> SearchProductsError {
+    SearchProductsErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(message),
+    })
+    .into()
 }
