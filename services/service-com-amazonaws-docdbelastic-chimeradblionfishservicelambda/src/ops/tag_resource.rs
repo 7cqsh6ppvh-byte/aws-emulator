@@ -148,11 +148,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Caller-sized values are bounded BEFORE they are stored, so one request's
-        // stored footprint is not caller-chosen.
-        state::validate_tags("tags", &input.tags)
-            .map_err(TagResourceErrorModeled::ValidationException)?;
-
+        // The resource this request writes to is resolved FIRST: a `resourceArn` this
+        // service holds no resource under names nothing to tag, so it is answered the
+        // not-found of the tagging surface whatever the request's other members carry.
         let mut guard = store.lock();
         let Some(tags) = guard.tags_of_mut(&input.resource_arn) else {
             // An ARN-addressed tag call is served by the shared tagging frontend in front
@@ -161,6 +159,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // modelled not-found.
             return Err(state::tagged_resource_not_found());
         };
+
+        // Only once the resource is there is the map it would be asked to carry judged:
+        // caller-sized values are bounded BEFORE they are stored, so one request's
+        // stored footprint is not caller-chosen.
+        state::validate_tags("tags", &input.tags)
+            .map_err(TagResourceErrorModeled::ValidationException)?;
+
         // How many keys the resource would carry once this request is applied: a key it
         // already holds is overwritten rather than added, so only the keys that are new
         // to the resource count towards the cap.
