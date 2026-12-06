@@ -143,6 +143,36 @@ const CLASSES: &[Class] = &[
         metered: true,
         usage_service: "Certificate Manager",
     },
+    // The same service's rate for an operation an ACME endpoint serves on behalf of a
+    // CERTIFICATE AUTHORITY: the authority is part of the row's name and of its sentence,
+    // so the class is the one AWS publishes per authority — capitalised on the rows of one
+    // and in lower case on the rows of the other, as AWS publishes each.
+    Class {
+        service_code: "acm",
+        name_prefix: "Rate of ",
+        name_suffix: " requests (Public CA)",
+        name_plane: "",
+        sentence: "The maximum number of {} requests per second to an ACME endpoint \
+                   (Public CA).",
+        fixed_sentence: "The maximum number of {} requests per second to an ACME endpoint \
+                         (Public CA).",
+        period: Some((1, "SECOND")),
+        metered: true,
+        usage_service: "Certificate Manager",
+    },
+    Class {
+        service_code: "acm",
+        name_prefix: "Rate of ",
+        name_suffix: " requests (public CA)",
+        name_plane: "",
+        sentence: "The maximum number of {} requests per second to an ACME endpoint \
+                   (public CA).",
+        fixed_sentence: "The maximum number of {} requests per second to an ACME endpoint \
+                         (public CA).",
+        period: Some((1, "SECOND")),
+        metered: true,
+        usage_service: "Certificate Manager",
+    },
     // AWS Private CA words its per-operation rate as the requests an account may perform
     // in a Region each second, and publishes no metric block for it.
     Class {
@@ -216,7 +246,9 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "acm-pca",
         "Number of revoked private certificates for each CA with complete CRLs enabled",
-        "",
+        "The maximum number of revoked, unexpired private certificates in an account in the \
+         current Region. This quota applies only to certificates issued when the CA had \
+         complete CRLs enabled.",
     ),
     (
         "cognito-identity",

@@ -43,11 +43,13 @@ fn aco_automation_throttle_rate(api_name: &str, requests_per_second: f64) -> Quo
 ///
 /// SOURCE: the recorded default-quota listing of `aco-automation`, which states this
 /// same rate for every one of its throttle rows the evidence behind this catalog cites
-/// (`L-1501440B`, `L-D0368739`, `L-D0AFC926`, `L-D5E7759E`, `L-E33DC3FB` and the
-/// summary-listing and rule rows `L-7EC2BBE4` and `L-AD6FFAA3`) — so it is the rate that
-/// class is published at for the operations below rather than one row's own limit. A row
-/// whose OPERATION the evidence does not name is still not published: without the
-/// operation its code is published for, the row has no identity to publish.
+/// (`L-1501440B`, `L-D0368739`, `L-D0AFC926`, `L-D5E7759E`, `L-E33DC3FB`, the
+/// summary-listing and rule rows `L-7EC2BBE4` and `L-AD6FFAA3`, and the rows
+/// `L-20A8A678`, `L-218E92FD`, `L-4B1FBD72` and `L-AB8958E4` it states member for
+/// member) — so it is the rate that class is published at for the operations below
+/// rather than one row's own limit. A row whose OPERATION the evidence does not name is
+/// still not published: without the operation its code is published for, the row has no
+/// identity to publish.
 const ACO_AUTOMATION_THROTTLE_RATE: f64 = 5.0;
 
 /// AWS Compute Optimizer Automation's published default-quota catalog.
@@ -68,7 +70,11 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
         throttle("ListAutomationRules").code("L-1501440B"),
         // The operations the recorded listing names the code of, each published under
         // that code with the class's window, sentence and adjustability.
+        throttle("ListAutomationEventSteps").code("L-20A8A678"),
+        throttle("UpdateAutomationRule").code("L-218E92FD"),
+        throttle("ListAutomationRulePreviewSummaries").code("L-4B1FBD72"),
         throttle("ListAutomationEventSummaries").code("L-7EC2BBE4"),
+        throttle("GetEnrollmentConfiguration").code("L-AB8958E4"),
         throttle("UpdateEnrollmentConfiguration").code("L-AD63CC14"),
         throttle("DeleteAutomationRule").code("L-AD6FFAA3"),
         throttle("ListRecommendedActionSummaries").code("L-B314103C"),

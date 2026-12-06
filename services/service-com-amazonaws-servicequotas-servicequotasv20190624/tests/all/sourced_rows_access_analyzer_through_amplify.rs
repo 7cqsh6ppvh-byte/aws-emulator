@@ -161,10 +161,15 @@ fn rows() -> Vec<Row> {
             )
         },
         // The revoked certificates of ONE CA with complete CRLs enabled: a COUNT of
-        // six figures rather than a rate, so no window and no rate sentence — and a row
-        // whose own published text this evidence does not state, so it carries none.
+        // six figures rather than a rate, so no window and not the rate class's
+        // sentence — the sentence this evidence states for its own code.
         Row {
             adjustable: false,
+            description: Some(
+                "The maximum number of revoked, unexpired private certificates in an account \
+                 in the current Region. This quota applies only to certificates issued when \
+                 the CA had complete CRLs enabled.",
+            ),
             ..row(
                 "acm-pca",
                 "L-DFF54388",
@@ -269,6 +274,12 @@ fn rows() -> Vec<Row> {
         // with the sentence its own code carries.
         Row {
             unit: "Count",
+            description: Some(
+                "Concurrent investigations per agent space. Quota increase requests for values \
+                 up to 10 are approved automatically, while requests above 20 are typically \
+                 not granted. Please provide a business justification and use case pattern \
+                 when requesting higher limits.",
+            ),
             ..row(
                 "aidevops",
                 "L-1553F789",
@@ -344,12 +355,14 @@ fn rows() -> Vec<Row> {
         // The request tokens ONE APP serves per second: published as a quota OF the app,
         // so its records name that plane and the resource type it applies to.
         Row {
+            description: Some("The maximum number of request tokens per second for an app."),
             resource_plane: Some(("AWS::Amplify::App", LEVEL_ALL)),
             ..row("amplify", "L-CE88B60E", "Request tokens per second", 20_000.0)
         },
         Row {
             unit: "Gigabytes",
             adjustable: false,
+            description: Some("The maximum size (in GB) of a manual deploy ZIP file."),
             ..row("amplify", "L-D95E5509", "Manual deploy ZIP file size", 5.0)
         },
         // A row of the same catalog this change did not touch: the branch plane, fixed
@@ -362,6 +375,10 @@ fn rows() -> Vec<Row> {
             ),
             ..row("amplify", "L-A6716586", "Branches per app", 50.0)
         },
+        // The jobs an account may run at once: a plane whose own published sentence the
+        // evidence behind this catalog does not state, so the row publishes NONE — the
+        // other side of the `Description` rule, asserted on a row that carries no text.
+        row("amplify", "L-2A8ABB91", "Concurrent jobs", 5.0),
     ]
 }
 

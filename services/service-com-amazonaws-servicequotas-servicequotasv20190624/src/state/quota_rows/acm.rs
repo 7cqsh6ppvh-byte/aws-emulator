@@ -41,12 +41,50 @@ fn acm_api_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
     .describe(&api_rate_description(api_name))
 }
 
+/// One ACM request-rate quota of an operation served by a CERTIFICATE AUTHORITY of a
+/// named kind: `Rate of <api> requests (<ca>)`, the most requests to that one operation
+/// an ACME endpoint of that CA kind serves per second.
+///
+/// ACM publishes a second form of its rate class for the operations an ACME endpoint
+/// serves on behalf of a certificate authority: the `QuotaName` and the published
+/// sentence both name the CA the endpoint fronts beside the operation, while the rest of
+/// the class is what [`acm_api_request_rate`] fills — the one-second window, the
+/// operation's `AWS/Usage` `CallCount` and the countable `None` unit. Those are the
+/// quota's PUBLISHED members, so one constructor fills them and two rows of the class
+/// cannot drift apart.
+///
+/// `certificate_authority` is the CA kind AS PUBLISHED, letter for letter, because that
+/// qualifier is part of the row's own name rather than something derived here: the
+/// evidence behind this catalog states it capitalised on one row of the class and in
+/// lower case on another, so each row passes its own.
+///
+/// SOURCE: the recorded default-quota listing of `acm`, which states this name form and
+/// this sentence for the `RevokeCertificate` row of the class (`L-4C8B8B5F`) member for
+/// member, beside its one-second window, its call count and its rate.
+fn acm_ca_request_rate(
+    api_name: &str,
+    certificate_authority: &str,
+    requests_per_second: f64,
+) -> QuotaRow {
+    quota(
+        format!("Rate of {api_name} requests ({certificate_authority})"),
+        requests_per_second,
+    )
+    .period(1, "SECOND")
+    .metric(call_count_metric(ACM_USAGE_SERVICE, api_name))
+    .describe(&format!(
+        "The maximum number of {api_name} requests per second to an ACME endpoint \
+         ({certificate_authority})."
+    ))
+}
+
 /// The requests per second ACM publishes the rate of an ACME-endpoint operation at.
 ///
 /// SOURCE: the recorded default-quota listing of `acm`, which states this same rate for
 /// EVERY one of its ACME-endpoint rate rows the evidence behind this catalog cites
-/// (`L-DD60D132`, `L-8849A1A8`, `L-A7230D7D` and the domain-validation row
-/// `L-74BB4A99`, whose rate that evidence states member for member) — so it is the rate
+/// (`L-DD60D132`, `L-8849A1A8`, `L-A7230D7D`, the domain-validation row `L-74BB4A99`,
+/// the endpoint-listing row `L-EF1F514F` and the CA-fronted rows `L-4C8B8B5F` and
+/// `L-67CE8F15`, whose rates that evidence states member for member) — so it is the rate
 /// that sub-class is published at rather than one row's own limit, and the cited rows of
 /// it carry it alike. A rate row OUTSIDE that sub-class is not filled in from here: it
 /// stays unpublished until its own rate is stated.
@@ -61,9 +99,10 @@ const ACME_API_REQUEST_RATE: f64 = 50.0;
 /// rate and what that rate is.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order; the
-/// domain-validation rate (`L-74BB4A99`) is the row that evidence states last, with the
-/// operation its code is published for, its one-second window, its call count and the
-/// sub-class's rate. The
+/// domain-validation rate (`L-74BB4A99`), the endpoint-listing rate (`L-EF1F514F`) and
+/// the two rates of operations an ACME endpoint serves for a certificate authority
+/// (`L-4C8B8B5F`, `L-67CE8F15`) are the rows that evidence states the operation, the
+/// one-second window, the call count and the rate of. The
 /// certificate-COUNT quotas this catalog used to publish under descriptive stand-in codes
 /// (`ACMCertificates`, `ImportedCertificates`) are reported by that recording as surplus
 /// entries and it states no AWS code for either quota, so those rows are dropped rather
@@ -76,13 +115,22 @@ pub(in crate::state) fn acm_quotas() -> Vec<QuotaRow> {
     vec![
         // The ACME-endpoint operations' rates, each published under the code AWS mints
         // for that one operation.
+        //
+        // The two rows whose operation is served on behalf of a CERTIFICATE AUTHORITY
+        // name that CA in the row's own name and sentence, each as the evidence states
+        // it (capitalised on the first, in lower case on the second).
+        acm_ca_request_rate("RevokeCertificate", "Public CA", ACME_API_REQUEST_RATE)
+            .code("L-4C8B8B5F"),
         acm_api_request_rate("DescribeAcmeExternalAccountBinding", ACME_API_REQUEST_RATE)
             .code("L-535A8003"),
+        acm_ca_request_rate("ChangeAccountKey", "public CA", ACME_API_REQUEST_RATE)
+            .code("L-67CE8F15"),
         acm_api_request_rate("CreateAcmeDomainValidation", ACME_API_REQUEST_RATE)
             .code("L-74BB4A99"),
         acm_api_request_rate("UpdateAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-8849A1A8"),
         acm_api_request_rate("CreateAcmeEndpoint", ACME_API_REQUEST_RATE).code("L-A7230D7D"),
         acm_api_request_rate("ListAcmeDomainValidations", ACME_API_REQUEST_RATE)
             .code("L-DD60D132"),
+        acm_api_request_rate("ListAcmeEndpoints", ACME_API_REQUEST_RATE).code("L-EF1F514F"),
     ]
 }

@@ -47,10 +47,11 @@ fn agent_registry_request_rate(api_name: &str, requests_per_second: f64) -> Quot
 /// SOURCE: the recorded default-quota listing of `agent-registry`. It is cited PER ROW,
 /// not as a fact of the class: a replay of that listing against this catalog reports no
 /// divergence on any of `L-7F384C37`, `L-4BB62FF5` or `L-0CAE3C7F`, and that evidence
-/// states this same rate for the record-listing row (`L-2ECDF0F2`), while the
-/// `GetRegistry` row below carries a rate of its own — so the class has no one rate and a
-/// further row of it is not filled in from here. It is left unpublished until its own
-/// rate is stated.
+/// states this same rate for the record-listing row (`L-2ECDF0F2`) and for the two rows
+/// it states member for member (`L-ECDA7BFC`, `L-F9E1296A`), while the `GetRegistry` and
+/// `ListRegistries` rows below each carry a rate of their own — so the class has no one
+/// rate and a further row of it is not filled in from here. It is left unpublished until
+/// its own rate is stated.
 const AGENT_REGISTRY_REQUEST_RATE: f64 = 10.0;
 
 /// AWS Agent Registry's published default-quota catalog.
@@ -108,7 +109,21 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
             // The one row of this class the recorded listing publishes as NOT
             // adjustable, against the registry's other rate rows.
             .fixed(),
+        // The registry-LISTING row, published at a rate of its own like `GetRegistry`
+        // above rather than at the class's, as the evidence behind this catalog states
+        // for this code.
+        agent_registry_request_rate("ListRegistries", 5.0)
+            .code("L-54A26A66")
+            .fixed(),
         agent_registry_request_rate("InvokeRegistryMcp", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-7F384C37"),
+        // The two rows below are published at the class's rate and, like the rows above
+        // them, as NOT adjustable.
+        agent_registry_request_rate("UpdateRegistryRecordStatus", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-ECDA7BFC")
+            .fixed(),
+        agent_registry_request_rate("UntagResource", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-F9E1296A")
+            .fixed(),
     ]
 }
