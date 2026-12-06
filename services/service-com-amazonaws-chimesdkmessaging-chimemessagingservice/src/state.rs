@@ -31,6 +31,11 @@
 //! membership record rather than beside it, so removing the member drops them with it;
 //! which rules a membership may hold is [`push_notification_filters`]' question.
 //!
+//! The DATA STREAMING configurations of an app instance are kept per app instance rather
+//! than per resource of this service: they are a setting on the app instance itself, so the
+//! whole setting is one list, keyed by the `AppInstanceArn` the write named
+//! ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::streaming_configurations`]).
+//!
 //! An ELASTIC channel's memberships belong to its SUB-CHANNELS: the channel keeps the ids
 //! of the sub-channels it has in the order they were created, and each membership records
 //! the one it was placed in ([`ChannelRecord::assign_sub_channel`]), so a sub-channel's
@@ -48,8 +53,8 @@ use crate::ops::types::{
     ChannelMembershipSummary, ChannelMessage,
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
-    Identity, MessageAttributeValue, Processor, SubChannelSummary, Target,
-    FALLBACK_ACTION_VALUES, INVOCATION_TYPE_VALUES,
+    Identity, MessageAttributeValue, Processor, StreamingConfiguration, SubChannelSummary,
+    Target, FALLBACK_ACTION_VALUES, INVOCATION_TYPE_VALUES,
 };
 
 /// How many `CreateChannel` idempotency records this emulator keeps.
@@ -127,6 +132,20 @@ pub const MAX_STORED_CHANNEL_FLOWS: usize = 256;
 /// retention path respects, because a message larger than [`MAX_MESSAGE_BYTES`] is
 /// refused rather than stored.
 pub const MAX_STORED_CHANNELS: usize = 256;
+
+/// How many app instances this emulator keeps data streaming configurations for at once.
+///
+/// A streaming configuration is a SETTING on an app instance rather than a resource of
+/// this service, so nothing but `DeleteMessagingStreamingConfigurations` removes one and
+/// calling it is the caller's option — without a bound of its own the directory would grow
+/// with the request stream, one entry per app-instance ARN a `Put` names. Past this many
+/// app instances the entry written LONGEST ago is dropped, which a reader cannot tell from
+/// that app instance's configurations having been deleted. One entry is an `AppInstanceArn`
+/// (modelled `ChimeArn`, `len 5..1600`) and the at most two `StreamingConfiguration`s the
+/// modelled `StreamingConfigurationList` (`len 1..2`) holds, each a `ChimeArn` beside a
+/// short `MessagingDataType`, so 256 entries bound the directory at about 1.3 MiB. This
+/// emulator's own choice, not a modelled or documented service limit.
+pub const MAX_STREAMING_CONFIGURED_APP_INSTANCES: usize = 256;
 
 /// How many memberships one channel keeps.
 ///
@@ -338,6 +357,70 @@ pub struct ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// to look up — so the authenticator over that position is what tells a token this
     /// store issued from one a caller assembled.
     page_token_key: ::service_common::page_tokens::PageTokenKey,
+    /// The data streaming configurations of each app instance, keyed by its
+    /// `AppInstanceArn`: what `PutMessagingStreamingConfigurations` wrote is what
+    /// `GetMessagingStreamingConfigurations` reports, until
+    /// `DeleteMessagingStreamingConfigurations` removes it.
+    ///
+    /// Those configurations are a setting ON an app instance — a resource the Chime SDK
+    /// Identity service owns, and one no ARN of this service's own addresses — so they are
+    /// held as a LIST per app instance rather than as records keyed by an ARN each. One
+    /// list is the whole setting: a second `Put` for the same app instance REPLACES it,
+    /// which is what makes the operation idempotent in the request's own terms.
+    ///
+    /// Read and written through [`Self::streaming_configurations`],
+    /// [`Self::put_streaming_configurations`] and
+    /// [`Self::delete_streaming_configurations`], which keep the directory inside
+    /// [`MAX_STREAMING_CONFIGURED_APP_INSTANCES`].
+    streaming_configurations: StreamingConfigurationDirectory,
+}
+
+/// The data streaming configurations held per app instance, with the order they were
+/// written in so the oldest entry can be dropped at
+/// [`MAX_STREAMING_CONFIGURED_APP_INSTANCES`].
+///
+/// Same shape and same reason as [`IdempotencyLedger`]: a `HashMap` has no order of its
+/// own, so the bound needs one kept beside it.
+#[derive(Debug, Default)]
+struct StreamingConfigurationDirectory {
+    /// `AppInstanceArn -> the configurations that app instance streams under`. Never an
+    /// empty list: the modelled `StreamingConfigurationList` is `len 1..2`, so an app
+    /// instance either streams under at least one configuration or has no entry at all.
+    records: HashMap<String, Vec<StreamingConfiguration>>,
+    /// The order those entries were first written in, so the oldest is dropped first.
+    order: VecDeque<String>,
+}
+
+impl StreamingConfigurationDirectory {
+    /// The configurations `app_instance_arn` streams under, or `None` when it has none.
+    fn configurations(&self, app_instance_arn: &str) -> Option<&[StreamingConfiguration]> {
+        self.records
+            .get(app_instance_arn)
+            .map(|configurations| configurations.as_slice())
+    }
+
+    /// Replace the configurations of `app_instance_arn`, dropping the entry written
+    /// longest ago once the directory is at [`MAX_STREAMING_CONFIGURED_APP_INSTANCES`].
+    fn put(&mut self, app_instance_arn: &str, configurations: Vec<StreamingConfiguration>) {
+        if self
+            .records
+            .insert(app_instance_arn.to_string(), configurations)
+            .is_none()
+        {
+            self.order.push_back(app_instance_arn.to_string());
+        }
+        while self.order.len() > MAX_STREAMING_CONFIGURED_APP_INSTANCES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.records.remove(&oldest);
+            }
+        }
+    }
+
+    /// Remove the configurations of `app_instance_arn`, reporting whether it had any.
+    fn remove(&mut self, app_instance_arn: &str) -> bool {
+        self.order.retain(|held| held != app_instance_arn);
+        self.records.remove(app_instance_arn).is_some()
+    }
 }
 
 /// What the FIRST request carrying an `@idempotencyToken` produced, so a replay of it
@@ -465,6 +548,39 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     pub fn remember_channel_flow(&mut self, key: (String, String), channel_flow_arn: String) {
         self.create_channel_flow_idempotency
             .remember(key, channel_flow_arn);
+    }
+
+    /// The data streaming configurations `app_instance_arn` streams under, or `None` when
+    /// it streams under none — what `GetMessagingStreamingConfigurations` reports.
+    ///
+    /// An app instance either streams under at least one configuration or has no entry
+    /// here at all: the modelled `StreamingConfigurationList` is `len 1..2`, so no empty
+    /// list is ever stored, and how a reader REPORTS "streams under none" is that
+    /// operation's own question.
+    #[must_use]
+    pub fn streaming_configurations(
+        &self,
+        app_instance_arn: &str,
+    ) -> Option<&[StreamingConfiguration]> {
+        self.streaming_configurations.configurations(app_instance_arn)
+    }
+
+    /// Make `configurations` the configurations `app_instance_arn` streams under,
+    /// REPLACING whatever it streamed under before — what
+    /// `PutMessagingStreamingConfigurations` writes.
+    pub fn put_streaming_configurations(
+        &mut self,
+        app_instance_arn: &str,
+        configurations: Vec<StreamingConfiguration>,
+    ) {
+        self.streaming_configurations
+            .put(app_instance_arn, configurations);
+    }
+
+    /// Stop `app_instance_arn` streaming under any configuration, reporting whether it
+    /// streamed under one — what `DeleteMessagingStreamingConfigurations` writes.
+    pub fn delete_streaming_configurations(&mut self, app_instance_arn: &str) -> bool {
+        self.streaming_configurations.remove(app_instance_arn)
     }
 
     /// The channel flow `channel_flow_arn` names, or the `Message` the refusal owes when

@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutMessagingStreamingConfigurations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutMessagingStreamingConfigurations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutMessagingStreamingConfigurations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Sets the data streaming configurations of the `AppInstanceArn` in the path: the whole
+//! setting is the list the request carries, so this REPLACES whatever that app instance
+//! streamed under before and the 200 reports the list as stored, which
+//! `GetMessagingStreamingConfigurations` then reads back.
+//!
+//! What the request has to name for the setting to be storable, beyond the modelled
+//! constraints the boundary validator has already applied:
+//!
+//! * each `ResourceArn` is the ARN of an Amazon Kinesis data stream — the shape is
+//!   documented as "the configuration for connecting a messaging stream to Amazon Kinesis"
+//!   (`smithy_query(query="shape", shape="StreamingConfiguration")`), so an ARN of
+//!   anything else names no destination any messaging data could be streamed to;
+//! * that data stream is one Amazon Kinesis holds and ENCRYPTS: messaging data is
+//!   streamed to it as it is sent, so a stream Kinesis reports it does not have, or
+//!   reports as carrying no server-side encryption, is refused rather than stored as a
+//!   destination the data may not go to ([`unstreamable_streaming_configuration`]); and
+//! * no two configurations carry the SAME `DataType`: the setting says where the data of
+//!   each kind goes, so a kind cannot be given two destinations — which is also why the
+//!   modelled list stops at `max: 2`, one per `MessagingDataType`.
+//!
+//! Each of those is refused with the modelled `BadRequestException` (HTTP 400) and nothing
+//! is stored. `DataType`'s own catalog is NOT checked here: the member is a modelled enum,
+//! so the request boundary refuses a value outside it before this handler runs.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +174,234 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutMessagingStreamingConfigurations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutMessagingStreamingConfigurationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutMessagingStreamingConfigurations"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PutMessagingStreamingConfigurationsErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // The `AppInstanceArn` is the app instance this setting belongs to: an ARN that
+        // satisfies `ChimeArn`'s modelled pattern but names no app instance resolves to no
+        // scope at all, so the request is refused on its input rather than stored against
+        // an app instance it never named.
+        if !crate::state::names_app_instance(&input.app_instance_arn) {
+            return Err(bad_request(
+                crate::state::UNRESOLVABLE_APP_INSTANCE.to_string(),
+            ));
+        }
+        if let Some(reason) = unstorable_streaming_configurations(&input.streaming_configurations) {
+            return Err(bad_request(reason));
+        }
+        // Resolved against Amazon Kinesis itself, BEFORE anything is stored, and with no
+        // guard of this service's store held: this awaits.
+        for (index, configuration) in input.streaming_configurations.iter().enumerate() {
+            if let Some(message) = unstreamable_streaming_configuration(ctx, configuration).await {
+                ::tracing::info!(
+                    configuration = index,
+                    resource_arn = ?configuration.resource_arn,
+                    "refusing the streaming configurations: a Kinesis data stream the \
+                     request names cannot carry this app instance's messaging data"
+                );
+                return Err(bad_request(message));
+            }
+        }
+
+        let mut store = state.lock();
+        store.put_streaming_configurations(
+            &input.app_instance_arn,
+            input.streaming_configurations.clone(),
+        );
+        Ok(PutMessagingStreamingConfigurationsOutput {
+            // Read back out of the store rather than echoed from the request, so the
+            // answer reports what this app instance streams under now.
+            streaming_configurations: store
+                .streaming_configurations(&input.app_instance_arn)
+                .map(<[StreamingConfiguration]>::to_vec),
+        })
     }
+}
+
+/// What a `ResourceArn` of a streaming configuration has to name: a data stream of Amazon
+/// Kinesis (`arn:<partition>:kinesis:<region>:<account>:stream/<name>`), the destination
+/// the shape is documented as connecting a messaging stream to. Read through the
+/// workspace's one caller-supplied-ARN requirement
+/// ([`::service_common::arn::Requirement`]), so the ARN form is read the way every other
+/// service reads a member documented as the ARN of a particular resource.
+const KINESIS_DATA_STREAM: ::service_common::arn::Requirement =
+    ::service_common::arn::Requirement {
+        vendor: KINESIS_ARN_VENDOR,
+        resource_type: Some(KINESIS_STREAM_RESOURCE_TYPE),
+        label: "an Amazon Kinesis data stream",
+    };
+
+/// The resource TYPE a Kinesis data stream's ARN carries, which is also the segment its
+/// NAME follows.
+const KINESIS_STREAM_RESOURCE_TYPE: &str = "stream";
+
+/// Why this list of streaming configurations cannot be stored as declared, or `None` when
+/// it can.
+///
+/// The reading of the list is the one the module header states, and it is stated once here
+/// so every refusal of this write names the member that broke a rule and the value it
+/// carried. These are the rules the model cannot state: the ones it does state — the list's
+/// length, each member's presence, and `DataType`'s enum catalog — are already refused by
+/// the request boundary before this runs.
+fn unstorable_streaming_configurations(
+    configurations: &[StreamingConfiguration],
+) -> Option<String> {
+    for (index, configuration) in configurations.iter().enumerate() {
+        // The ARN has to name the stream's Region as well as the stream: the Region is
+        // where the data stream lives, so a value that names none names no stream at all.
+        if !KINESIS_DATA_STREAM.admits(&configuration.resource_arn)
+            || ::service_common::arn::region_of(&configuration.resource_arn, KINESIS_ARN_VENDOR)
+                .is_none()
+        {
+            return Some(format!(
+                "StreamingConfigurations[{index}].ResourceArn {}; got {:?}",
+                KINESIS_DATA_STREAM.phrase(),
+                configuration.resource_arn
+            ));
+        }
+        if configurations[..index]
+            .iter()
+            .any(|earlier| earlier.data_type == configuration.data_type)
+        {
+            return Some(format!(
+                "StreamingConfigurations[{index}].DataType repeats {:?}; an app instance streams the data of each MessagingDataType to at most one resource",
+                configuration.data_type
+            ));
+        }
+    }
+    None
+}
+
+/// The ARN vendor field of the service that owns the data stream a streaming configuration
+/// names, which is also the endpoint prefix its client is pointed at.
+const KINESIS_ARN_VENDOR: &str = "kinesis";
+
+/// The `EncryptionType` a data stream that is server-side encrypted reports
+/// (`smithy_query(query="shape", shape="EncryptionType", model_path="services/service-com-amazonaws-kinesis-kinesis-20131202/smithy-model/com-amazonaws-kinesis-kinesis-20131202.json")`:
+/// `KMS | NONE`): the one value that is encryption, so every other value — `NONE`
+/// included — is a stream carrying none.
+const ENCRYPTED_STREAM_TYPE: &str = "KMS";
+
+/// What the service states when a streaming configuration names a data stream Amazon
+/// Kinesis reports as carrying no server-side encryption.
+///
+/// Amazon Chime SDK Messaging streams the messaging data of an app instance to the data
+/// stream as it is sent, so the destination has to be encrypted before the setting is
+/// accepted; the request is refused with the modelled `BadRequestException` (HTTP 400,
+/// `Code` `BadRequest`) and nothing is stored.
+///
+/// The sentence is the one Amazon Chime SDK Messaging itself returns for it, as observed in
+/// the AWS wire recordings this behaviour was implemented against: fixed text around ONE
+/// variable part, the NAME of the data stream the request named ([`stream_name`]), which is
+/// the value the caller has to fix.
+fn unencrypted_stream_message(stream_name: &str) -> String {
+    format!("Kinesis stream {stream_name} does not have SSE enabled.")
+}
+
+/// What it states when Amazon Kinesis reports holding no data stream under that ARN at all:
+/// the same refusal class, naming the same value and the condition the caller has to fix
+/// instead.
+fn absent_stream_message(stream_name: &str) -> String {
+    format!("Kinesis stream {stream_name} does not exist.")
+}
+
+/// The NAME of the data stream a `ResourceArn` names: what a Kinesis stream ARN carries
+/// under its `stream` resource type, read through the workspace's one ARN parse so both
+/// separators AWS writes a resource id with (`stream/<name>`, `stream:<name>`) reach the
+/// same answer.
+///
+/// Falls back to the whole value, so a refusal always names something the caller sent. A
+/// value with no stream name in it is already refused by
+/// [`unstorable_streaming_configurations`], which runs first.
+fn stream_name(resource_arn: &str) -> &str {
+    ::service_common::arn::resource_id_of_type(resource_arn, KINESIS_STREAM_RESOURCE_TYPE)
+        .unwrap_or(resource_arn)
+}
+
+/// Why the data stream this configuration names cannot carry an app instance's messaging
+/// data, or `None` when it can.
+///
+/// Amazon Kinesis is reached the way any emulated service reaches another — the AWS SDK
+/// driven over the emulator's own in-process transport, through the operation callback,
+/// which is the workspace's one construction of that client
+/// ([`::service_common::kinesis_client::kinesis_client`]) — so this crate names no other
+/// service crate, and only what Kinesis ANSWERS refuses anything: an emulator assembled
+/// without Kinesis to ask, or any other failure to ask it, establishes nothing about the
+/// stream and so refuses nothing, because a refusal has to be grounded in what the owning
+/// service said rather than assumed from silence.
+///
+/// The Region the client is pointed at is the ARN's own, read through
+/// `service_common::arn::region_of` — the one owner of that rule, which reports the field
+/// only when it is a Region LABEL, precisely because the value ends up in an endpoint URL's
+/// authority. A value that names none is already refused by
+/// [`unstorable_streaming_configurations`], so nothing to ask about is nothing to refuse
+/// here.
+async fn unstreamable_streaming_configuration(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    configuration: &StreamingConfiguration,
+) -> Option<String> {
+    let resource_arn = configuration.resource_arn.as_str();
+    let region = ::service_common::arn::region_of(resource_arn, KINESIS_ARN_VENDOR)?;
+    // `DescribeStreamSummary` is the read that answers both questions at once: whether the
+    // stream is there, and the `EncryptionType` it reports for itself.
+    let answer = ::service_common::kinesis_client::kinesis_client(ctx, region)
+        .describe_stream_summary()
+        .stream_arn(resource_arn)
+        .send()
+        .await;
+    match answer {
+        Ok(summary) => {
+            let encryption = summary
+                .stream_description_summary()
+                .and_then(|described| described.encryption_type())
+                .map(|encryption| encryption.as_str().to_string());
+            (encryption.as_deref() != Some(ENCRYPTED_STREAM_TYPE))
+                .then(|| unencrypted_stream_message(stream_name(resource_arn)))
+        }
+        // Kinesis says this account holds no such stream: the refusal is grounded.
+        Err(error) if stream_is_absent(&error) => {
+            Some(absent_stream_message(stream_name(resource_arn)))
+        }
+        // Any other answer is this emulator failing to ask rather than Kinesis reporting
+        // anything about the stream, so it refuses nothing — and it is worth a warning,
+        // because a deployment with no Kinesis to ask is one where this gate does not run.
+        Err(error) => {
+            ::tracing::warn!(
+                resource_arn = ?resource_arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "could not resolve the Kinesis data stream a streaming configuration \
+                 names; the configurations are stored without that check"
+            );
+            None
+        }
+    }
+}
+
+/// Whether a `DescribeStreamSummary` failure is Amazon Kinesis reporting that the stream is
+/// not there, rather than this emulator failing to ask.
+fn stream_is_absent(
+    error: &::aws_sdk_kinesis::error::SdkError<
+        ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> bool {
+    error.as_service_error().is_some_and(
+        ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError
+            ::is_resource_not_found_exception,
+    )
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: String) -> PutMessagingStreamingConfigurationsError {
+    PutMessagingStreamingConfigurationsErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message),
+    })
+    .into()
 }

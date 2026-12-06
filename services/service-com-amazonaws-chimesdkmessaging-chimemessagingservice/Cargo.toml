@@ -38,6 +38,12 @@ sha2 = { workspace = true }
 # `Processor.Configuration.Lambda.ResourceArn` against the emulator's own Lambda service
 # through the in-process callback, which needs Lambda's own client.
 aws-sdk-lambda = { version = "1", default-features = false }
+# A streaming configuration's `ResourceArn` IS an Amazon Kinesis data stream:
+# `PutMessagingStreamingConfigurations` resolves it against the emulator's own Kinesis
+# service through the shared in-process client (`service_common::kinesis_client`); Kinesis'
+# own crate is named here for the `DescribeStreamSummary` error that says the stream is not
+# there, which is what grounds the refusal.
+aws-sdk-kinesis = { version = "1", default-features = false }
 # The base64 a `NextToken` is carried in, decoded the way the service READS one: either
 # alphabet, padding optional, trailing bits ignored — which the strict decoder in
 # `aws-smithy-types` cannot express.
