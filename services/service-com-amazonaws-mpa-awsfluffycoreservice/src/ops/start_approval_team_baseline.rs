@@ -279,15 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .approvers
             .iter()
             .filter(|approver| requested.is_empty() || seen.contains(approver.approver_id.as_str()))
-            .map(|approver| crate::state::SessionApprover {
-                approver_id: approver.approver_id.clone(),
-                identity_id: approver.primary_identity_id.clone(),
-                identity_source_arn: approver.primary_identity_source_arn.clone(),
-                // No operation of this model records an approver's answer, so every
-                // approver starts — and stays — unanswered.
-                response: crate::state::SessionResponse::NoResponse,
-                response_time: None,
-            })
+            .map(crate::state::SessionApprover::asking)
             .collect();
 
         // An approver has at most ONE pending baseline session: `PendingBaselineSessionArn`

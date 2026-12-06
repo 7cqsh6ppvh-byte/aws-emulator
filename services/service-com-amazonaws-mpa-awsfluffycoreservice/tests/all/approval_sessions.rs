@@ -17,6 +17,9 @@
 //! * only the CLOCK moves a session: `CREATING` until its activation comes due,
 //!   `PENDING` after it, and `FAILED` / `EXPIRED` once its expiration has passed — and a
 //!   read never moves it, so two reads of the same session agree.
+//! * every operation that starts a session asks the team's approvers in the SAME shape:
+//!   one session approver per team approver asked, in team order, carrying that approver's
+//!   participant id, identity and identity source, and no answer yet.
 //!
 //! The tables span the class each rule generalises over (approver count, which approvers
 //! the request selects, team-name form, `MinApprovalsRequired`, the ARN field that is
@@ -38,6 +41,7 @@ use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 use crate::approval_team_lifecycle::{
     encode_label, error_code, expected_arn, instant, text, Harness, REGION,
 };
+use crate::identity_source_in_use_by_pending_update::{team_sessions, wait_until_team_is_active};
 
 /// Slack over a clock-owed transition's delay before it is expected to have been
 /// materialised.
@@ -997,4 +1001,214 @@ async fn a_session_of_a_removed_team_is_denied() {
         status, 404,
         "case the team is gone: the team itself must answer 404, got {status} with {body:?}"
     );
+}
+
+/// What a row asks for, which is all that differs between the sessions this service
+/// starts: the kind of session, and which of the team's approvers it asks.
+enum Starter {
+    /// `StartApprovalTeamBaseline`, selecting the first `n` of the team's approvers through
+    /// `ApproverIds`, or asking the whole team when that member is left absent.
+    Baseline(Option<usize>),
+    /// `StartActiveApprovalTeamDeletion`, which asks the whole team.
+    Deletion,
+    /// `UpdateApprovalTeam`, which asks the whole team to approve the change the body
+    /// names.
+    Update(Value),
+}
+
+/// One row of the asked-approvers table: the team the session is started on, and what
+/// starts it.
+struct AskedCase {
+    case: &'static str,
+    approvers: usize,
+    min_approvals: i64,
+    starter: Starter,
+}
+
+/// The asked-approvers table: rows differ along WHICH operation starts the session (all
+/// three that do), how many approvers the team has (1, 2, 3, 5 and the `Approvers`
+/// `length(1..20)` maximum), which of them the request selects (absent, a subset, all of
+/// them) and what the change a session is started for names (a description, an approver
+/// set the live one is not).
+fn asked_cases() -> Vec<AskedCase> {
+    vec![
+        AskedCase {
+            case: "a baseline of one approver, ApproverIds absent",
+            approvers: 1,
+            min_approvals: 1,
+            starter: Starter::Baseline(None),
+        },
+        AskedCase {
+            case: "a baseline selecting a subset of five approvers",
+            approvers: 5,
+            min_approvals: 2,
+            starter: Starter::Baseline(Some(3)),
+        },
+        AskedCase {
+            case: "a baseline selecting every approver of the largest team",
+            // `Approvers` is `length(min: 1, max: 20)` on `CreateApprovalTeam`.
+            approvers: MAX_APPROVERS,
+            min_approvals: 20,
+            starter: Starter::Baseline(Some(MAX_APPROVERS)),
+        },
+        AskedCase {
+            case: "a deletion put to two approvers",
+            approvers: 2,
+            min_approvals: 1,
+            starter: Starter::Deletion,
+        },
+        AskedCase {
+            case: "a deletion put to the largest team",
+            approvers: MAX_APPROVERS,
+            min_approvals: 20,
+            starter: Starter::Deletion,
+        },
+        AskedCase {
+            case: "an update of the description put to one approver",
+            approvers: 1,
+            min_approvals: 1,
+            starter: Starter::Update(json!({ "Description": "a change to be approved" })),
+        },
+        AskedCase {
+            case: "an update that adds a fourth approver, put to the three live ones",
+            approvers: 3,
+            min_approvals: 3,
+            starter: Starter::Update(json!({
+                "Approvers": (1..=4)
+                    .map(approver)
+                    .map(|(id, source)| json!({
+                        "PrimaryIdentityId": id,
+                        "PrimaryIdentitySourceArn": source,
+                    }))
+                    .collect::<Vec<_>>(),
+            })),
+        },
+    ]
+}
+
+/// The approvers `GetSession` reports a session asked, in the order it reports them:
+/// `(ApproverId, IdentityId, IdentitySourceArn)`, the three members a session approver
+/// carries over from the team's own record.
+fn reported_approvers(session: &Value) -> Vec<(String, String, String)> {
+    session["ApproverResponses"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|response| {
+            (
+                text(response, "ApproverId"),
+                text(response, "IdentityId"),
+                text(response, "IdentitySourceArn"),
+            )
+        })
+        .collect()
+}
+
+/// Every operation that starts a session asks the team's approvers in the same shape: one
+/// session approver per team approver asked, in team order, carrying that approver's
+/// participant id, the identity they authenticate as and the identity source they
+/// authenticate through — and carrying no answer, since no operation of this model records
+/// one.
+///
+/// The session is read back through `GetSession` and compared against the team's STORED
+/// approver records, so each row asserts the projection rather than one recorded shape, and
+/// an operation that carried a member over differently (or started an approver answered)
+/// fails its row.
+#[tokio::test]
+async fn every_session_starting_operation_asks_the_teams_approvers_the_same_way() {
+    for (index, case) in asked_cases().into_iter().enumerate() {
+        let label = case.case;
+        let harness = Harness::new();
+        let (status, created) = create_team(
+            &harness,
+            &format!("asked-approvers-{index}"),
+            case.approvers,
+            case.min_approvals,
+        )
+        .await;
+        assert_eq!(status, 200, "case {label}: create returned {created:?}");
+        let team_arn = text(&created, "Arn");
+        // A session is started on the team its approvers have approved, so the row waits
+        // for the team to be ACTIVE — the condition, never a span of time.
+        wait_until_team_is_active(&harness, &team_arn).await;
+
+        // What the session must ask: the team's own approver records, as the store holds
+        // them before the request.
+        let stored = stored_approvers(&harness, &team_arn);
+
+        let (session_arn, expected) = match &case.starter {
+            Starter::Baseline(selected) => {
+                let asked: Vec<(String, String, String)> = match selected {
+                    None => stored.clone(),
+                    Some(count) => stored.iter().take(*count).cloned().collect(),
+                };
+                let ids: Vec<String> =
+                    asked.iter().map(|(approver_id, _, _)| approver_id.clone()).collect();
+                let selection = selected.is_some().then_some(ids.as_slice());
+                let (status, started) = start_baseline(&harness, &team_arn, selection).await;
+                assert_eq!(status, 200, "case {label}: the baseline returned {started:?}");
+                (text(&started, "BaselineSessionArn"), asked)
+            }
+            Starter::Deletion => {
+                let (status, started) = harness.start_deletion(&team_arn, None).await;
+                assert_eq!(status, 200, "case {label}: the deletion returned {started:?}");
+                let session_arn = team_sessions(&harness, &team_arn)
+                    .await
+                    .into_iter()
+                    .find(|(action, _)| action == state::SessionKind::Deletion.action_name())
+                    .map(|(_, session_arn)| session_arn);
+                let session_arn = session_arn.unwrap_or_else(|| {
+                    panic!(
+                        "case {label}: the deletion must put the request to the team in a \
+                         session of its own"
+                    )
+                });
+                (session_arn, stored.clone())
+            }
+            Starter::Update(patch) => {
+                let (status, updated) = harness.update(&team_arn, patch).await;
+                assert_eq!(status, 200, "case {label}: the update returned {updated:?}");
+                let (status, waiting) = harness.get(&team_arn).await;
+                assert_eq!(status, 200, "case {label}: the team read returned {waiting:?}");
+                let session_arn = text(&waiting, "UpdateSessionArn");
+                assert!(
+                    !session_arn.is_empty(),
+                    "case {label}: the team must name the session deciding the change: \
+                     {waiting:?}"
+                );
+                (session_arn, stored.clone())
+            }
+        };
+
+        let (status, session) = get_session(&harness, &session_arn).await;
+        assert_eq!(status, 200, "case {label}: get session returned {session:?}");
+        let reported = reported_approvers(&session);
+        assert_eq!(
+            reported, expected,
+            "case {label}: the session must ask the team's own approver records, each \
+             carrying its participant id, identity and identity source; got {reported:?}"
+        );
+        assert_eq!(
+            session["NumberOfApprovers"].as_u64(),
+            u64::try_from(expected.len()).ok(),
+            "case {label}: NumberOfApprovers must count the approvers asked: {session:?}"
+        );
+        for response in session["ApproverResponses"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            assert_eq!(
+                text(&response, "Response"),
+                state::SessionResponse::NoResponse.as_wire(),
+                "case {label}: a freshly asked approver has not answered: {response:?}"
+            );
+            assert!(
+                response.get("ResponseTime").is_none_or(Value::is_null),
+                "case {label}: an unanswered approver carries no response instant: \
+                 {response:?}"
+            );
+        }
+    }
 }

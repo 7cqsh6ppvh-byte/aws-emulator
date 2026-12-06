@@ -300,19 +300,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
 
                 // The session asks the approvers the team has NOW: they are the ones whose
-                // approval the deletion needs.
+                // approval the deletion needs, each projected onto the session's approver
+                // record through the one place that projection is written.
                 let session_approvers: Vec<crate::state::SessionApprover> = team_record
                     .approvers
                     .iter()
-                    .map(|approver| crate::state::SessionApprover {
-                        approver_id: approver.approver_id.clone(),
-                        identity_id: approver.primary_identity_id.clone(),
-                        identity_source_arn: approver.primary_identity_source_arn.clone(),
-                        // Nothing records a vote, so every approver starts unanswered; the
-                        // approval the clock owes is what answers for them.
-                        response: crate::state::SessionResponse::NoResponse,
-                        response_time: None,
-                    })
+                    .map(crate::state::SessionApprover::asking)
                     .collect();
                 // The one path every session of this service is recorded through
                 // (`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::start_session`),

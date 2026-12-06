@@ -2276,6 +2276,35 @@ pub struct SessionApprover {
     pub response_time: Option<SystemTime>,
 }
 
+impl SessionApprover {
+    /// The ONE place a team's [`Approver`] is projected onto the approver record a session
+    /// asks, so every operation that starts a session carries the same members over
+    /// (`identity_id` off [`Approver::primary_identity_id`], `identity_source_arn` off
+    /// [`Approver::primary_identity_source_arn`]) and starts them in the same answer.
+    ///
+    /// Companion to [`Session::for_team`]: the session record is built in one place and the
+    /// approvers it asks are projected in one place, so WHICH approvers a session asks is
+    /// the only thing left for the calling operation to decide. No operation of this model
+    /// records an approver's answer, so a freshly asked approver starts — and stays —
+    /// unanswered, with no response instant.
+    ///
+    /// The identity source this copies is the reference
+    /// [`Session::asks_through_identity_source`] reads, so every session asking an approver
+    /// holds that source IN USE
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::team_arn_using_identity_source`])
+    /// through this one projection.
+    #[must_use]
+    pub fn asking(approver: &Approver) -> Self {
+        Self {
+            approver_id: approver.approver_id.clone(),
+            identity_id: approver.primary_identity_id.clone(),
+            identity_source_arn: approver.primary_identity_source_arn.clone(),
+            response: SessionResponse::NoResponse,
+            response_time: None,
+        }
+    }
+}
+
 /// A stored approval session: everything `GetSession` reports.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -2326,7 +2355,9 @@ impl Session {
     /// The ONE place a session record is built, so the baseline session
     /// `StartApprovalTeamBaseline` starts and the update session `UpdateApprovalTeam`
     /// puts a requested change in cannot drift apart in any member but the two that
-    /// differ: the [`SessionKind`] and the approvers the session asks. A session is
+    /// differ: the [`SessionKind`] and the approvers the session asks — and each of those
+    /// approvers is projected off the team's own record in one place too
+    /// ([`SessionApprover::asking`]). A session is
     /// minted FOR the team, so it takes the region off the team's own ARN rather than off
     /// the request; a team whose ARN carries no region segment the ARN grammar accepts
     /// falls back to `requester_region`, the region the request was signed for.
