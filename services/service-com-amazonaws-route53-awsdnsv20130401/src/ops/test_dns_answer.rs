@@ -981,8 +981,12 @@ fn record_answers<'a>(
         };
         // An address is where the walk ENDS, whichever hosted zone the target
         // names: an address resolves to itself, so there is no record set behind
-        // it to read a value from.
-        if let Some(address) = dns_name_address(&alias.dns_name) {
+        // it to read a value from. So is a NAME this emulator serves a plane at —
+        // such a name is the address its own service announced, and the walk ends
+        // at the address behind it ([`ServedPlanes::served_address`]).
+        if let Some(address) =
+            dns_name_address(&alias.dns_name).or_else(|| served.served_address(&alias.dns_name))
+        {
             return address_record_data(
                 address,
                 current.r#type.as_str(),

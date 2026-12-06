@@ -645,12 +645,12 @@ fn a_started_emulator_serves_an_alb_custom_origin_at_the_address_it_published() 
     let placement = public_network(&started);
     let published = load_balancer(&started, &placement);
     // The load balancer's own published address is dialled by the direct rows below, so it has
-    // to be an address this process answers on by the same rule the distribution's is.
-    assert!(
-        crate::cloudfront_oac_s3_origin_edge::is_published_edge_address(&published),
-        "the published DNSName must be an address this emulator answers on, got {published:?}; \
-         the log:\n{}",
-        started.log()
+    // to be an address this process answers on: the name its own service publishes, carrying
+    // the port of the socket this emulator serves it at
+    // (`elbv2_published_address_enforces_its_web_acl::dialable_port`, which asserts both).
+    let _port = crate::elbv2_published_address_enforces_its_web_acl::dialable_port(
+        "the address the load balancer published",
+        &published,
     );
     let (_id, domain) = deployed_distribution(&started, &published);
 

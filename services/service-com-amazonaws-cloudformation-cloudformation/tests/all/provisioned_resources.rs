@@ -1176,13 +1176,27 @@ fn is_load_balancer_arn(value: &str, type_code: &str, name: &str) -> bool {
         .is_some_and(is_elb_id)
 }
 
-/// Whether `value` is an address a client on this machine can DIAL: the `host:port` of a
-/// listener this emulator opened for the load balancer, which is what an APPLICATION or
-/// NETWORK load balancer publishes as its `DNSName` — "the public DNS name of the load
-/// balancer" is the address a client reaches it at, and this emulator serves those families'
-/// traffic itself, whatever the load balancer's scheme.
+/// Whether `value` is an address a client on this machine can DIAL as it stands: the name an
+/// APPLICATION or NETWORK load balancer publishes as its `DNSName`, carrying the port of the
+/// listener this emulator opened for it — "the public DNS name of the load balancer" is the
+/// address a client reaches it at, and this emulator serves those families' traffic itself,
+/// whatever the load balancer's scheme. The host is one this machine resolves to the interface
+/// the core binds on: an address of it, or a name in the zone RFC 6761 reserves for it.
 fn is_published_address(value: &str) -> bool {
-    value.parse::<std::net::SocketAddr>().is_ok()
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    if !port.parse::<u16>().is_ok_and(|port| port > 0) {
+        return false;
+    }
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return address.is_loopback();
+    }
+    host == "localhost" || host.ends_with(".localhost")
 }
 
 /// Whether `value` is the `<type>/<name>/<id>` path a load balancer's

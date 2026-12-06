@@ -611,7 +611,9 @@ async fn an_internal_load_balancer_publishes_the_address_it_is_served_at() {
     let name = "vpc-origin-direct-alb";
     let (arn, published) = internal_load_balancer(&router, name).await;
     assert!(
-        published.parse::<std::net::SocketAddr>().is_ok(),
+        crate::elbv2_published_address_enforces_its_web_acl::names_this_machine(
+            published.rsplit_once(':').map_or(published.as_str(), |(host, _port)| host)
+        ),
         "case {name:?}: the published DNSName must be an address a client can dial, got \
          {published:?}"
     );

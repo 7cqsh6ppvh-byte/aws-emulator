@@ -30,7 +30,7 @@
 //! rule names. Every expected value is computed from what Elastic Load Balancing published,
 //! never from the answer being checked.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -439,30 +439,47 @@ async fn canonical_hosted_zone_id(router: &MultiServiceRouter, name: &str) -> St
     })
 }
 
-/// The `host:port` a load balancer published, split into the ADDRESS a resolver answers for it
-/// and the port a client dials — which is the reading that makes the published value one of
-/// this emulator's own addresses rather than a name in Elastic Load Balancing's own zone.
-fn published_address(case: &str, published: &str) -> SocketAddr {
+/// The `host:port` a load balancer published, read as a client that holds it does: the port it
+/// dials, and the ADDRESS the published host RESOLVES to on this machine — which is the reading
+/// that makes the published value one of this emulator's own addresses rather than a name in
+/// Elastic Load Balancing's own zone, which resolves to nothing here.
+async fn published_address(case: &str, published: &str) -> SocketAddr {
     let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
         panic!(
             "case {case:?}: the published address {published:?} names no port at all, so no \
              client can dial it"
         )
     });
-    let address: IpAddr = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse()
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: the published address {published:?} does not name an address a \
-                 client can reach: {error}"
-            )
-        });
     let port: u16 = port.parse().unwrap_or_else(|error| {
         panic!("case {case:?}: {published:?} carries no port a client can dial: {error}")
     });
-    SocketAddr::new(address, port)
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the published address {published:?} does not name a host a client \
+                 can resolve: {error}"
+            )
+        })
+        .collect();
+    let address = resolved
+        .iter()
+        // The alias record set below is an `A`, whose record data is an IPv4 address, so the
+        // row is judged and dialled on the IPv4 address the published name resolves to.
+        .find(|address| address.is_ipv4())
+        .or_else(|| resolved.first())
+        .copied()
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the published host {host:?} resolves to no address at all")
+        });
+    assert!(
+        address.ip().is_loopback(),
+        "case {case:?}: the published address {published:?} must resolve to the interface the \
+         core binds its listeners on, which is loopback unless the operator names another, got \
+         {address}"
+    );
+    address
 }
 
 /// Create the hosted zone `zone` and answer its id.
@@ -679,7 +696,7 @@ async fn an_alias_to_a_load_balancer_resolves_to_the_address_it_publishes() {
         .await;
         // The address the load balancer's OWN published name resolves to, and the port a
         // client dials it on.
-        let address = published_address(case, &published);
+        let address = published_address(case, &published).await;
         let target_zone = canonical_hosted_zone_id(&router, row.load_balancer).await;
         let zone_id = hosted_zone(&router, case, row.zone, row.alias).await;
 

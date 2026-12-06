@@ -1753,19 +1753,14 @@ async fn the_address_a_load_balancer_publishes_is_an_address_of_this_emulator_th
             &deployed.second,
         ),
     ] {
-        let dialable: std::net::SocketAddr = published.parse().unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: expected an address of this emulator a client can dial, got \
-                 {published:?} ({error})"
-            )
-        });
         assert!(
-            dialable.ip().is_loopback(),
-            "case {case:?}: expected an address on an interface of this machine, got \
+            crate::load_balancer_dns_name_form::is_reachable_authority(published),
+            "case {case:?}: expected an address of this emulator a client can dial, got \
              {published:?}"
         );
+        let dialable_port = crate::load_balancer_dns_name_form::published_port(published);
         assert_ne!(
-            dialable.port(), 0,
+            dialable_port, 0,
             "case {case:?}: expected the port the socket answers on, got {published:?}"
         );
         let reported = described_dns_name(&deployed.router, case, arn).await;

@@ -230,16 +230,16 @@ pub fn alias_target_not_found(target: &str, rr_type: &str, zone_id: &str) -> Str
 /// so that is the domain its targets are held against.
 ///
 /// A resource's endpoint in THIS emulator is published as the address a client
-/// dials rather than as a name in the owning service's zone (the `host:port` the
-/// service that opened the data plane reported), so a target that names an
-/// address ([`dns_name_address`]) is held against the SERVICE that published that
-/// address instead of against a domain: `target_served_by` is the signing name of
-/// the service answering there ([`super::alias_target_planes`]), and the address
-/// lies within the named zone exactly when that service is the one whose
-/// resources the zone holds ([`published_target_zone_service`]). An address no
-/// service of this emulator published, and one declared under a zone id that
-/// names no one service's zone, are both accepted: there is nothing to hold them
-/// against.
+/// dials rather than as a name in the owning service's zone — the `host:port` the
+/// service that opened the data plane reported, or a name it announces that
+/// address under — so a target this emulator ANSWERS AT is held against the
+/// SERVICE that published it instead of against a domain: `target_served_by` is
+/// the signing name of the service answering there
+/// ([`super::alias_target_planes`]), and the target lies within the named zone
+/// exactly when that service is the one whose resources the zone holds
+/// ([`published_target_zone_service`]). An ADDRESS no service of this emulator
+/// published, and one declared under a zone id that names no one service's zone,
+/// are both accepted: there is nothing to hold them against.
 #[must_use]
 pub fn alias_target_zone_problem(
     target: &str,
@@ -249,11 +249,15 @@ pub fn alias_target_zone_problem(
     target_served_by: Option<&str>,
 ) -> Option<String> {
     let zone_id = normalize_zone_id(zone_id);
-    if dns_name_address(target).is_some() {
+    if let Some(served_by) = target_served_by {
         let zone_service = published_target_zone_service(zone_id)?;
-        let served_by = target_served_by?;
         return (!served_by.eq_ignore_ascii_case(zone_service))
             .then(|| target_not_in_zone(target, rr_type, zone_id));
+    }
+    if dns_name_address(target).is_some() {
+        // An address this emulator published nothing at: no service to hold it
+        // against, so it is accepted whatever zone it was declared under.
+        return None;
     }
     let domains = match zone_in_store {
         Some(zone_name) => vec![zone_name.to_string()],

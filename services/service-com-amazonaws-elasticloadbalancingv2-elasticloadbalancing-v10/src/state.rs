@@ -323,7 +323,8 @@ pub use lambda_target_group_members::{
 pub mod load_balancer_endpoint;
 
 pub use load_balancer_endpoint::{
-    certificate_key_material_directory, open_load_balancer_endpoint, LoadBalancerEndpoint,
+    announced_zone, certificate_key_material_directory, open_load_balancer_endpoint,
+    LoadBalancerEndpoint,
 };
 
 /// Whether an IAM ROLE another service was handed may perform the actions a target-group
@@ -625,7 +626,17 @@ pub struct LoadBalancerRecord {
     /// carry, and the one whose published hosted zone a read reports
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
+    /// What this load balancer PUBLISHES as its `DNSName`: the host Elastic Load Balancing
+    /// composes for its FAMILY and SCHEME ([`load_balancer_dns_name`]), carried on the port
+    /// the socket this emulator opened for it answers at — so the one value is both the name
+    /// AWS's form gives this load balancer and an address the client handed it can dial
+    /// ([`load_balancer_endpoint`]).
     pub dns_name: String,
+    /// The `host:port` this emulator SERVES this load balancer at — the address its published
+    /// name resolves to, which is the socket the create opened for it. Empty for a load
+    /// balancer of an engine that vends no listener at all, which this emulator answers at no
+    /// address of its own.
+    pub served_authority: String,
     pub created_time: SystemTime,
     /// Where this load balancer's nodes are reachable from, as its FAMILY and the create
     /// settled it ([`created_scheme`]): `None` for a family that carries no scheme at all,
@@ -1690,10 +1701,10 @@ pub const APPLICATION_DNS_ID_DIGITS: u32 = 10;
 /// The two forms differ in three ways, and the family decides all three:
 ///
 /// * an Application Load Balancer's host puts the Region ahead of the `elb` label —
-///   `<name>-<id>.<region>.elb.amazonaws.com`, as the Application Load Balancer guide
-///   publishes it (`my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`) — while a
-///   Network or Gateway Load Balancer's puts them the other way round —
-///   `<name>-<id>.elb.<region>.amazonaws.com`, as those guides publish it
+///   `<name>-<id>.<region>.elb.<zone>`, as the Application Load Balancer guide publishes it
+///   (`my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`) — while a Network or
+///   Gateway Load Balancer's puts them the other way round — `<name>-<id>.elb.<region>.<zone>`,
+///   as those guides publish it
 ///   (`my-network-load-balancer-1234567890abcdef.elb.us-west-2.amazonaws.com`);
 /// * the id beside the name is a DECIMAL number for an Application Load Balancer
 ///   ([`APPLICATION_DNS_ID_DIGITS`] digits), minted for the host alone and not the id its
@@ -1713,6 +1724,16 @@ pub const APPLICATION_DNS_ID_DIGITS: u32 = 10;
 /// only once the scheme prefix came off it — so the prefix's absence from these two
 /// families is read off that answer rather than inferred from the Application form.
 ///
+/// What the fixed text of the form is: [`RESERVED_LOAD_BALANCER_NAME_PREFIX`], the
+/// [`ELB_DNS_LABEL`] label and the dots between the labels. What is VARIABLE: the load
+/// balancer's own `Name`, the id minted for it, the Region it was created in — and `zone`,
+/// the zone this emulator may announce a name of its own in
+/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`], read for the
+/// request by [`announced_zone`]), which stands where Elastic Load Balancing's own
+/// `amazonaws.com` stands in the form its guides publish: a name in the zone AWS serves
+/// resolves nowhere near this process, or worse at genuine AWS infrastructure, so a client
+/// handed one reaches nothing at all.
+///
 /// `dns_id` is the id for the family, which
 /// [`ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State::dns_id`] answers.
 pub fn load_balancer_dns_name(
@@ -1721,7 +1742,12 @@ pub fn load_balancer_dns_name(
     family: LoadBalancerFamily,
     dns_id: &str,
     region: &str,
+    zone: &str,
 ) -> String {
+    // Each part is written as ONE DNS label, so a value carrying a host or path delimiter
+    // cannot make the published name address an authority the caller chose.
+    let name = ::service_common::data_plane_addressing::dns_label(name);
+    let region = ::service_common::data_plane_addressing::dns_label(region);
     match family {
         LoadBalancerFamily::Application => {
             let prefix = if scheme == Some(INTERNAL_SCHEME) {
@@ -1729,13 +1755,19 @@ pub fn load_balancer_dns_name(
             } else {
                 ""
             };
-            format!("{prefix}{name}-{dns_id}.{region}.elb.amazonaws.com")
+            format!("{prefix}{name}-{dns_id}.{region}.{ELB_DNS_LABEL}.{zone}")
         }
         LoadBalancerFamily::Network | LoadBalancerFamily::Gateway => {
-            format!("{name}-{dns_id}.elb.{region}.amazonaws.com")
+            format!("{name}-{dns_id}.{ELB_DNS_LABEL}.{region}.{zone}")
         }
     }
 }
+
+/// The label every Elastic Load Balancing name carries ahead of its zone, from the form that
+/// service's own zone gives a load balancer (`<name>-<id>.<region>.elb.amazonaws.com`) — the
+/// one part of [`load_balancer_dns_name`] that is neither the load balancer's nor the
+/// emulator's.
+pub const ELB_DNS_LABEL: &str = "elb";
 
 /// Whether the published host of a load balancer of `family` carries a DECIMAL id minted
 /// for the host alone, rather than the hexadecimal id of its ARN — see

@@ -312,22 +312,18 @@ pub(crate) fn make_active(engine: &Arc<engine::InMemoryEngine>, lb_arn: &str) {
     }
 }
 
-/// Whether `published` is an address a client on this machine can DIAL: the `host:port` of
-/// a listener this emulator opened, which is the set of values a client dials without
-/// resolving a name.
-///
-/// `pub(crate)` so every suite that asserts on a published address reads "an address a client
-/// can dial" from one definition.
+/// Whether `published` is an address a client on this machine can DIAL — read from the one
+/// definition of that question this crate holds
+/// (`crate::load_balancer_dns_name_form::is_reachable_authority`), so every suite that asserts
+/// on a published address agrees about what one is.
 pub(crate) fn is_reachable_authority(published: &str) -> bool {
-    published.parse::<std::net::SocketAddr>().is_ok()
+    crate::load_balancer_dns_name_form::is_reachable_authority(published)
 }
 
-/// The port of a published address, which is the port a case dials on loopback.
+/// The port of a published address, which is the port a case dials on loopback — the same one
+/// reading of a published value.
 pub(crate) fn published_port(published: &str) -> u16 {
-    published
-        .parse::<std::net::SocketAddr>()
-        .unwrap_or_else(|error| panic!("the published address {published} is no address: {error}"))
-        .port()
+    crate::load_balancer_dns_name_form::published_port(published)
 }
 
 /// Open a TCP connection to a published address of THIS emulator.

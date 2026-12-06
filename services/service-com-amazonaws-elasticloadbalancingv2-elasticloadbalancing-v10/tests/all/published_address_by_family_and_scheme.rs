@@ -46,7 +46,6 @@
 //! (`alb_data_plane::settle`), the metric read (`alb_request_metrics::series_sum`) and the wire
 //! harness (`provisioning_loop`) are the crate's own; nothing here restates them.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -253,26 +252,20 @@ async fn tcp_target_group(router: &MultiServiceRouter, row: &Row) -> String {
 }
 
 /// The published value as an address a client dials — or an explanation of how it is not one.
-fn dialable(row: &Row, address: &str) -> SocketAddr {
-    let dialable: SocketAddr = address.parse().unwrap_or_else(|error| {
-        panic!(
-            "case {:?}: expected an address of this emulator a client can dial, got \
-             {address:?} ({error})",
-            row.case
-        )
-    });
+/// Answers the PORT of it, which is the port a case dials on loopback.
+fn dialable(row: &Row, address: &str) -> u16 {
     assert!(
-        dialable.ip().is_loopback(),
-        "case {:?}: expected an address on an interface of this machine, got {address:?}",
+        crate::load_balancer_dns_name_form::is_reachable_authority(address),
+        "case {:?}: expected an address of this emulator a client can dial, got {address:?}",
         row.case
     );
+    let port = crate::load_balancer_dns_name_form::published_port(address);
     assert_ne!(
-        dialable.port(),
-        0,
+        port, 0,
         "case {:?}: expected the port the socket answers on, got {address:?}",
         row.case
     );
-    dialable
+    port
 }
 
 /// Open a connection to the port of `address` and assert it is accepted: the published value is
@@ -281,15 +274,15 @@ fn dialable(row: &Row, address: &str) -> SocketAddr {
 ///
 /// Only the PORT is taken from the published value, exactly as the crate's own exchange does:
 /// the core binds its listeners on this machine, so the dial is to loopback.
-async fn accepts_a_connection(row: &Row, address: SocketAddr) {
+async fn accepts_a_connection(row: &Row, port: u16) {
     let dialed = tokio::time::timeout(
         BUDGET,
-        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, address.port())),
+        tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
     )
     .await;
     assert!(
         matches!(dialed, Ok(Ok(_))),
-        "case {:?}: expected {address} to accept a connection, got {dialed:?}",
+        "case {:?}: expected port {port} to accept a connection, got {dialed:?}",
         row.case
     );
 }
@@ -349,7 +342,7 @@ async fn the_address_each_family_and_scheme_publishes_is_served_and_metered_by_t
 
     // The request itself, over a real connection to the address each load balancer published.
     for (row, published) in ROWS.iter().zip(deployed.iter()) {
-        let address = dialable(row, &published.address);
+        let port = dialable(row, &published.address);
         match row.family {
             Family::Application => {
                 let request = format!(
@@ -377,7 +370,7 @@ async fn the_address_each_family_and_scheme_publishes_is_served_and_metered_by_t
                     row.case
                 );
             }
-            Family::Network => accepts_a_connection(row, address).await,
+            Family::Network => accepts_a_connection(row, port).await,
         }
     }
 

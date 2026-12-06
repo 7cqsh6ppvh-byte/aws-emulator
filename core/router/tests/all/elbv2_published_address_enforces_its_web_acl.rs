@@ -453,9 +453,10 @@ async fn wait_until_active(router: &MultiServiceRouter, arn: &str) {
 }
 
 /// The PORT of the address a load balancer published, read as the assertion that the address
-/// is one of this emulator's own: a `host:port` on the interface the core binds — a bracketed
-/// host where that interface is IPv6 — rather than a name in Elastic Load Balancing's own
-/// zone, which resolves to nothing on this machine.
+/// is one of this emulator's own: a `host:port` whose host resolves to the interface the core
+/// binds — an address of it, bracketed where that interface is IPv6, or a name in the zone
+/// RFC 6761 reserves for it ([`names_this_machine`]) — rather than a name in Elastic Load
+/// Balancing's own zone, which resolves to nothing on this machine.
 pub(crate) fn dialable_port(case: &str, published: &str) -> u16 {
     let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
         panic!(
@@ -463,21 +464,11 @@ pub(crate) fn dialable_port(case: &str, published: &str) -> u16 {
              client can dial it"
         )
     });
-    let address: IpAddr = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse()
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: the published address {published:?} names {host:?} where an \
-                 address of this emulator belongs, not a host in the service's own zone which \
-                 resolves to nothing on this machine: {error}"
-            )
-        });
     assert!(
-        address.is_loopback(),
+        names_this_machine(host),
         "case {case:?}: the published address {published:?} must name the interface the core \
-         binds its listeners on, which is loopback unless the operator names another, got \
+         binds its listeners on — an address of it, or a name in the zone that resolves to it — \
+         not a host in the service's own zone which resolves to nothing on this machine, got \
          {host:?}"
     );
     port.parse::<u16>().unwrap_or_else(|error| {
@@ -487,6 +478,27 @@ pub(crate) fn dialable_port(case: &str, published: &str) -> u16 {
         )
     })
 }
+
+/// Whether `host` is one a client on THIS machine resolves to the interface the core binds its
+/// listeners on: an address of that interface, or a name in the zone RFC 6761 reserves for it
+/// ("localhost", and "any names falling within .localhost."), which is the zone this emulator
+/// announces its own names in.
+pub(crate) fn names_this_machine(host: &str) -> bool {
+    let host = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return address.is_loopback();
+    }
+    host == LOOPBACK_ZONE || host.ends_with(&format!(".{LOOPBACK_ZONE}"))
+}
+
+/// The DNS zone RFC 6761 reserves for the loopback interface, which is the zone this emulator
+/// may announce a name of its own in.
+pub(crate) const LOOPBACK_ZONE: &str = "localhost";
 
 /// What one answer on the published address carried: its status line and the rest of it.
 pub(crate) struct Answered {

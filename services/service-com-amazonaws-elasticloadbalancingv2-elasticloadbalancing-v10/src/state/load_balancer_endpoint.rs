@@ -3,14 +3,29 @@
 //! The ADDRESS a load balancer is reached at, and the socket that answers there.
 //!
 //! `LoadBalancer$DNSName` is "the public DNS name of the load balancer", and it is the
-//! address a CLIENT is handed: a client takes that name and sends its traffic to it. A name
-//! under Elastic Load Balancing's own zone resolves to nothing on the machine this emulator
-//! runs on, so a load balancer that reported one published an address no client could
-//! reach — the one thing a published endpoint must never be. So each load balancer that
-//! serves traffic of its own gets a socket of the EMULATOR's own, opened through the core
-//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface and
-//! the port range), and reports the `host:port` that socket answers on as its DNS name. A
-//! client dials exactly what it was told.
+//! address a CLIENT is handed: a client takes that name and sends its traffic to it. Two
+//! things are therefore true of the value at once, and the publication below is both.
+//!
+//! It is a NAME of the form Elastic Load Balancing gives a load balancer of that FAMILY and
+//! SCHEME ([`super::load_balancer_dns_name`]): the load balancer's own `Name`, the id minted
+//! for it, the Region, the `elb` label — and, for an INTERNAL Application Load Balancer, the
+//! fixed `internal-` prefix that is how a client tells a load balancer reachable only from
+//! inside its VPC from a publicly reachable one. The zone those labels are written over is
+//! the zone this emulator may announce a name of its own in ([`announced_zone`]), never the
+//! `amazonaws.com` zone AWS serves: a name in that zone resolves nowhere near this process,
+//! or worse at genuine AWS infrastructure.
+//!
+//! And it is an ADDRESS a client dials AS IT STANDS, because each load balancer that serves
+//! traffic of its own gets a socket of the EMULATOR's own, opened through the core
+//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface and the
+//! port range), and the published name carries the PORT that socket answers on
+//! ([`LoadBalancerEndpoint::published_name`]). The port travels because the core assigns it:
+//! this emulator cannot be told to answer a load balancer on the port a listener declares, so
+//! a name without one would name nothing here. The `host:port` of the socket itself is kept
+//! beside the published name as the address this emulator SERVES the load balancer at
+//! ([`LoadBalancerEndpoint::authority`], the record's `served_authority`) — the address its
+//! published name resolves to, which is what its nodes announce and what its own access-log
+//! records name it by.
 //!
 //! That address is served at BOTH ends: the connections the core accepts on the socket, and
 //! the connections a client INSIDE this emulator opens to the same `host:port`
@@ -29,11 +44,12 @@
 //! internal one's "have only private IP addresses", so "internal load balancers can route
 //! requests only from clients with access to the VPC for the load balancer" — and in this
 //! emulator every such client reaches a load balancer at the one address this emulator serves
-//! it on, so that address is what both schemes publish. A Gateway Load Balancer is no
-//! exception: `DNSName` is the address a client is handed whatever the family, so its
-//! listeners are reached at an address of this emulator's own too, and the name Elastic Load
-//! Balancing's own zone would give it — which resolves nowhere near this process — is
-//! published by nothing but an engine that vends no listeners at all.
+//! it on, so both schemes are served at an address of this emulator's own and the scheme is
+//! carried in the NAME, where Elastic Load Balancing carries it. A Gateway Load Balancer is
+//! no exception: `DNSName` is the address a client is handed whatever the family, so its
+//! listeners are reached at an address of this emulator's own too; only a load balancer of an
+//! engine that vends no listeners at all publishes its name with no port beside it, having no
+//! socket to name.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request is answered BY — the
 //! listener it reached, the rules, the web ACL in front of the load balancer and the target
@@ -46,6 +62,13 @@
 //! balancer's ARN, and dropping it (the delete) closes the port and severs every connection
 //! in flight on it.
 //!
+//! A client INSIDE this emulator that dials the published name reaches the plane through the
+//! register of dialable addresses: the name sits in the zone RFC 6761 reserves for the
+//! loopback interface the core binds on, and that register resolves every spelling of that
+//! interface on the port a plane was opened at
+//! ([`::service_common::dialable_data_planes::DialablePlanes::dialable`]), so the address
+//! recorded there is the socket's own and the published name resolves to it.
+//!
 //! WHICH KINDS of connection that address accepts is the load balancer's own LISTENERS to say,
 //! and it is stated beside the address ([`ListenerKinds`]): a connection in the clear reaches a
 //! listener that terminates no TLS and an encrypted one reaches a listener that does, so a kind
@@ -56,26 +79,65 @@
 
 use std::sync::{Arc, OnceLock};
 
-use ::smithy_server_runtime::EmbeddedEmulator;
+use ::smithy_server_runtime::{EmbeddedEmulator, OperationContext};
+
+/// The DNS ZONE this emulator may announce a name of its own in, for the request in `ctx` —
+/// the zone the name a load balancer publishes is written over
+/// ([`super::load_balancer_dns_name`]).
+///
+/// The workspace's one reading of that question
+/// ([`::service_common::data_plane_addressing::announced_zone_of_authority`]), applied to the
+/// address this request reached this emulator at: the loopback zone — which a resolver answers
+/// with the interface the core binds its listeners on — for a request that reached an address,
+/// the reached name itself for a request that reached one of this emulator's own names, and
+/// never a zone AWS publishes its own endpoints in.
+///
+/// An emulator reached on no endpoint of its own has no address to read a zone off, and binds
+/// every listener it opens on the loopback interface, so the zone a resolver answers with that
+/// interface is the one such a load balancer's name sits in
+/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]).
+#[must_use]
+pub fn announced_zone(ctx: &OperationContext<'_>) -> String {
+    use ::service_common::data_plane_addressing as addressing;
+
+    let base = ctx.endpoint();
+    let reached = addressing::reached_emulator_endpoint_of_parts(ctx.parts())
+        .or_else(|| addressing::served_endpoint_authority(base.as_str()));
+    match reached {
+        Some(authority) => addressing::announced_zone_of_authority(&authority),
+        None => addressing::LOOPBACK_ZONE.to_string(),
+    }
+}
 
 /// One load balancer's own address: where it answers, and the handle that keeps it open.
 ///
 /// Dropping it closes the port, so the record is held for exactly as long as the load
 /// balancer it belongs to.
 pub struct LoadBalancerEndpoint {
-    /// The `host:port` a client dials, which is what the load balancer reports as its
-    /// `DNSName`.
+    /// The `host:port` of the socket this load balancer is served on — the address its
+    /// published name resolves to.
     authority: String,
     /// The load balancer this socket serves, published to the handler once the create that
     /// opened the socket has minted the ARN. A connection that arrives before then is
     /// served no load balancer.
     load_balancer: Arc<OnceLock<String>>,
+    /// The register an in-process client of this emulator resolves an address in, held so the
+    /// name the create goes on to PUBLISH can be recorded there too
+    /// ([`LoadBalancerEndpoint::publishes`]). `None` on an engine that vends no register.
+    planes: Option<::service_common::dialable_data_planes::DialablePlanes>,
+    /// What a connection to either spelling of this address is served by, held for the same
+    /// reason: the record of the published name is opened on the very plane the socket's own
+    /// address was.
+    plane: ::std::sync::Arc<dyn ::service_common::dialable_data_planes::DialablePlane>,
     /// The listener itself. Never read: it is held because dropping it closes the port.
     _listener: ::emulator_server::ResourceListener,
-    /// The record that says this emulator SERVES that address, for a client of its own
-    /// ([`::service_common::dialable_data_planes`]). Never read: it is held because
+    /// The record that says this emulator SERVES the socket's own `host:port`, for a client of
+    /// its own ([`::service_common::dialable_data_planes`]). Never read: it is held because
     /// dropping it withdraws the address, exactly as dropping the listener closes the port.
     _dialable: Option<::service_common::dialable_data_planes::OpenedPlanes>,
+    /// The same record for the NAME the load balancer publishes, once the create has composed
+    /// it ([`LoadBalancerEndpoint::publishes`]). Never read, and held for the same reason.
+    _published: Option<::service_common::dialable_data_planes::OpenedPlanes>,
 }
 
 impl std::fmt::Debug for LoadBalancerEndpoint {
@@ -90,15 +152,46 @@ impl std::fmt::Debug for LoadBalancerEndpoint {
 }
 
 impl LoadBalancerEndpoint {
-    /// The `host:port` a client reaches this load balancer at — its `DNSName`.
+    /// The `host:port` this emulator SERVES the load balancer at: the address its socket
+    /// answers on, which is the address its published name resolves to.
     pub fn authority(&self) -> &str {
         &self.authority
+    }
+
+    /// What the load balancer PUBLISHES for the name `host` it was given
+    /// ([`super::load_balancer_dns_name`]): that name on the port this socket answers at.
+    ///
+    /// The port travels with the name because a published value is dialled as it stands and
+    /// the core assigns the port (see the module docs); a socket whose address names no port
+    /// at all leaves the name as it is, since there is none to carry.
+    pub fn published_name(&self, host: &str) -> String {
+        use ::service_common::data_plane_addressing as addressing;
+
+        match addressing::addressed_port(Some(&self.authority))
+            .and_then(|port| u16::try_from(port).ok())
+        {
+            Some(port) => addressing::host_port_authority(host, port),
+            None => host.to_string(),
+        }
     }
 
     /// Bind this socket to the load balancer it was opened for, once the create that opened
     /// it has minted the ARN. Called once; a second call changes nothing.
     pub fn serves(&self, load_balancer_arn: &str) {
         let _ = self.load_balancer.set(load_balancer_arn.to_string());
+    }
+
+    /// Record `published` — the value the create composed for this load balancer's `DNSName`
+    /// ([`LoadBalancerEndpoint::published_name`]) — as an address this emulator SERVES, so a
+    /// client of the emulator's own that dials the very value the control plane handed it is
+    /// resolved by it rather than answered as a client of an address nothing listens at.
+    ///
+    /// The socket's own `host:port` stays recorded beside it: the two are spellings of ONE
+    /// address, and both are withdrawn with this record when the load balancer is deleted.
+    pub fn publishes(&mut self, published: &str) {
+        self._published = self.planes.as_ref().map(|planes| {
+            planes.opening([published.to_string()], super::SERVICE_NAMESPACE, &self.plane)
+        });
     }
 }
 
@@ -137,8 +230,8 @@ impl ::service_common::dialable_data_planes::AcceptsConnections for ListenerKind
 }
 
 /// Open the socket one load balancer is served on, and report the address it answers at —
-/// or `None` when this engine vends no listeners, in which case the caller falls back to
-/// the name Elastic Load Balancing's own zone would carry.
+/// or `None` when this engine vends no listeners, in which case the caller publishes the
+/// load balancer's name with no port beside it.
 ///
 /// `callback` is the handle into the emulator this request is running within
 /// (`ctx.callback()`), which is how a request the socket accepts reaches the data plane: the
@@ -168,7 +261,7 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     // built with no IO driver, which is what a host that drives this emulator in process
     // may hand a request — leaves this create without an address of its own instead of
     // taking the request down with it: the join answers `Err`, this answers `None`, and the
-    // caller falls back to the name Elastic Load Balancing's own zone would carry.
+    // caller publishes the load balancer's name with no port beside it.
     let opened = ::tokio::spawn(async move {
         listeners
             .tcp_plaintext(::service_common::dialable_data_planes::SharedHandler(handler))
@@ -178,35 +271,42 @@ pub async fn open_load_balancer_endpoint<Eng: Send + Sync + 'static>(
     .await;
     let listener = opened.ok().flatten()?;
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
-    // The published address is recorded as one this emulator SERVES, so a client of the
-    // emulator's own — the one an INTERNAL load balancer exists for, a function or an
-    // instance inside the emulated network — reaches this load balancer's listeners by the
-    // very address the control plane published, instead of being answered as a client of an
-    // address nothing listens at. Such a client STATES the address it opens the connection
-    // from, which is what the load balancer then has for it: the address a `source-ip`
-    // condition is evaluated against and the `client:port` of its access-log record
+    // The address is recorded as one this emulator SERVES, so a client of the emulator's
+    // own — the one an INTERNAL load balancer exists for, a function or an instance inside
+    // the emulated network — reaches this load balancer's listeners by the very value the
+    // control plane published, instead of being answered as a client of an address nothing
+    // listens at. Such a client STATES the address it opens the connection from, which is
+    // what the load balancer then has for it: the address a `source-ip` condition is
+    // evaluated against and the `client:port` of its access-log record
     // ([`crate::service::listener_socket`]). The plane reads byte 0 itself, exactly as it
     // does on the socket, so the record carries no TLS upgrader of its own.
-    let dialable =
-        ::service_common::dialable_data_planes::DialablePlanes::of(engine).map(|planes| {
-            // Which kinds of connection that address accepts is the load balancer's own
-            // listeners to say ([`ListenerKinds`]), so a client that dials a kind this load
-            // balancer has no listener for is answered as one dialling a port nothing listens
-            // on — rather than by whichever listener it does have.
-            let accepts = Arc::new(ListenerKinds {
-                load_balancer: Arc::clone(&load_balancer),
-                state: shared.state::<super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State>(),
-            });
-            let plane = ::service_common::dialable_data_planes::served_in_process_accepting(
-                served, None, accepts,
-            );
-            planes.opening([authority.clone()], super::SERVICE_NAMESPACE, &plane)
-        });
+    //
+    // The socket's own `host:port` is recorded here and the NAME the create goes on to
+    // compose is recorded beside it ([`LoadBalancerEndpoint::publishes`]): the two are
+    // spellings of ONE address, and a client is resolved by whichever of them it holds.
+    let planes = ::service_common::dialable_data_planes::DialablePlanes::of(engine);
+    // Which kinds of connection that address accepts is the load balancer's own listeners to
+    // say ([`ListenerKinds`]), so a client that dials a kind this load balancer has no
+    // listener for is answered as one dialling a port nothing listens on — rather than by
+    // whichever listener it does have.
+    let accepts = Arc::new(ListenerKinds {
+        load_balancer: Arc::clone(&load_balancer),
+        state: shared.state::<super::ComAmazonawsElasticloadbalancingv2ElasticloadbalancingV10State>(),
+    });
+    let plane = ::service_common::dialable_data_planes::served_in_process_accepting(
+        served, None, accepts,
+    );
+    let dialable = planes
+        .as_ref()
+        .map(|planes| planes.opening([authority.clone()], super::SERVICE_NAMESPACE, &plane));
     Some(LoadBalancerEndpoint {
         authority,
         load_balancer,
+        planes,
+        plane,
         _listener: listener,
         _dialable: dialable,
+        _published: None,
     })
 }
 

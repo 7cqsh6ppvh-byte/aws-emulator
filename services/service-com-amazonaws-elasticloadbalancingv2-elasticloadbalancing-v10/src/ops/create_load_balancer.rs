@@ -22,12 +22,13 @@
 //! `SetSubnets` and `SetIpAddressType` apply the same ones to a load balancer that
 //! already exists.
 //!
-//! What the create itself fills: the ARN and the `DNSName` the load balancer publishes —
-//! the `host:port` of the socket this emulator opens for EVERY load balancer
-//! ([`crate::state::open_load_balancer_endpoint`]), which is the address a client that
-//! honours that name can actually reach it at, and, only on an engine that vends no
-//! listeners, the form its FAMILY and SCHEME publish
-//! ([`crate::state::load_balancer_dns_name`]) — and, for an
+//! What the create itself fills: the ARN and the `DNSName` the load balancer publishes — the
+//! name Elastic Load Balancing's form gives it for its FAMILY and SCHEME, carrying the
+//! `internal-` prefix of an internal Application Load Balancer, its own `Name`, a generated
+//! id and the Region ([`crate::state::load_balancer_dns_name`]), written over the zone this
+//! emulator may announce in and carrying the port of the socket this emulator opens for EVERY
+//! load balancer ([`crate::state::open_load_balancer_endpoint`]), so the name is also the
+//! address a client that honours it can reach it at — and, for an
 //! Application Load Balancer a request names no `SecurityGroups` for, the default security
 //! group of the VPC it is placed in ([`starting_security_groups`]) — and the `Scheme` the
 //! load balancer carries, which is the family's to have at all
@@ -530,6 +531,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             region: region.clone(),
             dns_name: String::new(),
+            served_authority: String::new(),
             created_time: now,
             scheme,
             // The VPC the load balancer's subnets belong to, as EC2 reports it; left
@@ -574,23 +576,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ADDRESS this load balancer answers on, opened BEFORE the store is locked
-        // because opening a socket is asynchronous. `DNSName` is "the public DNS name of the
-        // load balancer" — the address a client is handed and sends its traffic to — so EVERY
-        // load balancer gets a socket of this emulator's own and publishes the address that
-        // socket answers at: a value no client can reach is the one thing a published address
-        // must never be, and a name under Elastic Load Balancing's own zone resolves nowhere
-        // near this process. A create this request goes on to refuse drops the handle, which
-        // closes the port again; an engine that vends no listeners leaves the create without
-        // one, and only then is the name that zone would carry published.
+        // because opening a socket is asynchronous. EVERY load balancer gets a socket of this
+        // emulator's own, and the name it publishes carries the port that socket answers at:
+        // a value no client can reach is the one thing a published address must never be, and
+        // the core assigns the port, so a name without one would name nothing here. A create
+        // this request goes on to refuse drops the handle, which closes the port again; an
+        // engine that vends no listeners leaves the create without one, and such a load
+        // balancer publishes its name with no port beside it.
         //
         // Every family and both schemes, for the same reason: `Scheme` decides which clients
         // may reach the load balancer in a real network ("the nodes of an internal load
         // balancer have only private IP addresses … internal load balancers can route
         // requests only from clients with access to the VPC for the load balancer"), and in
         // this emulator every such client — a function, an instance, a CloudFront VPC origin,
-        // a client on this machine — reaches it at the one address the emulator serves it on.
+        // a client on this machine — reaches it at the one address the emulator serves it on,
+        // so the scheme is carried where Elastic Load Balancing carries it: in the NAME.
         let endpoint =
             crate::state::open_load_balancer_endpoint(&*self.engine, ctx.callback().clone()).await;
+        // The zone a name of this emulator's own may sit in, read off the address this request
+        // reached it at ([`crate::state::announced_zone`]).
+        let zone = crate::state::announced_zone(ctx);
 
         let mut guard = state.lock();
         guard.settle(now);
@@ -640,18 +645,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
         );
+        // The NAME this load balancer publishes: the form Elastic Load Balancing gives a load
+        // balancer of this family and scheme, over the zone this emulator may announce in
+        // ([`crate::state::load_balancer_dns_name`]) — so an internal Application Load
+        // Balancer's name carries the fixed `internal-` prefix, and every name carries the
+        // load balancer's own `Name`, the id minted for its family and the Region. The socket
+        // this create opened puts its PORT on that name, which is what makes the published
+        // value an address the client handed it dials as it stands.
+        let published = crate::state::load_balancer_dns_name(
+            &candidate.name,
+            candidate.scheme.as_deref(),
+            family,
+            &guard.dns_id(family, &id),
+            &region,
+            &zone,
+        );
         candidate.dns_name = match &endpoint {
-            // The address the socket this create opened answers on: a client that dials
-            // what this load balancer published reaches this load balancer.
-            Some(endpoint) => endpoint.authority().to_string(),
-            None => crate::state::load_balancer_dns_name(
-                &candidate.name,
-                candidate.scheme.as_deref(),
-                family,
-                &guard.dns_id(family, &id),
-                &region,
-            ),
+            Some(endpoint) => endpoint.published_name(&published),
+            None => published,
         };
+        // The address this emulator SERVES it at, which is the address that name resolves to:
+        // the socket's own, and nothing at all for an engine that vends no listeners.
+        candidate.served_authority = endpoint
+            .as_ref()
+            .map(|endpoint| endpoint.authority().to_string())
+            .unwrap_or_default();
         candidate.id = id;
         // A load balancer is reached at an ADDRESS inside each subnet it is attached to, and
         // those addresses belong to elastic network interfaces of the account's EC2
@@ -664,11 +682,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .name_to_lb_arn
             .insert(candidate.name.clone(), candidate.arn.clone());
         let arn = candidate.arn.clone();
+        let published_value = candidate.dns_name.clone();
         guard.load_balancers.insert(arn.clone(), candidate);
         // The socket now has a load balancer to serve, and its handle is held for as long
-        // as that load balancer is: dropping it closes the port.
-        if let Some(endpoint) = endpoint {
+        // as that load balancer is: dropping it closes the port. The value just published is
+        // recorded as an address this emulator serves too, so a client of the emulator's own
+        // that dials exactly what the control plane answered reaches this load balancer.
+        if let Some(mut endpoint) = endpoint {
             endpoint.serves(&arn);
+            endpoint.publishes(&published_value);
             guard.load_balancer_endpoints.insert(arn.clone(), endpoint);
         }
         let stored = guard

@@ -493,14 +493,14 @@ async fn the_provisioning_loop_is_persisted_and_read_back() {
         "case describe by arn: expected the created name, got {:?}",
         first_text(lb, "LoadBalancerName")
     );
-    // The address an Application Load Balancer publishes: the `host:port` of the socket
-    // this emulator opened for it, which is an address a client that honours `DNSName` can
-    // dial. The port is assigned by the core, so what is asserted here is that the value
-    // IS such an address; the per-family forms are tabled in
-    // `load_balancer_dns_name_form.rs`.
+    // The value an Application Load Balancer publishes: the name its family and scheme give
+    // it, carrying the port of the socket this emulator opened for it, which is an address a
+    // client that honours `DNSName` can dial. The name's id and the port are generated, so
+    // what is asserted here is that the value IS such an address; the per-family forms are
+    // tabled in `load_balancer_dns_name_form.rs`.
     let dns_name = first_text(lb, "DNSName").unwrap_or_default();
     assert!(
-        dns_name.parse::<std::net::SocketAddr>().is_ok(),
+        crate::load_balancer_dns_name_form::is_reachable_authority(&dns_name),
         "case describe by arn: expected an address a client can dial, got {dns_name:?}"
     );
     assert_eq!(
@@ -842,14 +842,14 @@ async fn load_balancer_identity_follows_name_scheme_and_type() {
         );
         seen_ids.push(id.clone());
 
-        // What each load balancer publishes as its `DNSName`: the address of the socket this
-        // emulator opened for it, an address a client can dial, whatever its family or
-        // scheme — `DNSName` is the address a client is handed, and a host under Elastic Load
-        // Balancing's own zone resolves nowhere near this process. The whole table of forms is
-        // `load_balancer_dns_name_form.rs`.
+        // What each load balancer publishes as its `DNSName`: the name its family and scheme
+        // give it, on the port of the socket this emulator opened for it, so the value is an
+        // address a client can dial whatever its family or scheme — and a host under Elastic
+        // Load Balancing's own zone resolves nowhere near this process. The whole table of
+        // forms is `load_balancer_dns_name_form.rs`.
         let dns_name = reply.text("DNSName").unwrap_or_default();
         assert!(
-            dns_name.parse::<std::net::SocketAddr>().is_ok(),
+            crate::load_balancer_dns_name_form::is_reachable_authority(&dns_name),
             "case {name}/{lb_type}/{scheme:?}: expected an address a client can dial, got \
              {dns_name:?}"
         );

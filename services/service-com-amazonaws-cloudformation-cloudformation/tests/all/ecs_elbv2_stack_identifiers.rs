@@ -43,8 +43,8 @@
 //! placement that service resolves against Amazon EC2 before it creates anything. That is
 //! also why the host a load balancer publishes is asserted as an ADDRESS a client can dial
 //! for the APPLICATION and NETWORK families, whose traffic this emulator serves — the
-//! `DNSName` is then the `host:port` of the listener it opened for the load balancer, whatever
-//! the load balancer's scheme.
+//! `DNSName` is then the name that service composes for the load balancer's family and scheme,
+//! on the port of the listener it opened for it, whatever the load balancer's scheme.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -140,11 +140,11 @@ struct Expect {
     /// Whether the assigned run is CloudFormation's generated name segment (uppercase)
     /// rather than an id Elastic Load Balancing assigned (lowercase).
     generated: bool,
-    /// Whether the whole value is an ADDRESS a client on this machine can dial — the
-    /// `host:port` of the listener the emulator opened for a load balancer, which is what an
-    /// APPLICATION or NETWORK load balancer publishes as its `DNSName` because this emulator
-    /// serves those families' traffic. Nothing else about such a value is fixed: the port is
-    /// the one the socket was given.
+    /// Whether the whole value is an ADDRESS a client on this machine can dial as it stands —
+    /// the name an APPLICATION or NETWORK load balancer publishes as its `DNSName`, carrying
+    /// the port of the listener the emulator opened for it, because this emulator serves those
+    /// families' traffic. Nothing else about such a value is fixed: the name's own id and the
+    /// port are assigned ([`dialable_authority`]).
     address: bool,
     tail: String,
 }
@@ -203,7 +203,7 @@ fn embedding_with_id(head: impl Into<String>, from: &'static str, digits: usize)
 /// same stack.
 fn holds(expected: &Expect, actual: &str, values: &BTreeMap<String, String>) -> bool {
     if expected.address {
-        return actual.parse::<std::net::SocketAddr>().is_ok();
+        return dialable_authority(actual);
     }
     let Some(mut rest) = actual.strip_prefix(&expected.head) else {
         return false;
@@ -239,10 +239,36 @@ fn holds(expected: &Expect, actual: &str, values: &BTreeMap<String, String>) -> 
     }
 }
 
+/// The DNS zone RFC 6761 reserves for the loopback interface, which is the zone this emulator
+/// announces the names it publishes in.
+const LOOPBACK_ZONE: &str = "localhost";
+
+/// Whether `value` is an address a client on THIS machine dials as it stands: a `host:port`
+/// whose host it resolves to the interface the core binds its listeners on — an address of
+/// that interface, or a name in the zone RFC 6761 reserves for it — carrying the port the
+/// listener answers at.
+fn dialable_authority(value: &str) -> bool {
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return false;
+    };
+    if !port.parse::<u16>().is_ok_and(|port| port > 0) {
+        return false;
+    }
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if let Ok(address) = host.parse::<std::net::IpAddr>() {
+        return address.is_loopback();
+    }
+    host == LOOPBACK_ZONE || host.ends_with(&format!(".{LOOPBACK_ZONE}"))
+}
+
 /// The form `expected` describes, for an assertion message.
 fn described(expected: &Expect, values: &BTreeMap<String, String>) -> String {
     if expected.address {
-        return "the host:port of the listener the emulator opened for it".to_string();
+        return "the name it publishes, on the port of the listener the emulator opened for it"
+            .to_string();
     }
     let embedded = expected
         .embeds

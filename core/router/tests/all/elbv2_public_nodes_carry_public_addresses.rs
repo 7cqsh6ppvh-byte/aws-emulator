@@ -163,18 +163,31 @@ fn node(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime, id: &str
     }
 }
 
-/// Whether the published address really accepts a connection: the socket the emulator opened
-/// for that load balancer is there, on this machine's loopback interface, as its `DNSName`
-/// says.
-fn accepts_a_connection(runtime: &tokio::runtime::Runtime, address: std::net::SocketAddr) -> bool {
+/// Whether the load balancer really accepts a connection on `port`: the socket the emulator
+/// opened for it is there, on this machine's loopback interface, as its `DNSName` says.
+///
+/// The core binds its listeners on loopback (`EMULATOR_BIND_ADDRESS`, `127.0.0.1` by default),
+/// so only the PORT is taken from the published value and the dial names that interface itself.
+fn accepts_a_connection(runtime: &tokio::runtime::Runtime, port: u16) -> bool {
     runtime.block_on(async move {
         tokio::time::timeout(
             CONNECT_DEADLINE,
-            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, address.port())),
+            tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
         )
         .await
         .is_ok_and(|connected| connected.is_ok())
     })
+}
+
+/// The PORT a published value carries, for a value whose host is one this machine resolves to
+/// its own loopback interface — and `None` for anything else, which is no address of this
+/// emulator ([`crate::elbv2_published_address_enforces_its_web_acl::names_this_machine`], the
+/// one reading of that question this crate holds).
+fn dialable_port(published: &str) -> Option<u16> {
+    let (host, port) = published.rsplit_once(':')?;
+    crate::elbv2_published_address_enforces_its_web_acl::names_this_machine(host)
+        .then(|| port.parse::<u16>().ok())
+        .flatten()
 }
 
 /// How long a connection to the published address is given to be accepted — generous, because
@@ -254,17 +267,17 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                 // really ACCEPTS a connection. What each family then serves on it, over a
                 // dialled connection, is `elbv2_serves_an_instance_targets_own_response.rs`;
                 // what is under test here is the address.
-                let address = dns_name.parse::<std::net::SocketAddr>().ok();
+                let port = dialable_port(&dns_name);
                 assert_eq!(
-                    address.is_some(),
+                    port.is_some(),
                     row.dialable,
                     "case {:?}: expected a dialable published address {}, got {dns_name:?}",
                     row.case,
                     row.dialable
                 );
-                match address {
-                    Some(address) => assert!(
-                        accepts_a_connection(&runtime, address),
+                match port {
+                    Some(port) => assert!(
+                        accepts_a_connection(&runtime, port),
                         "case {:?}: the published address {dns_name} accepted no connection",
                         row.case
                     ),
@@ -317,11 +330,12 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                         row.public_nodes
                     );
                     if let Some(public) = &placed.public_address {
-                        assert!(
-                            public.parse::<std::net::Ipv4Addr>().is_ok(),
-                            "case {:?}: expected a public IPv4 address, got {placed:?}",
-                            row.case
-                        );
+                        let announced = public.parse::<std::net::Ipv4Addr>().unwrap_or_else(|_| {
+                            panic!(
+                                "case {:?}: expected a public IPv4 address, got {placed:?}",
+                                row.case
+                            )
+                        });
                         assert!(
                             !public.starts_with(&prefix),
                             "case {:?}: a public address is not one of the subnet's own, got \
@@ -329,18 +343,16 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                             row.case
                         );
                         // The address the published name resolves to: the node announces the
-                        // address this emulator serves the load balancer at — the address
-                        // whose port the dial above was accepted on — and not an address of
-                        // its own that nothing answers at.
-                        let resolves_to = dns_name
-                            .rsplit_once(':')
-                            .map(|(host, _port)| host.to_string())
-                            .unwrap_or_else(|| dns_name.clone());
+                        // interface this emulator serves the load balancer at — the one the core
+                        // binds its listeners on, which the dial above found the socket at —
+                        // rather than an address of its own that nothing answers at.
                         assert_eq!(
-                            *public, resolves_to,
-                            "case {:?}: expected the node {} to announce the address {dns_name} \
-                             resolves to, got {placed:?}",
-                            row.case, placed.id
+                            announced,
+                            std::net::Ipv4Addr::LOCALHOST,
+                            "case {:?}: expected the node {} to announce the interface \
+                             {dns_name} is served on, got {placed:?}",
+                            row.case,
+                            placed.id
                         );
                     }
                 }

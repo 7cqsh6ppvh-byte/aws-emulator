@@ -2054,6 +2054,7 @@ mod tests {
             name: String::new(),
             region: "us-east-1".to_string(),
             dns_name: String::new(),
+            served_authority: String::new(),
             created_time: SystemTime::UNIX_EPOCH,
             scheme: Some("internal".to_string()),
             vpc_id: None,

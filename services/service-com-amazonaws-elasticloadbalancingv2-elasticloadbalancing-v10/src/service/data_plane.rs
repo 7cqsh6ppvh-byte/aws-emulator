@@ -1506,7 +1506,10 @@ async fn deliver_access_log(
                 Some((
                     destination,
                     super::access_logs::load_balancer_id(&record.arn),
-                    host_only(&record.dns_name).to_string(),
+                    // The ADDRESS this emulator answers the load balancer at, which is what
+                    // a record of its own names the node by — never the name it publishes
+                    // ([`crate::state::served_node_address`], the one reading of it).
+                    crate::state::served_node_address(record).unwrap_or_default(),
                     listener.and_then(|listener| listener.protocol.clone()),
                     listener.and_then(|listener| listener.port),
                 ))

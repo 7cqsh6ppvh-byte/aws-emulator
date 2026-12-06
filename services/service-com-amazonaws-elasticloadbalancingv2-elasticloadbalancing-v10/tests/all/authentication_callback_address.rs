@@ -153,10 +153,10 @@ async fn the_announced_callback_carries_the_address_the_client_dialled() {
     settle(&engine, &lb_arn, SystemTime::now() - Duration::from_secs(1));
 
     // The address this emulator opened for the load balancer, which is the one a client that
-    // honours its published name dials: a `host:port` of this machine, on a port that is not
-    // the one `https` implies, so a callback on it has to carry that port.
+    // honours its published name dials: the name it publishes on a port of this machine that
+    // is not the one `https` implies, so a callback on it has to carry that port.
     assert!(
-        published.parse::<std::net::SocketAddr>().is_ok(),
+        crate::load_balancer_dns_name_form::is_reachable_authority(&published),
         "setup: expected the published address to be one a client can dial, got {published:?}"
     );
     let prefixed = format!("/_aws/elasticloadbalancing/{published}/hosted");

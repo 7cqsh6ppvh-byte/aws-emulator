@@ -480,16 +480,12 @@ struct Served {
 /// The port of a published address, which is the port a client dials on loopback.
 ///
 /// The core binds the listener it opens for a load balancer on loopback, so only the PORT is
-/// taken from the published authority — and the assertion that the authority is an address at
-/// all is what pins the published value to one a client can dial.
+/// taken from the published authority — and the assertion that the authority names a host this
+/// machine resolves to that interface, with a port on it, is what pins the published value to
+/// one a client can dial (the one reading of that question this crate holds,
+/// `crate::elbv2_published_address_enforces_its_web_acl::dialable_port`).
 fn published_port(case: &str, published: &str) -> u16 {
-    published
-        .parse::<std::net::SocketAddr>()
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: the published address {published:?} is no address a client can \
-                    dial: {error}")
-        })
-        .port()
+    crate::elbv2_published_address_enforces_its_web_acl::dialable_port(case, published)
 }
 
 /// Dial the published address, complete a TLS handshake asking for `server_name`, send

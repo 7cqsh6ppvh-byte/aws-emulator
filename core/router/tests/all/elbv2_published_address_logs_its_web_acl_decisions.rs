@@ -38,7 +38,7 @@
 //! the action applied (`BLOCK`, `ALLOW`), and a configuration that keeps components of the
 //! request out of its records (`RedactedFields`).
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -508,41 +508,12 @@ async fn wait_until_active(router: &MultiServiceRouter, arn: &str) {
 }
 
 /// The PORT of the address a load balancer published, read as the assertion that the address
-/// is one of this emulator's own: a `host:port` on the LOOPBACK interface the core binds its
-/// listeners on by default — `127.0.0.1`, or `[::1]` where that interface is IPv6 — rather
-/// than a name in Elastic Load Balancing's own zone, which resolves to nothing on this
-/// machine. The host is asserted here and the port is what the dial needs.
+/// is one of this emulator's own — the one reading of that question this crate holds
+/// (`crate::elbv2_published_address_enforces_its_web_acl::dialable_port`): a `host:port` whose
+/// host resolves to the interface the core binds its listeners on, rather than a name in
+/// Elastic Load Balancing's own zone, which resolves to nothing on this machine.
 fn dialable_port(case: &str, published: &str) -> u16 {
-    let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: the published address {published:?} names no port at all, so no \
-             client can dial it"
-        )
-    });
-    let address: IpAddr = host
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .parse()
-        .unwrap_or_else(|error| {
-            panic!(
-                "case {case:?}: the published address {published:?} names {host:?} where an \
-                 address of this emulator belongs, not a host in the service's own zone which \
-                 resolves to nothing on this machine: {error}"
-            )
-        });
-    assert!(
-        address.is_loopback(),
-        "case {case:?}: the published address {published:?} must name the interface the core \
-         binds its listeners on, which is loopback unless the operator names another, got \
-         {host:?}"
-    );
-    let port = port.parse::<u16>().unwrap_or_else(|error| {
-        panic!(
-            "case {case:?}: the published address {published:?} names {port:?} where a port \
-             belongs: {error}"
-        )
-    });
-    port
+    crate::elbv2_published_address_enforces_its_web_acl::dialable_port(case, published)
 }
 
 /// What one answer on the published address carried: its status line and the rest of it.

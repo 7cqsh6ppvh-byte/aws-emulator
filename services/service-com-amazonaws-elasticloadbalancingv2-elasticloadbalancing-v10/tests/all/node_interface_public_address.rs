@@ -296,33 +296,32 @@ fn announced(interfaces: &[::aws_sdk_ec2::types::NetworkInterface]) -> BTreeSet<
         .collect()
 }
 
-/// The published value split into the host a client resolves and the port the socket this
-/// emulator serves the load balancer on answers at — `None` for a published name that is no
-/// address of this emulator at all, which is what a family that gets no socket publishes.
-fn served_address(dns_name: &str) -> Option<(String, u16)> {
-    let address: std::net::SocketAddr = dns_name.parse().ok()?;
-    Some((address.ip().to_string(), address.port()))
+/// The port the socket this emulator serves the load balancer on answers at, read off the
+/// value it published — `None` for a published value carrying no port at all, which is what a
+/// load balancer this emulator opened no socket for publishes.
+fn served_port(dns_name: &str) -> Option<u16> {
+    let (_host, port) = crate::load_balancer_dns_name_form::published_host_and_port(dns_name);
+    port.filter(|port| *port > 0)
 }
 
-/// Assert that the address a node ANNOUNCES is an address of THIS machine, and that the
-/// socket the load balancer publishes really answers on the port that published value carries.
+/// Assert that the address a node ANNOUNCES is the interface this emulator serves the load
+/// balancer on, and that the load balancer really answers there on the port its published
+/// value carries.
 ///
-/// What the announced address IS is decided by the caller's own equality assertion against the
-/// published host; what this adds is that the value is an address of the loopback interface the
-/// core binds its listeners on — never a routable-looking literal nothing here answers at — and
-/// that a connection on the published port is accepted, so a published value behind which no
-/// socket was opened fails the suite. Only the PORT is taken from the published value for the
-/// dial, exactly as the crate's own exchange does
-/// (`published_address_by_family_and_scheme::accepts_a_connection`) and as the router's own
-/// suite does: the core binds its listeners on this machine, so the dial names the loopback
-/// literal itself.
+/// The announced address is held to the loopback interface the core binds its listeners on
+/// (`EMULATOR_BIND_ADDRESS`, `127.0.0.1` by default) and the dial is made to that same
+/// interface on the published port: that is what makes the two values ONE — a client that read
+/// a zonal entry point out of the account's EC2 inventory reaches the very socket a client that
+/// resolved the published name does, rather than an address at most one of which is served.
 async fn accepts_a_connection(case: &str, address: &str, port: u16) {
     let announced: std::net::Ipv4Addr = address.parse().unwrap_or_else(|error| {
         panic!("case {case:?}: expected an announced IPv4 address, got {address:?} ({error})")
     });
-    assert!(
-        announced.is_loopback(),
-        "case {case:?}: expected an address on an interface of this machine, got {announced}"
+    assert_eq!(
+        announced,
+        std::net::Ipv4Addr::LOCALHOST,
+        "case {case:?}: expected the node to announce the interface the core binds its listeners \
+         on, got {announced}"
     );
     let dialed = tokio::time::timeout(
         BUDGET,
@@ -355,34 +354,38 @@ async fn assert_nodes_announce_the_published_address(
         interface_description(&publication.arn)
     );
     let announced = announced(&interfaces);
-    let resolves_to: BTreeSet<String> = match (public_nodes, served_address(&publication.dns_name))
-    {
-        // A load balancer whose nodes carry public addresses publishes the address this
-        // emulator serves it at, and that one address is what its name resolves to.
-        (true, Some((host, _port))) => BTreeSet::from([host]),
+    let port = served_port(&publication.dns_name);
+    match (public_nodes, port) {
+        // A load balancer whose nodes carry public addresses announces the ONE address this
+        // emulator serves it at — the address its published name resolves to — and that
+        // address answers on the port its published value carries.
+        (true, Some(port)) => {
+            assert_eq!(
+                announced.len(),
+                1,
+                "case {case:?}: expected the nodes to announce the one address {:?} resolves \
+                 to, got {announced:?}",
+                publication.dns_name
+            );
+            for address in &announced {
+                accepts_a_connection(case, address, port).await;
+            }
+        }
         // A public placement this emulator serves at no address of its own would resolve to
         // the addresses of Amazon's pool its nodes were given, which a client cannot reach:
-        // no row of this suite is in that position, so the published value is held to being
-        // an address.
+        // no row of this suite is in that position, so the published value is held to naming
+        // the port this emulator answers it on.
         (true, None) => panic!(
-            "case {case:?}: expected the published value to be an address this emulator \
-             serves, got {:?}",
+            "case {case:?}: expected the published value to carry the port this emulator \
+             serves it on, got {:?}",
             publication.dns_name
         ),
         // "The nodes of an internal load balancer have only private IP addresses", and a
         // Gateway Load Balancer's carry none either.
-        (false, _) => BTreeSet::new(),
-    };
-    assert_eq!(
-        announced, resolves_to,
-        "case {case:?}: expected the nodes to announce exactly the address {:?} resolves to, \
-         got {announced:?}",
-        publication.dns_name
-    );
-    for address in &announced {
-        let (_host, port) = served_address(&publication.dns_name)
-            .unwrap_or_else(|| panic!("case {case:?}: no served port in {:?}", publication.dns_name));
-        accepts_a_connection(case, address, port).await;
+        (false, _) => assert!(
+            announced.is_empty(),
+            "case {case:?}: expected the nodes to announce no public address, got {announced:?}"
+        ),
     }
     // The published value is one value: a later read of the load balancer reports the same
     // name the nodes were judged against.

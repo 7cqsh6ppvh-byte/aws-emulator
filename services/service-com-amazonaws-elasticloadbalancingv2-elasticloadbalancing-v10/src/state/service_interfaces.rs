@@ -72,19 +72,20 @@ pub fn interface_description(record: &LoadBalancerRecord) -> String {
 }
 
 /// The address this emulator SERVES the load balancer `record` at — the address its
-/// published name resolves to — or `None` for a load balancer published under a name of
-/// Elastic Load Balancing's own zone, which this emulator serves nothing at.
+/// published name resolves to — or `None` for a load balancer this emulator serves at no
+/// address of its own, which is one of an engine that vends no listeners.
 ///
-/// `LoadBalancer$DNSName` is the address a client is handed, and a load balancer whose
-/// listeners carry traffic publishes the address of the socket this emulator serves it on
-/// ([`super::load_balancer_endpoint`]). A NODE of that load balancer is reached at the very
-/// same place — there is one address the load balancer answers at here — so the address its
-/// name resolves to and the address its node interface announces are read off that ONE
-/// value instead of being minted twice. The port the published value carries belongs to the
-/// socket and not to the node, so what a node announces is the HOST of it.
+/// `LoadBalancer$DNSName` is the NAME a client is handed, and the address that name resolves
+/// to is the socket this emulator opened for the load balancer, recorded beside the name as
+/// the record's `served_authority` ([`super::load_balancer_endpoint`]). A NODE of that load
+/// balancer is reached at the very same place — there is one address the load balancer
+/// answers at here — so the address its name resolves to and the address its node interface
+/// announces are read off that ONE value instead of being minted twice. The port that value
+/// carries belongs to the socket and not to the node, so what a node announces is the HOST
+/// of it.
 #[must_use]
 pub fn served_node_address(record: &LoadBalancerRecord) -> Option<String> {
-    let host = ::service_common::data_plane_addressing::host_only(&record.dns_name);
+    let host = ::service_common::data_plane_addressing::host_only(&record.served_authority);
     host.parse::<::std::net::Ipv4Addr>()
         .ok()
         .map(|address| address.to_string())
