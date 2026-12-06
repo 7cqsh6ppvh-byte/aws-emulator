@@ -235,19 +235,48 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
     ))
 }
 
-/// `NotFoundException`'s payload for a well-formed id that names no stored connector group.
-///
-/// The same two parts as a connector's — the resource class and the quoted id — in the
-/// sentence the wire words for a GROUP, which is not the connector's sentence: a refusal
-/// states the resource class it could not resolve, and each class's sentence is stated here
-/// once rather than per operation. The fixed half is the one the wire answers a read of a
-/// group id nothing holds with, recorded in the
-/// `chime-sdk-voice.voice-connector-group-with-members-delete-rejected` unit of the
-/// `simparity-behavioral-aws-v1` corpus (which reads a group back after deleting it); the id
-/// is the request's.
-pub fn voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
+// The three sentences a Voice Connector GROUP's not-found refusal is worded with.
+//
+// A group id that resolves to nothing is refused by the three operations that take one in
+// their URI label — the read, the update and the delete — and each of them words the
+// sentence ITSELF on the wire: they agree on the status (404), the class
+// (`NotFoundException`) and the `Code` ([`NOT_FOUND_CODE`]), and differ in the phrase that
+// names the id, in its capitalisation and in whether the id is quoted. So the sentence
+// belongs to the OPERATION rather than to the resource: one helper per operation below,
+// each the one place that operation's wording is written, all three built through
+// [`not_found`] so the code they carry still cannot drift apart.
+//
+// The fixed halves are the ones recorded for each of these three operations in the
+// `chime-sdk-voice-voice-connector-group-not-found-and-list` and
+// `chime-sdk-voice-voice-connector-group-validation-and-not-found` traces of the
+// `simparity-wire-aws-v1` corpus; the only variable part of each is the id the request's
+// URI label carried.
+
+/// `NotFoundException`'s payload for a READ of a group id that names no stored group:
+/// `GetVoiceConnectorGroup`'s own sentence, which names the id by the input member's own
+/// words and quotes it.
+pub fn get_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
     not_found(format!(
-        "Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'"
+        "Could not find VoiceConnectorGroup for voice connector group id \
+         '{voice_connector_group_id}'"
+    ))
+}
+
+/// `NotFoundException`'s payload for an UPDATE of a group id that names no stored group:
+/// `UpdateVoiceConnectorGroup`'s own sentence, which appends the id BARE — neither labelled
+/// nor quoted.
+pub fn update_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
+    not_found(format!(
+        "Could not find VoiceConnectorGroup for {voice_connector_group_id}"
+    ))
+}
+
+/// `NotFoundException`'s payload for a DELETE of a group id that names no stored group:
+/// `DeleteVoiceConnectorGroup`'s own sentence, which labels the id `ID` in upper case, with
+/// no colon, and quotes it.
+pub fn delete_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
+    not_found(format!(
+        "Could not find VoiceConnectorGroup for ID '{voice_connector_group_id}'"
     ))
 }
 

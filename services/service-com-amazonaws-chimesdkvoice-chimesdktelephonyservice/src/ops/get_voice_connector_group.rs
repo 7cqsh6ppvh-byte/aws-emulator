@@ -165,7 +165,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(&input.voice_connector_group_id)
         else {
             return Err(GetVoiceConnectorGroupErrorModeled::NotFoundException(
-                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+                crate::state::get_voice_connector_group_not_found(
+                    &input.voice_connector_group_id,
+                ),
             )
             .into());
         };

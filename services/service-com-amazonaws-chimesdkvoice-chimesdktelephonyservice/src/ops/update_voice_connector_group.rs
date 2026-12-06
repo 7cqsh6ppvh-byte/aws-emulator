@@ -199,7 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .contains_key(&input.voice_connector_group_id)
         {
             return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
-                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+                crate::state::update_voice_connector_group_not_found(
+                    &input.voice_connector_group_id,
+                ),
             )
             .into());
         }
@@ -222,7 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get_mut(&input.voice_connector_group_id)
         else {
             return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
-                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+                crate::state::update_voice_connector_group_not_found(
+                    &input.voice_connector_group_id,
+                ),
             )
             .into());
         };

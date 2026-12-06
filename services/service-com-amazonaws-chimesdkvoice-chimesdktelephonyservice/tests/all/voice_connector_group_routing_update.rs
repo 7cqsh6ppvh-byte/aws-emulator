@@ -260,8 +260,10 @@ async fn an_update_resolves_the_group_and_its_references() {
             json!(NOT_FOUND_CODE),
             "case {case:?}: expected the {NOT_FOUND_CODE} code, got {body}"
         );
-        let expected =
-            format!("Could not find VoiceConnectorGroup for Id: '{absent_group}'");
+        // The group UPDATE's own sentence, which carries the id bare: the three group
+        // operations word this refusal differently, and
+        // `crate::voice_connector_group_not_found` pins all three.
+        let expected = format!("Could not find VoiceConnectorGroup for {absent_group}");
         assert_eq!(
             body["Message"],
             json!(expected),

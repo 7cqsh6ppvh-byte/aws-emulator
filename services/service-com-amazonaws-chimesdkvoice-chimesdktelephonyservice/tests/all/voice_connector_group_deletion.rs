@@ -387,7 +387,10 @@ async fn deleting_a_group_nothing_holds_is_not_found() {
             json!(NOT_FOUND_CODE),
             "case {case:?}: expected the {NOT_FOUND_CODE} code, got {body}"
         );
-        let expected = format!("Could not find VoiceConnectorGroup for Id: '{id}'");
+        // The group DELETE's own sentence, which labels the id in upper case: the three group
+        // operations word this refusal differently, and
+        // `crate::voice_connector_group_not_found` pins all three.
+        let expected = format!("Could not find VoiceConnectorGroup for ID '{id}'");
         assert_eq!(
             body["Message"],
             json!(expected),
