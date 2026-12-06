@@ -1323,6 +1323,79 @@ const PUBLISHED_DESCRIPTIONS: &[PublishedDescription] = &[
         description: "This AWS control checks whether Amazon GuardDuty is enabled in \
                       your AWS account and region.",
     },
+    // Controls the catalog publishes over AWS Config managed rules carry the implementing
+    // rule's own published description — the published name followed by the rule's
+    // compliance criterion — while the one Control Tower publishes carries Control
+    // Tower's own description of the governance it provides.
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "busl8v9ammpova2fu55ho38xr",
+        description: "Checks if Amazon OpenSearch Service domains are configured to send \
+                      logs to Amazon CloudWatch Logs. This rule is NON_COMPLIANT if \
+                      logging is not configured.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "do409wxz0xclk1rdfnmfnvshi",
+        description: "Checks if enhanced monitoring is enabled for Amazon RDS instances. \
+                      The rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
+                      configuration item of the RDS instance or if 'monitoringInterval' \
+                      does not match the rule parameter value.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "7a1sn8cow33mgz8w5pp5hoyqr",
+        description: "Checks if Amazon Redshift clusters are encrypted. The rule is \
+                      NON_COMPLIANT if an Amazon Redshift cluster is not encrypted or is \
+                      encrypted with a key other than the one provided in the kmsKeyArn \
+                      parameter.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "24izmu4k16gv9tvd7sexnyrfy",
+        description: "Reduce vulnerability from weak authentication by using Multi-Factor \
+                      Authentication (MFA), which adds an extra authentication code on \
+                      top of a user name and password.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "2i4ram4ies12xq8qqfu4sj959",
+        description: "Checks if S3 buckets are publicly accessible. The rule is \
+                      NON_COMPLIANT if an S3 bucket is not listed in the \
+                      excludedPublicBuckets parameter and bucket level settings are \
+                      public.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "733aqnvt31s52f1avti1exmx2",
+        description: "Checks if the S3 buckets are encrypted with AWS Key Management \
+                      Service (AWS KMS). The rule is NON_COMPLIANT if the Amazon S3 \
+                      bucket is not encrypted with an AWS KMS key.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "3b7ib9mi87kcw90atgx2nboax",
+        description: "Checks if an AWS Key Management Service (AWS KMS) key is configured \
+                      for an Amazon SageMaker notebook instance. The rule is \
+                      NON_COMPLIANT if 'KmsKeyId' is not specified for the Amazon \
+                      SageMaker notebook instance.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "csnvrw7mgr6rhsxaubf2tjvor",
+        description: "Checks if security groups allowing unrestricted incoming traffic \
+                      ('0.0.0.0/0' or '::/0') only allow inbound TCP or UDP connections \
+                      on authorized ports. The rule is NON_COMPLIANT if such security \
+                      groups do not have ports specified in the rule parameters.",
+    },
+    PublishedDescription {
+        kind: CONTROL,
+        identifier: "e2295tj5r7h3b8s220ma33bxd",
+        description: "Checks if logging is enabled on AWS WAFv2 regional and global web \
+                      access control lists (web ACLs). The rule is NON_COMPLIANT if the \
+                      logging is enabled but the logging destination does not match the \
+                      value of the parameter.",
+    },
 ];
 
 /// Page sizes the listings below are walked with: the listing's own default page, and a

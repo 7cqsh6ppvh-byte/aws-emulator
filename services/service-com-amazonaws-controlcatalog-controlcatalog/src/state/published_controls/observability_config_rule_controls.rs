@@ -35,9 +35,12 @@
 //!   and the objective whose framework cross-walk it inherits
 //!   (`super::OBJECTIVE_FRAMEWORKS`).
 //!
-//! No row here carries a published catalog record, so each is served under an identifier
-//! minted from its slug and dated from that same slug, which is all a control whose
-//! published record this crate does not hold can be served under.
+//! A control whose published catalog record — the opaque identifier its ARN carries and
+//! the instant the catalog publishes as its release time — this crate records is listed in
+//! [`PUBLISHED_OBSERVABILITY_CATALOG_RECORDS`], read beside the parent table's records; one
+//! it does not is served under an identifier minted from its slug and dated from that same
+//! slug, which is all a control whose published record this crate does not hold can be
+//! served under.
 
 use super::*;
 
@@ -93,15 +96,16 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         name: "Checks if Amazon OpenSearch Service domains are configured to send logs to \
                Amazon CloudWatch Logs",
         description: "Checks if Amazon OpenSearch Service domains are configured to send \
-                      logs to Amazon CloudWatch Logs. The rule is COMPLIANT if a log is \
-                      enabled for an Amazon OpenSearch Service domain. This rule is \
-                      NON_COMPLIANT if logging is not configured.",
+                      logs to Amazon CloudWatch Logs. This rule is NON_COMPLIANT if \
+                      logging is not configured.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("OPENSEARCH_LOGS_TO_CLOUDWATCH"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the tenth of its detective controls over
+        // Amazon OpenSearch Service.
+        designators: &["CONFIG.OPENSEARCH.DT.10"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -112,18 +116,20 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "wafv2-logging-enabled",
-        name: "Checks whether logging is enabled on AWS Web Application Firewall (WAFV2) \
-               regional and global web access control list (ACLs)",
-        description: "Checks whether logging is enabled on AWS Web Application Firewall \
-                      (WAFV2) regional and global web access control list (ACLs). The rule \
-                      is NON_COMPLIANT if the logging is enabled but the logging \
-                      destination does not match the value of the parameter.",
+        name: "Checks if logging is enabled on AWS WAFv2 regional and global web access \
+               control lists (web ACLs)",
+        description: "Checks if logging is enabled on AWS WAFv2 regional and global web \
+                      access control lists (web ACLs). The rule is NON_COMPLIANT if the \
+                      logging is enabled but the logging destination does not match the \
+                      value of the parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("WAFV2_LOGGING_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the first of its detective controls over
+        // AWS WAFv2.
+        designators: &["CONFIG.WAFV2.DT.1"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -221,18 +227,19 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "rds-enhanced-monitoring-enabled",
-        name: "Checks whether enhanced monitoring is enabled for Amazon Relational \
-               Database Service (Amazon RDS) instances",
-        description: "Checks whether enhanced monitoring is enabled for Amazon Relational \
-                      Database Service (Amazon RDS) instances. The rule is NON_COMPLIANT \
-                      if 'monitoringInterval' is '0' in the configuration item of the RDS \
-                      instance.",
+        name: "Checks if enhanced monitoring is enabled for Amazon RDS instances",
+        description: "Checks if enhanced monitoring is enabled for Amazon RDS instances. \
+                      The rule is NON_COMPLIANT if 'monitoringInterval' is '0' in the \
+                      configuration item of the RDS instance or if 'monitoringInterval' \
+                      does not match the rule parameter value.",
         behavior: DETECTIVE,
         severity: LOW,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("RDS_ENHANCED_MONITORING_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the forty-ninth of its detective controls
+        // over Amazon RDS.
+        designators: &["CONFIG.RDS.DT.49"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -240,5 +247,33 @@ pub(super) const PUBLISHED_OBSERVABILITY_CONTROLS: &[ControlSeed] = &[
         governed_providers: AWS,
         implements: "asset-performance-management",
         frameworks: NO_FRAMEWORK_ITEMS,
+    },
+];
+
+/// The published catalog record of every control in this file that this catalog records
+/// one for, read together with [`super::PUBLISHED_CATALOG_RECORDS`].
+///
+/// Source and rule are the parent table's: the opaque identifier the control's published
+/// ARN carries and the instant the catalog publishes as its release time are the catalog's
+/// own published facts, derivable from neither the request nor the row, and one identifier
+/// names the control for every caller, in every partition and on every run. The identifier
+/// and the instant are SEPARATE published facts, so a row records the identifier whether or
+/// not this crate holds the instant; a row this table does not name at all is served under
+/// an identifier minted from its slug.
+pub(super) const PUBLISHED_OBSERVABILITY_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "opensearch-logs-to-cloudwatch",
+        identifier: "busl8v9ammpova2fu55ho38xr",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "wafv2-logging-enabled",
+        identifier: "e2295tj5r7h3b8s220ma33bxd",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "rds-enhanced-monitoring-enabled",
+        identifier: "do409wxz0xclk1rdfnmfnvshi",
+        release_time: None,
     },
 ];

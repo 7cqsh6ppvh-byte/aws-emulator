@@ -1055,7 +1055,9 @@ const PUBLISHED_IMPLEMENTATION_INVENTORY: &[PublishedImplementation] = &[
     PublishedImplementation {
         rule: "SAGEMAKER_NOTEBOOK_INSTANCE_KMS_KEY_CONFIGURED",
         governed_resources: &["AWS::SageMaker::NotebookInstance"],
-        parameter_requirement_summary: "NONE",
+        // The rule takes the keys a notebook instance's storage volume may be encrypted
+        // with as its input parameter, as the rule over endpoint configurations does.
+        parameter_requirement_summary: "OPTIONAL",
         severity: "MEDIUM",
         scope: "REGIONAL",
     },
@@ -1305,13 +1307,28 @@ async fn a_filter_naming_a_published_implementation_answers_with_its_control_row
             let description = control["Description"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case}: a control carries its description"));
-            // The published description is the implementing rule's own text, whose first
-            // sentence is the control's published name.
-            assert!(
-                description.starts_with(name) && description.len() > name.len(),
-                "case {case}: expected a description opening with the published name \
-                 {name:?}, got {description:?}"
-            );
+            // Whose text it is follows from the surface that PUBLISHES the control: a
+            // control published under a `CONFIG.…` designator carries the implementing
+            // rule's own text, whose first sentence is the control's published name, while
+            // one Control Tower publishes (an `AWS-GR_…` designator) carries Control
+            // Tower's own description of the governance it provides, which need not
+            // restate the name.
+            let control_tower_published = strings(control, "Aliases")
+                .iter()
+                .any(|alias| alias.starts_with("AWS-GR_"));
+            if control_tower_published {
+                assert!(
+                    !description.is_empty(),
+                    "case {case}: expected the description Control Tower publishes for \
+                     this control, got {description:?}"
+                );
+            } else {
+                assert!(
+                    description.starts_with(name) && description.len() > name.len(),
+                    "case {case}: expected a description opening with the published name \
+                     {name:?}, got {description:?}"
+                );
+            }
             let severity = control["Severity"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case}: a control carries its severity"));

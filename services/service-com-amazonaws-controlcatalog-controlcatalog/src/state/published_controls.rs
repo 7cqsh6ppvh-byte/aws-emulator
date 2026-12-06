@@ -3011,8 +3011,10 @@ pub(super) fn published_catalog_records() -> impl Iterator<Item = &'static Publi
 {
     PUBLISHED_CATALOG_RECORDS
         .iter()
+        .chain(access_exposure_config_rule_controls::PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS)
         .chain(config_rule_controls::PUBLISHED_CONFIG_RULE_CATALOG_RECORDS)
         .chain(data_protection_config_rule_controls::PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS)
+        .chain(observability_config_rule_controls::PUBLISHED_OBSERVABILITY_CATALOG_RECORDS)
 }
 
 /// The opaque catalog identifier published for the control `slug` names, or `None` when
@@ -3187,6 +3189,12 @@ const CONFIG_RULE_PARAMETERS: &[(&str, &[(&str, &str)])] = &[
     // The keys an endpoint configuration may be encrypted with.
     (
         "SAGEMAKER_ENDPOINT_CONFIGURATION_KMS_KEY_CONFIGURED",
+        &[("kmsKeyArns", OPTIONAL)],
+    ),
+    // The keys a notebook instance's storage volume may be encrypted with, as the rule
+    // over endpoint configurations above takes for the same purpose.
+    (
+        "SAGEMAKER_NOTEBOOK_INSTANCE_KMS_KEY_CONFIGURED",
         &[("kmsKeyArns", OPTIONAL)],
     ),
     // The customer managed keys a secret may be encrypted with.

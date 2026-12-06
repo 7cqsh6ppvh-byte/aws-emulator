@@ -17,9 +17,13 @@
 //! * `implementation_identifier` is the AWS Config managed rule identifier that
 //!   implements the control, which is also the value an `Implementations.Identifiers`
 //!   filter selects the control by.
-//! * `name` and `description` are the implementing managed rule's own published title and
-//!   description, reproduced and never re-worded: the first sentence is the control's
-//!   published name, followed by the rule's own compliance criterion.
+//! * `name` and `description` are the control's PUBLISHED text: the implementing managed
+//!   rule's own published title and description for a control the catalog publishes under
+//!   a `CONFIG.…` designator — the first sentence is the control's published name,
+//!   followed by the rule's own compliance criterion — and Amazon Web Services Control
+//!   Tower's own control name and description for a control Control Tower publishes (a row
+//!   carrying a `control_tower_identifier`). Either way they are reproduced and never
+//!   re-worded.
 //! * `designators` is empty on a row whose published `CONFIG.…` designator this crate
 //!   does not record, because a designator is catalog content and a lookup key a client
 //!   joins on, so one the catalog publishes but this crate does not record is left ABSENT
@@ -35,9 +39,12 @@
 //!   and the objective whose framework cross-walk it inherits
 //!   (`super::OBJECTIVE_FRAMEWORKS`).
 //!
-//! No row here carries a published catalog record, so each is served under an identifier
-//! minted from its slug and dated from that same slug, which is all a control whose
-//! published record this crate does not hold can be served under.
+//! A control whose published catalog record — the opaque identifier its ARN carries and
+//! the instant the catalog publishes as its release time — this crate records is listed in
+//! [`PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS`], read beside the parent table's records;
+//! one it does not is served under an identifier minted from its slug and dated from that
+//! same slug, which is all a control whose published record this crate does not hold can
+//! be served under.
 
 use super::*;
 
@@ -57,7 +64,9 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the thirteenth of its detective controls
+        // over Amazon S3.
+        designators: &["CONFIG.S3.DT.13"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -131,18 +140,21 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     // --- the ports a security group leaves open ------------------------------
     ControlSeed {
         slug: "vpc-sg-open-only-to-authorized-ports",
-        name: "Checks if any security groups with inbound 0.0.0.0/0 have TCP or UDP ports \
-               accessible",
-        description: "Checks if any security groups with inbound 0.0.0.0/0 have TCP or UDP \
-                      ports accessible. The rule is NON_COMPLIANT when a security group \
-                      with inbound 0.0.0.0/0 has a port accessible which is not specified \
-                      in the rule parameters.",
+        name: "Checks if security groups allowing unrestricted incoming traffic \
+               ('0.0.0.0/0' or '::/0') only allow inbound TCP or UDP connections on \
+               authorized ports",
+        description: "Checks if security groups allowing unrestricted incoming traffic \
+                      ('0.0.0.0/0' or '::/0') only allow inbound TCP or UDP connections on \
+                      authorized ports. The rule is NON_COMPLIANT if such security groups \
+                      do not have ports specified in the rule parameters.",
         behavior: DETECTIVE,
         severity: HIGH,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the fiftieth of its detective controls
+        // over Amazon EC2.
+        designators: &["CONFIG.EC2.DT.50"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -154,16 +166,18 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
     // --- how an identity proves itself, and how much it may do ---------------
     ControlSeed {
         slug: "root-account-mfa-enabled",
-        name: "Checks if the root user of your AWS account requires multi-factor \
-               authentication for console sign-in",
-        description: "Checks if the root user of your AWS account requires multi-factor \
-                      authentication for console sign-in. The rule is NON_COMPLIANT if the \
-                      MFA device is not enabled for the root user.",
+        // Control Tower's own published control name and description, which is what the
+        // catalog publishes for the control it publishes under an `AWS-GR_…` designator —
+        // not the implementing AWS Config managed rule's wording.
+        name: "Enable MFA for the root user",
+        description: "Reduce vulnerability from weak authentication by using Multi-Factor \
+                      Authentication (MFA), which adds an extra authentication code on top \
+                      of a user name and password.",
         behavior: DETECTIVE,
         severity: CRITICAL,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("ROOT_ACCOUNT_MFA_ENABLED"),
-        control_tower_identifier: None,
+        control_tower_identifier: Some("AWS-GR_ROOT_ACCOUNT_MFA_ENABLED"),
         designators: NO_DESIGNATORS,
         scope: GLOBAL,
         deployable_regions: NO_REGIONS,
@@ -215,5 +229,36 @@ pub(super) const PUBLISHED_ACCESS_EXPOSURE_CONTROLS: &[ControlSeed] = &[
         governed_providers: AWS,
         implements: "privileged-access-approval",
         frameworks: NO_FRAMEWORK_ITEMS,
+    },
+];
+
+/// The published catalog record of every control in this file that this catalog records
+/// one for, read together with [`super::PUBLISHED_CATALOG_RECORDS`].
+///
+/// Source and rule are the parent table's: the opaque identifier the control's published
+/// ARN carries and the instant the catalog publishes as its release time are the catalog's
+/// own published facts, derivable from neither the request nor the row, and one identifier
+/// names the control for every caller, in every partition and on every run. The identifier
+/// and the instant are SEPARATE published facts, so a row records the identifier whether or
+/// not this crate holds the instant; a row this table does not name at all is served under
+/// an identifier minted from its slug.
+pub(super) const PUBLISHED_ACCESS_EXPOSURE_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
+        slug: "s3-bucket-level-public-access-prohibited",
+        identifier: "2i4ram4ies12xq8qqfu4sj959",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "vpc-sg-open-only-to-authorized-ports",
+        identifier: "csnvrw7mgr6rhsxaubf2tjvor",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "root-account-mfa-enabled",
+        identifier: "24izmu4k16gv9tvd7sexnyrfy",
+        // The instant the catalog dates this Control Tower control with, which is the one
+        // it also dates the controls over public S3 access and the two over remote console
+        // ports with (see `super::PUBLISHED_CATALOG_RECORDS`): one instant for one release.
+        release_time: Some(1_542_240_000),
     },
 ];

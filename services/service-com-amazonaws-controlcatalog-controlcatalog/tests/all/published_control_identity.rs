@@ -427,6 +427,105 @@ const PUBLISHED_CONTROLS: &[PublishedControl] = &[
         governed_resources: &["AWS::RDS::DBInstance"],
         implementation: (CONFIG_RULE, "RDS_INSTANCE_PUBLIC_ACCESS_CHECK"),
     },
+    // Controls the catalog publishes over further AWS Config managed rules, each under the
+    // designator and the opaque identifier the catalog publishes for it: the designator a
+    // client joins the control to its rule by, and the ARN it enables or re-reads the
+    // control by, are catalog content, so neither may be minted locally.
+    PublishedControl {
+        alias: "CONFIG.OPENSEARCH.DT.10",
+        identifier: "busl8v9ammpova2fu55ho38xr",
+        name: "Checks if Amazon OpenSearch Service domains are configured to send logs to \
+               Amazon CloudWatch Logs",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::OpenSearchService::Domain"],
+        implementation: (CONFIG_RULE, "OPENSEARCH_LOGS_TO_CLOUDWATCH"),
+    },
+    PublishedControl {
+        alias: "CONFIG.RDS.DT.49",
+        identifier: "do409wxz0xclk1rdfnmfnvshi",
+        name: "Checks if enhanced monitoring is enabled for Amazon RDS instances",
+        severity: "LOW",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::RDS::DBInstance"],
+        implementation: (CONFIG_RULE, "RDS_ENHANCED_MONITORING_ENABLED"),
+    },
+    PublishedControl {
+        alias: "CONFIG.REDSHIFT.DT.8",
+        identifier: "7a1sn8cow33mgz8w5pp5hoyqr",
+        name: "Checks if Amazon Redshift clusters are encrypted",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::Redshift::Cluster"],
+        implementation: (CONFIG_RULE, "REDSHIFT_CLUSTER_KMS_ENABLED"),
+    },
+    // The root-user MFA guardrail: Control Tower publishes this control, so the catalog
+    // publishes it under Control Tower's own designator and with Control Tower's own
+    // control name, not the implementing rule's wording. The root user's own credentials
+    // are represented by no available resource type, so its governed-resource list is
+    // empty.
+    PublishedControl {
+        alias: "AWS-GR_ROOT_ACCOUNT_MFA_ENABLED",
+        identifier: "24izmu4k16gv9tvd7sexnyrfy",
+        name: "Enable MFA for the root user",
+        severity: "CRITICAL",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &[],
+        implementation: (CONFIG_RULE, "ROOT_ACCOUNT_MFA_ENABLED"),
+    },
+    PublishedControl {
+        alias: "CONFIG.S3.DT.13",
+        identifier: "2i4ram4ies12xq8qqfu4sj959",
+        name: "Checks if S3 buckets are publicly accessible",
+        severity: "HIGH",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::S3::Bucket"],
+        implementation: (CONFIG_RULE, "S3_BUCKET_LEVEL_PUBLIC_ACCESS_PROHIBITED"),
+    },
+    PublishedControl {
+        alias: "CONFIG.S3.DT.19",
+        identifier: "733aqnvt31s52f1avti1exmx2",
+        name: "Checks if the S3 buckets are encrypted with AWS Key Management Service \
+               (AWS KMS)",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::S3::Bucket"],
+        implementation: (CONFIG_RULE, "S3_DEFAULT_ENCRYPTION_KMS"),
+    },
+    PublishedControl {
+        alias: "CONFIG.SAGEMAKER.DT.3",
+        identifier: "3b7ib9mi87kcw90atgx2nboax",
+        name: "Checks if an AWS Key Management Service (AWS KMS) key is configured for an \
+               Amazon SageMaker notebook instance",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::SageMaker::NotebookInstance"],
+        implementation: (
+            CONFIG_RULE,
+            "SAGEMAKER_NOTEBOOK_INSTANCE_KMS_KEY_CONFIGURED",
+        ),
+    },
+    PublishedControl {
+        alias: "CONFIG.EC2.DT.50",
+        identifier: "csnvrw7mgr6rhsxaubf2tjvor",
+        name: "Checks if security groups allowing unrestricted incoming traffic \
+               ('0.0.0.0/0' or '::/0') only allow inbound TCP or UDP connections on \
+               authorized ports",
+        severity: "HIGH",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::EC2::SecurityGroup"],
+        implementation: (CONFIG_RULE, "VPC_SG_OPEN_ONLY_TO_AUTHORIZED_PORTS"),
+    },
+    PublishedControl {
+        alias: "CONFIG.WAFV2.DT.1",
+        identifier: "e2295tj5r7h3b8s220ma33bxd",
+        name: "Checks if logging is enabled on AWS WAFv2 regional and global web access \
+               control lists (web ACLs)",
+        severity: "MEDIUM",
+        parameter_requirement_summary: "OPTIONAL",
+        governed_resources: &["AWS::WAFv2::WebACL"],
+        implementation: (CONFIG_RULE, "WAFV2_LOGGING_ENABLED"),
+    },
 ];
 
 /// The instant the catalog publishes as a control's release time (`CreateTime`), in
@@ -445,6 +544,9 @@ const PUBLISHED_RELEASE_INSTANTS: &[(&str, i64)] = &[
     ("a0ufrfbomg90qbskltuop262u", 1_590_364_800),
     ("8qmzz7l2841u6bvwpkiug38ta", 1_563_408_000),
     ("70u9gks728rcr33237rckvzbo", 1_637_193_600),
+    // The root-user MFA guardrail, released with the controls over public S3 access and
+    // the two over remote console ports, so it carries the instant they carry.
+    ("24izmu4k16gv9tvd7sexnyrfy", 1_542_240_000),
 ];
 
 /// Page sizes the filtered walks below are driven with: the service's own default, one
@@ -1122,3 +1224,4 @@ async fn a_designated_control_is_served_under_its_published_arn_and_designator()
         }
     }
 }
+

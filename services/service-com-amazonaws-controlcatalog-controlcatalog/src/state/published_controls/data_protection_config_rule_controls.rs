@@ -152,20 +152,21 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "redshift-cluster-kms-enabled",
-        name: "Checks if Amazon Redshift clusters are using a specified AWS Key Management \
-               Service (AWS KMS) key for encryption",
-        description: "Checks if Amazon Redshift clusters are using a specified AWS Key \
-                      Management Service (AWS KMS) key for encryption. The rule is \
-                      COMPLIANT if encryption is enabled and the cluster is encrypted with \
-                      the key provided in the kmsKeyArn parameter. The rule is \
-                      NON_COMPLIANT if the cluster is not encrypted or encrypted with \
-                      another key.",
+        name: "Checks if Amazon Redshift clusters are encrypted",
+        // The published name followed by the implementing rule's own compliance
+        // criterion, which names the key the rule takes as its input parameter.
+        description: "Checks if Amazon Redshift clusters are encrypted. The rule is \
+                      NON_COMPLIANT if an Amazon Redshift cluster is not encrypted or is \
+                      encrypted with a key other than the one provided in the kmsKeyArn \
+                      parameter.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("REDSHIFT_CLUSTER_KMS_ENABLED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the eighth of its detective controls over
+        // Amazon Redshift.
+        designators: &["CONFIG.REDSHIFT.DT.8"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -176,17 +177,19 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "s3-default-encryption-kms",
-        name: "Checks whether the Amazon S3 buckets are encrypted with AWS Key Management \
-               Service (AWS KMS)",
-        description: "Checks whether the Amazon S3 buckets are encrypted with AWS Key \
-                      Management Service (AWS KMS). The rule is NON_COMPLIANT if the \
-                      Amazon S3 bucket is not encrypted with an AWS KMS key.",
+        name: "Checks if the S3 buckets are encrypted with AWS Key Management Service \
+               (AWS KMS)",
+        description: "Checks if the S3 buckets are encrypted with AWS Key Management \
+                      Service (AWS KMS). The rule is NON_COMPLIANT if the Amazon S3 \
+                      bucket is not encrypted with an AWS KMS key.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("S3_DEFAULT_ENCRYPTION_KMS"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the nineteenth of its detective controls
+        // over Amazon S3.
+        designators: &["CONFIG.S3.DT.19"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -208,7 +211,9 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
         implementation_type: CONFIG_RULE,
         implementation_identifier: Some("SAGEMAKER_NOTEBOOK_INSTANCE_KMS_KEY_CONFIGURED"),
         control_tower_identifier: None,
-        designators: NO_DESIGNATORS,
+        // The catalog publishes this control as the third of its detective controls over
+        // Amazon SageMaker.
+        designators: &["CONFIG.SAGEMAKER.DT.3"],
         scope: REGIONAL,
         deployable_regions: GENERALLY_AVAILABLE_REGIONS,
         parameters: NO_PARAMETERS,
@@ -290,11 +295,29 @@ pub(super) const PUBLISHED_DATA_PROTECTION_CONTROLS: &[ControlSeed] = &[
 /// Source and rule are the parent table's: the opaque identifier the control's published
 /// ARN carries and the instant the catalog publishes as its release time are the catalog's
 /// own published facts, derivable from neither the request nor the row, and one identifier
-/// names the control for every caller, in every partition and on every run. A row this
-/// table does not name is served under an identifier minted from its slug.
-pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRecord] =
-    &[PublishedCatalogRecord {
+/// names the control for every caller, in every partition and on every run. The identifier
+/// and the instant are SEPARATE published facts, so a row records the identifier whether or
+/// not this crate holds the instant; a row this table does not name at all is served under
+/// an identifier minted from its slug.
+pub(super) const PUBLISHED_DATA_PROTECTION_CATALOG_RECORDS: &[PublishedCatalogRecord] = &[
+    PublishedCatalogRecord {
         slug: "acm-pca-root-ca-disabled",
         identifier: "dko768m656poh0kaq5f16xyzs",
         release_time: Some(1_697_068_800),
-    }];
+    },
+    PublishedCatalogRecord {
+        slug: "redshift-cluster-kms-enabled",
+        identifier: "7a1sn8cow33mgz8w5pp5hoyqr",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "s3-default-encryption-kms",
+        identifier: "733aqnvt31s52f1avti1exmx2",
+        release_time: None,
+    },
+    PublishedCatalogRecord {
+        slug: "sagemaker-notebook-instance-kms-key-configured",
+        identifier: "3b7ib9mi87kcw90atgx2nboax",
+        release_time: None,
+    },
+];

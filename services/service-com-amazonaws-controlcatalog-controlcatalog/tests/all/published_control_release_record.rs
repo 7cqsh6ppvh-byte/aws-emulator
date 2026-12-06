@@ -437,6 +437,17 @@ const PUBLISHED_RECORDS: &[PublishedRecord] = &[
         description: "Checks whether detailed monitoring is enabled for EC2 instances.",
         release_time: 1_479_772_800,
     },
+    // The root-user MFA guardrail, published by Control Tower: its description states the
+    // governance the control provides instead of restating the name, and it carries the
+    // release instant of the controls released with it above.
+    PublishedRecord {
+        identifier: "24izmu4k16gv9tvd7sexnyrfy",
+        name: "Enable MFA for the root user",
+        description: "Reduce vulnerability from weak authentication by using Multi-Factor \
+                      Authentication (MFA), which adds an extra authentication code on \
+                      top of a user name and password.",
+        release_time: 1_542_240_000,
+    },
 ];
 
 /// The implementation type the catalog publishes for a control an AWS Config managed rule
