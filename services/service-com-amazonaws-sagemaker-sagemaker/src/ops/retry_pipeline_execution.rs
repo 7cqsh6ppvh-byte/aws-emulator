@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RetryPipelineExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RetryPipelineExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: re-runs the execution the request names from the steps it did not finish.
+//! A run that succeeded, or one that has not ended, is refused with the sentence SageMaker
+//! words for an action whose status gate the run is outside
+//! ([`crate::state::pipeline_execution_status_refuses`]); a run in one of
+//! [`crate::state::PIPELINE_EXECUTION_RETRYABLE_STATUSES`] is re-run under its OWN ARN,
+//! which is what the call answers. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RetryPipelineExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Retry the execution of the pipeline": the retry resumes the run rather than starting a
+//! second one. The steps are dispatched again from the definition the run was STARTED with
+//! and the parameters it carries — the same reading and the same dispatch a start makes
+//! ([`crate::state::dispatch_pipeline_steps`]) — and a step that already succeeded keeps
+//! the run that performed it, so only the work the run did not finish is performed again
+//! ([`crate::state::PipelineExecution::retry`]). The run returns to `Executing` and the
+//! clock owes its terminal status from this instant, exactly as a start leaves it.
+//!
+//! The pipeline's role is resolved HERE as well, because this is where the steps are
+//! performed again: a run whose role resolved to nothing when it started, under a role that
+//! resolves now, re-runs its steps, and one whose role still resolves to nothing dispatches
+//! nothing and carries that reason again.
+//!
+//! `ClientRequestToken` makes the call idempotent: a retry of the very call that re-ran the
+//! run answers that run's ARN and re-runs nothing further
+//! ([`crate::state::PipelineExecution::retried_by`]).
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +163,278 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RetryPipelineExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RetryPipelineExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RetryPipelineExecution"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        // The steps are performed again AS the pipeline's role, so the role is read off the
+        // stored pipeline here and the guard is given up before IAM is asked, the way the
+        // start resolves the same role: that question reaches another service. Nothing is
+        // asked for a request that re-runs nothing — an execution nothing holds, one in a
+        // status this call does not act on and a retry of the very call that already re-ran
+        // the run never reach a step.
+        let pipeline_role = {
+            let mut store = state.lock();
+            let subject = store
+                .pipeline_executions
+                .get_mut(&input.pipeline_execution_arn)
+                .map(|execution| {
+                    // The terminal status the clock already owed is materialised first: it
+                    // was due at its stored instant whether or not anybody called, so what
+                    // this call acts on is the status the run really is in.
+                    execution.settle_status(now);
+                    RetrySubject {
+                        pipeline_name: execution.pipeline_name.clone(),
+                        replay: execution.retried_by.as_deref()
+                            == Some(input.client_request_token.as_str()),
+                        retryable: execution.status_is_one_of(
+                            &crate::state::PIPELINE_EXECUTION_RETRYABLE_STATUSES,
+                        ),
+                    }
+                });
+            match subject {
+                Some(subject) if subject.retryable && !subject.replay => store
+                    .pipelines
+                    .get(&subject.pipeline_name)
+                    .map(|pipeline| pipeline.role_arn.clone()),
+                _ => None,
+            }
+        };
+        let role_failure_reason = match &pipeline_role {
+            None => None,
+            Some(role_arn) => {
+                crate::state::execution_role_failure_reason(ctx, &region, role_arn).await
+            }
+        };
+
+        // Everything the STORE decides about the re-run — resolving the execution, refusing
+        // one this call does not act on, and dispatching its steps again — happens in
+        // [`retry_run`], which holds the guard for exactly that and gives it up when it
+        // answers: the messages below reach ANOTHER service, so no guard may be held across
+        // them.
+        let retried = retry_run(
+            &state,
+            &input,
+            RunRetry {
+                region: region.clone(),
+                now,
+                pipeline_role,
+                role_failure_reason,
+            },
+        )?;
+        let (arn, deliveries) = match retried {
+            // A retry of the very call that re-ran this run answers its ARN and does
+            // nothing further: the work its steps owed was handed over by the call that
+            // really re-ran it.
+            RetriedRun::Replayed(arn) => {
+                return Ok(RetryPipelineExecutionOutput {
+                    pipeline_execution_arn: Some(arn),
+                });
+            }
+            RetriedRun::Retried { arn, deliveries } => (arn, deliveries),
+        };
+
+        // The work the re-dispatched steps owe their queues, handed over with the store's
+        // guard GIVEN UP: each delivery is another service's whole handler. A queue that
+        // took no message leaves nothing to report that step's token back, so a step whose
+        // work could not be handed over is failed with the reason naming it rather than left
+        // waiting for a worker that was never told.
+        let mut undelivered: Vec<(&str, String)> = Vec::new();
+        for delivery in &deliveries {
+            if let Some(reason) =
+                crate::state::deliver_callback_message(ctx, &region, delivery).await
+            {
+                undelivered.push((delivery.step_name.as_str(), reason));
+            }
+        }
+        if !undelivered.is_empty() {
+            let failed_at = ::std::time::SystemTime::now();
+            let mut store = state.lock();
+            if let Some(execution) = store.pipeline_executions.get_mut(&arn) {
+                for (step_name, reason) in undelivered {
+                    if let Some(step) = execution
+                        .steps
+                        .iter_mut()
+                        .find(|step| step.name == step_name)
+                    {
+                        step.settle(
+                            failed_at,
+                            crate::state::STEP_STATUS_FAILED,
+                            Some(reason),
+                            // Nothing reported this outcome: the run itself failed the step
+                            // because the queue took no message, so there is no call to
+                            // recognise a retry of.
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+
+        crate::state::record_state_change(Self::NAME, &arn, ctx);
+        Ok(RetryPipelineExecutionOutput {
+            // "The Amazon Resource Name (ARN) of the pipeline execution": the retry resumes
+            // the run the request named, so the ARN it answers is that run's own.
+            pipeline_execution_arn: Some(arn),
+        })
     }
+}
+
+/// What the first reading of the store answered about the run a retry names: the pipeline it
+/// belongs to (whose role its steps are performed as), whether this very call has already
+/// re-run it, and whether its current status is one this call acts on.
+struct RetrySubject {
+    pipeline_name: String,
+    replay: bool,
+    retryable: bool,
+}
+
+/// What this call resolved BEFORE it reached the store, and has to carry into it: the Region
+/// the request addressed, the instant the re-run starts, the role the pipeline carried a
+/// moment ago and what this account's IAM answered about it.
+struct RunRetry {
+    region: String,
+    now: ::std::time::SystemTime,
+    pipeline_role: Option<String>,
+    role_failure_reason: Option<String>,
+}
+
+/// What the store answered about a retry: the run it re-ran, with the work that run's
+/// re-dispatched steps owe their queues, or the run a RETRY of this very call had already
+/// re-run.
+enum RetriedRun {
+    Replayed(String),
+    Retried {
+        arn: String,
+        deliveries: Vec<crate::state::CallbackDelivery>,
+    },
+}
+
+/// Re-run the execution the request names, refusing one this call does not act on.
+///
+/// Holds this service's guard for the whole reading — resolving the run, refusing one
+/// outside the status gate and dispatching its steps again are one atomic step — and gives
+/// it up by ANSWERING: the caller hands the messages over, and may not hold a guard while it
+/// calls another service.
+fn retry_run(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsSagemakerSagemakerState>,
+    input: &RetryPipelineExecutionInput,
+    retry: RunRetry,
+) -> Result<RetriedRun, RetryPipelineExecutionError> {
+    let RunRetry {
+        region,
+        now,
+        pipeline_role,
+        role_failure_reason,
+    } = retry;
+    let execution_arn = input.pipeline_execution_arn.as_str();
+    let mut store = state.lock();
+    // The run is this call's subject, so it is resolved first: never a 200 for an ARN
+    // nothing resolves. A deleted pipeline took its executions with it, so one of those is
+    // exactly as unresolvable as a run nobody started.
+    let Some(pipeline_name) = store
+        .pipeline_executions
+        .get(execution_arn)
+        .map(|execution| execution.pipeline_name.clone())
+    else {
+        return Err(RetryPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
+            message: Some(crate::state::does_not_exist(
+                crate::state::PIPELINE_EXECUTION_ENTITY,
+                execution_arn,
+            )),
+        })
+        .into());
+    };
+    // The role the pipeline carries NOW, read under this same guard: the reason IAM answered
+    // travels on this re-run only if the pipeline still carries the very role it was
+    // resolved against, so a pipeline whose role changed in between is never failed over a
+    // value its runs are no longer performed as.
+    let role_now = store
+        .pipelines
+        .get(&pipeline_name)
+        .map(|pipeline| pipeline.role_arn.clone());
+    let Some(execution) = store.pipeline_executions.get_mut(execution_arn) else {
+        return Err(RetryPipelineExecutionErrorModeled::ResourceNotFound(ResourceNotFound {
+            message: Some(crate::state::does_not_exist(
+                crate::state::PIPELINE_EXECUTION_ENTITY,
+                execution_arn,
+            )),
+        })
+        .into());
+    };
+    execution.settle_status(now);
+    // "An idempotent operation completes no more than once": the call that re-ran this run
+    // is recognised by the token it presented, so a retry of it answers that run's ARN and
+    // re-runs nothing.
+    if execution.retried_by.as_deref() == Some(input.client_request_token.as_str()) {
+        return Ok(RetriedRun::Replayed(execution.arn.clone()));
+    }
+    if !execution.status_is_one_of(&crate::state::PIPELINE_EXECUTION_RETRYABLE_STATUSES) {
+        // The run exists and the request is understood; what is wrong is the status the run
+        // is in, which no retry of the call changes — so it travels as the request-level
+        // refusal recorded SageMaker answers it with.
+        return Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::pipeline_execution_status_refuses(
+                execution_arn,
+                &execution.status,
+                &crate::state::PIPELINE_EXECUTION_RETRYABLE_STATUSES,
+                crate::state::PIPELINE_EXECUTION_ACTION_RETRIED,
+            ),
+        ));
+    }
+
+    // "This configuration, if specified, overrides the parallelism configuration of the
+    // parent pipeline": the re-run carries the one this call named, and otherwise keeps the
+    // one the run already had.
+    if let Some(parallelism) = input.parallelism_configuration.clone() {
+        execution.parallelism_configuration = Some(parallelism);
+    }
+
+    // The steps are read from the definition the run was STARTED with and the parameters it
+    // carries — the same reading the start made, with this run's pipeline variables
+    // substituted — so the re-run performs the same steps from the same values, cut down to
+    // the selection where the run selected some.
+    let definition = execution.definition.clone();
+    let parameters = execution.parameters.clone();
+    let selected: ::std::collections::BTreeSet<String> = execution
+        .selective_execution_config
+        .as_ref()
+        .map(|selective| {
+            selective
+                .selected_steps
+                .iter()
+                .map(|step| step.step_name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    let parameter_values = crate::state::pipeline_parameter_values(&definition, &parameters);
+    let to_perform: Vec<crate::state::PipelineStepDeclaration> =
+        crate::state::performed_pipeline_step_declarations(&definition, &parameter_values)
+            .into_iter()
+            .filter(|step| selected.is_empty() || selected.contains(&step.name))
+            .collect();
+    let role_failure_reason =
+        role_failure_reason.filter(|_| pipeline_role.is_some() && pipeline_role == role_now);
+    // A run whose role resolves to NOTHING dispatches none of its steps — a step is
+    // performed AS that role — so it hands no work over to any queue, exactly as the start
+    // leaves such a run.
+    let dispatch = match &role_failure_reason {
+        Some(_) => crate::state::PipelineStepDispatch::nothing_dispatched(to_perform.len()),
+        None => crate::state::dispatch_pipeline_steps(
+            &to_perform,
+            &parameter_values,
+            execution_arn,
+            &region,
+            now,
+        ),
+    };
+    execution.role_failure_reason = role_failure_reason;
+    let deliveries = execution.retry(dispatch, now);
+    execution.retried_by = Some(input.client_request_token.clone());
+    Ok(RetriedRun::Retried {
+        arn: execution.arn.clone(),
+        deliveries,
+    })
 }

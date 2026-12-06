@@ -12,7 +12,9 @@
 //! `SendPipelineExecutionStepSuccess`/`Failure`, and one with nothing waiting is owed
 //! `Stopped` by the clock ([`crate::state::PIPELINE_EXECUTION_STOPS_AFTER`]), which the
 //! reporting operations materialise. A run that has already stopped, succeeded or failed is
-//! past stopping, so the stop of one is the modelled `ConflictException`; a second stop of a
+//! past stopping, so the stop of one is refused with the sentence SageMaker words for a run
+//! whose status an action does not act on
+//! ([`crate::state::pipeline_execution_status_refuses`]); a second stop of a
 //! run already `Stopping` changes nothing and hands no second message over, which is what
 //! `ClientRequestToken`'s idempotency asks for.
 //!
@@ -226,14 +228,18 @@ fn ask_to_stop(
     if execution.status == crate::state::PIPELINE_EXECUTION_STATUS_STOPPING {
         return Ok(Vec::new());
     }
-    if execution.status != crate::state::PIPELINE_EXECUTION_STATUS_EXECUTING {
-        return Err(StopPipelineExecutionErrorModeled::ConflictException(ConflictException {
-            message: Some(crate::state::pipeline_execution_not_stoppable(
+    if !execution.status_is_one_of(&crate::state::PIPELINE_EXECUTION_STOPPABLE_STATUSES) {
+        // The run exists and the request is understood; what is wrong is the status the run
+        // is in, so this is the request-level refusal recorded SageMaker answers it with
+        // rather than the modelled conflict a retry policy would re-attempt.
+        return Err(crate::scaffolded::Scaffolded::validation(
+            crate::state::pipeline_execution_status_refuses(
                 execution_arn,
                 &execution.status,
-            )),
-        })
-        .into());
+                &crate::state::PIPELINE_EXECUTION_STOPPABLE_STATUSES,
+                crate::state::PIPELINE_EXECUTION_ACTION_STOPPED,
+            ),
+        ));
     }
     execution.status = crate::state::PIPELINE_EXECUTION_STATUS_STOPPING.to_string();
     execution.last_modified_time = now;

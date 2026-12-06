@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdatePipelineExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdatePipelineExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: writes the members the request supplies onto the execution it names — the
+//! description, the display name and the parallelism configuration of THAT run — and answers
+//! that run's ARN. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdatePipelineExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Updates a pipeline execution": only the members the call carries are written, so a
+//! member it leaves out keeps the value the run already had and a call carrying none changes
+//! nothing. The run's `LastModifiedTime` moves with the write, which is what the readers
+//! (`DescribePipelineExecution`, `ListPipelineExecutions`) then report.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +147,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdatePipelineExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdatePipelineExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdatePipelineExecution"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        let now = ::std::time::SystemTime::now();
+        {
+            let mut store = state.lock();
+            // The run is this call's subject, so it is resolved first: never a 200 for an
+            // ARN nothing resolves. A deleted pipeline took its executions with it, so one
+            // of those is exactly as unresolvable as a run nobody started.
+            let Some(execution) = store
+                .pipeline_executions
+                .get_mut(&input.pipeline_execution_arn)
+            else {
+                return Err(UpdatePipelineExecutionErrorModeled::ResourceNotFound(
+                    ResourceNotFound {
+                        message: Some(crate::state::does_not_exist(
+                            crate::state::PIPELINE_EXECUTION_ENTITY,
+                            &input.pipeline_execution_arn,
+                        )),
+                    },
+                )
+                .into());
+            };
+            // The terminal status the clock already owed is materialised first: it was due
+            // at its stored instant whether or not anybody called, so this write does not
+            // hold a run in a status it has already left.
+            execution.settle_status(now);
+            // Only what the call carries is written: an absent member leaves the value the
+            // run already had, which is what makes a second call naming one member change
+            // that member alone.
+            let mut written = false;
+            if let Some(description) = input.pipeline_execution_description {
+                execution.description = Some(description);
+                written = true;
+            }
+            if let Some(display_name) = input.pipeline_execution_display_name {
+                execution.display_name = Some(display_name);
+                written = true;
+            }
+            // "This configuration, if specified, overrides the parallelism configuration of
+            // the parent pipeline for this specific run."
+            if let Some(parallelism) = input.parallelism_configuration {
+                execution.parallelism_configuration = Some(parallelism);
+                written = true;
+            }
+            if written {
+                execution.last_modified_time = now;
+            }
+        }
+
+        crate::state::record_state_change(Self::NAME, &input.pipeline_execution_arn, ctx);
+        Ok(UpdatePipelineExecutionOutput {
+            // "The Amazon Resource Name (ARN) of the updated pipeline execution": the run
+            // this call wrote to, which is the one the request named.
+            pipeline_execution_arn: Some(input.pipeline_execution_arn),
+        })
     }
 }

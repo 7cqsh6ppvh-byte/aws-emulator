@@ -992,13 +992,18 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
         .await;
     assert_eq!(
         (status, error_code(&answered).as_str()),
-        (400, "ConflictException"),
-        "case \"stop-terminal\": expected 400 ConflictException, got {status} with {answered}"
-    );
-    assert!(
-        message(&answered).contains(&execution) && message(&answered).contains("Stopped"),
-        "case \"stop-terminal\": the refusal names the run and the status it is in, got \
+        (400, "ValidationException"),
+        "case \"stop-terminal\": expected 400 ValidationException, got {status} with \
          {answered}"
+    );
+    assert_eq!(
+        message(&answered),
+        format!(
+            "Pipeline execution with ARN {execution} status 'Stopped'. Only pipelines with \
+             'Executing' status can be stopped."
+        ),
+        "case \"stop-terminal\": the refusal names the run and quotes the status it is in, \
+         got {answered}"
     );
 }
 
@@ -1044,7 +1049,7 @@ async fn a_stop_resolves_its_run_and_refuses_one_that_has_ended() {
         (
             "a run that has already ended",
             execution.clone(),
-            "ConflictException",
+            "ValidationException",
         ),
     ];
     for (case, arn, expected) in rows {

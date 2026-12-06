@@ -625,6 +625,9 @@ fn start_run(
             skipped_steps: dispatch.skipped,
             // Nobody has asked this run to stop, so the clock owes it no stop.
             stops_at: None,
+            // Nobody has retried this run: it is the first attempt of every step it
+            // dispatched.
+            retried_by: None,
         },
     );
     // `DescribePipeline`'s `LastRunTime` is when the pipeline was last run, which is

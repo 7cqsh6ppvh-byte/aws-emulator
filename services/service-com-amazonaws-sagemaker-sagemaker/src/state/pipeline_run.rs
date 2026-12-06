@@ -613,18 +613,68 @@ pub fn callback_step_names_no_queue() -> String {
         .to_string()
 }
 
-/// How this service states a run a stop cannot act on: the run and the status it is in,
-/// because what a caller acts on is the status that is past stopping.
+/// The statuses a run can still be STOPPED in: a stop acts on a run that is executing, and
+/// a run past that has nothing left to stop.
+pub const PIPELINE_EXECUTION_STOPPABLE_STATUSES: [&str; 1] = [PIPELINE_EXECUTION_STATUS_EXECUTING];
+
+/// The statuses a run can be RETRIED in: the three terminal statuses in which work of the
+/// run is left unfinished, so re-running it has something to do. A run that succeeded, and
+/// one that has not ended, is not retried.
+pub const PIPELINE_EXECUTION_RETRYABLE_STATUSES: [&str; 3] = [
+    PIPELINE_EXECUTION_STATUS_FAILED,
+    PIPELINE_EXECUTION_STATUS_STOPPED,
+    PIPELINE_EXECUTION_STATUS_COMPLETED_WITH_FAILURES,
+];
+
+/// The action [`pipeline_execution_status_refuses`] names in a stop's refusal: what the call
+/// asked of the run, as the sentence spells it.
+pub const PIPELINE_EXECUTION_ACTION_STOPPED: &str = "stopped";
+/// See [`PIPELINE_EXECUTION_ACTION_STOPPED`]: what a retry asked of the run.
+pub const PIPELINE_EXECUTION_ACTION_RETRIED: &str = "retried";
+
+/// How this service refuses an action on a run whose CURRENT STATUS is not one the action
+/// acts on: the execution the request named, the status state holds for it, and the statuses
+/// that action does act on.
 ///
-/// `StopPipelineExecution` stops a run that is executing; a run that has already stopped,
-/// succeeded or failed has nothing left to stop, which is the conflict the modelled
-/// `ConflictException` names.
+/// One sentence for the whole class, as SageMaker Pipelines words it: everything but the ARN
+/// and the status words is fixed text, the ARN comes from the request and the status from the
+/// store, so no refusal carries a value of one run beyond those two. `admitted` is the
+/// action's own status set ([`PIPELINE_EXECUTION_STOPPABLE_STATUSES`],
+/// [`PIPELINE_EXECUTION_RETRYABLE_STATUSES`]) and `action` what the call asked of the run
+/// ([`PIPELINE_EXECUTION_ACTION_STOPPED`], [`PIPELINE_EXECUTION_ACTION_RETRIED`]).
+///
+/// The request is UNDERSTOOD and the ARN really names a run of this account; what is wrong
+/// is the status that run is in, which no retry of the call changes — so it travels as the
+/// request-level refusal (`ValidationException`,
+/// [`crate::scaffolded::Scaffolded::validation`]), the class recorded SageMaker answers it
+/// with, and not as a conflict a retry policy would re-attempt.
 #[must_use]
-pub fn pipeline_execution_not_stoppable(execution_arn: &str, status: &str) -> String {
+pub fn pipeline_execution_status_refuses(
+    execution_arn: &str,
+    status: &str,
+    admitted: &[&str],
+    action: &str,
+) -> String {
+    let admitted = quoted_statuses(admitted);
     format!(
-        "Pipeline execution {execution_arn} is {status}, so it is not executing and cannot \
-         be stopped."
+        "Pipeline execution with ARN {execution_arn} status '{status}'. Only pipelines with \
+         {admitted} status can be {action}."
     )
+}
+
+/// The statuses an action admits, each quoted, as the refusal above lists them: one on its
+/// own, two joined by `or`, and more as a comma-separated list whose last entry `or`
+/// introduces.
+fn quoted_statuses(statuses: &[&str]) -> String {
+    match statuses {
+        [] => String::new(),
+        [only] => format!("'{only}'"),
+        [first, second] => format!("'{first}' or '{second}'"),
+        [leading @ .., last] => {
+            let leading: Vec<String> = leading.iter().map(|status| format!("'{status}'")).collect();
+            format!("{}, or '{last}'", leading.join(", "))
+        }
+    }
 }
 
 /// How this service refuses a `CallbackToken` no step of any run is waiting for: the fixed
@@ -727,6 +777,76 @@ impl PipelineExecution {
     #[must_use]
     pub fn step_run(&self, name: &str) -> Option<&PipelineStepRun> {
         self.steps.iter().find(|step| step.name == name)
+    }
+
+    /// Whether this run is in a status the action admitted by `admitted` acts on — the one
+    /// reading of a status gate over a pipeline execution, whose refusal is
+    /// [`pipeline_execution_status_refuses`].
+    #[must_use]
+    pub fn status_is_one_of(&self, admitted: &[&str]) -> bool {
+        admitted.contains(&self.status.as_str())
+    }
+
+    /// RE-RUN this execution from `dispatch`, the dispatch of the steps it performs made
+    /// again at `now`, answering the messages the steps it really re-ran owe their queues.
+    ///
+    /// A retry resumes the run rather than starting a second one: the execution keeps its
+    /// ARN, its definition and its parameters, and a step that already SUCCEEDED keeps the
+    /// run that performed it — its instants, its status and its own metadata — because that
+    /// work is done. Every other step of the run is performed again: its step run is the
+    /// fresh one the dispatch made, starting now (so after the instant the previous attempt
+    /// ended) and counting one attempt more than the attempt it replaces
+    /// (`PipelineExecutionStep$AttemptCount`, "the current attempt of the execution step").
+    ///
+    /// The run itself returns to [`PIPELINE_EXECUTION_STATUS_EXECUTING`] with no failure
+    /// reason, and the clock owes its terminal status
+    /// [`crate::state::PIPELINE_EXECUTION_ENDS_AFTER`] from here — stored, never slept on —
+    /// exactly as a start leaves it. Only the steps that were really re-run owe a message,
+    /// so a kept callback step's worker is not asked a second time for work it already
+    /// reported.
+    pub fn retry(&mut self, dispatch: PipelineStepDispatch, now: SystemTime) -> Vec<CallbackDelivery> {
+        let PipelineStepDispatch {
+            runs,
+            deliveries,
+            undispatched,
+            skipped,
+        } = dispatch;
+        let performed: BTreeMap<String, PipelineStepRun> = self
+            .steps
+            .drain(..)
+            .map(|run| (run.name.clone(), run))
+            .collect();
+        let mut rerun: BTreeSet<String> = BTreeSet::new();
+        let mut steps: Vec<PipelineStepRun> = Vec::with_capacity(runs.len());
+        for mut run in runs {
+            match performed.get(&run.name) {
+                Some(previous) if previous.status == STEP_STATUS_SUCCEEDED => {
+                    steps.push(previous.clone());
+                }
+                previous => {
+                    run.attempt_count = previous
+                        .map_or(run.attempt_count, |previous| {
+                            previous.attempt_count.saturating_add(1)
+                        });
+                    rerun.insert(run.name.clone());
+                    steps.push(run);
+                }
+            }
+        }
+        self.steps = steps;
+        self.undispatched_steps = undispatched;
+        self.skipped_steps = skipped;
+        self.status = PIPELINE_EXECUTION_STATUS_EXECUTING.to_string();
+        self.failure_reason = None;
+        self.ends_at = now + PIPELINE_EXECUTION_ENDS_AFTER;
+        // The stop this run may once have been asked for is spent: what the clock owes the
+        // re-run is its own end.
+        self.stops_at = None;
+        self.last_modified_time = now;
+        deliveries
+            .into_iter()
+            .filter(|delivery| rerun.contains(&delivery.step_name))
+            .collect()
     }
 }
 

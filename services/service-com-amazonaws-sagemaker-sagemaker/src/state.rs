@@ -736,6 +736,12 @@ pub const PIPELINE_EXECUTION_STATUS_STOPPING: &str = "Stopping";
 /// See [`PIPELINE_EXECUTION_STATUS_STOPPING`]: the terminal status of a run the caller
 /// stopped.
 pub const PIPELINE_EXECUTION_STATUS_STOPPED: &str = "Stopped";
+/// See [`PIPELINE_EXECUTION_STATUS_EXECUTING`]: the terminal status of a run that reached
+/// the end of its graph with failed steps behind it. No run of this emulator reports it —
+/// a run holding a failed step ends [`PIPELINE_EXECUTION_STATUS_FAILED`] — and it is named
+/// because it is one of the statuses a run can still be retried in
+/// ([`PIPELINE_EXECUTION_RETRYABLE_STATUSES`]).
+pub const PIPELINE_EXECUTION_STATUS_COMPLETED_WITH_FAILURES: &str = "CompletedWithFailures";
 
 /// How long after `StopPipelineExecution` the clock owes a run its `Stopping` -> `Stopped`
 /// move.
@@ -1974,6 +1980,11 @@ pub struct PipelineExecution {
     /// When the clock owes this run its `Stopping` -> `Stopped` move, set by the
     /// `StopPipelineExecution` call that asked for it; `None` for a run nobody stopped.
     pub stops_at: Option<SystemTime>,
+    /// The `ClientRequestToken` of the `RetryPipelineExecution` call that last re-ran this
+    /// run, so a retry of that very call "completes no more than once" as the member
+    /// documents: it answers what that call answered instead of re-running the run again.
+    /// `None` for a run nobody has retried.
+    pub retried_by: Option<String>,
 }
 
 impl PipelineExecution {
