@@ -2323,18 +2323,18 @@ impl Repo {
     /// The `Repository` every operation that reports this repository returns.
     ///
     /// `repositoryUri` is composed here rather than stored on the record, from
-    /// `published_authority` — the address this emulator serves this repository's own REGISTRY
-    /// at ([`registry_socket::published_registry_authority`]) — and this record's name: a
-    /// container client splits the value on the first `/`, DIALS what is ahead of that `/` as
-    /// the registry and asks it for the repository the path names, so the authority is an
-    /// address a connection opened to it reaches, port included, and the path is exactly the
-    /// repository's own name (see
-    /// [`registry_address`](crate::state::registry_address)). It is never a name AWS publishes
-    /// for its own registries, which resolves at genuine Amazon ECR rather than anywhere near
-    /// this process, and never a name this emulator invents in a zone nothing on this machine
-    /// resolves. Each registry has an address of its OWN, so the authority a client splits off
-    /// says which registry holds the repository, and this registry's `/v2` plane answers a
-    /// request that arrives there for that very registry
+    /// `published_authority` — the authority this emulator publishes this repository's own
+    /// REGISTRY at ([`registry_socket::published_registry_authority`]) — and this record's
+    /// name: a container client splits the value on the first `/`, DIALS what is ahead of that
+    /// `/` as the registry and asks it for the repository the path names, so the authority
+    /// carries that registry's documented labels — the owning account, the fixed `dkr` and
+    /// `ecr` labels and the Region — over the zone and port of an address this emulator answers
+    /// that registry at, and the path is exactly the repository's own name (see
+    /// [`registry_address`](crate::state::registry_address)). The zone AWS serves its own
+    /// registries in is never published, since it resolves at genuine Amazon ECR rather than
+    /// anywhere near this process. Each registry is published at an authority of its OWN, so
+    /// the authority a client splits off says which registry holds the repository, and this
+    /// registry's `/v2` plane answers a request that arrives there for that very registry
     /// ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
     ///
     /// Which registry HOLDS the repository is reported BESIDE it by the members that carry
@@ -3085,7 +3085,7 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
 }
 
 impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
-    /// The `host:port` this emulator serves the registry of `region` at — the authority every
+    /// The authority this emulator publishes the registry of `region` at — the authority every
     /// repository of that registry is published at — or `None` for a registry that has no
     /// socket of its own.
     ///
@@ -3103,14 +3103,20 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// no one registry — the emulator's own front door, which answers for every registry this
     /// emulator holds.
     ///
-    /// A registry's own address is what AWS's own registry DNS name is here: a request that
-    /// arrived there addresses that registry, exactly as a request addressed to
+    /// Either spelling of one registry's socket is read: the authority that registry is
+    /// PUBLISHED at ([`registry_socket::published_registry_authority`]) and the `host:port` that
+    /// name resolves to, which a client that resolves no name at all dials. A request that
+    /// arrived at either addresses that registry, exactly as a request addressed to
     /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
     pub fn region_served_at(&self, authority: &str) -> Option<String> {
+        let addressed = authority.trim();
         self.registry_sockets
             .iter()
-            .find(|(_region, socket)| socket.authority().eq_ignore_ascii_case(authority.trim()))
+            .find(|(_region, socket)| {
+                socket.authority().eq_ignore_ascii_case(addressed)
+                    || socket.address().eq_ignore_ascii_case(addressed)
+            })
             .map(|(region, _socket)| region.clone())
     }
 

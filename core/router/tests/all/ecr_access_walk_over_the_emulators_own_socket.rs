@@ -6,12 +6,14 @@
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //! container image `push` and `pull` operations") is read by splitting it on the first `/`: what
-//! is ahead of that `/` is the ADDRESS the client DIALS, so it is the `host:port` of the socket
-//! this emulator serves that repository's own registry at — with the repository's own
+//! is ahead of that `/` is the AUTHORITY the client RESOLVES and DIALS, so it carries that
+//! registry's own documented labels over the zone and the port of the socket this emulator
+//! serves that repository's own registry at — with the repository's own
 //! `repositoryName` as the path. A reader recovers the account and the Region of the registry
-//! holding it from the identity reported BESIDE the address, `registryId` and the ARN, which are
+//! holding it from those labels and from the identity reported BESIDE the address, `registryId`
+//! and the ARN, which are
 //! properties of the repository's own record — so the ENDPOINT the read arrived on moves none of
-//! it, and the address handed back is that registry's own socket rather than the socket the read
+//! it, and the authority handed back is that registry's own rather than the socket the read
 //! was made on.
 //!
 //! What this suite adds to the two walk suites beside it — `crate::ecr_access_diagnosis_repository_uri`
@@ -58,6 +60,15 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 // The ONE percent-encoder and element readers this test crate keeps for awsQuery suites
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
 use crate::query_wire::{element, elements, form_encode};
+
+// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
+// publisher cannot drift on which labels a published authority carries.
+use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
+
+/// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
+/// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
+/// out here rather than imported, so an authority published in another zone fails these rows.
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// The Region the cluster, the services and the revisions live in, and the one every Amazon ECS
 /// and IAM request below is signed for. Each repository lives in the Region its row names, so a
@@ -364,14 +375,15 @@ struct Resolved {
 }
 
 /// Read `uri` the way a consumer of `Repository$repositoryUri` does — split it on the first `/`,
-/// take the authority ahead of that `/` as the ADDRESS to dial and the path behind it as the
-/// repository — beside the identity `account` and `region` the same response reported, and
-/// answer what that recovers, panicking with the case when the value is no such address.
+/// take the authority ahead of that `/` as the AUTHORITY to resolve and dial and the path behind
+/// it as the repository — beside the identity `account` and `region` the same response reported,
+/// and answer what that recovers, panicking with the case when the value is no such authority.
 ///
 /// Every structural requirement of the value is asserted here: a repository name behind the
-/// first `/`, an authority that is an address of the interface this emulator binds its
-/// listeners on carrying the port that socket answers on, and never a name in a zone AWS
-/// publishes its own endpoints in.
+/// first `/`, an authority carrying the registry's own documented labels
+/// (`<registryId>.dkr.ecr.<region>.<zone>`) over a zone RFC 6761 reserves for the interface this
+/// emulator binds its listeners on, the port that socket answers on, and never a name in a zone
+/// AWS publishes its own endpoints in.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     let (authority, path) = uri
         .split_once('/')
@@ -388,16 +400,23 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         "case {case:?}: expected an address this emulator answers on, got {authority:?}, which is \
          in a zone AWS publishes its own endpoints in"
     );
-    let address = authority.parse::<::std::net::SocketAddr>().unwrap_or_else(|error| {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().ok()),
+        None => (authority, None),
+    };
+    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
         panic!(
-            "case {case:?}: expected an address a client can dial in {uri:?}, got \
-             {authority:?}: {error}"
+            "case {case:?}: expected the registry's own labels \
+             <registryId>.dkr.ecr.<region>.<zone> in the authority of {uri:?}, got {authority:?}"
         )
     });
+    let zone = parts.zone.to_ascii_lowercase();
     assert!(
-        address.ip().is_loopback() && address.port() > 0,
-        "case {case:?}: expected an address of the interface this emulator binds its listeners \
-         on, with the port it answers on, got {authority:?} in {uri:?}"
+        (zone == LOOPBACK_ZONE || zone.ends_with(&format!(".{LOOPBACK_ZONE}")))
+            && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an authority in the zone reserved for the interface this \
+         emulator binds its listeners on, with the port it answers on, got {authority:?} in \
+         {uri:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

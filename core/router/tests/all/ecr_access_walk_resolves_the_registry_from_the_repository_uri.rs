@@ -5,23 +5,25 @@
 //! address the walk would dial, read off the URI.
 //!
 //! RULE: `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
-//! container image `push` and `pull` operations") is the ADDRESS this registry publishes the
+//! container image `push` and `pull` operations") is the AUTHORITY this registry publishes the
 //! repository at, followed by `/` and the repository's own name — so a reader that splits the
-//! value on the first `/` has the address it dials and the repository it asks for — while WHICH
-//! registry holds the repository is reported beside it, by `Repository$registryId` (the owning
+//! value on the first `/` has the authority it resolves and dials and the repository it asks
+//! for — while WHICH
+//! registry holds the repository is said by that authority's own labels and reported beside it,
+//! by `Repository$registryId` (the owning
 //! account, `^[0-9]{12}$`) and the Region `Repository$repositoryArn` names. A walk therefore
 //! recovers the account id and the Region from the repository the read reports, and the address
-//! to dial from the URI. The address this registry publishes is the socket the core opened for
-//! that repository's own registry, so it carries the port a client dials it on — it is an
-//! address of this process even where the emulator itself is served on no port at all, which is
-//! what this suite's router is.
+//! to dial from the URI. The authority this registry publishes carries that registry's
+//! documented labels over the zone and port of the socket the core opened for it, so it
+//! resolves to this process and carries the port a client dials it on — even where the emulator
+//! itself is served on no port at all, which is what this suite's router is.
 //!
 //! That is what makes the value actionable to a consumer: the account id and the Region are
 //! what an `ecr:` resource ARN, a `docker login` target and a cross-account check are composed
-//! from, and the address is what a pull opens a connection to. The address is never a name AWS
-//! publishes its endpoints in: such a name resolves at genuine Amazon ECR rather than at this
-//! process, so a client handed one would leave the emulated environment carrying the credential
-//! its `docker login` was issued.
+//! from, and the authority is what a pull opens a connection to. It is never published in a
+//! zone AWS serves its endpoints in: such a name resolves at genuine Amazon ECR rather than at
+//! this process, so a client handed one would leave the emulated environment carrying the
+//! credential its `docker login` was issued.
 //!
 //! Three services have to agree before a walk reaches that conclusion, which is why this suite
 //! lives beside the router: Amazon ECS holds the cluster, the service and the revision whose
@@ -62,6 +64,15 @@ use smithy_server_runtime::MultiServiceRouter;
 // The ONE percent-encoder and element readers this test crate keeps for awsQuery suites
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
 use crate::query_wire::{element, elements, form_encode};
+
+// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
+// publisher cannot drift on which labels a published authority carries.
+use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
+
+/// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
+/// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
+/// out here rather than imported, so an authority published in another zone fails these rows.
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// The Region the cluster, the services and the revisions live in, and the one every Amazon ECS
 /// and IAM request below is signed for. The repositories live in the Regions the rows name, so
@@ -110,34 +121,42 @@ const MANIFEST: &str = concat!(
 /// reserves so that nothing resolves it.
 ///
 /// No address Amazon ECR publishes for a repository is a name in it — what it publishes is the
-/// ADDRESS of the socket the core opened for that repository's registry — so this is what a
-/// published authority is asserted NOT to be ([`assert_served_authority`]).
+/// registry's own labels over the zone and port of the socket the core opened for that registry
+/// — so this is what a published authority is asserted NOT to be ([`assert_served_authority`]).
 fn unserved_authority() -> &'static str {
     ::smithy_server_runtime::UNSERVED_URL_BASE
         .split_once("://")
         .map_or(::smithy_server_runtime::UNSERVED_URL_BASE, |(_scheme, authority)| authority)
 }
 
-/// Assert `authority` — the authority Amazon ECR published a repository at — is an address a
-/// client on this machine OPENS A CONNECTION to: an address of the interface the core binds its
-/// listeners on, carrying the port that socket answers on, and never a name this emulator
-/// invents for itself ([`unserved_authority`]) or one AWS serves.
+/// Assert `authority` — the authority Amazon ECR published a repository at — is one a client on
+/// this machine RESOLVES AND OPENS A CONNECTION to: the registry's own documented labels
+/// (`<registryId>.dkr.ecr.<region>.<zone>`) over a zone RFC 6761 reserves for the interface the
+/// core binds its listeners on, carrying the port that socket answers on, and never a name this
+/// emulator reports while it is served on no port ([`unserved_authority`]) or one AWS serves.
 ///
 /// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-/// image `push` and `pull` operations", so the authority ahead of its first `/` is DIALLED;
-/// which registry holds the repository is reported beside it, by `registryId` and the Region the
-/// ARN names, which is what this suite's rows then spend.
+/// image `push` and `pull` operations", so the authority ahead of its first `/` is RESOLVED and
+/// DIALLED, and its labels are what say which registry holds the repository — reported beside it
+/// as well, by `registryId` and the Region the ARN names, which is what this suite's rows then
+/// spend.
 fn assert_served_authority(case: &str, authority: &str) {
-    let address = authority.parse::<::std::net::SocketAddr>().unwrap_or_else(|error| {
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().ok()),
+        None => (authority, None),
+    };
+    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
         panic!(
-            "case {case:?}: expected a published authority a client can dial, got {authority:?}: \
-             {error}"
+            "case {case:?}: expected a published authority carrying the registry's own labels \
+             <registryId>.dkr.ecr.<region>.<zone>, got {authority:?}"
         )
     });
+    let zone = parts.zone.to_ascii_lowercase();
     assert!(
-        address.ip().is_loopback() && address.port() > 0,
-        "case {case:?}: expected an address of the interface this emulator binds its listeners \
-         on, with the port it answers on, got {authority:?}"
+        (zone == LOOPBACK_ZONE || zone.ends_with(&format!(".{LOOPBACK_ZONE}")))
+            && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an authority in the zone reserved for the interface this \
+         emulator binds its listeners on, with the port it answers on, got {authority:?}"
     );
     assert!(
         !authority.contains(unserved_authority()),

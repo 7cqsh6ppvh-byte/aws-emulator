@@ -12,8 +12,10 @@
 //! value on the first `/`, dials the authority and asks for the path reaches the very
 //! repository in this emulator.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations", so the authority
-//! has to lead back to this process: it is the `host:port` of the socket this emulator serves
-//! that repository's own registry at — an address of the interface the core binds its listeners
+//! has to lead back to this process: it carries that registry's own documented labels — the
+//! owning account, the fixed `dkr` and `ecr` labels and the Region — over the zone and the PORT
+//! of the socket this emulator serves that registry at, a name RFC 6761 reserves for the
+//! interface the core binds its listeners
 //! on, which is never the address this emulator's own API is reached at and never a name in a
 //! zone AWS publishes its own endpoints in, which resolves at genuine AWS
 //! infrastructure or nowhere near here. A consumer of
@@ -55,6 +57,10 @@ use std::sync::Arc;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
+
+// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
+// publisher cannot drift on which labels a published authority carries.
+use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
 
 /// The account id this emulator mints every identity and every registry id from.
 const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
@@ -344,13 +350,41 @@ fn authority_and_path<'value>(case: &str, value: &'value str) -> (&'value str, &
     })
 }
 
+/// Whether `host` — an authority's name, without its port — leads back to THIS emulator: the
+/// loopback interface the core binds its listeners on, by an address literal of it or by a name
+/// RFC 6761 reserves for it ("the domain name `localhost.` and any names falling within
+/// `.localhost.`"), which is the zone a published registry authority is served in.
+fn leads_back_to_this_emulator(host: &str) -> bool {
+    let named = host.trim_end_matches('.').to_ascii_lowercase();
+    named == "localhost"
+        || named.ends_with(".localhost")
+        || named
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+/// The name and the port an authority carries, the port answered as `None` where it names one.
+fn host_and_port(authority: &str) -> (&str, Option<u16>) {
+    let literal_end = authority.rfind(']').map_or(0, |end| end + 1);
+    match authority[literal_end..].rsplit_once(':') {
+        Some((host, port)) => (
+            &authority[..literal_end + host.len()],
+            port.parse().ok(),
+        ),
+        None => (authority, None),
+    }
+}
+
 /// Assert that `address` is published on an authority a client OPENS A CONNECTION to — the
-/// socket Amazon ECR's registry of `region` answers at, which is an address of the interface
-/// this emulator binds its listeners on and never the address this emulator's own API is served
-/// at (`served_base`) — and answer that authority.
+/// registry of `region`'s own documented labels over the zone and port of the socket answering
+/// for it, which leads back to the interface this emulator binds its listeners on and is never
+/// the address this emulator's own API is served at (`served_base`) — and answer that
+/// authority.
 ///
-/// An address a service hands a client is one the client DIALS; the composition itself is
-/// Amazon ECR's own rule and its own suites' subject
+/// An address a service hands a client is one the client RESOLVES and DIALS; the composition
+/// itself is Amazon ECR's own rule and its own suites' subject
 /// (`src/state/registry_socket.rs`, `tests/all/repository_uri_registry_layout.rs`). What is
 /// read here is the half a consumer of the address depends on, which is that following it
 /// arrives at this emulator — which every row then does.
@@ -361,17 +395,23 @@ fn assert_dialable_authority(
     address: &str,
 ) -> String {
     let (authority, _path) = authority_and_path(case, address);
-    let dialled = authority.parse::<std::net::SocketAddr>().unwrap_or_else(|error| {
+    let (host, port) = host_and_port(authority);
+    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
         panic!(
-            "case {case:?}: expected {address:?} to be published on an address a client can \
-             dial, got {authority:?}: {error}"
+            "case {case:?}: expected {address:?} to be published on an authority carrying the \
+             registry's own labels <registryId>.dkr.ecr.<region>.<zone>, got {authority:?}"
         )
     });
+    assert_eq!(
+        parts.region, region,
+        "case {case:?}: expected the authority of {address:?} to name the registry of \
+         {region:?}, got {authority:?}"
+    );
     assert!(
-        dialled.ip().is_loopback() && dialled.port() > 0,
-        "case {case:?}: expected {address:?} to be published on an address of the interface \
-         this emulator binds its listeners on, with the port that socket answers on, got \
-         {authority:?}"
+        leads_back_to_this_emulator(host) && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected {address:?} to be published on an authority that leads back to \
+         the interface this emulator binds its listeners on, with the port that socket answers \
+         on, got {authority:?}"
     );
     assert_ne!(
         authority,

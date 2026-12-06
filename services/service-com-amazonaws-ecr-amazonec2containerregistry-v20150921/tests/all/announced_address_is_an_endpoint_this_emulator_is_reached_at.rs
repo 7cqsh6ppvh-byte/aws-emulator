@@ -14,15 +14,16 @@
 //!   is composed on top of either.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is split on the first `/` and the authority
-//!   ahead of it DIALLED, so it is the address serving that repository's own registry, with the
+//!   ahead of it DIALLED, so it is the authority serving that repository's own registry — that
+//!   registry's own labels over the zone and port of the socket answering for it — with the
 //!   repository's own name as the path.
 //!
 //! What neither may take anything from is the host the caller addressed. A caller that arrives
 //! on another account's registry layout, on another Region's, or on a name in a zone AWS
-//! publishes its own endpoints in is published an address of this process instead, and told
-//! the account and the Region the RECORD carries beside it: AWS's own spelling resolves at the
-//! real Amazon ECR, and an account or a Region echoed from the arrival host would name a
-//! registry this emulator does not hold.
+//! publishes its own endpoints in is published the authority of THIS process's own registry
+//! instead, whose labels name the account and the Region the RECORD carries: AWS's own zone
+//! resolves at the real Amazon ECR, and an account or a Region echoed from the arrival host
+//! would name a registry this emulator does not hold.
 //!
 //! What this suite adds to its siblings is WHAT each value is made of rather than which of the
 //! two endpoints wins. `crate::published_registry_address` varies the endpoint a call arrived
@@ -64,9 +65,10 @@ const DOCKER_CONFIG_MEDIA_TYPE: &str = "application/vnd.docker.container.image.v
 
 /// The label run every Amazon ECR registry host carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). No address this emulator publishes
-/// carries it — what it publishes are addresses rather than names — so it is spelled out here
-/// so a value that gained that spelling fails these rows.
+/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). The authority a repository is
+/// PUBLISHED at carries it — those labels are what say which registry holds the repository —
+/// while the registry URL a `docker login` is pointed at is an address dialled as handed over
+/// and carries none, so it is spelled out here rather than imported.
 const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The tag the image of every row is pushed under.
@@ -233,11 +235,12 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 ///
 /// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
 ///   authority and asks it for the repository the path names;
-/// * the authority is the address serving the registry the RECORD is held in — the socket the
-///   core opened for that Region's registry — never anything taken from the account, the Region
-///   or the zone of the host the caller happened to address;
-/// * a client on this machine can reach it: it is an address of the interface this emulator's
-///   listeners are bound on, port included
+/// * the authority is the one serving the registry the RECORD is held in — this account's id,
+///   the fixed labels and the RECORD's Region, over the zone and port of the socket the core
+///   opened for that registry — never anything taken from the account, the Region or the zone
+///   of the host the caller happened to address;
+/// * a client on this machine can reach it: its zone leads back to the interface this
+///   emulator's listeners are bound on, port included
 ///   (`crate::wire::assert_published_registry_authority`), and names no zone AWS publishes its
 ///   own endpoints in, so nothing sends the next push out of the emulated environment carrying
 ///   the credential it is holding.
@@ -260,7 +263,7 @@ fn assert_repository_address(
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
-        "case {case:?}: expected the authority of {uri:?} to be the address serving the registry \
+        "case {case:?}: expected the authority of {uri:?} to be the one serving the registry \
          this account owns in {region:?} — nothing of the host the caller addressed ({:?}) — got \
          {authority:?}",
         pairing.reached
@@ -273,10 +276,23 @@ fn assert_repository_address(
              its own endpoints in, which this emulator does not answer in"
         );
     }
-    assert!(
-        !authority.to_ascii_lowercase().contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected an address of this emulator, got the registry host spelling \
-         {authority:?}, which is a name rather than an address"
+    // The labels name the registry the RECORD is held in: this account, and the Region the
+    // repository was created in, whatever account, Region or zone the caller's own arrival host
+    // named.
+    let host = service_common::data_plane_addressing::host_only(authority);
+    let parts = service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts(host)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the authority of {uri:?} to carry the registry labels \
+                 {REGISTRY_LABEL_RUN:?}, got {authority:?}"
+            )
+        });
+    assert_eq!(
+        (parts.registry_id, parts.region),
+        (REGISTRY_ID, region),
+        "case {case:?}: expected the authority of {uri:?} to name the account and the Region the \
+         record is held in — nothing of the arrival host ({:?}) — got {authority:?}",
+        pairing.reached
     );
     authority.to_string()
 }
