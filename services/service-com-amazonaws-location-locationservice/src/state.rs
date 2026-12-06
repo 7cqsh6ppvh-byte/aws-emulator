@@ -212,6 +212,12 @@ pub mod route_network;
 /// measurements are read off the way it takes through it.
 pub mod road_graph;
 
+/// What a single calculated route is MADE of: the legs between the stops a request
+/// lists, the steps one leg is travelled in, and the path those steps follow. Beside
+/// this module, and beside [`road_graph`], because every measurement of it is read off
+/// the way the network carries between two stops.
+pub mod route_legs;
+
 
 /// Epoch milliseconds. Amazon Location renders every timestamp in ISO 8601
 /// `YYYY-MM-DDThh:mm:ss.sssZ` (see the `CreateTime`/`SampleTime` member docs in the

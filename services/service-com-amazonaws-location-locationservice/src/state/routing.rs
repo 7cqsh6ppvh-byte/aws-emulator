@@ -42,6 +42,19 @@ pub const TRAVEL_MODE_MEMBER: &str = "TravelMode";
 /// arrives, and the work a request costs is never sized by the caller.
 pub const MAX_ROUTE_MATRIX_POSITIONS: usize = 350;
 
+/// Most intermediate positions one route request may list in `WaypointPositions`.
+///
+/// The API's own maximum: the member declares `@length(max: 23)`
+/// (`smithy_query(query="operation",operation="CalculateRoute")`), which its doc states
+/// as "an ordered list of up to 23 intermediate positions" and "specifying more than 23
+/// waypoints returns a 400 ValidationException error". Enforced by the handler itself
+/// for the same reason the matrix's bound is: a route is then at most this many legs
+/// plus one however large a body arrives.
+pub const MAX_WAYPOINT_POSITIONS: usize = 23;
+
+/// The input member a refusal about the intermediate positions of a route names.
+pub const WAYPOINT_POSITIONS_MEMBER: &str = "WaypointPositions";
+
 /// The `TravelMode` a request naming none is calculated at. Source: the
 /// `CalculateRouteMatrixRequest$TravelMode` doc — "Default Value: Car".
 pub const DEFAULT_TRAVEL_MODE: &str = TRAVEL_MODE_CAR;
@@ -185,6 +198,32 @@ pub const DEPARTURE_TIME_AND_DEPART_NOW: &str =
 /// returns a 400 ValidationException error." It carries no value from the request:
 /// the member is `@sensitive`.
 pub const DEPARTURE_TIME_IN_THE_PAST: &str = "'DepartureTime' must not be in the past.";
+
+/// The input member a refusal about the requested time of arrival names.
+pub const ARRIVAL_TIME_MEMBER: &str = "ArrivalTime";
+
+/// Whether a route calculator sourcing `data_source` calculates a route to a requested
+/// time of ARRIVAL at all.
+///
+/// Source: the `ArrivalTime` member doc, whose note excludes one provider —
+/// "ArrivalTime is not supported Esri" — and says nothing about the others.
+pub fn supports_arrival_time(data_source: &str) -> bool {
+    data_source != super::PROVIDER_ESRI
+}
+
+/// The sentence a requested time of arrival the calculator's data provider does not
+/// calculate a route to is refused with.
+///
+/// Like [`travel_mode_not_available`], the restriction is a property of the STORED
+/// calculator rather than of the request, so the sentence names the member and the
+/// provider the restriction comes from and carries no value from the request: the
+/// member is `@sensitive`.
+pub fn arrival_time_not_supported(data_source: &str) -> String {
+    format!(
+        "'{ARRIVAL_TIME_MEMBER}' is not supported when the route calculator's data \
+         provider is {data_source}."
+    )
+}
 
 /// Whether a route calculator sourcing `data_source` reports the positions a route
 /// was calculated from back to the caller.
@@ -415,6 +454,40 @@ mod tests {
                 travel_modes_of_data_source(data_source),
                 available.to_vec(),
                 "case {data_source:?}: expected the modes {available:?} in the enum's own order"
+            );
+        }
+    }
+
+    /// A requested time of arrival is calculated to by every documented provider but
+    /// the one whose note excludes it, and the sentence the excluded pairing is refused
+    /// with names the member and that provider.
+    ///
+    /// The expectation is a literal table of the documented providers rather than the
+    /// predicate restated, so a change to that predicate fails here.
+    #[test]
+    fn one_provider_does_not_calculate_a_route_to_a_time_of_arrival() {
+        let documented: [(&str, bool); 3] = [("Esri", false), ("Grab", true), ("Here", true)];
+        let providers: Vec<&str> = documented.iter().map(|(provider, _)| *provider).collect();
+        assert_eq!(
+            providers,
+            ROUTE_CALCULATOR_DATA_SOURCES.to_vec(),
+            "the table must cover every documented data provider, got {providers:?}"
+        );
+        for (data_source, supported) in documented {
+            assert_eq!(
+                supports_arrival_time(data_source),
+                supported,
+                "case {data_source:?}: expected a time of arrival supported = {supported}"
+            );
+            let refusal = arrival_time_not_supported(data_source);
+            assert_eq!(
+                refusal,
+                format!(
+                    "'ArrivalTime' is not supported when the route calculator's data \
+                     provider is {data_source}."
+                ),
+                "case {data_source:?}: expected the sentence to name the member and the \
+                 provider, got {refusal:?}"
             );
         }
     }

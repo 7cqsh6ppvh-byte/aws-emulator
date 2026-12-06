@@ -28,10 +28,14 @@
 //! well under the mode's top speed. No single average speed, and no detour factor, is
 //! applied to anything.
 //!
-//! WHICH roads a journey takes is chosen here, by travel time — a request that names no
-//! departure time asks for "the best time of day to travel with the best traffic
-//! conditions" (the operation doc), so the way this network answers with is the quickest
-//! one it offers. The ways weighed are the two staircases through the local streets (one
+//! WHICH roads a journey takes is chosen here, by what the journey is weighed by
+//! ([`Preference`]) — a request that names no departure time asks for "the best time of
+//! day to travel with the best traffic conditions" (the operation doc), so the way this
+//! network answers with is by default the quickest one it offers, while a request that
+//! asks to optimize for distance is answered with the shortest. The way is also reported
+//! as the traveller follows it ([`travel_way`]), since a route is reported leg by leg and
+//! step by step and each step is one run along one road of the grid.
+//! The ways weighed are the two staircases through the local streets (one
 //! per order of the two runs) and, for a journey long enough to join it, the ways that
 //! run along the through road nearest either side of each end of the corridor — ten ways
 //! at most, and the quickest is kept as they are weighed. The work per pair is therefore
@@ -255,45 +259,106 @@ pub struct RoadRoute {
     pub seconds: f64,
 }
 
+/// What a journey is weighed BY where the network offers more than one way between two
+/// positions.
+///
+/// Source: the `CalculateRouteRequest$OptimizeFor` member — "Specifies the distance to
+/// optimize for when calculating a route" — whose `OptimizationMode` enum names the two
+/// kinds of best there are. A request that names neither asks for "the best time of day
+/// to travel with the best traffic conditions" (the operation doc), which is the
+/// quickest way the network offers; a matrix of routes, which has no such member, is
+/// weighed the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preference {
+    /// The way that takes the least time, its length breaking a tie.
+    Quickest,
+    /// The way that covers the least ground, its travel time breaking a tie.
+    Shortest,
+}
+
+/// One way through the network as a TRAVELLER follows it: what it costs, plus the
+/// positions it turns at.
+///
+/// A way of this grid runs along one road at a time, so the turns are the whole of its
+/// shape: the path it follows is the departure, these turns in travel order, then the
+/// destination. There are at most two of them, because no way the grid offers is built
+/// of more than three runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoadWay {
+    /// The length of the roads the way travels, in metres.
+    pub metres: f64,
+    /// What travelling them takes, in seconds.
+    pub seconds: f64,
+    /// Where the way leaves one road for another, in travel order, each written inside
+    /// the WGS 84 longitude domain.
+    pub turns: [Option<[f64; 2]>; 2],
+}
+
 /// The quickest way the network offers from `from` to `to` at a mode's top speed.
 ///
 /// Two positions at the same place are a route of no length taking no time, which is
 /// what the `@range(min: 0)` on both reported members admits. Every way weighed is one
 /// the grid carries, so the length reported is a length of roads and the time reported is
 /// the time those roads take.
+pub fn travel(from: [f64; 2], to: [f64; 2], top_speed_metres_per_second: f64) -> RoadRoute {
+    let way = travel_way(from, to, top_speed_metres_per_second, Preference::Quickest);
+    RoadRoute {
+        metres: way.metres,
+        seconds: way.seconds,
+    }
+}
+
+/// The way the network offers from `from` to `to` at a mode's top speed that is best
+/// under `preference`, as the traveller follows it.
 ///
 /// The destination's longitude is read on the SAME turn of the globe as the departure's
 /// ([`longitude_span`]), so a journey across the meridian where longitude is written as
 /// either -180 or 180 travels the short way round rather than all the way round the
 /// world. The grid's roads carry on past that meridian — a whole turn of longitude is a
 /// whole number of its blocks, and of its through roads — so the roads a journey travels
-/// there are the roads of the same network.
-pub fn travel(from: [f64; 2], to: [f64; 2], top_speed_metres_per_second: f64) -> RoadRoute {
+/// there are the roads of the same network; a turning point beyond it is written back
+/// inside the domain ([`at`]).
+pub fn travel_way(
+    from: [f64; 2],
+    to: [f64; 2],
+    top_speed_metres_per_second: f64,
+    preference: Preference,
+) -> RoadWay {
     let [from_longitude, from_latitude] = from;
     let [to_longitude, to_latitude] = to;
     let to_longitude = from_longitude + longitude_span(from_longitude, to_longitude);
-    let mut quickest: Option<Way> = None;
-    let mut weigh = |runs: &[Run]| {
+    let mut best: Option<RoadWay> = None;
+    let mut weigh = |runs: &[Run], turns: [Option<[f64; 2]>; 2]| {
         let way = Way::of(runs, top_speed_metres_per_second);
-        let better = quickest.is_none_or(|best| {
-            (way.seconds, way.metres) < (best.seconds, best.metres)
-        });
+        let candidate = RoadWay {
+            metres: way.metres,
+            seconds: way.seconds,
+            turns,
+        };
+        let better =
+            best.is_none_or(|held| weighed(candidate, preference) < weighed(held, preference));
         if better {
-            quickest = Some(way);
+            best = Some(candidate);
         }
     };
 
     // The two staircases through the streets each end sits on: east-west first, or
     // north-south first. Neither is longer than the other by a road of the grid, so
     // which is quicker is decided by the classes of the roads they travel.
-    weigh(&[
-        east_west(from_latitude, from_longitude, to_longitude),
-        north_south(to_longitude, from_latitude, to_latitude),
-    ]);
-    weigh(&[
-        north_south(from_longitude, from_latitude, to_latitude),
-        east_west(to_latitude, from_longitude, to_longitude),
-    ]);
+    weigh(
+        &[
+            east_west(from_latitude, from_longitude, to_longitude),
+            north_south(to_longitude, from_latitude, to_latitude),
+        ],
+        [Some(at(to_longitude, from_latitude)), None],
+    );
+    weigh(
+        &[
+            north_south(from_longitude, from_latitude, to_latitude),
+            east_west(to_latitude, from_longitude, to_longitude),
+        ],
+        [Some(at(from_longitude, to_latitude)), None],
+    );
 
     // The ways along the through network, for a journey that spans far enough along one
     // of its roads to join it at one access point and leave it at the next: out to that
@@ -303,11 +368,17 @@ pub fn travel(from: [f64; 2], to: [f64; 2], top_speed_metres_per_second: f64) ->
             .into_iter()
             .flatten()
         {
-            weigh(&[
-                north_south(from_longitude, from_latitude, crossed),
-                east_west(crossed, from_longitude, to_longitude),
-                north_south(to_longitude, crossed, to_latitude),
-            ]);
+            weigh(
+                &[
+                    north_south(from_longitude, from_latitude, crossed),
+                    east_west(crossed, from_longitude, to_longitude),
+                    north_south(to_longitude, crossed, to_latitude),
+                ],
+                [
+                    Some(at(from_longitude, crossed)),
+                    Some(at(to_longitude, crossed)),
+                ],
+            );
         }
     }
     if spans_the_access_spacing(from_latitude, to_latitude) {
@@ -315,25 +386,76 @@ pub fn travel(from: [f64; 2], to: [f64; 2], top_speed_metres_per_second: f64) ->
             .into_iter()
             .flatten()
         {
-            weigh(&[
-                east_west(from_latitude, from_longitude, crossed),
-                north_south(crossed, from_latitude, to_latitude),
-                east_west(to_latitude, crossed, to_longitude),
-            ]);
+            weigh(
+                &[
+                    east_west(from_latitude, from_longitude, crossed),
+                    north_south(crossed, from_latitude, to_latitude),
+                    east_west(to_latitude, crossed, to_longitude),
+                ],
+                [
+                    Some(at(crossed, from_latitude)),
+                    Some(at(crossed, to_latitude)),
+                ],
+            );
         }
     }
 
-    // The quickest way is the route, its length breaking a tie between two ways that
-    // take the same time: a request that states no departure time asks for the best time
-    // of day to travel, so what the network answers is its best time.
-    let quickest = quickest.unwrap_or(Way {
+    // The best way under the preference is the route, the other measurement breaking a
+    // tie between two ways that are equal under it.
+    best.unwrap_or(RoadWay {
         metres: 0.0,
         seconds: 0.0,
-    });
+        turns: [None, None],
+    })
+}
+
+/// What ONE run of a way costs: travel from `from` to `to` along the road of the grid
+/// the two share.
+///
+/// Two positions a way turns between share a longitude or a latitude, so one of the two
+/// runs summed here spans nothing and the answer is the other one — the same run
+/// [`travel_way`] weighed, costed the same way, so the runs of a way sum to the way.
+pub fn run_between(from: [f64; 2], to: [f64; 2], top_speed_metres_per_second: f64) -> RoadRoute {
+    let to_longitude = from[0] + longitude_span(from[0], to[0]);
+    let way = Way::of(
+        &[
+            east_west(from[1], from[0], to_longitude),
+            north_south(to_longitude, from[1], to[1]),
+        ],
+        top_speed_metres_per_second,
+    );
     RoadRoute {
-        metres: quickest.metres,
-        seconds: quickest.seconds,
+        metres: way.metres,
+        seconds: way.seconds,
     }
+}
+
+/// How a way is ordered against another under `preference`: the measurement it is
+/// chosen by first, then the other as the tie-break.
+fn weighed(way: RoadWay, preference: Preference) -> (f64, f64) {
+    match preference {
+        Preference::Quickest => (way.seconds, way.metres),
+        Preference::Shortest => (way.metres, way.seconds),
+    }
+}
+
+/// One turning point of a way, with its longitude written inside the WGS 84 domain.
+///
+/// A journey is measured on ONE turn of the globe ([`longitude_span`]), so a journey
+/// that crosses the meridian where longitude is cut turns at a longitude past 180 — no
+/// position of this API carries one, so it is written as the same meridian on the
+/// circle a position is written on.
+fn at(longitude: f64, latitude: f64) -> [f64; 2] {
+    [wrapped_longitude(longitude), latitude]
+}
+
+/// `longitude` written inside the domain longitude is read on, leaving one already
+/// inside it exactly as it stands.
+fn wrapped_longitude(longitude: f64) -> f64 {
+    if !longitude.is_finite() || (-HALF_TURN_DEG..=HALF_TURN_DEG).contains(&longitude) {
+        return longitude;
+    }
+    (longitude + HALF_TURN_DEG).rem_euclid(FULL_TURN_DEG) - HALF_TURN_DEG
 }
 
 /// How far east the longitude `to` lies from the longitude `from`, in degrees, the
@@ -643,5 +765,119 @@ mod tests {
             }
             previous = Some((kilometres_per_hour, route));
         }
+    }
+
+    /// The pairs the way-shape rules are read over: rows differing along the length of
+    /// the journey, which way it heads, whether it is long enough to join the through
+    /// network, where on the globe it runs, and a journey that goes nowhere.
+    const WAYS: &[(&str, [f64; 2], [f64; 2])] = &[
+        ("a few blocks", [-123.8157, 46.9754], [-123.8100, 46.9770]),
+        ("a town hop", [-123.8157, 46.9754], [-123.8890, 46.9810]),
+        ("due north", [8.6821, 50.1109], [8.6821, 50.5000]),
+        ("due east", [8.6821, 50.1109], [9.2000, 50.1109]),
+        ("a long haul", [-123.115, 49.285], [-122.339, 47.615]),
+        ("across the equator", [23.5, -1.0], [24.5, 1.0]),
+        ("across the antimeridian", [179.011, 10.011], [-179.011, 10.011]),
+        ("the same place", [8.6821, 50.1109], [8.6821, 50.1109]),
+    ];
+
+    /// A way's turns are its WHOLE shape: the runs between the departure, those turns
+    /// and the destination are the runs the way was costed from, so they sum to the way
+    /// itself — which is what lets a route report its steps and its total from one
+    /// calculation.
+    #[test]
+    fn the_runs_between_a_ways_turns_sum_to_the_way() {
+        for (case, from, to) in WAYS {
+            for preference in [Preference::Quickest, Preference::Shortest] {
+                let case = format!("{case} ({preference:?})");
+                let way = travel_way(*from, *to, CAR, preference);
+                let mut path = vec![*from];
+                path.extend(way.turns.iter().flatten().copied());
+                path.push(*to);
+                let mut metres = 0.0;
+                let mut seconds = 0.0;
+                for pair in path.windows(2) {
+                    let run = run_between(pair[0], pair[1], CAR);
+                    metres += run.metres;
+                    seconds += run.seconds;
+                }
+                for (member, summed, whole) in [
+                    ("metres", metres, way.metres),
+                    ("seconds", seconds, way.seconds),
+                ] {
+                    let scale = summed.abs().max(whole.abs()).max(1.0);
+                    assert!(
+                        (summed - whole).abs() / scale <= TOLERANCE,
+                        "case {case:?}: expected the runs' {member} to sum to the way's \
+                         {whole}, got {summed}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Every position a way turns at lies inside the domain a position of this API is
+    /// written in, including a journey measured across the meridian where longitude is
+    /// cut.
+    #[test]
+    fn a_ways_turns_lie_inside_the_longitude_domain() {
+        for (case, from, to) in WAYS {
+            let way = travel_way(*from, *to, CAR, Preference::Quickest);
+            for turn in way.turns.iter().flatten() {
+                assert!(
+                    (-HALF_TURN_DEG..=HALF_TURN_DEG).contains(&turn[0]),
+                    "case {case:?}: expected a turn inside the longitude domain, got {turn:?}"
+                );
+            }
+        }
+    }
+
+    /// What a journey is weighed by is what it is best at: the shortest way never covers
+    /// more ground than the quickest, and the quickest never takes longer than the
+    /// shortest.
+    #[test]
+    fn the_shortest_way_covers_no_more_ground_and_the_quickest_takes_no_longer() {
+        for (case, from, to) in WAYS {
+            let quickest = travel_way(*from, *to, CAR, Preference::Quickest);
+            let shortest = travel_way(*from, *to, CAR, Preference::Shortest);
+            assert!(
+                shortest.metres <= quickest.metres + TOLERANCE,
+                "case {case:?}: expected the shortest way to cover no more than the \
+                 quickest way's {} m, got {} m",
+                quickest.metres,
+                shortest.metres
+            );
+            assert!(
+                quickest.seconds <= shortest.seconds + TOLERANCE,
+                "case {case:?}: expected the quickest way to take no longer than the \
+                 shortest way's {} s, got {} s",
+                shortest.seconds,
+                quickest.seconds
+            );
+        }
+    }
+
+    /// A journey long enough to join the through network is quickest along it and
+    /// shortest across the streets, so the two preferences answer with DIFFERENT ways:
+    /// the detour out to a trunk road earns its length back in time.
+    #[test]
+    fn a_detour_that_pays_in_time_is_not_the_shortest_way() {
+        let (from, to) = ([0.011, 10.011], [0.511, 10.511]);
+        let quickest = travel_way(from, to, CAR, Preference::Quickest);
+        let shortest = travel_way(from, to, CAR, Preference::Shortest);
+        assert!(
+            shortest.metres < quickest.metres,
+            "case \"a trunk-road detour\": expected the shortest way to be shorter than \
+             the quickest way's {} m, got {} m",
+            quickest.metres,
+            shortest.metres
+        );
+        assert!(
+            quickest.seconds < shortest.seconds,
+            "case \"a trunk-road detour\": expected the quickest way to be quicker than \
+             the shortest way's {} s, got {} s",
+            shortest.seconds,
+            quickest.seconds
+        );
     }
 }

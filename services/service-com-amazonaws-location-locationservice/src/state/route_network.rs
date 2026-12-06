@@ -84,6 +84,25 @@ pub fn unroutable_pair(
     }
 }
 
+/// The sentence a position the network does not cover is reported with, as the
+/// `RouteMatrixErrorCode` member for `code` documents that condition.
+///
+/// A matrix of routes reports such a position as the modelled error of the one cell it
+/// spoils, but a SINGLE route has no per-pair channel to carry it in — a route either is
+/// calculated or is not — so the operation that calculates one refuses the request and
+/// states the condition in the words the API documents it with. Which code a route's
+/// positions earn is the same question either way, so the two cannot disagree about why
+/// a position was not found.
+pub fn not_found_on_the_network(code: &str) -> &'static str {
+    match code {
+        DEPARTURE_POSITION_NOT_FOUND => "The departure position was not found on the route network.",
+        DESTINATION_POSITION_NOT_FOUND => {
+            "The destination position was not found on the route network."
+        }
+        _ => "One or more of the input positions were not found on the route network.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

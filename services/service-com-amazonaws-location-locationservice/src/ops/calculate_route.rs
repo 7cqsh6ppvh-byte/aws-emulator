@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CalculateRoute
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CalculateRoute`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: calculates one route from a request's `DeparturePosition`, through the
+//! `WaypointPositions` it lists, to its `DestinationPosition`, through the route
+//! calculator resource stored under `CalculatorName` in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::route_calculators`], or
+//! `ResourceNotFoundException` when the account holds no such resource. What a route is
+//! MADE of — its legs, their steps and the path each leg follows — is
+//! [`crate::state::route_legs`]'s, how one is measured and timed and which travel modes
+//! the calculator's own data provider calculates one at are
+//! [`crate::state::routing`]'s, and whether the network reaches a position at all is
+//! [`crate::state::route_network`]'s; this is the only file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CalculateRoute::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The emulator holds no road geometry of a provider's own, so a route is calculated
+//! from the positions the request named: Amazon Location "moves the position to the
+//! nearest road" and there is no road geometry here to move it onto. Every measurement
+//! is read off the way the road network carries ([`crate::state::road_graph`], reached
+//! through [`crate::state::route_legs`]) and summed upward — a step's from its run, a
+//! leg's from its steps, the summary's from its legs — and a travel time goes on the
+//! wire as the whole number of seconds it is
+//! ([`crate::ops::types::duration_seconds_wire`]).
 //!
 //! ## Shape of an operation
 //!
@@ -162,6 +172,19 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// What a route is MADE of — the legs between the stops a request lists, the steps one
+/// leg is travelled in and the path those steps follow — shared with every other route
+/// this service calculates rather than written per operation.
+use crate::state::route_legs;
+
+/// How a route between two positions is measured and timed, and which travel modes a
+/// calculator's data provider calculates one at: shared for the same reason.
+use crate::state::routing;
+
+/// Which positions the road network behind a calculator covers, and how a position it
+/// does not cover is reported: shared for the same reason.
+use crate::state::route_network;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -221,7 +244,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for CalculateRoute<Eng>
 {
     type Input = CalculateRouteInput;
-    type Output = CalculateRouteOutput;
+    // The modelled output, served through the wrapper that writes a travel time as the
+    // whole number of seconds it is (`super::types::duration_seconds_wire`), which is
+    // the number this service answers one with.
+    type Output = WholeSecondDurations<CalculateRouteOutput>;
     type Error = CalculateRouteError;
 
     const NAME: &'static str = "CalculateRoute";
@@ -234,18 +260,242 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CalculateRoute` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CalculateRouteErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CalculateRoute"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CalculateRouteErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // Three modelled enums with a documented default, so the request boundary
+        // already refused a value outside any of them; what is left is which value
+        // this calculation runs at.
+        let travel_mode = input
+            .travel_mode
+            .unwrap_or_else(|| routing::DEFAULT_TRAVEL_MODE.to_string());
+        let distance_unit = input
+            .distance_unit
+            .unwrap_or_else(|| crate::state::DISTANCE_UNIT_KILOMETERS.to_string());
+        let preference = route_legs::preference_of(input.optimize_for.as_deref());
+        // `IncludeLegGeometry` doc: "Set to include the geometry details in the result
+        // for each path between a pair of positions. Default Value: false".
+        let include_leg_geometry = input.include_leg_geometry.unwrap_or(false);
+
+        // A request states its time of departure at most once: "You can't specify both
+        // DepartureTime and DepartNow in a single request. Specifying both parameters
+        // returns a validation error."
+        if input.departure_time.is_some() && input.depart_now.is_some() {
+            return Err(pair_validation_failed(routing::DEPARTURE_TIME_AND_DEPART_NOW));
+        }
+
+        // Route preferences belong to one travel mode each, so options sent for a mode
+        // this route is not calculated at are refused rather than ignored.
+        for (sent, member, mode) in [
+            (
+                input.car_mode_options.is_some(),
+                routing::CAR_MODE_OPTIONS_MEMBER,
+                routing::TRAVEL_MODE_CAR,
+            ),
+            (
+                input.truck_mode_options.is_some(),
+                routing::TRUCK_MODE_OPTIONS_MEMBER,
+                routing::TRAVEL_MODE_TRUCK,
+            ),
+        ] {
+            if sent && travel_mode != mode {
+                return Err(validation_failed(
+                    routing::mode_options_require_travel_mode(member, mode),
+                    member,
+                ));
+            }
+        }
+
+        // How many waypoints the request lists is what sizes this calculation, so it is
+        // checked against the API's own maximum BEFORE anything is allocated from it:
+        // the route is then at most that many legs plus one however large a body
+        // arrives, and the work a request costs is never sized by the caller.
+        let waypoints = input.waypoint_positions.unwrap_or_default();
+        if waypoints.len() > routing::MAX_WAYPOINT_POSITIONS {
+            return Err(validation_failed(
+                crate::state::max_length_refusal(
+                    routing::WAYPOINT_POSITIONS_MEMBER,
+                    routing::MAX_WAYPOINT_POSITIONS,
+                ),
+                routing::WAYPOINT_POSITIONS_MEMBER,
+            ));
+        }
+
+        // `Position` is `len 2..2` at the request boundary but carries no coordinate
+        // domain, so every position is read against the WGS 84 domain here, the same
+        // check every other position this service reads passes.
+        let departure = checked_position(&input.departure_position, DEPARTURE_POSITION_MEMBER)?;
+        let destination =
+            checked_position(&input.destination_position, DESTINATION_POSITION_MEMBER)?;
+        let waypoints: Vec<[f64; 2]> = waypoints
+            .iter()
+            .enumerate()
+            .map(|(index, position)| {
+                checked_position(position, &waypoint_member(index))
+            })
+            .collect::<Result<_, _>>()?;
+
+        // The calculator's own data provider is everything this calculation takes from
+        // the store, so it is read out and the guard dropped before the route is
+        // calculated: one request never holds the shared lock while doing work the
+        // caller chose the size of.
+        let data_source = {
+            let store = state.lock();
+            store
+                .route_calculators
+                .get(&input.calculator_name)
+                .ok_or_else(|| {
+                    CalculateRouteErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::resource_not_found(
+                                crate::state::ROUTE_CALCULATOR_RESOURCE,
+                                &input.calculator_name,
+                            ),
+                        },
+                    )
+                })?
+                .data_source
+                .clone()
+        };
+
+        // Which travel modes can be calculated at all, and whether a requested time of
+        // arrival is calculated to, are properties of the calculator's own data
+        // provider, so both are asked of the STORED provider rather than of the request.
+        routing::validate_travel_mode(&data_source, &travel_mode)
+            .map_err(|why| validation_failed(why, routing::TRAVEL_MODE_MEMBER))?;
+        if input.arrival_time.is_some() && !routing::supports_arrival_time(&data_source) {
+            return Err(validation_failed(
+                routing::arrival_time_not_supported(&data_source),
+                routing::ARRIVAL_TIME_MEMBER,
+            ));
+        }
+
+        // A route can only be calculated between positions the road network reaches. A
+        // single route carries no per-pair error channel, so a position the network does
+        // not cover refuses the whole request, stating the condition the matching
+        // `RouteMatrixErrorCode` documents.
+        if let Some(code) = route_network::unroutable_pair(
+            route_network::covers(departure),
+            route_network::covers(destination),
+        ) {
+            let why = route_network::not_found_on_the_network(code).to_string();
+            return Err(match position_member(code) {
+                Some(member) => validation_failed(why, member),
+                None => pair_validation_failed(&why),
+            });
+        }
+        for (index, waypoint) in waypoints.iter().enumerate() {
+            if !route_network::covers(*waypoint) {
+                return Err(validation_failed(
+                    route_network::not_found_on_the_network(route_network::POSITIONS_NOT_FOUND)
+                        .to_string(),
+                    &waypoint_member(index),
+                ));
+            }
+        }
+
+        // The stops of the route, in the order they are travelled: "from the
+        // DeparturePosition […] the route follows the order that the waypoint positions
+        // are given".
+        let stops: Vec<[f64; 2]> = ::std::iter::once(departure)
+            .chain(waypoints)
+            .chain(::std::iter::once(destination))
+            .collect();
+        let route =
+            route_legs::calculated_route(&stops, &travel_mode, &distance_unit, preference);
+
+        Ok(WholeSecondDurations(CalculateRouteOutput {
+            legs: route.legs.iter().map(|leg| served_leg(leg, include_leg_geometry)).collect(),
+            summary: CalculateRouteSummary {
+                route_b_box: route.bounding_box.to_vec(),
+                data_source,
+                distance: route.distance,
+                duration_seconds: route.duration_seconds,
+                distance_unit,
+            },
+        }))
     }
+}
+
+/// The input member a refusal about the start position of the route names.
+const DEPARTURE_POSITION_MEMBER: &str = "DeparturePosition";
+
+/// The input member a refusal about the finish position of the route names.
+const DESTINATION_POSITION_MEMBER: &str = "DestinationPosition";
+
+/// The member path a refusal about ONE of the listed intermediate positions names.
+fn waypoint_member(index: usize) -> String {
+    format!("{}[{index}]", routing::WAYPOINT_POSITIONS_MEMBER)
+}
+
+/// The input member the position an unreachable route's `code` names was read from, or
+/// `None` where the code names no single end of it.
+fn position_member(code: &str) -> Option<&'static str> {
+    match code {
+        route_network::DEPARTURE_POSITION_NOT_FOUND => Some(DEPARTURE_POSITION_MEMBER),
+        route_network::DESTINATION_POSITION_NOT_FOUND => Some(DESTINATION_POSITION_MEMBER),
+        _ => None,
+    }
+}
+
+/// One position read as a WGS 84 coordinate, or the refusal naming the member it was
+/// read from.
+fn checked_position(position: &[f64], member: &str) -> Result<[f64; 2], CalculateRouteError> {
+    crate::state::wgs84_position(position).map_err(|why| validation_failed(why, member))
+}
+
+/// One calculated leg as the model reports it.
+///
+/// `Geometry` is "the calculated route's path as a linestring geometry" and
+/// `Step$GeometryOffset` is an index into that line string, "included in the response
+/// for queries that set `IncludeLegGeometry` to `True`" — so both are reported for a
+/// request that asked for the geometry and neither for one that did not.
+fn served_leg(leg: &crate::state::route_legs::RouteLeg, include_leg_geometry: bool) -> Leg {
+    Leg {
+        start_position: leg.start.to_vec(),
+        end_position: leg.end.to_vec(),
+        distance: leg.distance,
+        duration_seconds: leg.duration_seconds,
+        geometry: include_leg_geometry.then(|| LegGeometry {
+            line_string: Some(leg.line_string.iter().map(|position| position.to_vec()).collect()),
+        }),
+        steps: leg
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| Step {
+                start_position: step.start.to_vec(),
+                end_position: step.end.to_vec(),
+                distance: step.distance,
+                duration_seconds: step.duration_seconds,
+                geometry_offset: include_leg_geometry
+                    .then(|| i32::try_from(index).unwrap_or(i32::MAX)),
+            })
+            .collect(),
+    }
+}
+
+/// The modelled `ValidationException` this operation refuses a bad member with: the
+/// sentence stated once, and the member it concerns named in `FieldList` so a client
+/// can tell which input to correct.
+fn validation_failed(why: String, member: &str) -> CalculateRouteError {
+    CalculateRouteErrorModeled::ValidationException(crate::state::field_validation_exception(
+        member, why,
+    ))
+    .into()
+}
+
+/// The same refusal for a rule about a PAIR of members, where neither member's value is
+/// the one at fault: the sentence states the pair and names no field.
+fn pair_validation_failed(why: &str) -> CalculateRouteError {
+    CalculateRouteErrorModeled::ValidationException(ValidationException {
+        message: why.to_string(),
+        reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Vec::new(),
+    })
+    .into()
 }
