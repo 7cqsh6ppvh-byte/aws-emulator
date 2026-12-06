@@ -11,19 +11,22 @@
 //! one WAF web ACL. You cannot remove these required resources."
 //! (`smithy_query(query="doc", shape="DisassociateResourcesFromSubscription")`).
 //!
-//! That composition is a rule about the SET a subscription covers, so it holds from the
-//! moment the subscription exists: the set a `CreateSubscription` request names is admitted
-//! only when it provides every kind its plan family requires ([`composition_refusal`]), the
-//! same question the set a later change would leave behind is weighed on. A record minted
-//! over a set its own family's composition does not admit would otherwise be one no change
-//! to its resources could ever be applied to.
+//! That composition is a rule about the SET a subscription covers, and the multiplicity it
+//! states is EXACT rather than a floor, so a set naming a second resource of a required
+//! kind is as far outside it as one naming none. It holds from the moment the subscription
+//! exists: the set a `CreateSubscription` request names is admitted only when it provides
+//! exactly one resource of every kind its plan family requires ([`composition_refusal`]),
+//! the same question the set a later change would leave behind is weighed on. A record
+//! minted over a set its own family's composition does not admit would otherwise be one no
+//! change to its resources could ever be applied to.
 //!
 //! So a request that changes the set is weighed against the set it would LEAVE BEHIND
-//! rather than against the resources it names — a subscription covering two resources of a
-//! required kind may lose one of them, because what is left still satisfies the family's
-//! composition, and a subscription may grow only while the set it would end up with still
-//! fits the modelled list. It is admitted only when the subscription still covers a
-//! resource of every kind its plan family requires and at least one resource at all,
+//! rather than against the resources it names — a subscription may lose any resource of a
+//! kind its family does not require, and may grow by any resource of such a kind while the
+//! set it would end up with still fits the modelled list, while the one resource of each
+//! required kind it covers can neither be dropped nor joined by a second of its kind. It is
+//! admitted only when the subscription would still cover exactly one resource of every kind
+//! its plan family requires and at least one resource at all,
 //! and only while the subscription's own state admits a change — "The subscription must be
 //! in an active state that is not pending other changes"
 //! (`smithy_query(query="doc", shape="AssociateResourcesToSubscription")`), and
@@ -125,29 +128,41 @@ pub fn is_required_resource(plan_family: &str, resource_arn: &str) -> bool {
         .is_some_and(|kind| required_kinds(plan_family).contains(&kind))
 }
 
-/// The kinds `plan_family` requires that NO resource in `resource_arns` provides, in the
-/// order the family names them; empty when the set satisfies the family's composition.
-fn unsatisfied_kinds(plan_family: &str, resource_arns: &[String]) -> Vec<RequiredKind> {
-    required_kinds(plan_family)
-        .iter()
-        .copied()
-        .filter(|kind| {
-            !resource_arns
-                .iter()
-                .any(|held| required_kind(held) == Some(*kind))
-        })
-        .collect()
+/// How many resources of each kind it requires a plan family's documented composition
+/// admits: "the associated resources must always include exactly one Amazon CloudFront
+/// distribution and exactly one WAF web ACL"
+/// (`smithy_query(query="doc", shape="DisassociateResourcesFromSubscription")`), so the
+/// multiplicity is exact — a set naming a second resource of a required kind satisfies the
+/// composition no more than one naming none does.
+const REQUIRED_KIND_MULTIPLICITY: usize = 1;
+
+/// Whether `resource_arns` satisfies the composition `plan_family` documents: it names
+/// exactly [`REQUIRED_KIND_MULTIPLICITY`] resource of every kind that family requires.
+///
+/// A family with no documented composition requires no kind at all, so every set satisfies
+/// it; resources of no required kind are counted by no kind, so a set may name as many of
+/// them as the modelled list holds.
+fn satisfies_required_composition(plan_family: &str, resource_arns: &[String]) -> bool {
+    required_kinds(plan_family).iter().all(|kind| {
+        resource_arns
+            .iter()
+            .filter(|held| required_kind(held) == Some(*kind))
+            .count()
+            == REQUIRED_KIND_MULTIPLICITY
+    })
 }
 
-/// The modelled refusal for a resource set that does not provide every kind `plan_family`'s
-/// documented composition requires, or `None` for a set that provides them all.
+/// The modelled refusal for a resource set that does not provide exactly one resource of
+/// every kind `plan_family`'s documented composition requires, or `None` for a set that
+/// provides them all.
 ///
 /// The composition is a rule about the SET a subscription covers, so it is the same question
 /// whether that set arrives whole in the request that MINTS the subscription or is the one a
-/// change to a stored subscription would leave behind ([`plan_resource_removal`]): both ask
-/// [`unsatisfied_kinds`], so a set one admits is never a set the other refuses — which is
-/// what keeps a stored subscription's resources changeable, since a record minted over a set
-/// its own family's composition does not admit could never be changed again.
+/// change to a stored subscription would leave behind ([`plan_resource_removal`],
+/// [`plan_resource_addition`]): all three ask [`satisfies_required_composition`], so a set
+/// one admits is never a set another refuses — which is what keeps a stored subscription's
+/// resources changeable, since a record minted over a set its own family's composition does
+/// not admit could never be changed again.
 ///
 /// It is refused in the same words either way: what failed is the resulting set against the
 /// plan rather than any one resource, so the sentence is the one a resource set the plan does
@@ -160,7 +175,7 @@ pub fn composition_refusal(
     plan_tier: &str,
     resource_arns: &[String],
 ) -> Option<ValidationException> {
-    if unsatisfied_kinds(plan_family, resource_arns).is_empty() {
+    if satisfies_required_composition(plan_family, resource_arns) {
         return None;
     }
     Some(ValidationException {
@@ -184,9 +199,9 @@ pub enum ResourceChangeRefusal {
     /// take it on.
     UsedByAnotherSubscription(String),
     /// The change would leave the subscription covering a resource set its PLAN does not
-    /// admit — for the CloudFront family, one no longer holding the distribution or the web
-    /// ACL its composition requires. Carries the plan tier the subscription is on, which is
-    /// what such a refusal states.
+    /// admit — for the CloudFront family, one no longer holding the one distribution or the
+    /// one web ACL its composition requires, or one holding a second of either. Carries the
+    /// plan tier the subscription is on, which is what such a refusal states.
     IncompatibleWithPlanTier(String),
     /// The change would leave the subscription covering no resource at all.
     LeavesNoResources,
@@ -352,10 +367,11 @@ pub fn plan_resource_removal(
         .cloned()
         .collect();
     // The composition is a rule about the SET the change leaves behind, so what decides
-    // the request is which required kinds that set no longer provides — not which kind
-    // each named resource happens to be. A set the plan does not admit is refused as a
-    // statement about the plan, so the tier the subscription is on is what it carries.
-    if !unsatisfied_kinds(&record.plan_family, &retained).is_empty() {
+    // the request is whether that set still provides exactly one resource of each required
+    // kind — not which kind each named resource happens to be. A set the plan does not
+    // admit is refused as a statement about the plan, so the tier the subscription is on is
+    // what it carries.
+    if !satisfies_required_composition(&record.plan_family, &retained) {
         return Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
             record.plan_tier.clone(),
         ));
@@ -376,7 +392,9 @@ pub fn plan_resource_removal(
 /// resource or for ten, named in any order, and the caller writes the returned set back
 /// only on the success arm. A resource the subscription already covers is nothing this call
 /// can add, exactly as one it does not cover is nothing a removal can take off; a resource
-/// the request names twice names one resource.
+/// the request names twice names one resource. And because the answer is about that set, a
+/// resource of a kind the subscription's plan family requires exactly one of is one the
+/// subscription cannot take a second of, exactly as it is one it cannot be left without.
 ///
 /// Whether a resource may join this subscription's PLAN is a different question, and one
 /// that may need another service's answer: [`super::resource_eligibility`] owns it.
@@ -397,6 +415,16 @@ pub fn plan_resource_addition(
         if !covering.iter().any(|held| held == resource) {
             covering.push(resource.clone());
         }
+    }
+    // The same composition question [`plan_resource_removal`] asks of the set a removal
+    // leaves behind, asked of the set this addition would leave the subscription covering:
+    // the multiplicity the family documents is exact, so a set that would hold a second
+    // resource of a required kind is one the plan does not admit, refused as the statement
+    // about the plan that it is.
+    if !satisfies_required_composition(&record.plan_family, &covering) {
+        return Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
+            record.plan_tier.clone(),
+        ));
     }
     // `resourceArns` is `@length(max: 10)` on the shape a subscription is REPORTED through,
     // so a set larger than that is not a subscription this service could answer with.
@@ -520,6 +548,8 @@ mod tests {
     const HOSTED_ZONE: &str = "arn:aws:route53:::hostedzone/Z1EXAMPLE";
     const KEY_VALUE_STORE: &str = "arn:aws:cloudfront::000000000000:key-value-store/kvs-1";
     const SECOND_DISTRIBUTION: &str = "arn:aws:cloudfront::000000000000:distribution/E2EXAMPLE";
+    const SECOND_WEB_ACL: &str =
+        "arn:aws:wafv2:us-east-1:000000000000:global/webacl/acl2/66666666-7777-8888-9999-000000000000";
 
     /// The plan tier the subscriptions below are on, one of the published tiers "`FREE`,
     /// `PRO`, `BUSINESS`, or `PREMIUM`" (`smithy_query(query="doc", shape="Subscription",
@@ -805,7 +835,8 @@ mod tests {
     /// An addition is weighed against the set it would leave the subscription covering:
     /// the named resources go on the end in request order, a repeat inside one request
     /// names one resource, a resource the subscription already covers is nothing to add,
-    /// the set never grows past the modelled maximum, and a subscription that is not
+    /// the set keeps exactly one resource of every kind its plan family requires, the set
+    /// never grows past the modelled maximum, and a subscription that is not
     /// active, or that is pending a change of its own, refuses the change outright.
     #[test]
     fn an_addition_is_weighed_against_the_set_it_would_leave_covered() {
@@ -872,7 +903,51 @@ mod tests {
                 status: Status::Active,
                 scheduled: false,
                 added: &[SECOND_DISTRIBUTION],
-                expected: Ok(&[DISTRIBUTION, WEB_ACL, SECOND_DISTRIBUTION]),
+                expected: Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
+                    TIER.to_string(),
+                )),
+            },
+            Case {
+                label: "a second web ACL of a CloudFront subscription",
+                plan_family: "CloudFront",
+                held: &[DISTRIBUTION, WEB_ACL],
+                status: Status::Active,
+                scheduled: false,
+                added: &[SECOND_WEB_ACL],
+                expected: Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
+                    TIER.to_string(),
+                )),
+            },
+            Case {
+                label: "a second resource of a required kind behind an optional one",
+                plan_family: "CloudFront",
+                held: &[DISTRIBUTION, WEB_ACL],
+                status: Status::Active,
+                scheduled: false,
+                added: &[HOSTED_ZONE, SECOND_DISTRIBUTION],
+                expected: Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
+                    TIER.to_string(),
+                )),
+            },
+            Case {
+                label: "a second resource of each required kind at once",
+                plan_family: "CloudFront",
+                held: &[DISTRIBUTION, WEB_ACL],
+                status: Status::Active,
+                scheduled: false,
+                added: &[SECOND_DISTRIBUTION, SECOND_WEB_ACL],
+                expected: Err(ResourceChangeRefusal::IncompatibleWithPlanTier(
+                    TIER.to_string(),
+                )),
+            },
+            Case {
+                label: "a distribution joins a family with no documented composition",
+                plan_family: "Route53",
+                held: &[HOSTED_ZONE, DISTRIBUTION],
+                status: Status::Active,
+                scheduled: false,
+                added: &[SECOND_DISTRIBUTION],
+                expected: Ok(&[HOSTED_ZONE, DISTRIBUTION, SECOND_DISTRIBUTION]),
             },
             Case {
                 label: "a resource named twice names one resource",

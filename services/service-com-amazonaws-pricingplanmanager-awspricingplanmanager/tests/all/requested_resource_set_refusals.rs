@@ -156,11 +156,20 @@ async fn an_entry_that_is_not_a_resource_arn_is_refused_naming_it() {
             "a hosted zone, as Route 53 writes one",
             &hosted_zone("Z1D633PJN98FT9"),
         ),
-        admitted(
-            "a regional web ACL",
-            "arn:aws:wafv2:us-west-2:000000000000:regional/webacl/probe/\
-             11111111-2222-3333-4444-555555555555",
-        ),
+        // A web ACL is one whichever namespace its ARN carries, so this row names the
+        // REGIONAL form as the one web ACL the family's composition requires rather than
+        // beside the global one: a set naming two would be refused for the composition
+        // instead, which is another suite's rule.
+        Case {
+            label: "a regional web ACL",
+            resources: vec![
+                dist.clone(),
+                "arn:aws:wafv2:us-west-2:000000000000:regional/webacl/probe/\
+                 11111111-2222-3333-4444-555555555555"
+                    .to_string(),
+            ],
+            refused: None,
+        },
         admitted(
             "a resource of a service whose id form this one fixes nothing about",
             "arn:aws:s3:::probe-bucket",

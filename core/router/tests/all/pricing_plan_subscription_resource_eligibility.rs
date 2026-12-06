@@ -22,8 +22,8 @@
 //!
 //! The rows differ along what the rule generalises over: whether the named distribution is
 //! fronted by a web ACL at all, whether the web ACL fronting it is one the request names,
-//! whether CloudFront holds the distribution, how many distributions one request names and
-//! how many of them are ineligible, which other resources the request names beside the
+//! whether CloudFront holds the distribution, where in the request's list the ineligible
+//! distribution sits, which other resources the request names beside the
 //! pair, and which plan family is asked for.
 
 use std::sync::Arc;
@@ -320,6 +320,7 @@ async fn a_cloudfront_subscription_needs_each_distribution_fronted_by_a_named_we
     // Route 53 hosted zones and CloudFront KeyValueStores."
     let hosted_zone = format!("arn:aws:route53::{ACCOUNT}:hostedzone/Z1EXAMPLE1EXAMPLE");
     let second_hosted_zone = format!("arn:aws:route53::{ACCOUNT}:hostedzone/Z2EXAMPLE2EXAMPLE");
+    let third_hosted_zone = format!("arn:aws:route53::{ACCOUNT}:hostedzone/Z3EXAMPLE3EXAMPLE");
 
     let rows = vec![
         Row {
@@ -365,16 +366,23 @@ async fn a_cloudfront_subscription_needs_each_distribution_fronted_by_a_named_we
             expected: Expected::Ineligible(vec![0]),
         },
         Row {
+            // Two distributions: the family's composition requires EXACTLY one of them, so
+            // the set is refused as one the plan does not admit before any distribution's
+            // own association is worth asking CloudFront about.
             case: "two distributions, one of them fronted by the named web ACL",
             family: CLOUDFRONT_FAMILY,
             resources: vec![fronted.clone(), bare.clone(), protecting.clone()],
-            expected: Expected::Ineligible(vec![1]),
+            expected: Expected::IncompatibleWithTier,
         },
         Row {
-            case: "two distributions, neither fronted by anything",
+            case: "the bare distribution behind the web ACL and another supported resource",
             family: CLOUDFRONT_FAMILY,
-            resources: vec![bare.clone(), second_bare.clone(), protecting.clone()],
-            expected: Expected::Ineligible(vec![0, 1]),
+            resources: vec![
+                protecting.clone(),
+                second_bare.clone(),
+                third_hosted_zone.clone(),
+            ],
+            expected: Expected::Ineligible(vec![1]),
         },
         Row {
             case: "another plan family, which carries no such prerequisite",

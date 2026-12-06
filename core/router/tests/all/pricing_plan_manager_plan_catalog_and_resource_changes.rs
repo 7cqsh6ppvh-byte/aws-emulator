@@ -730,32 +730,40 @@ async fn resources_are_associated_and_disassociated_in_the_store() {
                 hosted_zone("Z1"),
             ]),
         },
-        // A resource of a kind the CloudFront family requires is admitted here because
-        // nothing can be asked about it: this router mounts Pricing Plan Manager alone, so
-        // no CloudFront answers about a distribution and nothing is established against it
-        // (the rule the crate's own `resource_eligibility_grounding` suite pins).
+        // The CloudFront family's composition requires EXACTLY one resource of each of its
+        // two kinds, so a set that would hold a second one is a set the plan does not
+        // admit — answered out of the stored set and the request alone, so it holds whether
+        // or not there is a CloudFront to ask about the resource.
         Case {
-            label: "a second distribution, with no CloudFront to ask about it",
+            label: "a second distribution of a CloudFront subscription is refused",
             family: "CloudFront",
             initial: vec![distribution("E1"), web_acl("acl")],
             operation: "AssociateResourcesToSubscription",
             resources: vec![distribution("E2")],
-            outcome: Outcome::Covers(vec![
-                distribution("E1"),
-                web_acl("acl"),
-                distribution("E2"),
-            ]),
+            outcome: Outcome::Refused(400, VALIDATION_EXCEPTION, |_arn| {
+                incompatible_with_plan_tier(TIER)
+            }),
         },
         Case {
-            label: "a second web ACL, which no plan family's rule refuses on its own",
+            label: "a second web ACL of a CloudFront subscription is refused",
             family: "CloudFront",
             initial: vec![distribution("E1"), web_acl("acl")],
             operation: "AssociateResourcesToSubscription",
             resources: vec![web_acl("other")],
+            outcome: Outcome::Refused(400, VALIDATION_EXCEPTION, |_arn| {
+                incompatible_with_plan_tier(TIER)
+            }),
+        },
+        Case {
+            label: "another family takes a second resource of a kind it requires none of",
+            family: "Route53",
+            initial: vec![hosted_zone("Z1"), distribution("E1")],
+            operation: "AssociateResourcesToSubscription",
+            resources: vec![distribution("E2")],
             outcome: Outcome::Covers(vec![
+                hosted_zone("Z1"),
                 distribution("E1"),
-                web_acl("acl"),
-                web_acl("other"),
+                distribution("E2"),
             ]),
         },
         Case {

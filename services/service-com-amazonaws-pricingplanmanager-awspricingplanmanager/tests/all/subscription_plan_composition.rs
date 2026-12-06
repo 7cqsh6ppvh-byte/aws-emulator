@@ -3,13 +3,14 @@
 //! The resource COMPOSITION a plan family requires, weighed when the subscription is
 //! created.
 //!
-//! RULE: a subscription is created only over a resource set that provides a resource of
-//! every kind its plan family's documented composition requires — "For subscriptions in the
-//! CloudFront plan family, the resources must include exactly one Amazon CloudFront
-//! distribution and exactly one WAF web ACL. You can also include other supported
+//! RULE: a subscription is created only over a resource set that provides EXACTLY ONE
+//! resource of every kind its plan family's documented composition requires — "For
+//! subscriptions in the CloudFront plan family, the resources must include exactly one Amazon
+//! CloudFront distribution and exactly one WAF web ACL. You can also include other supported
 //! resources, such as Amazon Route 53 hosted zones and CloudFront KeyValueStores"
-//! (`smithy_query(query="doc",shape="CreateSubscriptionInput",member="resourceArns")`) — and
-//! a set missing one of those kinds is refused as a set the plan does not admit: the modelled
+//! (`smithy_query(query="doc",shape="CreateSubscriptionInput",member="resourceArns")`) — so a
+//! set missing one of those kinds and a set naming a second resource of one are alike refused
+//! as a set the plan does not admit: the modelled
 //! business-rule failure (`ValidationException`, HTTP 400) whose sentence quotes the plan
 //! tier and names no resource, with nothing stored. A plan family the model documents no
 //! composition for is held to no such rule, only to covering a resource at all.
@@ -20,8 +21,9 @@
 //! subscription covers — the call the crate pins as a 200 no-op — against every record it
 //! created.
 //!
-//! The rows differ along what the rule generalises over: which required kind the set does not
-//! provide, which other kinds it provides instead, how many resources it names and in what
+//! The rows differ along what the rule generalises over: which required kind the set names the
+//! wrong number of and whether that number is none or two, which other kinds it provides
+//! instead, how many resources it names and in what
 //! order, the plan family (both the catalogue's, and the documented one in another case) and
 //! the plan tier. The kinds themselves come from the `resourceArns` doc quoted above; the
 //! rows include resource kinds and families beyond the ones that were reported.
@@ -71,10 +73,10 @@ async fn stored_subscriptions(router: &MultiServiceRouter, label: &str) -> usize
         .unwrap_or_default()
 }
 
-/// A set that provides no resource of a kind the family requires is refused with the
-/// plan-tier sentence, and nothing is stored.
+/// A set that does not provide exactly one resource of a kind the family requires — none of
+/// it, or two — is refused with the plan-tier sentence, and nothing is stored.
 #[tokio::test]
-async fn a_create_is_refused_over_a_set_missing_a_kind_the_family_requires() {
+async fn a_create_is_refused_over_a_set_the_family_composition_does_not_admit() {
     // A row naming a CloudFront KeyValueStore asks for a tier that COVERS one (every tier
     // above the free one), so what refuses the row is the composition and not the tier.
     let cases = vec![
@@ -120,6 +122,48 @@ async fn a_create_is_refused_over_a_set_missing_a_kind_the_family_requires() {
             ],
         },
         Case {
+            label: "two distributions and one web ACL",
+            family: "CloudFront",
+            tier: "FREE",
+            named: vec![
+                distribution("E6COMPOSE"),
+                distribution("E7COMPOSE"),
+                web_acl("acl-compose-3"),
+            ],
+        },
+        Case {
+            label: "one distribution and two web ACLs",
+            family: "CloudFront",
+            tier: "PRO",
+            named: vec![
+                web_acl("acl-compose-4"),
+                distribution("E8COMPOSE"),
+                web_acl("acl-compose-5"),
+            ],
+        },
+        Case {
+            label: "two of each required kind, with an optional resource between them",
+            family: "CloudFront",
+            tier: "BUSINESS",
+            named: vec![
+                distribution("E9COMPOSE"),
+                web_acl("acl-compose-6"),
+                hosted_zone("Z10COMPOSE"),
+                distribution("E10COMPOSE"),
+                web_acl("acl-compose-7"),
+            ],
+        },
+        Case {
+            label: "the family named in lower case, over two distributions and a web ACL",
+            family: "cloudfront",
+            tier: "PREMIUM",
+            named: vec![
+                distribution("E11COMPOSE"),
+                distribution("E12COMPOSE"),
+                web_acl("acl-compose-8"),
+            ],
+        },
+        Case {
             label: "a distribution ahead of five other resources, with no web ACL",
             family: "CloudFront",
             tier: "PREMIUM",
@@ -148,7 +192,8 @@ async fn a_create_is_refused_over_a_set_missing_a_kind_the_family_requires() {
         let refused = create_over(&router, case).await;
         assert_eq!(
             refused.status, 400,
-            "case {label:?}: a set missing a required kind must be refused 400, got {} {:?}",
+            "case {label:?}: a set the family's composition does not admit must be refused \
+             400, got {} {:?}",
             refused.status, refused.body
         );
         assert_eq!(
@@ -183,9 +228,9 @@ async fn a_create_is_refused_over_a_set_missing_a_kind_the_family_requires() {
     }
 }
 
-/// A set that provides every kind its family requires — and every set of a family with no
-/// documented composition — is created, reads back covering exactly what the request named,
-/// and still admits the removal that names nothing it covers.
+/// A set that provides exactly one resource of every kind its family requires — and every
+/// set of a family with no documented composition — is created, reads back covering exactly
+/// what the request named, and still admits the removal that names nothing it covers.
 #[tokio::test]
 async fn a_create_is_admitted_over_a_set_that_satisfies_the_family() {
     let cases = vec![
@@ -214,15 +259,23 @@ async fn a_create_is_admitted_over_a_set_that_satisfies_the_family() {
             ],
         },
         Case {
-            label: "two resources of a required kind",
+            label: "the pair behind four optional resources",
             family: "CloudFront",
             tier: "PREMIUM",
             named: vec![
+                hosted_zone("Z4SATISFY"),
+                key_value_store("kvs-satisfy-2"),
+                hosted_zone("Z5SATISFY"),
+                key_value_store("kvs-satisfy-3"),
                 distribution("E4SATISFY"),
-                distribution("E5SATISFY"),
                 web_acl("acl-satisfy-4"),
-                web_acl("acl-satisfy-5"),
             ],
+        },
+        Case {
+            label: "a family with no documented composition, over two distributions",
+            family: "Route53",
+            tier: "PRO",
+            named: vec![distribution("E5SATISFY"), distribution("E8SATISFY")],
         },
         Case {
             label: "the family named in lower case, over the pair",

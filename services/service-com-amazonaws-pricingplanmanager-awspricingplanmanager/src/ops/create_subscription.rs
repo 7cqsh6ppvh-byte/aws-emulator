@@ -226,8 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every entry now names a resource, so the SET can be weighed against the
         // COMPOSITION the plan family documents: "For subscriptions in the CloudFront plan
         // family, the resources must include exactly one Amazon CloudFront distribution and
-        // exactly one WAF web ACL" (`resourceArns`' own doc). A set that provides no
-        // resource of a kind the family requires is a set the plan does not admit, so it is
+        // exactly one WAF web ACL" (`resourceArns`' own doc). The multiplicity is exact, so
+        // a set that provides no resource of a kind the family requires and a set that
+        // provides a second one are alike sets the plan does not admit, and either is
         // refused in those words ([`crate::state::subscription_resources`]) — and it is the
         // same rule the stored set is held to for the rest of the subscription's life, so a
         // record this call mints is one whose resources a later change can still be weighed

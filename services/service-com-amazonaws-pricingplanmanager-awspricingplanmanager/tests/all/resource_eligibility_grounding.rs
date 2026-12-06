@@ -79,16 +79,16 @@ async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u1
 #[tokio::test]
 async fn a_subscription_is_created_where_no_owning_service_can_be_asked() {
     let distribution = format!("arn:aws:cloudfront::{ACCOUNT}:distribution/E1EXAMPLE1EXAMPLE");
-    let second = format!("arn:aws:cloudfront::{ACCOUNT}:distribution/E2EXAMPLE2EXAMPLE");
     let web_acl = format!(
         "arn:aws:wafv2:{REGION}:{ACCOUNT}:global/webacl/acl/11111111-2222-3333-4444-555555555555"
     );
     let hosted_zone = format!("arn:aws:route53::{ACCOUNT}:hostedzone/Z1EXAMPLE1EXAMPLE");
+    let second_zone = format!("arn:aws:route53::{ACCOUNT}:hostedzone/Z2EXAMPLE2EXAMPLE");
     let key_value_store = format!("arn:aws:cloudfront::{ACCOUNT}:key-value-store/kvs-1");
 
     // (case, plan family, plan tier, the resources the request names)
     //
-    // Every CloudFront row names the pair that family's composition requires — "the
+    // Every CloudFront row names exactly the pair that family's composition requires — "the
     // resources must include exactly one Amazon CloudFront distribution and exactly one WAF
     // web ACL" — because that rule is answered out of the request alone and so holds whether
     // or not there is a CloudFront to ask; what this suite is about is the half that needs
@@ -107,10 +107,15 @@ async fn a_subscription_is_created_where_no_owning_service_can_be_asked() {
             vec![distribution.clone(), web_acl.clone(), hosted_zone.clone()],
         ),
         (
-            "the CloudFront family over two distributions and a web ACL",
+            "the CloudFront family over the pair and two hosted zones",
             "CloudFront",
             "FREE",
-            vec![distribution.clone(), second.clone(), web_acl.clone()],
+            vec![
+                distribution.clone(),
+                web_acl.clone(),
+                hosted_zone.clone(),
+                second_zone.clone(),
+            ],
         ),
         (
             // A KeyValueStore is covered from a paid tier up, so the tier this row asks

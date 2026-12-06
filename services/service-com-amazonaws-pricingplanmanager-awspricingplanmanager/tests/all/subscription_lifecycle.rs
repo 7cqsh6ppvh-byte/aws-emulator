@@ -1700,12 +1700,12 @@ async fn associated_resources_join_the_subscription_and_read_back() {
             covering: vec![zone.clone(), second_zone.clone(), hosted_zone("Z3JOINS")],
         },
         Case {
-            label: "a second resource of a required kind",
-            family: "CloudFront",
+            label: "a resource of a required kind joins a family requiring none of it",
+            family: "Route53",
             tier: "PREMIUM",
-            held: vec![dist.clone(), acl.clone()],
+            held: vec![zone.clone()],
             named: vec![distribution("E2JOINS")],
-            covering: vec![dist.clone(), acl.clone(), distribution("E2JOINS")],
+            covering: vec![zone.clone(), distribution("E2JOINS")],
         },
         Case {
             label: "the last resource the subscription has room for",
