@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
+        let store = state.lock();
         // The authorization gate, BEFORE the vendor association is looked up.
         crate::state::require_administrator_at(
             &store,
@@ -222,14 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the vendor the request names is a resource this service does not have.
         let onboarded = store
             .third_party_firewalls
-            .get_mut(&input.third_party_firewall)
-            .is_some_and(|record| {
-                // The clock-due transition, materialised on read because it was
-                // owed at that instant even if nobody had called; the status the
-                // decision is then made from is the current one.
-                record.settle(now);
-                record.is_onboarded()
-            });
+            .get(&input.third_party_firewall)
+            // Decided from the CLOCK-derived status, so a transition that was
+            // owed at an earlier instant counts here whether or not anybody has
+            // materialised it yet.
+            .is_some_and(|record| record.is_onboarded_at(now));
         if !onboarded {
             return Err(
                 ListThirdPartyFirewallFirewallPoliciesErrorModeled::ResourceNotFoundException(

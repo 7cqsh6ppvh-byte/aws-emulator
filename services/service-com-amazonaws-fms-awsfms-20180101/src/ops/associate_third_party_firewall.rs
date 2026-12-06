@@ -193,12 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .third_party_firewalls
             .entry(input.third_party_firewall.clone())
             .or_insert_with(|| crate::state::ThirdPartyFirewallRecord::onboarding(now));
-        // Materialise whatever the clock already made due, then start the
-        // designation from the status that is actually current.
-        record.settle(now);
+        // The designation starts from the status the CLOCK says is current, so a
+        // designation the clock had already completed is not reset by this call;
+        // the answer is that same clock-derived status.
         record.start_onboarding(now);
         Ok(AssociateThirdPartyFirewallOutput {
-            third_party_firewall_status: Some(record.status.clone()),
+            third_party_firewall_status: Some(record.status_at(now).to_string()),
         })
     }
 }

@@ -39,6 +39,16 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::administrator_gated_operations::{associate_admin, with_store};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 
+// The clock-derived half of the same designation, which this suite declares
+// because it varies the association's pending transition the rows here start:
+// this crate roots its one test target at a hand-written `tests/all.rs`, so a
+// suite belonging to an existing one is declared by that suite rather than
+// beside it. The `#[path]` is what points the declaration into this suite's own
+// directory: a module this test target reaches through a `#[path]` of its own
+// resolves its children beside itself, not under its name.
+#[path = "third_party_firewall_association/clock_derived_association_status.rs"]
+mod clock_derived_association_status;
+
 /// The operation under test, spelled once.
 const OPERATION: &str = "AssociateThirdPartyFirewall";
 

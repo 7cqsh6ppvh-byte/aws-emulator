@@ -195,12 +195,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ),
             });
         };
-        // Materialise whatever the clock already made due, then start the
-        // teardown from the status that is actually current.
-        record.settle(now);
+        // The teardown starts from the status the CLOCK says is current, so a
+        // teardown already under way is not restarted; the answer is that same
+        // clock-derived status.
         record.start_offboarding(now);
         Ok(DisassociateThirdPartyFirewallOutput {
-            third_party_firewall_status: Some(record.status.clone()),
+            third_party_firewall_status: Some(record.status_at(now).to_string()),
         })
     }
 }

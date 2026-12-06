@@ -838,26 +838,54 @@ impl ThirdPartyFirewallRecord {
         }
     }
 
+    /// The `ThirdPartyFirewallAssociationStatus` this association has AT `now`,
+    /// derived from the CLOCK: once [`Self::settles_at`] has passed the status
+    /// IS [`Self::settles_to`], because that transition was owed at that instant
+    /// even if nobody had materialised it. Readers answer from here, so none of
+    /// them can disagree with another — or with [`Self::settle`] — about whether
+    /// the designation or the teardown has completed.
+    pub fn status_at(&self, now: SystemTime) -> &str {
+        pending_transition_due(&self.settles_to, self.settles_at, now)
+            .unwrap_or(self.status.as_str())
+    }
+
     /// Whether the Firewall Manager administrator is a tenant administrator of
-    /// this vendor, i.e. whether the vendor's tenant is reachable at all. Only
-    /// the terminal `ONBOARD_COMPLETE` status says so: in every other status the
-    /// administrator is being designated, being removed, or removed already.
-    pub fn is_onboarded(&self) -> bool {
-        self.status == THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE
+    /// this vendor AT `now`, i.e. whether the vendor's tenant is reachable at
+    /// all. Only the terminal `ONBOARD_COMPLETE` status says so: in every other
+    /// status the administrator is being designated, being removed, or removed
+    /// already.
+    ///
+    /// Derived from [`Self::status_at`], so the CLOCK decides it and a reader
+    /// that has not materialised the due transition still gets the same answer
+    /// as one that has.
+    pub fn is_onboarded_at(&self, now: SystemTime) -> bool {
+        self.status_at(now) == THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE
     }
 
     /// Start tearing the association down: the status becomes `OFFBOARDING` now
     /// and the clock owes `OFFBOARD_COMPLETE` [`ASSOCIATION_SETTLE`] later.
     ///
+    /// The guard decides from the CLOCK-derived status ([`Self::status_at`]), so
+    /// a teardown the clock had already carried to `OFFBOARD_COMPLETE` is not
+    /// restarted whether or not anybody has materialised it. The transition this
+    /// call SUPERSEDES is materialised before the new one is written, so it
+    /// still leaves behind the side effect it owed (a completed designation
+    /// activates the subscription, which tearing the association down does not
+    /// touch).
+    ///
     /// Idempotent: an association that is already offboarding or offboarded has
     /// nothing left to start, so its due instant is not pushed back by a second
     /// call.
     pub fn start_offboarding(&mut self, now: SystemTime) {
-        if self.status == THIRD_PARTY_FIREWALL_OFFBOARDING
-            || self.status == THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE
-        {
+        let under_way = {
+            let status = self.status_at(now);
+            status == THIRD_PARTY_FIREWALL_OFFBOARDING
+                || status == THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE
+        };
+        if under_way {
             return;
         }
+        self.settle(now);
         self.status = THIRD_PARTY_FIREWALL_OFFBOARDING.to_string();
         self.settles_to = Some(THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE.to_string());
         self.settles_at = Some(now + ASSOCIATION_SETTLE);
@@ -869,6 +897,13 @@ impl ThirdPartyFirewallRecord {
     /// association that was torn down is designated again from here, which is
     /// why this resets the record rather than only its status.
     ///
+    /// The guard decides from the CLOCK-derived status ([`Self::status_at`]),
+    /// exactly as [`Self::start_offboarding`] does: a designation the clock had
+    /// already carried to `ONBOARD_COMPLETE` is complete, so this call must not
+    /// reset it or push its due instant back. The transition this call
+    /// SUPERSEDES is materialised before the new one is written, so it still
+    /// leaves behind the side effect it owed.
+    ///
     /// Idempotent: an association that is already onboarding or onboarded has
     /// nothing left to start, so its due instant is not pushed back by a second
     /// call — the mirror of [`Self::start_offboarding`].
@@ -877,11 +912,15 @@ impl ThirdPartyFirewallRecord {
     /// does not un-subscribe the administrator, so an active subscription never
     /// regresses to "in the process of subscribing".
     pub fn start_onboarding(&mut self, now: SystemTime) {
-        if self.status == THIRD_PARTY_FIREWALL_ONBOARDING
-            || self.status == THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE
-        {
+        let under_way = {
+            let status = self.status_at(now);
+            status == THIRD_PARTY_FIREWALL_ONBOARDING
+                || status == THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE
+        };
+        if under_way {
             return;
         }
+        self.settle(now);
         let subscription = self.marketplace_onboarding_status.clone();
         *self = Self::onboarding(now);
         if subscription == MARKETPLACE_ONBOARDING_COMPLETE {
