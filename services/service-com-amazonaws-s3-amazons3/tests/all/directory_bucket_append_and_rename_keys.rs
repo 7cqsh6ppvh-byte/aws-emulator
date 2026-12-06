@@ -25,9 +25,8 @@
 //!   encryption the write settles on is the one that object carries. A write naming none takes
 //!   the bucket's DEFAULT configuration, so an append made after `PutBucketEncryption` changed
 //!   that default asks for an object encrypted one way to be extended under another: the
-//!   modelled `InvalidRequest` (400) `PutObject` declares, and nothing is appended. AWS's own
-//!   SENTENCE for that one condition is not available to this crate, so these rows pin the
-//!   status, the code and the state the refusal leaves behind, and not the text.
+//!   modelled `EncryptionTypeMismatch` (400) `PutObject` declares, whose own documentation
+//!   states that condition's fixed sentence, and nothing is appended.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -47,6 +46,18 @@ const ZONE_ID: &str = "use1-az4";
 const INVALID_REQUEST: &str = "InvalidRequest";
 /// See [`INVALID_REQUEST`].
 const INVALID_REQUEST_STATUS: u16 = 400;
+
+/// The code S3 refuses an append across an encryption change with, its status and its sentence
+/// — the `errorKind client` / `httpError 400` error shape and the fixed text its own
+/// documentation states (`smithy_query(query="shape",shape="EncryptionTypeMismatch")`).
+const ENCRYPTION_TYPE_MISMATCH: &str = "EncryptionTypeMismatch";
+/// See [`ENCRYPTION_TYPE_MISMATCH`].
+const ENCRYPTION_TYPE_MISMATCH_STATUS: u16 = 400;
+/// See [`ENCRYPTION_TYPE_MISMATCH`].
+const ENCRYPTION_TYPE_MISMATCH_MESSAGE: &str =
+    "The existing object was created with a different encryption type. Subsequent write \
+     requests must include the appropriate encryption parameters in the request or while \
+     creating the session.";
 
 /// The sentence S3 refuses a rename either of whose keys ends in the delimiter with, naming the
 /// two members rather than either key.
@@ -355,26 +366,26 @@ async fn an_append_extends_only_an_object_of_its_own_encryption() {
 }
 
 /// Assert `answer` is the refusal an append of another encryption earns: the modelled
-/// `InvalidRequest` and its status, the two the model declares for that error
-/// (`smithy_query(query="operation",operation="PutObject")` binds `InvalidRequest` with
-/// `httpError 400`).
-///
-/// The SENTENCE is deliberately not asserted here: AWS's own wording for this one condition is
-/// not available to this crate, so a row that pinned the text the handler happens to carry
-/// today would assert the implementation rather than the contract. What the rows do pin beside
-/// the code is the state the refusal leaves behind, which is what an append either performed or
-/// did not.
+/// `EncryptionTypeMismatch`, its status and its sentence, the three the model declares for that
+/// error (`smithy_query(query="shape",shape="EncryptionTypeMismatch")`: `errorKind client`,
+/// `httpError 400`, and the documentation that shape states, which is the code's fixed text).
 fn assert_refused(case: &str, answer: &Answer) {
     assert_eq!(
-        answer.status, INVALID_REQUEST_STATUS,
-        "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS}, got {} with body {:?}",
+        answer.status, ENCRYPTION_TYPE_MISMATCH_STATUS,
+        "case {case:?}: expected HTTP {ENCRYPTION_TYPE_MISMATCH_STATUS}, got {} with body {:?}",
         answer.status,
         text(answer)
     );
     assert_eq!(
         answer.error_code(),
-        INVALID_REQUEST,
-        "case {case:?}: expected the {INVALID_REQUEST} code, got {:?}",
+        ENCRYPTION_TYPE_MISMATCH,
+        "case {case:?}: expected the {ENCRYPTION_TYPE_MISMATCH} code, got {:?}",
         answer.error_code()
+    );
+    assert_eq!(
+        answer.error_message(),
+        ENCRYPTION_TYPE_MISMATCH_MESSAGE,
+        "case {case:?}: expected the sentence that code publishes, got {:?}",
+        answer.error_message()
     );
 }

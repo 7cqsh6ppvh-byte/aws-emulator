@@ -1061,6 +1061,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                     return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
                 }
                 let held_object = bucket_record.object(&input.key);
+                // An append EXTENDS the object that is already there, so it is served only
+                // where the encryption its bytes would be stored under is the one that object
+                // is stored under: nothing here re-encrypts what is already stored. The
+                // configuration this write settled on is `encryption` above — the request's
+                // own members, the session's, or the bucket's DEFAULT for a write that named
+                // none — so an append made after that default changed, or made under a
+                // session established with another encryption, asks for an object encrypted
+                // one way to be extended under another. That is the condition the modelled
+                // `EncryptionTypeMismatch` names: "the existing object was created with a
+                // different encryption type. Subsequent write requests must include the
+                // appropriate encryption parameters in the request or while creating the
+                // session" (that shape's own documentation), at its `@httpError 400`
+                // ([`crate::service::object_write::append_extends_its_encryption`] carries
+                // the rule). Judged before any byte is taken, so the refused append leaves
+                // the object exactly as it was.
+                //
+                // Judged AHEAD of the offset, because the two refusals say different things
+                // to a caller: an offset that is not the object's current size invites the
+                // same append again at the size a read reports, while an encryption that is
+                // not the object's cannot be served at ANY offset — the remedy is to carry
+                // the object's own encryption parameters, or to open a session established
+                // with them. The refusal travels on the MODELLED channel, so what it states
+                // is the shape's own status and the sentence that shape publishes.
+                if held_object.is_some_and(|object| {
+                    !crate::service::object_write::append_extends_its_encryption(
+                        &object.encryption,
+                        &encryption,
+                    )
+                }) {
+                    return Err(PutObjectErrorModeled::EncryptionTypeMismatch(
+                        EncryptionTypeMismatch {},
+                    )
+                    .into());
+                }
                 let held = held_object
                     .map(|object| object.body.clone())
                     .unwrap_or_default();
@@ -1069,31 +1103,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                         InvalidWriteOffset {},
                     )
                     .into());
-                }
-                // An append EXTENDS the object that is already there, so it is served only
-                // where the encryption its bytes would be stored under is the one that object
-                // is stored under: nothing here re-encrypts what is already stored. The
-                // configuration this write settled on is `encryption` above — the request's
-                // own members, the session's, or the bucket's DEFAULT for a write that named
-                // none — so an append made after that default changed asks for an object
-                // encrypted one way to be extended under another, which is the modelled
-                // `InvalidRequest` ([`crate::service::object_write::append_extends_its_encryption`]
-                // carries the rule). Judged before any byte is taken, so the refused append
-                // leaves the object exactly as it was.
-                //
-                // The refusal travels on the MODELLED channel, so what it states is the
-                // shape's own `@httpError 400` and the sentence that shape publishes — the
-                // same answer the append a general purpose bucket cannot serve gets, a few
-                // lines above. No sentence is written here for this condition, because none
-                // of this service's sources states one: nothing plausible is invented in
-                // place of wording this emulator does not hold.
-                if held_object.is_some_and(|object| {
-                    !crate::service::object_write::append_extends_its_encryption(
-                        &object.encryption,
-                        &encryption,
-                    )
-                }) {
-                    return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
                 }
                 // The appended object's bytes are what is already stored followed by what
                 // this write carried, chained rather than copied
