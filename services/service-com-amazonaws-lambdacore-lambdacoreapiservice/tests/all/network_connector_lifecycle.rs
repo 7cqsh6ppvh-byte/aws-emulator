@@ -375,6 +375,60 @@ pub(crate) fn minimal_create(name: &str) -> Value {
     })
 }
 
+/// The one `SubnetIds` [`minimal_configuration`] stores, spelled out for a case that has to
+/// say what the connector still holds after a refused mutation.
+pub(crate) const CREATED_SUBNET: &str = "subnet-0123456789abcdef0";
+
+/// A configuration a connector created from [`minimal_configuration`] does NOT hold: what a
+/// case whose mutation must be REFUSED asks for, so a refusal that had quietly applied it
+/// would be caught by the read that follows ([`assert_untouched`]).
+///
+/// `pub(crate)` with the rest of the harness: every suite that states a refused mutation
+/// stores nothing asks for the same thing rather than keeping its own copy.
+pub(crate) fn asked_configuration() -> Value {
+    vpc_egress(
+        &["subnet-0fedcba9876543210"],
+        &["sg-0123456789abcdef0"],
+        None,
+        None,
+    )
+}
+
+/// Assert the connector `identifier` names is still `PENDING` and still holds exactly what a
+/// [`minimal_create`] stored — its configuration and its single version — so a refused
+/// mutation moved nothing and stored nothing.
+pub(crate) async fn assert_untouched(
+    router: &MultiServiceRouter,
+    case: &str,
+    identifier: &str,
+) {
+    let read = get(router, identifier).await;
+    assert_eq!(
+        text(&read.body, "/State"),
+        "PENDING",
+        "case {case:?}: a refused call leaves the connector provisioning, got {:?}",
+        at(&read.body, "/State")
+    );
+    assert_eq!(
+        at(
+            &read.body,
+            "/Configuration/VpcEgressConfiguration/SubnetIds"
+        ),
+        json!([CREATED_SUBNET]),
+        "case {case:?}: a refused update stores nothing, got {:?}",
+        at(
+            &read.body,
+            "/Configuration/VpcEgressConfiguration/SubnetIds"
+        )
+    );
+    assert_eq!(
+        at(&read.body, "/LatestVersion"),
+        json!(1),
+        "case {case:?}: a refused update appends no version, got {:?}",
+        at(&read.body, "/LatestVersion")
+    );
+}
+
 /// Assert that every member `expected` carries is reported identically under `pointer` of
 /// `observed` — a member the request left out is not asserted, because an absent optional
 /// member is not the same claim as a present one.

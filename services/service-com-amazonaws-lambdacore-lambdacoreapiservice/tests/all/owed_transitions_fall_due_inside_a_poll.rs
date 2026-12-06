@@ -19,13 +19,14 @@
 //!
 //! Both halves have to hold at once, and the rows below assert both:
 //!
-//! 1. The window is NEVER of zero length: the record carries the transient and answers it to
-//!    whatever reaches it inside the window — the probe each row takes next does — which is
-//!    what makes the transient a state the reads report and the refusals the model states over
-//!    it reachable.
-//! 2. The window is SHORT: the instant the record carries is no further ahead than
-//!    [`closes_within`] allows for its kind of work, so the documented loop converges on the
-//!    look it takes next instead of expiring against a transient.
+//! 1. The window is OPEN ACROSS THE REQUESTS A CLIENT SENDS NEXT ([`STAYS_OPEN_FOR`]): the
+//!    record carries the transient and answers it to whatever reaches it inside the window — the
+//!    probe each row takes next does — which is what makes the transient a state the reads
+//!    report and the refusals the model states over it reachable rather than values nothing can
+//!    observe.
+//! 2. The window still CLOSES: the instant the record carries is no further ahead than
+//!    [`CLOSES_WITHIN`], so the documented loop converges well inside the budget a client gives
+//!    it instead of expiring against a transient.
 //!
 //! A deletion a CALLER scheduled is a different thing and is not a row here: the runtime
 //! family's `Delete…` executes after the `RecoveryWindowInDays` the request named, a duration
@@ -64,24 +65,24 @@ use crate::network_connector_lifecycle::{
 /// How far past the call that arms it the outcome of work that call STARTED may fall due.
 ///
 /// The emulator's own window has no documented length — no document states how long AWS takes
-/// to provision ENIs in a VPC — so what the rule fixes is its CEILING: the loop the
-/// documentation prescribes has to converge, so the look a client takes after the call that
-/// started the work must already report what that work reached, whatever interval that client
-/// polls at. The window therefore has to be closed by the time the client's NEXT REQUEST
-/// arrives, and a request round trip is tens of milliseconds, so a tenth of a second is the
-/// order the ceiling sits at: anything wider is a window a client's poll can outlast. This is
-/// the one tight limit in the suite; every other wait here is the harness's generous poll for
-/// the condition.
-const CLOSES_WITHIN: Duration = Duration::from_millis(100);
+/// to provision ENIs in a VPC — so what the rule fixes are its two ends. The CEILING is the loop
+/// the documentation prescribes: a client told to "poll the connector state until it reaches
+/// `ACTIVE`" has to see that loop converge, so the window may not outlast the budget a client
+/// gives it, and a poll budget is counted in minutes. A few seconds is therefore the order the
+/// ceiling sits at: anything wider is a window a client's poll can outlast.
+const CLOSES_WITHIN: Duration = Duration::from_secs(5);
 
-/// The same ceiling for a deletion's cleanup, the one window the model states a behaviour OVER:
-/// `DeleteNetworkConnector` is `idempotent: true` and "calling delete on a connector that is
-/// already deleting or has been deleted succeeds without error", so the repeat that succeeds is
-/// the one arriving while the record is still there and the window needs a length a caller can
-/// reach. Its ceiling is therefore a client's poll BUDGET rather than a request: a client that
-/// polls for "subsequent calls to GetNetworkConnector return `ResourceNotFoundException`" still
-/// has to see the record go, so the cleanup may not outlast the loop either.
-const DELETION_CLOSES_WITHIN: Duration = Duration::from_secs(1);
+/// How far past the call that arms it the window has to STILL BE OPEN.
+///
+/// The transient a starting call reports is a state the record carries, and everything the model
+/// states over it — the reads that report it, and the `ResourceConflictException` a mutation of a
+/// connector that is not `ACTIVE` is refused with — is answered to a REQUEST, which costs a
+/// client a network round trip and which a workflow follows with several more. A window narrower
+/// than that sequence is one no request can arrive inside, so every behaviour stated over the
+/// transient would be unobservable however promptly a client called. The floor is therefore a
+/// client exchange rather than a single hop: a second past the call that armed the work, with the
+/// service's own span (a few seconds) leaving generous room above it.
+const STAYS_OPEN_FOR: Duration = Duration::from_secs(1);
 
 /// The connector a connector row works on.
 const CONNECTOR: &str = "owed-transitions";
@@ -438,21 +439,10 @@ fn expected(owed: Owed) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// How far past the call that armed it the row's transition may fall due: a window nothing is
-/// stated over has to be closed by the client's next request ([`CLOSES_WITHIN`]), while the
-/// deletion the model states its idempotent repeat over keeps the longer ceiling
-/// ([`DELETION_CLOSES_WITHIN`]).
-fn closes_within(owed: Owed) -> Duration {
-    match owed {
-        Owed::ConnectorDeletion => DELETION_CLOSES_WITHIN,
-        _ => CLOSES_WITHIN,
-    }
-}
-
-/// RULE: every transition a call of this control plane arms falls due after that call and
-/// inside the window its kind allows ([`closes_within`]), so the work is in flight to whatever
-/// reaches the record inside that window and the documented poll still converges on the value
-/// it reaches.
+/// RULE: every transition a call of this control plane arms falls due after that call, no sooner
+/// than the requests a client sends next ([`STAYS_OPEN_FOR`]) and inside the budget the
+/// documented poll gives it ([`CLOSES_WITHIN`]), so the work is in flight to whatever reaches the
+/// record inside that window and the documented poll still converges on the value it reaches.
 ///
 /// The window a row asserts is read off the record ([`owed_due_instants`]) and the look that has
 /// to find the work still in flight is taken with that instant held open
@@ -494,12 +484,20 @@ async fn every_transition_a_call_arms_falls_due_inside_a_client_poll_window() {
                 started.duration_since(*due).unwrap_or_default()
             );
             let ahead = due.duration_since(started).unwrap_or_default();
-            let ceiling = closes_within(owed);
             assert!(
-                ahead <= ceiling,
+                ahead <= CLOSES_WITHIN,
                 "case {case:?}: the transition of {what} must fall due inside a window the \
-                 documented poll cannot outlast (at most {ceiling:?} past the call that armed \
-                 it), but it is owed {ahead:?} after it"
+                 documented poll cannot outlast (at most {CLOSES_WITHIN:?} past the call that \
+                 armed it), but it is owed {ahead:?} after it"
+            );
+            // Rule 2 off the record: the window is still open to the requests the client sends
+            // after the one that armed the work, which is what makes the transient, and the
+            // refusals stated over it, observable at all.
+            assert!(
+                ahead >= STAYS_OPEN_FOR,
+                "case {case:?}: the transition of {what} must leave the window open across the \
+                 requests a client sends next (at least {STAYS_OPEN_FOR:?} past the call that \
+                 armed it), but it is owed {ahead:?} after it"
             );
         }
 

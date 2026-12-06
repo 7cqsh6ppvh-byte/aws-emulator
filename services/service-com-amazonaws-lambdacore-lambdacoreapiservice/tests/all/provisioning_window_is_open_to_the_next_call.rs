@@ -46,23 +46,10 @@ use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::{
 
 use crate::lifecycle_convergence::{reschedule, ALREADY_DUE, NOT_YET_DUE};
 use crate::network_connector_lifecycle::{
-    at, create, delete, emulator_with_engine, get, minimal_configuration, provisioned, text,
-    update, update_settled, vpc_egress, Answer, OPERATOR_ROLE,
+    assert_conflict, assert_untouched, asked_configuration, at, create, delete,
+    emulator_with_engine, get, minimal_configuration, provisioned, text, update, update_settled,
+    OPERATOR_ROLE,
 };
-
-/// The configuration a row's refused update asks for: one the connector does not hold, so the
-/// read that follows the refusal proves the refusal stored nothing.
-fn asked_configuration() -> serde_json::Value {
-    vpc_egress(
-        &["subnet-0fedcba9876543210"],
-        &["sg-0123456789abcdef0"],
-        None,
-        None,
-    )
-}
-
-/// The `SubnetIds` every row's create stores, which a refused update must leave in place.
-const CREATED_SUBNET: &str = "subnet-0123456789abcdef0";
 
 /// The two instants the create left in the store for the connector `name`: the instant the
 /// record was written at, and the instant the provisioning that create started falls due.
@@ -100,56 +87,6 @@ fn assert_window_has_length(engine: &Arc<engine::InMemoryEngine>, case: &str, na
         window >= ASYNCHRONOUS_WORK_TAKES,
         "case {case:?}: the provisioning is owed for the span this service publishes for \
          asynchronous work ({ASYNCHRONOUS_WORK_TAKES:?}), got {window:?}"
-    );
-}
-
-/// Assert `answer` is the modelled conflict carrying `message` as its whole message.
-fn assert_conflict(case: &str, answer: &Answer, message: &str) {
-    assert_eq!(
-        answer.status, 409,
-        "case {case:?}: a connector that is still provisioning refuses this call with HTTP 409, \
-         got {} with {:?}",
-        answer.status, answer.body
-    );
-    let code = text(&answer.body, "/__type");
-    assert!(
-        code.ends_with("ResourceConflictException"),
-        "case {case:?}: expected the modelled ResourceConflictException, got {code:?} with {:?}",
-        answer.body
-    );
-    assert_eq!(
-        text(&answer.body, "/message"),
-        message,
-        "case {case:?}: expected the refusal {message:?}, got {:?}",
-        at(&answer.body, "/message")
-    );
-}
-
-/// Assert the connector `identifier` names is still `PENDING` and still holds what the create
-/// stored, so neither refusal above moved it or changed it.
-async fn assert_untouched(
-    router: &smithy_server_runtime::MultiServiceRouter,
-    case: &str,
-    identifier: &str,
-) {
-    let read = get(router, identifier).await;
-    assert_eq!(
-        text(&read.body, "/State"),
-        "PENDING",
-        "case {case:?}: a refused call leaves the connector provisioning, got {:?}",
-        at(&read.body, "/State")
-    );
-    assert_eq!(
-        at(
-            &read.body,
-            "/Configuration/VpcEgressConfiguration/SubnetIds"
-        ),
-        json!([CREATED_SUBNET]),
-        "case {case:?}: a refused update stores nothing, got {:?}",
-        at(
-            &read.body,
-            "/Configuration/VpcEgressConfiguration/SubnetIds"
-        )
     );
 }
 

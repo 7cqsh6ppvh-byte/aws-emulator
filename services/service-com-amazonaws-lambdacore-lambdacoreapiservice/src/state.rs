@@ -174,12 +174,13 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 /// the documentation prescribes — `GetNetworkConnector` is the read a client is told to poll
 /// "until it reaches `ACTIVE`", so that poll has to converge.
 ///
-/// Its length is the emulator's own, and it is NARROWER THAN A CLIENT'S NEXT REQUEST
-/// ([`ASYNCHRONOUS_WORK_TAKES`]), so a client that "polls the connector state until it reaches
-/// `ACTIVE`" converges on the look it takes after the call that started the work, whatever
-/// interval it polls at, instead of paying a wait of its own for every lifecycle step. The one
-/// window with a length of its own is a deletion in flight ([`DELETION_COMPLETES_AFTER`]),
-/// which the repeat-delete arm of that operation is stated over.
+/// Its length is the emulator's own, and it is WIDER THAN THE REQUESTS A CLIENT MAKES NEXT
+/// ([`ASYNCHRONOUS_WORK_TAKES`]), so the call a client issues after the one that started the
+/// work still meets the resource in its transient state and reaches everything the model states
+/// over it, while a client that "polls the connector state until it reaches `ACTIVE`" still sees
+/// that loop converge well inside the budget it gives it. A deletion in flight
+/// ([`DELETION_COMPLETES_AFTER`]) is owed over the same span, for the arm of that operation the
+/// model states over its window.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
@@ -201,14 +202,18 @@ pub fn settles_at(started: SystemTime) -> SystemTime {
 /// promises unreachable, and with it everything stated over the state it converges on (attaching
 /// the connector to a compute resource, updating it, deleting it).
 ///
-/// So the window is one REQUEST wide rather than one poll interval: a few milliseconds, below
-/// the time a client takes to come back with its next call. It is still a window and never
-/// zero — the record carries the transient and answers it to whatever reaches it inside, which
-/// is what the state the model exposes and the refusals it states over that window rest on —
-/// but a client that polls finds the work already done on its next look. The deletion window
-/// ([`DELETION_COMPLETES_AFTER`]) is the one this clock keeps a longer length for, for the
-/// reason given there.
-pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(15);
+/// So the window spans the REQUESTS A CLIENT MAKES NEXT rather than a single one of them: a
+/// client's call costs a network round trip, a workflow issues several of them back to back, and
+/// a window narrower than that sequence is one no request can arrive inside — which would leave
+/// the transient state the model exposes, and the refusals it states over that state, as values
+/// nothing can observe even though the service is documented to answer them. A few seconds is
+/// therefore the order the span sits at: wide enough that the create's `PENDING`, the update's
+/// `InProgress` and a deletion in flight are all still reported to the calls that follow, and
+/// small enough that the documented poll converges long before any client's budget for it runs
+/// out. Nothing waits for it: the span is arithmetic on a stored instant
+/// ([`PendingTransition::due`]), so a caller that wants the reached state polls for it and one
+/// that wants the transient simply asks.
+pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_secs(3);
 
 /// How long a connector a delete has been accepted for stays in the store before the clock
 /// forgets the record — the `DELETING` -> the-record-is-gone transition.
@@ -223,7 +228,12 @@ pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(15);
 /// every read reports `DELETING` — "being deleted, cleaning up resources" — which is the
 /// state the model documents for a deletion in flight rather than a value withheld from the
 /// caller.
-pub const DELETION_COMPLETES_AFTER: Duration = Duration::from_millis(500);
+///
+/// Its length is therefore the span every other outcome this clock owes is due over
+/// ([`ASYNCHRONOUS_WORK_TAKES`]), for the same reason: the repeat delete, and the read that
+/// finds the connector `DELETING`, are requests a client sends after the delete, so the window
+/// has to still be open when they arrive.
+pub const DELETION_COMPLETES_AFTER: Duration = ASYNCHRONOUS_WORK_TAKES;
 
 /// What the clock owes a connector once its transition falls due.
 #[derive(Debug, Clone, PartialEq, Eq)]
