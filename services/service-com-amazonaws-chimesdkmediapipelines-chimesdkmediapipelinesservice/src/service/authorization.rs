@@ -87,7 +87,6 @@
 //! dispatch, so no handler of this service holds its store while this runs. Neither of those
 //! services reads this one's state.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -590,27 +589,36 @@ const EXPIRED_CREDENTIAL_PRINCIPAL: &str = "an expired session credential";
 
 /// One modelled operation, served behind IAM's decision about the action it names.
 ///
-/// It carries the operation TYPE — which is what names the action and resolves the delegate
-/// — and a handle on the ONE shared engine, which is what the decision reads the caller's
-/// identity and its policies through. Every request it does not refuse is delegated to the
-/// one operation instance the generated routing table built from that same engine, so there
-/// is no second instance of any operation and no second store.
+/// It carries the operation ITSELF — which is what names the action, answers every question
+/// about the operation this gate does not decide, and serves a request the decision admits —
+/// and a handle on the ONE shared engine, which is what the decision reads the caller's
+/// identity and its policies through. The operation is built from that same shared engine, so
+/// there is no second store.
+///
+/// The admitted request reaches it through [`super::quoted_values`], so a request this gate
+/// admits and a modelled constraint then refuses is worded with the value it carried; the
+/// decision below is still taken first, before the request is read for constraints at all.
 pub struct Gated<Op, Eng> {
-    operation: PhantomData<fn() -> Op>,
     engine: Arc<Eng>,
+    /// The operation this gate hands an admitted request to, served behind the refusal whose
+    /// clauses quote the value the request carried. Built once here, never per request.
+    admitted: super::quoted_values::Quoting<Op>,
 }
 
-impl<Op, Eng> Gated<Op, Eng> {
-    /// Wrap one operation, judged against the policies held in `engine`.
-    pub fn new(engine: Arc<Eng>) -> Self {
+impl<Op: Operation + ErasedOperation, Eng> Gated<Op, Eng> {
+    /// Judge `operation` — constructed from the shared engine — against the policies held in
+    /// `engine`, which is that same engine.
+    pub fn new(engine: Arc<Eng>, operation: Op) -> Self {
         Self {
-            operation: PhantomData,
             engine,
+            admitted: super::quoted_values::quoting_submitted_values(operation),
         }
     }
 }
 
-impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, Eng> {
+impl<Op: Operation + ErasedOperation, Eng: Send + Sync + 'static> ErasedOperation
+    for Gated<Op, Eng>
+{
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -629,22 +637,17 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // await below would make this future non-`Send`.
                 return refusal_response(svc.definition().protocol(), &denial);
             }
-            let delegate = svc.definition().routing_table().get(Op::NAME);
-            match delegate {
-                Some(operation) => operation.run(svc, req, ctx).await,
-                // Unreachable in practice: this wrapper is only reachable under the key the
-                // generated table registered. Answer the framework's own no-such-operation
-                // response rather than inventing one.
-                None => svc.definition().routing_error_response(req),
-            }
+            // The operation itself, reached through the layer that words a constraint
+            // refusal with the value the request carried.
+            self.admitted.run(svc, req, ctx).await
         })
     }
 
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
-        // The wrapper is not an operation of its own: the request is signed as the MODEL
-        // says for the operation it names, so authentication is decided by the modelled
-        // operation this wrapper stands in front of.
-        None
+        // The wrapper is not an operation of its own: the request is signed as the MODEL says
+        // for the operation it names, so the question is forwarded to the modelled operation
+        // this wrapper stands in front of rather than answered here.
+        self.admitted.auth_schemes()
     }
 }
 

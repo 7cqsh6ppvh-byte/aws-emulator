@@ -48,6 +48,7 @@ use std::sync::Arc;
 
 pub mod authorization;
 pub mod published_patterns;
+pub mod quoted_values;
 
 /// This service's own `aws.api#service$endpointPrefix`, the name that identifies it
 /// among the six services that sign as `chime`.
@@ -86,7 +87,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 }
 
 /// The [`authorization::Gated`] wrapper for every operation this service publishes
-/// (`smithy_query(query="list_operations")`, all 31 of them).
+/// (`smithy_query(query="list_operations")`, all 31 of them), each constructed from the ONE
+/// shared engine — the same one the generated entry is built from, so a wrapped operation
+/// serves the one store.
 ///
 /// Authorization is a property of the request's identity, the action it names and the
 /// resource it addresses rather than of what a handler goes on to do, so it is taken here
@@ -106,7 +109,10 @@ fn gated_table<Eng: Send + Sync + 'static>(
                     Box::new(authorization::Gated::<
                         crate::ops::$module::$operation<Eng>,
                         Eng,
-                    >::new(Arc::clone(engine))) as Box<dyn ErasedOperation>,
+                    >::new(
+                        Arc::clone(engine),
+                        crate::ops::$module::$operation::new(Arc::clone(engine)),
+                    )) as Box<dyn ErasedOperation>,
                 );
             )+
         };

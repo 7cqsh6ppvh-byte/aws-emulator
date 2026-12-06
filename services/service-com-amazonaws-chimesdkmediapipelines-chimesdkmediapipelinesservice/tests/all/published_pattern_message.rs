@@ -311,8 +311,8 @@ async fn every_other_shape_is_quoted_in_the_form_published_for_it() {
     );
 
     // And an ARN member, whose expression is a different one. The `Arn` shape is
-    // `@sensitive`, so the clause states the requirement and not the value — the expression
-    // it quotes is still the model's own text.
+    // `@sensitive`; the clause states the value the request carried there as it does for
+    // every other member, and the expression it quotes is the model's own text.
     let refused = emulator
         .call(
             "POST",
@@ -329,11 +329,13 @@ async fn every_other_shape_is_quoted_in_the_form_published_for_it() {
         .await;
     let case = "an ARN outside its expression";
     let message = boundary_message(case, &refused);
-    assert!(
-        message.ends_with(&format!(
-            "at 'resourceAccessRoleArn' failed to satisfy constraint: Member must satisfy \
-             regular expression pattern: {ARN_PATTERN}"
-        )),
+    assert_eq!(
+        message,
+        envelope(&[pattern_clause(
+            "not an arn",
+            "resourceAccessRoleArn",
+            ARN_PATTERN,
+        )]),
         "case {case:?}: expected the model's own text, got {message:?}"
     );
 }

@@ -74,17 +74,6 @@ fn pattern_clause(value: &str, member_path: &str, pattern: &str) -> String {
     )
 }
 
-/// The same clause for a member whose shape is `@sensitive`, which states NO value: the
-/// `Arn` shape `ResourceAccessRoleArn` targets carries that trait
-/// (`smithy_query(query="shape",shape="Arn")`), so the refusal names the member and the
-/// requirement and echoes nothing of what the caller submitted.
-fn withheld_pattern_clause(member_path: &str, pattern: &str) -> String {
-    format!(
-        "Value at '{member_path}' failed to satisfy constraint: Member must satisfy regular \
-         expression pattern: {pattern}"
-    )
-}
-
 /// A create body for a configuration named `name`, otherwise valid.
 fn configuration(name: &str) -> Value {
     json!({
@@ -168,24 +157,20 @@ async fn a_pattern_violation_is_the_boundarys_validation_exception() {
         &envelope(&[&pattern_clause("pool name", "poolName", POOL_NAME_PATTERN)]),
     );
 
-    // … and on an ARN member, whose expression is a different one and whose `@sensitive`
-    // shape keeps the submitted value out of the refusal.
+    // … and on an ARN member, whose expression is a different one and whose shape is
+    // `@sensitive` (`smithy_query(query="shape",shape="Arn")`): the clause states the value
+    // the request carried there too, the same half it states for every other member.
     let mut body = configuration("valid-name");
     body["ResourceAccessRoleArn"] = json!("not an arn");
     let refused = emulator.create(body).await;
     assert_validation(
         "a ResourceAccessRoleArn the ARN expression excludes",
         &refused,
-        &envelope(&[&withheld_pattern_clause(
+        &envelope(&[&pattern_clause(
+            "not an arn",
             "resourceAccessRoleArn",
             ARN_PATTERN,
         )]),
-    );
-    assert!(
-        !message_of(&refused).contains("not an arn"),
-        "case \"a ResourceAccessRoleArn the ARN expression excludes\": a sensitive member's \
-         value must not be echoed, got {:?}",
-        refused.body
     );
 
     // The dialect itself: the configuration name's shape is published with the anchor that
@@ -343,7 +328,7 @@ async fn several_violations_are_counted_in_one_envelope() {
             "mediaInsightsPipelineConfigurationName",
             CONFIGURATION_NAME_PATTERN,
         ),
-        withheld_pattern_clause("resourceAccessRoleArn", ARN_PATTERN),
+        pattern_clause("not an arn", "resourceAccessRoleArn", ARN_PATTERN),
     ] {
         assert!(
             message.contains(&clause),
