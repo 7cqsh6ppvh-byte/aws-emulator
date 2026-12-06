@@ -2002,6 +2002,15 @@ fn runtime_input(
         // configuration naming an access point this emulator's Amazon EFS does not hold is not
         // in it and that path is no path of the environment.
         "fileSystems": session.file_system_table(),
+        // The SYSTEM CONFIGURATION this execution environment publishes about the network it
+        // runs in, keyed by each file's own whole path: the resolver configuration a program
+        // reads its nameserver out of, which names the address the resolver of this environment
+        // answers at ([`super::environment_resolver`]). It belongs to the ENVIRONMENT and not
+        // to one invocation, which is why it travels here beside the mounts.
+        "systemFiles": {
+            super::environment_resolver::RESOLV_CONF_PATH:
+                super::environment_resolver::resolv_conf(),
+        },
     });
     ::serde_json::to_string(&document).map_err(|error| error.to_string())
 }

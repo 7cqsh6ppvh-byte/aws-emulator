@@ -19,7 +19,9 @@
 //!   opened, which the service that opened it recorded under the address it published
 //!   ([`::service_common::dialable_data_planes`]), the DNS of the VPC the function is
 //!   ATTACHED to, which answers at its port over a connection as well as over a datagram
-//!   ([`VpcAttachment::carry_dns_connection`]), a NAME SERVER a public hosted zone of this
+//!   ([`VpcAttachment::carry_dns_connection`]), the resolver the EXECUTION ENVIRONMENT
+//!   publishes in its own resolver configuration ([`super::environment_resolver`]), a NAME
+//!   SERVER a public hosted zone of this
 //!   account is delegated to, which the service that published that delegation answers for in
 //!   process ([`::service_common::authoritative_dns`]), or the API ENDPOINT of this emulator
 //!   itself ([`super::guest_service_endpoint`]), which is what a client library the deployment
@@ -872,6 +874,11 @@ impl Sockets {
     /// ([`::service_common::authoritative_dns`]). Every other port of this machine has nothing
     /// bound to it — and a datagram to an unbound port of a reachable host is refused, which is
     /// what the sender reads off the port-unreachable the host answers with.
+    ///
+    /// The resolver the EXECUTION ENVIRONMENT publishes answers one more address of this
+    /// machine: the one its own resolver configuration names ([`super::environment_resolver`]),
+    /// where every execution environment of this emulator has a resolver, so a datagram a run
+    /// carries to it is exchanged rather than refused.
     fn delivered(&self, reach: Reachable<'_>, asked: &Value) -> Result<Value, Failure> {
         let host = host_of(asked);
         let port = port_of(asked)?;
@@ -896,7 +903,12 @@ impl Sockets {
         let name_server = destination
             .zip(reach.served)
             .filter(|(server, served)| served.answers_at(*server, port));
-        if name_server.is_none() && this_machine(&host) {
+        // ... and whether the address is the one the EXECUTION ENVIRONMENT publishes as its own
+        // resolver, which is an address of this machine this emulator DOES answer a datagram at
+        // ([`super::environment_resolver`]).
+        let environment = destination
+            .is_some_and(|addressed| environment_resolver_answers(reach, addressed, port));
+        if name_server.is_none() && !environment && this_machine(&host) {
             return Err(Failure::refused());
         }
         {
@@ -911,6 +923,12 @@ impl Sockets {
         let answered = match (name_server, destination) {
             (Some((server, served)), _addressed) => {
                 served.reply(server, port, &payload, &querier(reach))
+            }
+            // The resolver the EXECUTION ENVIRONMENT publishes answers the datagrams a run
+            // carries to it, out of the same reading of a name every lookup that run makes is
+            // answered out of ([`super::environment_resolver`]).
+            (None, Some(_addressed)) if environment => {
+                super::environment_resolver::reply(reach.inside, reach.served, &payload)
             }
             (None, Some(::std::net::IpAddr::V4(destination))) => reach
                 .inside
@@ -1204,11 +1222,13 @@ impl Sockets {
 
 /// The connection a query carried to a DNS server of this emulator runs on: the client end of a
 /// pipe whose other end that server answers on — the DNS of the function's OWN VPC
-/// ([`VpcAttachment::carry_dns_connection`]), and the name servers a public hosted zone of this
-/// account is delegated to
+/// ([`VpcAttachment::carry_dns_connection`]), the resolver the EXECUTION ENVIRONMENT publishes
+/// in its own resolver configuration
+/// ([`super::environment_resolver::carry_connection`]), and the name servers a public hosted
+/// zone of this account is delegated to
 /// ([`::service_common::authoritative_dns::AuthoritativeDnsPlane::carry_connection`]).
 ///
-/// `None` when the address this call names is not one either answers DNS at, which leaves the
+/// `None` when the address this call names is not one of them answers DNS at, which leaves the
 /// connection to be answered the way a host answers one with nothing there. An `Err` when it IS
 /// an address of the function's VPC but no rule of the interface it sits behind admits a
 /// connection to it from this function: the packet that would open the connection is dropped, so
@@ -1248,7 +1268,32 @@ fn dns_connection(
             serving,
         )));
     }
-    let inside = reach.inside?;
+    let inside = reach.inside;
+    // The resolver the EXECUTION ENVIRONMENT publishes answers the queries a run carries to it
+    // on a connection: the address it publishes in its own resolver configuration, answered
+    // HERE out of the same reading of a name every lookup that run makes is answered out of
+    // ([`super::environment_resolver`]). The VPC's own resolver, at its own addresses, is
+    // answered below.
+    if environment_resolver_answers(reach, address, port) {
+        let (client_end, server_end) = ::tokio::io::duplex(DNS_PIPE_BYTES);
+        let served = reach.served.cloned();
+        let attached = inside.cloned();
+        let serving = runtime.spawn(async move {
+            let mut server_end = server_end;
+            super::environment_resolver::carry_connection(
+                attached.as_ref(),
+                served.as_ref(),
+                &mut server_end,
+            )
+            .await;
+        });
+        return Some(Ok((
+            format!("{address}:{port}"),
+            Box::new(client_end),
+            serving,
+        )));
+    }
+    let inside = inside?;
     let ::std::net::IpAddr::V4(destination) = address else {
         return None;
     };
@@ -1273,6 +1318,20 @@ fn dns_connection(
             )))
         }
     }
+}
+
+/// Whether the resolver the EXECUTION ENVIRONMENT publishes answers at `address`:`port` for
+/// THIS run ([`super::environment_resolver`]).
+///
+/// A run with no seam into this emulator ([`Reachable::api`]) is in no execution environment of
+/// this emulator at all, so it has no such resolver either: nothing answers there for it, which
+/// is the position every address was in before one existed.
+fn environment_resolver_answers(
+    reach: Reachable<'_>,
+    address: ::std::net::IpAddr,
+    port: u16,
+) -> bool {
+    reach.api.is_some() && super::environment_resolver::answers_at(address, port)
 }
 
 /// A connection this seam serves the OTHER end of itself ([`dns_connection`]): the authority it

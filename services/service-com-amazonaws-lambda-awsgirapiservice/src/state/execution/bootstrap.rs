@@ -1626,6 +1626,13 @@ def _prepare(request, library):
         ],
         time.time(),
     )
+    # The files the ENVIRONMENT itself publishes, beside those mounts: the resolver
+    # configuration of the network this environment runs in, at the path a POSIX environment
+    # publishes one at ([`super::environment_resolver`]). Each is ONE file at one path — no
+    # directory of the environment becomes a mount root for it — so a program reads the
+    # nameserver out of the file it expects and every other path of the host is as unreachable
+    # as it was.
+    _mount_publish(request.get("systemFiles") or {})
     # The EPHEMERAL STORAGE of the environment, built beside those mounts and after them,
     # because its calls dispatch to theirs ([`super::guest_ephemeral`]): the writable `/tmp`
     # the function's `EphemeralStorage.Size` sizes, empty, as a fresh execution environment's

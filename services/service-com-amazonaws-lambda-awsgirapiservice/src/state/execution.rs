@@ -404,6 +404,11 @@ pub use vpc_network::VpcAttachment;
 /// execution environment.
 pub mod guest_resolver;
 
+/// The NAME SERVER the execution environment publishes to the code running in it: the resolver
+/// a run reads out of `/etc/resolv.conf`, and what it answers a DNS message with for a function
+/// attached to no VPC.
+pub mod environment_resolver;
+
 /// The engine memory the runs of this process may hold TOGETHER, stated in the MB a
 /// function's `MemorySize` is stated in.
 ///

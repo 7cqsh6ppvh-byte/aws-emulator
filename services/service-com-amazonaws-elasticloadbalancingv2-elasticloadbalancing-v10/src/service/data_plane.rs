@@ -127,9 +127,10 @@
 //! request through to the action behind it.
 //!
 //! Whatever produced the answer, the headers the LISTENER's own attribute collection has it
-//! send or remove are applied on the way out ([`super::response_headers`]): the load
-//! balancer's own `Server` header, and each response header one of its
-//! `routing.http.response.*.header_value` attributes carries a value for.
+//! add are applied on the way out ([`super::response_headers`]): the load balancer's own
+//! `Server` header while that attribute allows it, and each response header one of its
+//! `routing.http.response.*.header_value` attributes carries a value for, beside whatever the
+//! target itself said.
 
 use std::net::IpAddr;
 use std::time::SystemTime;
@@ -1406,13 +1407,13 @@ pub async fn serve<Eng: Send + Sync + 'static>(
             }
         }
     };
-    // The headers the LISTENER that answered sends or removes on the way out, out of its own
-    // attribute collection ([`super::response_headers`]): the load balancer's own `Server`
-    // header, and each response header one of its `routing.http.response.*.header_value`
-    // attributes carries a value for. Applied to whatever produced the answer — a target's
-    // response as much as a status the load balancer produced itself — because the headers
-    // are the listener's. Read under one lock that is released before the answer is
-    // rendered; nothing is written.
+    // The headers the LISTENER that answered adds on the way out, out of its own attribute
+    // collection ([`super::response_headers`]): the load balancer's own `Server` header, and
+    // each response header one of its `routing.http.response.*.header_value` attributes
+    // carries a value for. Applied to whatever produced the answer — a target's response as
+    // much as a status the load balancer produced itself — because the headers are the
+    // listener's. Read under one lock that is released before the answer is rendered; nothing
+    // is written.
     {
         let store = state.lock();
         if let (Some(listener), Some(family)) = (

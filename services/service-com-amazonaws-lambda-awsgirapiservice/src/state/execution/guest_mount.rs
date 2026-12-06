@@ -31,7 +31,10 @@
 //!   ITSELF (`_mount_unreachable`), with nothing of the calls it replaces kept anywhere in it,
 //!   and the one call that answers a boolean rather than raising (`access`) answers that no
 //!   such file is reachable, which is what it is. A path above a mount root is such a path
-//!   too: a mount is all this filesystem has;
+//!   too: a mount is all this filesystem has — beside the individual files the ENVIRONMENT
+//!   itself publishes (`_mount_publish`, the resolver configuration of the network the function
+//!   runs in among them), each of which is one file at one path and makes no directory of the
+//!   environment a root;
 //! * the mounts are READ-ONLY, so every call that would write to one answers `EROFS` the way
 //!   the real runtime answers a write under `/var/task` or `/opt`. Nothing is written anywhere:
 //!   no host path is opened for a read either, because a file's bytes are the text the archive
@@ -58,7 +61,8 @@
 /// A macro rather than a constant because the two sections are ONE compiled unit — the
 /// runtime's own scope — which is what lets the runtime below call the names this section
 /// leaves behind: `_mount_install`, which builds the mounts and puts the calls that read a
-/// file on `os`, and `_mount_resolved` / `_mount_is_directory` / `_mount_names` /
+/// file on `os`, `_mount_publish`, which holds the individual files the ENVIRONMENT itself
+/// publishes, and `_mount_resolved` / `_mount_is_directory` / `_mount_names` /
 /// `_mount_text`, which are how the runtime's own path processing collapses a path, asks the
 /// mounts about a directory, and lists or reads one. What it is handed is the rest of that
 /// source, as a literal.
@@ -152,6 +156,28 @@ def _mount_install(mounts, mounted_at):
             _MOUNT_FILES[walked + "/" + parts[-1]] = entries[path]
     _MOUNT_AT[0] = mounted_at
     _mount_serve()
+
+
+def _mount_publish(published):
+    """Hold the files the ENVIRONMENT itself publishes, each at its own absolute path.
+
+    `published` is each file's whole path to the text it holds — the resolver configuration of
+    the network this environment runs in among them. Such a file is a file of this environment
+    like any entry of a mount above, and the directory it sits in is a directory of it, but that
+    directory is NOT a mount root: a path the environment publishes nothing at stays a path of no
+    mount at all, which is what there being no host filesystem behind this environment means.
+    """
+    for path in published:
+        if not path or not path.startswith("/"):
+            continue
+        parts = path.split("/")
+        walked = ""
+        for part in parts[1:-1]:
+            if not part:
+                continue
+            walked = walked + "/" + part
+            _MOUNT_DIRECTORIES.add(walked)
+        _MOUNT_FILES[path] = published[path]
 
 
 def _mount_resolved(path):

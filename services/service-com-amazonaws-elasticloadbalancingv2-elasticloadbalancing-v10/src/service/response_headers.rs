@@ -15,16 +15,27 @@
 //! So the rule is one rule, read off the attribute KEY rather than written out per header:
 //! an attribute under [`RESPONSE_HEADER_PREFIX`] ending in [`HEADER_VALUE_SUFFIX`] names the
 //! response header its middle spells ([`configured_header`]), and the value the listener
-//! carries it at is what that header is sent with. A listener carrying such an attribute at
-//! the empty string — the value the collection reports until a caller writes one — sends no
-//! header at all, which is what a load balancer nobody configured one on sends. Every
-//! attribute the catalog grows is covered the moment the control plane carries it, because
-//! nothing here names a header of its own.
+//! carries it at is what the load balancer ADDS that header with. A listener carrying such an
+//! attribute at the empty string — the value the collection reports until a caller writes one
+//! — adds no header at all, which is what a load balancer nobody configured one on sends.
+//! Every attribute the catalog grows is covered the moment the control plane carries it,
+//! because nothing here names a header of its own.
 //!
-//! The `Server` header is the one attribute that is not a value: the header is the LOAD
-//! BALANCER's own ([`LOAD_BALANCER_SERVER`]), sent while the attribute allows it and absent
-//! once a caller removes it. Either way it is the load balancer's answer that decides it, so
-//! whatever a target returned under that name is replaced rather than passed on.
+//! What the attributes decide is what the LOAD BALANCER puts on the answer, not what the
+//! target was allowed to say:
+//!
+//! * a configured header value is ADDED to the answer, once, beside whatever header of that
+//!   name the target set itself ([`added`]) — the target's own header is the target's answer
+//!   and travels as it wrote it, and the configured value is the load balancer's and travels
+//!   beside it. Adding it a second time would send one listener's one configured value twice,
+//!   so a value the answer already carries under that name is not added again;
+//! * the `Server` header is the one attribute that is not a value: the header is the LOAD
+//!   BALANCER's own ([`LOAD_BALANCER_SERVER`]), which it names itself in while the attribute
+//!   allows it — in place of whatever a target returned under that name, because one `Server`
+//!   header travels and that one is the load balancer's. Once a caller removes it the load
+//!   balancer adds nothing under that name, and a target's own `Server` header reaches the
+//!   client unchanged: the switch governs the load balancer's own header and takes nothing off
+//!   the answer.
 //!
 //! Applied where the answer LEAVES the load balancer ([`super::data_plane::serve`]), to
 //! every answer the listener sends — the response of a target, and the status the load
@@ -76,9 +87,25 @@ fn switched_on(value: &str) -> bool {
 }
 
 /// Send `name` with `value` on this answer, replacing whatever it already carried under that
-/// name: the header is the load balancer's, so one value of it travels.
+/// name: the header is the load balancer's own, so one value of it travels.
 fn sent(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
     removed(headers, name);
+    headers.push((name.to_string(), value.to_string()));
+}
+
+/// ADD `name` with `value` to this answer, beside whatever it already carries under that name:
+/// the configured value is the load balancer's and what the target set is the target's, so both
+/// travel.
+///
+/// The value the listener was configured with travels ONCE, so an answer already carrying that
+/// very value under that name is left as it is: one configured value is one header.
+fn added(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
+    if headers
+        .iter()
+        .any(|(held, carried)| held.eq_ignore_ascii_case(name) && carried == value)
+    {
+        return;
+    }
     headers.push((name.to_string(), value.to_string()));
 }
 
@@ -88,8 +115,8 @@ fn removed(headers: &mut Vec<(String, String)>, name: &str) {
 }
 
 /// Apply one listener's response-header attributes to the headers of the answer it is
-/// sending: every configured header value sent, and the load balancer's own `Server` header
-/// sent or removed as the switch says.
+/// sending: every configured header value added, and the load balancer's own `Server` header
+/// sent while the switch allows it.
 ///
 /// `attributes` is that listener's WHOLE attribute collection
 /// ([`crate::state::ListenerRecord::effective_attributes`]) — each attribute at the value a
@@ -99,9 +126,12 @@ fn removed(headers: &mut Vec<(String, String)>, name: &str) {
 pub(super) fn applied(headers: &mut Vec<(String, String)>, attributes: &[(String, String)]) {
     for (key, value) in attributes {
         if key == SERVER_ENABLED_ATTRIBUTE {
-            match switched_on(value) {
-                true => sent(headers, SERVER_HEADER, LOAD_BALANCER_SERVER),
-                false => removed(headers, SERVER_HEADER),
+            // Allowed: the load balancer names itself in that header, in place of whatever a
+            // target returned under it. Removed: the load balancer adds nothing, and the
+            // answer keeps whatever the target said — the switch is about the load balancer's
+            // own header and takes nothing off the answer.
+            if switched_on(value) {
+                sent(headers, SERVER_HEADER, LOAD_BALANCER_SERVER);
             }
             continue;
         }
@@ -110,11 +140,11 @@ pub(super) fn applied(headers: &mut Vec<(String, String)>, attributes: &[(String
         };
         // The empty string is what the collection carries a header-value attribute at until
         // a caller writes one, and a header with no value is no header: such a listener
-        // sends none.
+        // adds none.
         if value.trim().is_empty() {
             continue;
         }
-        sent(headers, &header, value);
+        added(headers, &header, value);
     }
 }
 
@@ -179,11 +209,10 @@ mod tests {
         }
     }
 
-    /// RULE: a configured header is sent with the value the listener carries, one header per
-    /// name whatever the answer already carried, and an attribute at the empty string sends
-    /// nothing.
+    /// RULE: a configured header is added with the value the listener carries, beside whatever
+    /// the target set under that name, and an attribute at the empty string adds nothing.
     #[test]
-    fn the_configured_headers_replace_what_the_answer_carried() {
+    fn the_configured_headers_are_added_beside_what_the_answer_carried() {
         let attributes: Vec<(String, String)> = [
             ("routing.http.response.server.enabled", "true"),
             (
@@ -216,10 +245,12 @@ mod tests {
                 .collect()
         };
         let rows: &[(&str, Vec<&str>)] = &[
+            // The load balancer's own header travels in place of the target's.
             ("server", vec![LOAD_BALANCER_SERVER]),
+            // ... and a configured value beside the target's own header of that name.
             (
                 "strict-transport-security",
-                vec!["max-age=31536000; includeSubDomains"],
+                vec!["max-age=1", "max-age=31536000; includeSubDomains"],
             ),
             ("access-control-allow-origin", vec!["https://example.com"]),
             ("x-frame-options", Vec::new()),
@@ -234,19 +265,50 @@ mod tests {
         }
     }
 
-    /// RULE: the switch at `false` takes the header off the answer, whatever produced it.
+    /// RULE: the configured value travels exactly once, so applying it to an answer that
+    /// already carries that very value adds no second copy of it.
     #[test]
-    fn the_server_header_is_removed_once_the_switch_is_off() {
+    fn a_configured_value_the_answer_already_carries_is_not_added_twice() {
+        let attributes: Vec<(String, String)> = vec![(
+            "routing.http.response.strict_transport_security.header_value".to_string(),
+            "max-age=31536000".to_string(),
+        )];
+        let mut headers: Vec<(String, String)> = vec![(
+            "Strict-Transport-Security".to_string(),
+            "max-age=31536000".to_string(),
+        )];
+        applied(&mut headers, &attributes);
+        assert_eq!(
+            headers.len(),
+            1,
+            "case the target set the configured value itself: expected one header, got \
+             {headers:?}"
+        );
+    }
+
+    /// RULE: the switch at `false` has the load balancer add no `Server` header, and leaves
+    /// whatever the target said under that name on the answer.
+    #[test]
+    fn the_switch_off_leaves_the_targets_own_server_header() {
         let attributes: Vec<(String, String)> =
             vec![(SERVER_ENABLED_ATTRIBUTE.to_string(), "false".to_string())];
-        let mut headers: Vec<(String, String)> = [("SERVER", "nginx"), ("server", "awselb/2.0")]
+        let mut headers: Vec<(String, String)> = [("SERVER", "nginx")]
             .iter()
             .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
             .collect();
         applied(&mut headers, &attributes);
+        assert_eq!(
+            headers,
+            vec![("SERVER".to_string(), "nginx".to_string())],
+            "case the switch off: expected the target's own Server header untouched, got \
+             {headers:?}"
+        );
+        // An answer the load balancer produced itself carried none, and none is added.
+        let mut none: Vec<(String, String)> = Vec::new();
+        applied(&mut none, &attributes);
         assert!(
-            headers.is_empty(),
-            "case the switch off: expected no server header left, got {headers:?}"
+            none.is_empty(),
+            "case the switch off with no target header: expected no Server header, got {none:?}"
         );
     }
 
