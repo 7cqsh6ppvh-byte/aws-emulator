@@ -29,9 +29,9 @@
 //! refusal names the member and the task type it was stated for, in the PRODUCT words the
 //! service states a task type in ([`task_type_words`]) rather than in the enum spelling the
 //! request carries — "The Input parameter for Step Functions must be valid JSON." The
-//! mismatched-block refusal states the rule in the words this service's own documentation of
-//! the member states it ([`MISMATCHED_BLOCK`]), which has no variable part: it is one sentence
-//! about the whole structure rather than about any one value in it.
+//! mismatched-block refusal states the one sentence the service answers for it
+//! ([`MISMATCHED_BLOCK`]), which has no variable part: it speaks of the whole structure and of
+//! the task's type in the abstract rather than of any one value in the request.
 //!
 //! What is NOT refused here: a value a member's own modelled length or pattern already bounds
 //! (the centralized walk has refused those before any handler runs), and a template a
@@ -110,16 +110,15 @@ fn stated_blocks(parameters: &MaintenanceWindowTaskInvocationParameters) -> Vec<
     .collect()
 }
 
-/// How a write reports a stated block that is no block of the task's own type: the rule itself,
-/// in the words this service's documentation of the member states it — "populate only the
-/// fields that match the task type. All other fields should be empty"
-/// (`RegisterTaskWithMaintenanceWindowRequest$TaskInvocationParameters`, stated again on
-/// `UpdateMaintenanceWindowTaskRequest$TaskInvocationParameters`).
+/// How a write reports a stated block that is no block of the task's own type: the one sentence
+/// the service answers for a structure whose entries do not all belong to the task's type,
+/// which is the refusal a client branching on the text matches on.
 ///
-/// Fixed text with no variable part: the sentence is about the structure as a whole, so nothing
-/// of the request is interpolated into it.
-pub const MISMATCHED_BLOCK: &str =
-    "Populate only the fields that match the task type. All other fields should be empty.";
+/// Fixed text with no variable part: the sentence is about the structure as a whole — it names
+/// neither the member, nor the task type, nor the window — so nothing of the request is
+/// interpolated into it.
+pub const MISMATCHED_BLOCK: &str = "Task Invocation Parameters must contain an entry only for \
+                                   the Task Type specified in the Window Task.";
 
 /// How a write reports a member the model documents as a JSON document whose text is not one:
 /// the member the caller stated it on, and the task type whose block that member belongs to.
@@ -301,10 +300,10 @@ mod tests {
         );
         assert_eq!(
             MISMATCHED_BLOCK,
-            "Populate only the fields that match the task type. All other fields should be \
-             empty.",
-            "the mismatch refusal states the member's own documented rule, with no value of the \
-             request in it"
+            "Task Invocation Parameters must contain an entry only for the Task Type specified \
+             in the Window Task.",
+            "the mismatch refusal states the structure's own rule, with no value of the request \
+             in it"
         );
     }
 }

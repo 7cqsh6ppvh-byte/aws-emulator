@@ -24,9 +24,9 @@
 //!
 //! An accepted registration is read back through `GetMaintenanceWindowTask`, and a refused one
 //! leaves the window's tasks exactly as they were, so neither refusal is asserted on its status
-//! alone. The mismatched-block refusal states the member's own documented rule (the sentence
-//! quoted above, which carries no part of the request); the JSON one names the member and the
-//! task type it was stated for.
+//! alone. The mismatched-block refusal states the one sentence the service answers for the
+//! structure as a whole (it names no member, task type or window); the JSON one names the
+//! member and the task type it was stated for, so a client can tell the two apart by text.
 //!
 //! The structure is read BEFORE the window id is resolved, so a register that breaks the rule
 //! and names a window this endpoint holds none of is answered by the body's own refusal; one row
@@ -69,11 +69,11 @@ fn block_body(block: &str) -> Value {
     }
 }
 
-/// What a write refusing a block that is no block of the task's own type says: the rule itself,
-/// in the words this service's documentation of the member states it (quoted in this suite's
-/// header), which carries no part of the request.
-const MISMATCH_MESSAGE: &str =
-    "Populate only the fields that match the task type. All other fields should be empty.";
+/// What a write refusing a block that is no block of the task's own type says: the one sentence
+/// the service answers for the structure as a whole, which carries no part of the request — no
+/// member name, no task type, no window id, no value.
+const MISMATCH_MESSAGE: &str = "Task Invocation Parameters must contain an entry only for the \
+                                Task Type specified in the Window Task.";
 
 /// What a write refusing text that is no JSON document says, naming the member stated and the
 /// task type whose block it belongs to.
@@ -451,4 +451,99 @@ async fn an_update_is_held_to_the_type_the_task_holds() {
         replaced,
         "case {case:?}: expected the read to report what the accepted update persisted"
     );
+}
+
+/// The RULE as the TEXT a client branches on: whatever the task's type, whichever of the other
+/// three blocks is stated and whichever shape the violation takes (that block alone, or beside
+/// the task's own), both writes answer the ONE fixed sentence the service states for a
+/// mis-typed invocation structure — never a sentence carrying a member name, a task type, a
+/// window id or any other part of the request, and never one of the per-member JSON refusals
+/// this same validation raises.
+#[tokio::test]
+async fn the_mismatched_block_refusal_is_one_fixed_sentence_on_both_writes() {
+    let router = router();
+    let case = "the refusal-text table";
+    let window_id = window(&router, case, "invocation-block-text").await;
+
+    for (task_type, matching, task_arn) in TASK_TYPES {
+        // A task of this type, stating only its own block: what the update rows below update,
+        // and what each refused update must leave untouched.
+        let own = json!({ *matching: block_body(matching) });
+        let why = format!("a {task_type} task stating only its own {matching} block");
+        let window_task_id =
+            register_ok(&router, &why, &register_body(&window_id, task_type, task_arn, &own)).await;
+
+        for (_, foreign, _) in TASK_TYPES.iter().filter(|(_, block, _)| block != matching) {
+            let shapes = [
+                ("alone", json!({ *foreign: block_body(foreign) })),
+                (
+                    "beside its own",
+                    json!({ *matching: block_body(matching), *foreign: block_body(foreign) }),
+                ),
+            ];
+            for (how, parameters) in shapes {
+                let registering =
+                    format!("registering a {task_type} task with the {foreign} block {how}");
+                assert_refused(
+                    &router,
+                    &registering,
+                    "RegisterTaskWithMaintenanceWindow",
+                    &register_body(&window_id, task_type, task_arn, &parameters),
+                    MISMATCH_MESSAGE,
+                )
+                .await;
+
+                let updating =
+                    format!("updating a {task_type} task with the {foreign} block {how}");
+                assert_refused(
+                    &router,
+                    &updating,
+                    "UpdateMaintenanceWindowTask",
+                    &json!({
+                        "WindowId": window_id,
+                        "WindowTaskId": window_task_id,
+                        "TaskInvocationParameters": parameters,
+                    }),
+                    MISMATCH_MESSAGE,
+                )
+                .await;
+                assert_eq!(
+                    reported_parameters(&router, &updating, &window_id, &window_task_id).await,
+                    own,
+                    "case {updating:?}: expected the refused update to have written nothing"
+                );
+            }
+        }
+    }
+
+    // Nothing of a request can appear in the sentence, so no caller sees it vary: neither the
+    // window it named, nor the type it registered, nor the block it populated.
+    for part in [
+        window_id.as_str(),
+        "RUN_COMMAND",
+        "AUTOMATION",
+        "STEP_FUNCTIONS",
+        "LAMBDA",
+        "RunCommand",
+        "Automation",
+        "StepFunctions",
+        "Lambda",
+    ] {
+        assert!(
+            !MISMATCH_MESSAGE.contains(part),
+            "case {part:?}: expected the refusal to carry no part of the request, got \
+             {MISMATCH_MESSAGE:?}"
+        );
+    }
+
+    // And it is none of the OTHER ValidationExceptions this validation raises, so a client
+    // branching on the text tells a mis-typed structure apart from a member that is no JSON
+    // document.
+    for (member, words) in [("Input", "Step Functions"), ("Payload", "Lambda")] {
+        let other = not_json_message(member, words);
+        assert_ne!(
+            MISMATCH_MESSAGE, other,
+            "case {member:?}: expected the mismatch refusal to differ from {other:?}"
+        );
+    }
 }
