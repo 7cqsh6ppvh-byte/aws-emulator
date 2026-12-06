@@ -5,11 +5,12 @@
 //!
 //! The RULE asserted here: one document SNS delivers names ONE HOST in EVERY URL member it
 //! carries — the `SigningCertURL` (`SigningCertUrl` in a function's event record) beside its
-//! `SubscribeURL` / `UnsubscribeURL` siblings — and that host is this process's own, whatever
-//! address the client that published the message itself reached it at. For a document a CLIENT
-//! OF THIS EMULATOR reads out of the resource it was delivered into — the body of a message on
-//! a queue — every one of those members names the `host:port` this process is SERVED at, which
-//! such a reader dials; for one POSTED to an endpoint this emulator serves itself — a
+//! `SubscribeURL` / `UnsubscribeURL` siblings — and that host is one a CLIENT reaches this
+//! emulator at. For a document a CLIENT OF THIS EMULATOR reads out of the resource it was
+//! delivered into — the body of a message on a queue — every one of those members names the
+//! `host:port` such a reader dials: the emulator's own endpoint the request that produced the
+//! document arrived on, and the address this process is SERVED at for a request that addressed
+//! one of AWS's own hosts instead; for one POSTED to an endpoint this emulator serves itself — a
 //! subscribed URL, or a function handed an event record — the LINKS still name that dialable
 //! address, because the owner of the endpoint follows them with an ordinary client, while the
 //! certificate that subscriber FETCHES ITSELF is announced on the host alone, on the default
@@ -52,8 +53,8 @@ const ACCOUNT: &str = "000000000000";
 /// SNS and Amazon SQS over ONE engine, driven in whatever Region a row names: a subscription
 /// of a topic in that Region delivers to a queue of that Region, which is where the delivered
 /// envelope — and the certificate URL it carries — is read.
-struct Emulator {
-    router: MultiServiceRouter,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
 }
 
 fn emulator(authenticates: bool) -> Emulator {
@@ -64,7 +65,7 @@ fn emulator(authenticates: bool) -> Emulator {
 /// reached at, which the core records on the router the moment it starts serving. `None`
 /// leaves the router served on no port at all, which is what a test router and a router
 /// embedded in another program are.
-fn built(authenticates: bool, served_at: Option<&str>) -> Emulator {
+pub(crate) fn built(authenticates: bool, served_at: Option<&str>) -> Emulator {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(authenticates);
@@ -88,7 +89,7 @@ fn built(authenticates: bool, served_at: Option<&str>) -> Emulator {
 /// A SigV4 `Authorization` whose credential scope names `signing_name` in `region`, which is
 /// what routes the request and what the Region of its resources is read from. Neither the key
 /// id nor the signature is a credential: this harness turns request authentication off.
-fn authorization(region: &str, signing_name: &str) -> String {
+pub(crate) fn authorization(region: &str, signing_name: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDTESTTESTTEST/20260101/{region}/{signing_name}/\
          aws4_request, SignedHeaders=host, Signature=0000"
@@ -116,7 +117,7 @@ async fn sns(
 /// the machine this emulator runs on is the emulator's own endpoint rather than one of AWS's
 /// own names. The credential scope still names the Region, which is what routes the call and
 /// what its resources belong to.
-async fn sns_on(
+pub(crate) async fn sns_on(
     emulator: &Emulator,
     authority: &str,
     region: &str,
@@ -177,7 +178,7 @@ async fn sqs(emulator: &Emulator, region: &str, operation: &str, body: &Value) -
 /// FETCH `url` through this same router with NO credential at all, as the subscriber that was
 /// handed it does: the host and the path are taken from the URL itself. Answers the status and
 /// the body.
-async fn fetched_anonymously(emulator: &Emulator, url: &str) -> (u16, String) {
+pub(crate) async fn fetched_anonymously(emulator: &Emulator, url: &str) -> (u16, String) {
     let addressed = url.split_once("://").map_or(url, |(_, rest)| rest);
     let (host, path) = match addressed.find('/') {
         Some(at) => (&addressed[..at], &addressed[at..]),
@@ -197,7 +198,7 @@ async fn fetched_anonymously(emulator: &Emulator, url: &str) -> (u16, String) {
 }
 
 /// The text of the first `<tag>…</tag>` element of an awsQuery response.
-fn element(body: &str, tag: &str) -> String {
+pub(crate) fn element(body: &str, tag: &str) -> String {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     let start = body
@@ -212,7 +213,11 @@ fn element(body: &str, tag: &str) -> String {
 
 /// A queue of `region` an SNS topic may deliver to: its url and the ARN a subscription names
 /// it by, carrying the policy that grants this service the send.
-async fn given_queue(emulator: &Emulator, region: &str, name: &str) -> (String, String) {
+pub(crate) async fn given_queue(
+    emulator: &Emulator,
+    region: &str,
+    name: &str,
+) -> (String, String) {
     let created = sqs(emulator, region, "CreateQueue", &json!({"QueueName": name})).await;
     let url = created["QueueUrl"]
         .as_str()
@@ -251,7 +256,12 @@ async fn given_queue(emulator: &Emulator, region: &str, name: &str) -> (String, 
 }
 
 /// The one message waiting on the queue at `url`, as the JSON envelope it is.
-async fn delivered(emulator: &Emulator, region: &str, url: &str, case: &str) -> Value {
+pub(crate) async fn delivered(
+    emulator: &Emulator,
+    region: &str,
+    url: &str,
+    case: &str,
+) -> Value {
     let received = sqs(
         emulator,
         region,
@@ -273,7 +283,7 @@ async fn delivered(emulator: &Emulator, region: &str, url: &str, case: &str) -> 
 
 /// The address the certificate is published at, as far as the rule fixes it: the scheme, the
 /// AUTHORITY the fetch is addressed to, and the file name's own two ends.
-fn assert_published_at(case: &str, authority: &str, url: &str) {
+pub(crate) fn assert_published_at(case: &str, authority: &str, url: &str) {
     let expected_prefix = format!("https://{authority}/SimpleNotificationService-");
     assert!(
         url.starts_with(&expected_prefix) && url.ends_with(".pem"),
@@ -419,19 +429,20 @@ async fn a_delivered_envelope_names_the_certificate_on_the_sns_endpoint_of_its_r
 }
 
 /// A publish whose request reached THE EMULATOR'S OWN ENDPOINT — the address a client on the
-/// machine this process runs on talks to — names the certificate at the address this process
-/// is SERVED at rather than at the one that client happened to reach, which for the router
-/// here, served on no port, is this service's own endpoint host for the message's Region: the
-/// delivered document is read by a client other than the publisher, so the host one request
-/// arrived on says nothing about where the next one can fetch the certificate, while the host
-/// named here is claimed by this service however the fetch arrives. The rows differ along the
-/// authority the request reached: a loopback address with a port, and a host name with one.
+/// machine this process runs on talks to — names the certificate AT THAT ADDRESS, and the
+/// address answers the document: a client of this emulator is the reader of what was delivered
+/// into the queue, it reaches this emulator where the publisher did, and the endpoint this
+/// request arrived on is the only statement of that address this process has when the socket
+/// it is served on is not the one clients dial. The rows differ along the authority the request
+/// reached: a loopback address with a port, a host name with one, a host name with none, and an
+/// IPv6 literal.
 #[tokio::test]
-async fn a_publish_reaching_the_emulators_own_endpoint_names_the_certificate_on_the_endpoint_host()
-{
+async fn a_publish_reaching_the_emulators_own_endpoint_names_the_certificate_there() {
     let rows = [
         ("a loopback address", "127.0.0.1:9297"),
         ("a host name", "localhost:38211"),
+        ("a host name carrying no port", "localhost"),
+        ("an IPv6 loopback literal", "[::1]:43677"),
     ];
     for (index, (case, authority)) in rows.into_iter().enumerate() {
         let emulator = emulator(false);
@@ -475,7 +486,7 @@ async fn a_publish_reaching_the_emulators_own_endpoint_names_the_certificate_on_
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: no SigningCertURL in {envelope}"))
             .to_string();
-        assert_published_on_the_sns_endpoint(case, region, &url);
+        assert_published_at(case, authority, &url);
         let (status, certificate) = fetched_anonymously(&emulator, &url).await;
         assert_eq!(
             (status, certificate.starts_with("-----BEGIN CERTIFICATE-----")),
@@ -714,7 +725,7 @@ const DEFAULT_VISIT_REGION: &str = "us-east-1";
 /// The authority `url` addresses: what follows its `https://` up to the path, which is the
 /// `host[:port]` a client would connect to. A failing case for a value that is no `https` URL
 /// at all, because every member read here is one.
-fn https_authority(case: &str, member: &str, url: &str) -> String {
+pub(crate) fn https_authority(case: &str, member: &str, url: &str) -> String {
     let rest = url
         .strip_prefix("https://")
         .unwrap_or_else(|| panic!("case {case:?}: {member} must be an https URL, got {url:?}"));
@@ -724,8 +735,8 @@ fn https_authority(case: &str, member: &str, url: &str) -> String {
         .to_string()
 }
 
-/// Assert `url`'s authority is `announced`, which also says it carries no port component,
-/// since `announced` is a bare host.
+/// Assert `url`'s authority is `announced` — the whole `host[:port]` and nothing else, so a
+/// bare host also says the URL carries no port component.
 fn assert_announced_at(case: &str, member: &str, announced: &str, url: &str) {
     let authority = https_authority(case, member, url);
     assert_eq!(
@@ -745,48 +756,49 @@ struct AuthorityRow {
     /// The Region the topic is created in, which is the Region the delivered message belongs
     /// to.
     region: &'static str,
-    /// The authority the delivered document announces: this service's own endpoint host for
-    /// that Region.
+    /// The authority the delivered document announces: the emulator's own endpoint the call
+    /// reached, and this service's own endpoint host for the Region for a call that reached
+    /// one of AWS's own hosts instead.
     announced: &'static str,
 }
 
 /// The rows, differing along the FORM of the address the client reached — the published data
 /// port on the loopback interface, an ephemeral port on it, a host name carrying a port, a
 /// host name carrying none, an IPv6 literal, and one of AWS's own endpoint hosts (the address
-/// a caller that resolves AWS's own names reached) — and along the Region the message belongs
-/// to, which for a router served on no port is the one thing the announced authority depends
-/// on.
+/// a caller that resolves AWS's own names reached, which names no address of this process) —
+/// and along the Region the message belongs to, which is what the announced authority falls
+/// back to naming for that last caller on a router served on no port.
 fn authority_rows() -> Vec<AuthorityRow> {
     vec![
         AuthorityRow {
             case: "a loopback address on the published data port",
             reached: "127.0.0.1:9297",
             region: "us-east-1",
-            announced: "sns.us-east-1.amazonaws.com",
+            announced: "127.0.0.1:9297",
         },
         AuthorityRow {
             case: "a loopback address on an ephemeral port, a topic of another Region",
             reached: "127.0.0.1:43677",
             region: "us-west-2",
-            announced: "sns.us-west-2.amazonaws.com",
+            announced: "127.0.0.1:43677",
         },
         AuthorityRow {
             case: "a host name carrying a port",
             reached: "localhost:38211",
             region: "us-east-1",
-            announced: "sns.us-east-1.amazonaws.com",
+            announced: "localhost:38211",
         },
         AuthorityRow {
             case: "a host name carrying no port, a topic of a third Region",
             reached: "localhost",
             region: "eu-central-1",
-            announced: "sns.eu-central-1.amazonaws.com",
+            announced: "localhost",
         },
         AuthorityRow {
             case: "an IPv6 loopback literal carrying a port",
             reached: "[::1]:9297",
             region: "us-east-1",
-            announced: "sns.us-east-1.amazonaws.com",
+            announced: "[::1]:9297",
         },
         AuthorityRow {
             case: "one of AWS's own endpoint hosts",
@@ -797,13 +809,15 @@ fn authority_rows() -> Vec<AuthorityRow> {
     ]
 }
 
-/// RULE: every URL member of ONE delivered notification envelope names ONE authority —
-/// whatever address the publishing client reached — and that authority SERVES both of the
-/// documents those members lead to: the signing certificate the envelope's `Signature`
-/// verifies against, and the unsubscribe call its sibling link writes. This router is served
-/// on no port, so that one authority is this service's own endpoint host for the message's
-/// Region, on the default `https` port; a SERVED process announces the address it is served
-/// at ([`every_url_member_names_the_address_this_emulator_is_served_at`]).
+/// RULE: every URL member of ONE delivered notification envelope names ONE authority — the
+/// address a client of this emulator reaches it at, which is the emulator's own endpoint the
+/// publishing call arrived on — and that authority SERVES both of the documents those members
+/// lead to: the signing certificate the envelope's `Signature` verifies against, and the
+/// unsubscribe call its sibling link writes. This router is served on no port, so a call that
+/// reached one of AWS's own hosts instead is announced this service's own endpoint host for
+/// the message's Region, on the default `https` port; a SERVED process announces the address
+/// it is served at to such a caller
+/// ([`every_url_member_names_the_address_this_emulator_is_served_at`]).
 #[tokio::test]
 async fn every_url_member_of_a_delivered_envelope_names_one_served_authority() {
     for (index, row) in authority_rows().iter().enumerate() {
@@ -917,8 +931,9 @@ struct ServedRow {
     case: &'static str,
     /// The base URL the data port is published at, or `None` for a process served on no port.
     served_at: Option<&'static str>,
-    /// The host the PUBLISH reached, which is not what the announcement is read from: the
-    /// document is read by another client of this emulator than the one that published it.
+    /// The host the PUBLISH reached: the emulator's own endpoint where the caller is a client
+    /// of this emulator, and one of AWS's own names where it resolves those instead — which
+    /// is the caller the published base is announced to.
     reached: &'static str,
     region: &'static str,
     /// The authority — `host[:port]` — every URL member of the delivered envelope names.
@@ -928,10 +943,11 @@ struct ServedRow {
 /// The rows differ along the FORM of the published address (a loopback address on the
 /// default data port and on an OS-assigned one, a host name carrying a port, an IPv6
 /// literal), along the Region the message belongs to, and along the host the publishing
-/// client itself reached — one of AWS's own names for some rows and another address of this
-/// process for others — which the announced authority does not depend on. The last row is a
-/// process served on NO port, where the one address a caller inside it reaches this service
-/// at is this service's own endpoint host for the message's Region.
+/// client itself reached — one of AWS's own names, which is announced the published base, and
+/// another address of this process, which is announced the address that call arrived on. The
+/// last row is a process served on NO port reached at one of AWS's own names, where the one
+/// address a caller inside it reaches this service at is this service's own endpoint host for
+/// the message's Region.
 fn served_rows() -> Vec<ServedRow> {
     vec![
         ServedRow {
@@ -942,19 +958,19 @@ fn served_rows() -> Vec<ServedRow> {
             announced: "127.0.0.1:9297",
         },
         ServedRow {
-            case: "a loopback address on an OS-assigned port, published while the publish \
-                   reached another address of this process",
+            case: "a publish that reached another address of this process than the published \
+                   base, as a front end re-addressing its traffic here makes every call",
             served_at: Some("https://127.0.0.1:43677"),
             reached: "127.0.0.1:38211",
             region: "us-west-2",
-            announced: "127.0.0.1:43677",
+            announced: "127.0.0.1:38211",
         },
         ServedRow {
             case: "a host name carrying a port",
             served_at: Some("https://localhost:38211"),
             reached: "localhost:9297",
             region: "eu-central-1",
-            announced: "localhost:38211",
+            announced: "localhost:9297",
         },
         ServedRow {
             case: "an IPv6 literal",
@@ -976,12 +992,13 @@ fn served_rows() -> Vec<ServedRow> {
 /// RULE: every URL member of ONE delivered document names ONE authority, and that authority
 /// is the address THE RECIPIENT OF THAT DOCUMENT reaches this service at. Here the recipient
 /// is a CLIENT OF THIS EMULATOR — the consumer that polls the queue the envelope was
-/// delivered into — so the authority is the address this process is SERVED at, whatever host
-/// the client that published the message reached, and it ANSWERS both documents those members
-/// lead to: the signing certificate, and the unsubscribe call the sibling link writes. (The
-/// other recipient of the same rule, an endpoint this emulator serves itself, is driven by
-/// the function- and URL-subscriber tests below and by the started-emulator suite in
-/// `core/router/tests/all`.)
+/// delivered into — so the authority is an address a client of this emulator reaches it at:
+/// the emulator's own endpoint the publishing call arrived on, and the address this process is
+/// SERVED at for a call that reached one of AWS's own hosts instead. Either way it ANSWERS
+/// both documents those members lead to: the signing certificate, and the unsubscribe call the
+/// sibling link writes. (The other recipient of the same rule, an endpoint this emulator
+/// serves itself, is driven by the function- and URL-subscriber tests below and by the
+/// started-emulator suite in `core/router/tests/all`.)
 #[tokio::test]
 async fn every_url_member_names_the_address_this_emulator_is_served_at() {
     for (index, row) in served_rows().iter().enumerate() {
