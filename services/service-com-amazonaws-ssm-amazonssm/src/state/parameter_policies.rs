@@ -33,17 +33,25 @@
 //! computed from the stored document, so a parameter whose expiry passed long before anybody
 //! read it is already gone by the time the read resolves.
 //!
-//! # A notification is ANNOUNCED within this emulator's own span
+//! # An action is OF the instant its policy states, however soon it is announced
 //!
 //! A notification states its lead or its period "in units of days or hours" (same doc), and
 //! the announcement is the whole of what it does — it changes nothing any read reports about
 //! the parameter. A span of hours or days is one nothing observing an emulator can wait out,
-//! so an announcement is made within [`ANNOUNCE_WITHIN`] of the write that stored the policy
+//! so the announcement is MADE within [`ANNOUNCE_WITHIN`] of the write that stored the policy
 //! and never later than the instant the policy states ([`announced_at`]): a notification that
 //! warns about an expiration therefore still announces itself strictly before that expiration
 //! and while the parameter is still there, which is the ORDER the policy exists for. The
 //! expiration itself keeps the instant its `Timestamp` states to the second, because that
 //! instant is how long the caller asked for the parameter to live.
+//!
+//! What the announcement is OF, though, is the policy's OWN instant and not the write that
+//! stored it: the lead and the expiration a notification is measured back from are both the
+//! caller's, so the instant it STATES ([`DuePolicy::stated_at`]) is derived from them and is
+//! what the event reports as its own `time` — a client that rotates on the warning reads the
+//! instant the policy warns about, never the instant of the write it was stored by. The two
+//! instants are therefore kept apart: [`DuePolicy::stated_at`] is the instant the action is
+//! of, [`DuePolicy::performed_at`] the instant this store carries it out at.
 //!
 //! # How the event reaches EventBridge
 //!
@@ -162,8 +170,11 @@ pub struct PolicyAction {
     /// document the put stored states it — which is what names the policy among the several a
     /// parameter may carry.
     pub policy_content: String,
-    /// The instant the policy came due at, which is when the action was performed.
-    pub due_at: SystemTime,
+    /// The instant the policy STATES its action falls due at ([`DuePolicy::stated_at`]) —
+    /// read off the policy's own attributes and the expiration it is measured against, never
+    /// off the write that stored it — which is the instant the action is of and what the
+    /// event announcing it reports as its `time`.
+    pub stated_at: SystemTime,
 }
 
 impl PolicyAction {
@@ -210,13 +221,20 @@ pub struct DuePolicy {
     /// "The JSON text of the policy" (`ParameterInlinePolicy$PolicyText`), as the document
     /// stored it.
     pub policy_content: String,
-    /// The instant this policy's action is PERFORMED at: the instant its own attributes state
-    /// for an expiration, and for a notification the earlier of that instant and
-    /// [`ANNOUNCE_WITHIN`] past the write that stored it ([`announced_at`]).
-    pub due_at: SystemTime,
+    /// The instant this policy STATES its action falls due at: the `Timestamp` its own
+    /// attributes state for an expiration, that timestamp less the lead the attributes state
+    /// for an expiration notification, and the write plus the period they state for a
+    /// no-change notification. Every part of it comes from the request, so this is the instant
+    /// the action is OF whenever the store gets round to performing it.
+    pub stated_at: SystemTime,
+    /// The instant this store PERFORMS the action at: the instant stated for an expiration,
+    /// and for a notification — whose action is the announcement alone — the earlier of that
+    /// instant and [`ANNOUNCE_WITHIN`] past the write that stored it ([`announced_at`]).
+    pub performed_at: SystemTime,
 }
 
-/// The policies of `document` that come due, and the instant each is performed at.
+/// The policies of `document` that come due, the instant each STATES and the instant each is
+/// performed at.
 ///
 /// `last_modified` is when the parameter was last written, which is what a
 /// [`super::POLICY_TYPE_NO_CHANGE_NOTIFICATION`] measures its period from and what a
@@ -236,28 +254,38 @@ pub fn due_actions(document: Option<&str>, last_modified: SystemTime) -> Vec<Due
         .and_then(|(_, attributes, _)| timestamp_attribute(attributes));
     let mut due = Vec::new();
     for (policy_type, attributes, content) in &policies {
-        let at = match policy_type.as_str() {
+        // The instant the POLICY states, every part of it read off the request: the attributes
+        // of this policy and, for a lead, the expiration the same document states.
+        let stated = match policy_type.as_str() {
             super::POLICY_TYPE_EXPIRATION => expires_at,
-            super::POLICY_TYPE_EXPIRATION_NOTIFICATION => expires_at
-                .and_then(|expires_at| {
-                    span_attribute(attributes, POLICY_ATTRIBUTE_BEFORE)
-                        .and_then(|lead| expires_at.checked_sub(lead))
-                })
-                .map(|states| announced_at(states, last_modified)),
+            super::POLICY_TYPE_EXPIRATION_NOTIFICATION => expires_at.and_then(|expires_at| {
+                span_attribute(attributes, POLICY_ATTRIBUTE_BEFORE)
+                    .and_then(|lead| expires_at.checked_sub(lead))
+            }),
             super::POLICY_TYPE_NO_CHANGE_NOTIFICATION => {
                 span_attribute(attributes, POLICY_ATTRIBUTE_AFTER)
                     .and_then(|period| last_modified.checked_add(period))
-                    .map(|states| announced_at(states, last_modified))
             }
             _ => None,
         };
-        if let Some(at) = at {
-            due.push(DuePolicy {
-                policy_type: policy_type.clone(),
-                policy_content: content.clone(),
-                due_at: at,
-            });
-        }
+        let Some(stated_at) = stated else {
+            continue;
+        };
+        // An expiration is performed at the instant it states, because that instant is how
+        // long the caller asked for the parameter to live. A notification, whose action is the
+        // announcement alone, is performed within this emulator's span of the write
+        // ([`ANNOUNCE_WITHIN`]) — what it announces is still the instant it states.
+        let performed_at = if policy_type == super::POLICY_TYPE_EXPIRATION {
+            stated_at
+        } else {
+            announced_at(stated_at, last_modified)
+        };
+        due.push(DuePolicy {
+            policy_type: policy_type.clone(),
+            policy_content: content.clone(),
+            stated_at,
+            performed_at,
+        });
     }
     due
 }
@@ -371,14 +399,14 @@ impl ComAmazonawsSsmAmazonssmState {
             let (region, name) = (record.region.clone(), record.name.clone());
             let parameter_type = latest.type_.clone();
             for due in due_actions(latest.policies.as_deref(), latest.last_modified_date) {
-                if due.due_at > now {
+                if due.performed_at > now {
                     continue;
                 }
                 let stamp = (
                     key.0.clone(),
                     key.1.clone(),
                     due.policy_type.clone(),
-                    due_seconds(due.due_at),
+                    due_seconds(due.performed_at),
                 );
                 if !self.performed_policy_actions.insert(stamp) {
                     continue;
@@ -391,7 +419,7 @@ impl ComAmazonawsSsmAmazonssmState {
                         parameter_type: parameter_type.clone(),
                         policy_type: due.policy_type,
                         policy_content: due.policy_content,
-                        due_at: due.due_at,
+                        stated_at: due.stated_at,
                     },
                 ));
             }
@@ -456,11 +484,11 @@ impl ComAmazonawsSsmAmazonssmState {
     }
 }
 
-/// The due instant as the whole seconds the record of a performed action is keyed by: two
-/// readings of one policy produce one key, and a policy an update moved to another instant is
-/// an action of its own.
-fn due_seconds(due_at: SystemTime) -> u64 {
-    due_at
+/// The instant an action was performed at, as the whole seconds the record of a performed
+/// action is keyed by: two readings of one policy produce one key, and a policy an update moved
+/// to another instant is an action of its own.
+fn due_seconds(performed_at: SystemTime) -> u64 {
+    performed_at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
@@ -542,12 +570,12 @@ pub fn arm_parameter_policies<Eng: Send + Sync + 'static>(
     last_modified: SystemTime,
 ) {
     let now = SystemTime::now();
-    // The INSTANTS the actions come due at, not the spans to them: the task waits for each in
-    // turn, and a wait measured again from the clock at each wake cannot accumulate the
-    // overrun of the one before it.
+    // The INSTANTS the actions are PERFORMED at, not the spans to them: the task waits for
+    // each in turn, and a wait measured again from the clock at each wake cannot accumulate
+    // the overrun of the one before it.
     let mut due_at: Vec<SystemTime> = due_actions(document, last_modified)
         .into_iter()
-        .map(|due| due.due_at)
+        .map(|due| due.performed_at)
         .filter(|due_at| due_at.duration_since(now).unwrap_or_default() <= ARM_HORIZON)
         .collect();
     if due_at.is_empty() {
@@ -604,10 +632,10 @@ pub async fn publish(callback: &EmbeddedEmulator, region: &str, actions: &[Polic
                 .detail_type(POLICY_ACTION)
                 // "The time stamp of the event, per RFC3339. If no time stamp is provided, the
                 // time stamp of the PutEvents call is used"
-                // (`PutEventsRequestEntry$Time`): the instant the policy came due at, which is
-                // when the action was performed.
+                // (`PutEventsRequestEntry$Time`): the instant the POLICY states its action
+                // falls due at, which is the instant the action is of.
                 .time(::aws_sdk_eventbridge::primitives::DateTime::from(
-                    action.due_at,
+                    action.stated_at,
                 ))
                 // "The Amazon Resource Names (ARNs) that identify the resources that are
                 // involved in the event" — the parameter the policy acted on, named by the one
@@ -647,23 +675,33 @@ mod tests {
         at.to_rfc3339_opts(::chrono::SecondsFormat::Millis, true)
     }
 
-    /// One row of [`a_policy_acts_at_its_expiration_and_announces_within_its_span`]: the case,
-    /// the policy document, when the parameter was last written and the instants expected.
+    /// One row of [`a_policy_states_its_own_instant_and_is_announced_within_its_span`]: the
+    /// case, the policy document, when the parameter was last written and, per policy type,
+    /// the instant it STATES beside the instant it is performed at.
     type DueRow = (
         &'static str,
         String,
         SystemTime,
-        Vec<(&'static str, SystemTime)>,
+        Vec<(&'static str, SystemTime, SystemTime)>,
     );
 
-    /// RULE: an expiration acts at the instant its own `Timestamp` states, and a notification
-    /// — whose action is the announcement alone — is announced at the EARLIER of the instant
-    /// its attributes state (its lead before that expiration, or its period after the last
-    /// write) and [`ANNOUNCE_WITHIN`] past the write that stored it, so a lead or period
-    /// stated in days or hours still lands before the expiration it warns about.
+    /// RULE: a policy STATES its own instant — the `Timestamp` an expiration states, that
+    /// timestamp less the lead an expiration notification states, the last write plus the
+    /// period a no-change notification states — and that instant is read off the request
+    /// alone, never off the write that stored the policy. An expiration is performed at the
+    /// instant it states; a notification, whose action is the announcement alone, is performed
+    /// at the EARLIER of the instant it states and [`ANNOUNCE_WITHIN`] past that write, so a
+    /// lead or period stated in days or hours is still announced before the expiration it
+    /// warns about.
+    ///
+    /// The rows differ along what the rule generalises over: the policy types, the COUNT and
+    /// the UNIT a span is stated in, the form the count is stated in, and where the stated
+    /// instant falls relative to the write — beyond the announcement span, inside it, and
+    /// already past.
     #[test]
-    fn a_policy_acts_at_its_expiration_and_announces_within_its_span() {
+    fn a_policy_states_its_own_instant_and_is_announced_within_its_span() {
         let day = 24 * 60 * 60;
+        let hour = 60 * 60;
         // (case, the document, when the parameter was last written, the instants expected)
         let rows: Vec<DueRow> = vec![
             (
@@ -673,7 +711,11 @@ mod tests {
                     stated(100 * day)
                 ),
                 epoch(0),
-                vec![(super::super::POLICY_TYPE_EXPIRATION, epoch(100 * day))],
+                vec![(
+                    super::super::POLICY_TYPE_EXPIRATION,
+                    epoch(100 * day),
+                    epoch(100 * day),
+                )],
             ),
             (
                 "an expiration with a notification a day before it",
@@ -684,15 +726,20 @@ mod tests {
                 ),
                 epoch(0),
                 vec![
-                    (super::super::POLICY_TYPE_EXPIRATION, epoch(100 * day)),
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION,
+                        epoch(100 * day),
+                        epoch(100 * day),
+                    ),
                     (
                         super::super::POLICY_TYPE_EXPIRATION_NOTIFICATION,
+                        epoch(99 * day),
                         epoch(0) + ANNOUNCE_WITHIN,
                     ),
                 ],
             ),
             (
-                "the same lead stated in hours, and as a JSON number",
+                "a lead stated in hours, and as a JSON number",
                 format!(
                     r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
                         {{"Type":"ExpirationNotification","Attributes":{{"Before":6,"Unit":"Hours"}}}}]"#,
@@ -700,9 +747,35 @@ mod tests {
                 ),
                 epoch(0),
                 vec![
-                    (super::super::POLICY_TYPE_EXPIRATION, epoch(100 * day)),
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION,
+                        epoch(100 * day),
+                        epoch(100 * day),
+                    ),
                     (
                         super::super::POLICY_TYPE_EXPIRATION_NOTIFICATION,
+                        epoch(100 * day - 6 * hour),
+                        epoch(0) + ANNOUNCE_WITHIN,
+                    ),
+                ],
+            ),
+            (
+                "a lead of twelve hours before an expiration a week out",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"12","Unit":"Hours"}}}}]"#,
+                    stated(7 * day)
+                ),
+                epoch(0),
+                vec![
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION,
+                        epoch(7 * day),
+                        epoch(7 * day),
+                    ),
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION_NOTIFICATION,
+                        epoch(7 * day - 12 * hour),
                         epoch(0) + ANNOUNCE_WITHIN,
                     ),
                 ],
@@ -716,9 +789,14 @@ mod tests {
                 ),
                 epoch(99 * day) - Duration::from_secs(1),
                 vec![
-                    (super::super::POLICY_TYPE_EXPIRATION, epoch(100 * day)),
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION,
+                        epoch(100 * day),
+                        epoch(100 * day),
+                    ),
                     (
                         super::super::POLICY_TYPE_EXPIRATION_NOTIFICATION,
+                        epoch(99 * day),
                         epoch(99 * day),
                     ),
                 ],
@@ -732,9 +810,14 @@ mod tests {
                 ),
                 epoch(100 * day),
                 vec![
-                    (super::super::POLICY_TYPE_EXPIRATION, epoch(100 * day)),
+                    (
+                        super::super::POLICY_TYPE_EXPIRATION,
+                        epoch(100 * day),
+                        epoch(100 * day),
+                    ),
                     (
                         super::super::POLICY_TYPE_EXPIRATION_NOTIFICATION,
+                        epoch(99 * day),
                         epoch(99 * day),
                     ),
                 ],
@@ -746,6 +829,7 @@ mod tests {
                 epoch(10 * day),
                 vec![(
                     super::super::POLICY_TYPE_NO_CHANGE_NOTIFICATION,
+                    epoch(12 * day),
                     epoch(10 * day) + ANNOUNCE_WITHIN,
                 )],
             ),
@@ -765,17 +849,19 @@ mod tests {
         ];
 
         for (case, document, last_modified, expected) in rows {
-            let mut due: Vec<(String, SystemTime)> =
+            let mut due: Vec<(String, SystemTime, SystemTime)> =
                 due_actions(Some(document.as_str()), last_modified)
                     .into_iter()
-                    .map(|held| (held.policy_type, held.due_at))
+                    .map(|held| (held.policy_type, held.stated_at, held.performed_at))
                     .collect();
-            due.sort_by_key(|(policy_type, _)| policy_type.clone());
-            let mut wanted: Vec<(String, SystemTime)> = expected
+            due.sort_by_key(|(policy_type, _, _)| policy_type.clone());
+            let mut wanted: Vec<(String, SystemTime, SystemTime)> = expected
                 .into_iter()
-                .map(|(policy_type, at)| (policy_type.to_string(), at))
+                .map(|(policy_type, states, performed)| {
+                    (policy_type.to_string(), states, performed)
+                })
                 .collect();
-            wanted.sort_by_key(|(policy_type, _)| policy_type.clone());
+            wanted.sort_by_key(|(policy_type, _, _)| policy_type.clone());
             assert_eq!(
                 due, wanted,
                 "case {case:?}: expected {wanted:?}, got {due:?}"

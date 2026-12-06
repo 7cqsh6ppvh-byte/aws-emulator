@@ -981,7 +981,7 @@ pub fn inline_policies(
             let text = entry.to_string();
             let enforced = due
                 .iter()
-                .any(|held| held.policy_content == text && held.due_at <= now);
+                .any(|held| held.policy_content == text && held.performed_at <= now);
             ParameterInlinePolicy {
                 policy_text: Some(text),
                 policy_type: entry
