@@ -32,7 +32,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use ::aws_sdk_lambda::error::{ProvideErrorMetadata, SdkError};
+use ::aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 use ::aws_smithy_types::DateTime;
+use ::service_common::relayed_refusal::{
+    answered_request_id, caught_exception_message, CaughtCall,
+};
 use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
@@ -63,6 +68,11 @@ const LAMBDA_ARN_NAMESPACE: &str = "lambda";
 /// The member of a function's error payload naming the error class it raised, which Lambda
 /// documents for every invocation whose `FunctionError` is set.
 const ERROR_TYPE: &str = "errorType";
+
+/// The name AWS Lambda is reported under by the SDK layer that makes the invocation, which is
+/// the service named in the line a refused invocation is reported as
+/// ([`refused_invocation`]) — neither Lambda's endpoint prefix nor the casing of its `sdkId`.
+const LAMBDA_SERVICE_NAME: &str = "AWSLambda";
 
 /// One Lambda task this service has to invoke: the task's identity in the run's history,
 /// and what the decision that scheduled it said to invoke.
@@ -100,7 +110,8 @@ enum Outcome {
     Completed { result: Option<String> },
     /// The function raised, or Lambda refused to run it: `reason` and `details` are "the
     /// reason provided for the failure" and "the details of the failure", taken from what
-    /// the invocation reported.
+    /// the invocation reported — the error the function itself produced, or the refusal
+    /// Lambda answered with as the invoker states it ([`refused_invocation`]).
     Failed {
         reason: Option<String>,
         details: Option<String>,
@@ -282,17 +293,61 @@ async fn invoke(callback: &EmbeddedEmulator, task: &LambdaTask) -> Outcome {
         // Lambda would not run the function at all — there is no such function, or it
         // refused the invocation. The task has no result either way, and the failure reports
         // what Lambda answered rather than anything decided here.
-        Ok(Err(error)) => {
-            use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
-
-            Outcome::Failed {
-                reason: ProvideErrorMetadata::code(&error).map(str::to_string),
-                details: Some(
-                    ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string(),
-                ),
-            }
-        }
+        Ok(Err(error)) => refused_invocation(&error),
         Err(_elapsed) => Outcome::TimedOut,
+    }
+}
+
+/// What a Lambda task records when Lambda would not RUN the function: the refusal exactly as
+/// Lambda answered it, in the one line the invoker states a caught service exception in.
+///
+/// A task's failure carries the INVOKER's report of the answer it got, which is one line: the
+/// sentence Lambda itself worded, then the clause naming the call it came from — the service
+/// that answered, the status it answered with, the error code it answered under, the
+/// identifier of that answer and the proxy it came through — rendered by the workspace's one
+/// rendering of that envelope (`service_common::relayed_refusal::caught_exception_message`).
+/// No exception class is named, because the invocation's own SDK layer is what reports it.
+///
+/// Every part comes from the answer: the sentence from the answer itself, the code from the
+/// code it answered under, the status from its status line and the identifier from its
+/// headers. The failure's `reason` is that same error code, which is what a decider branches
+/// on.
+///
+/// An error carrying no answer at all — nothing served the invocation, so there is no status,
+/// no code and no identifier to state — is not that line: the failure then carries only what
+/// the invoker reported about it, and the invoker's own diagnostic is left to the operator's
+/// log rather than written into the run's history.
+fn refused_invocation<E>(error: &SdkError<E, HttpResponse>) -> Outcome
+where
+    E: ProvideErrorMetadata + ::std::error::Error + 'static,
+{
+    let message = ProvideErrorMetadata::message(error).unwrap_or_default();
+    let Some((answered, code)) = error.raw_response().zip(ProvideErrorMetadata::code(error)) else {
+        // Visible to an operator: an invocation nothing answered says nothing about the
+        // function, so without this line it would be indistinguishable from one Lambda
+        // refused.
+        ::tracing::warn!(
+            error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
+            "the Lambda invocation of this task was not answered"
+        );
+        return Outcome::Failed {
+            reason: ProvideErrorMetadata::code(error).map(str::to_string),
+            details: (!message.is_empty()).then(|| message.to_string()),
+        };
+    };
+    Outcome::Failed {
+        reason: Some(code.to_string()),
+        details: Some(caught_exception_message(
+            "",
+            "",
+            message,
+            CaughtCall {
+                service: LAMBDA_SERVICE_NAME,
+                status: answered.status().as_u16(),
+                code,
+                request_id: &answered_request_id(answered.headers()),
+            },
+        )),
     }
 }
 
