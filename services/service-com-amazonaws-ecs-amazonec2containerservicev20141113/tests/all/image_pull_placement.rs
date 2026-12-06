@@ -35,6 +35,11 @@
 //! for an image this emulator holds is the releases that image publishes — under every
 //! registry spelling it is published under.
 //!
+//! The estate below and the reads over it are this binary's ONE fixture for the image fetch:
+//! [`crate::registry_path_decides_every_launch`] tables the launch ORIGIN over the same
+//! network, revision registration and task reads rather than building a second copy of them,
+//! the way the suites of this binary share `poll_until` and `all_texts`.
+//!
 //! Nothing here reaches into either state struct: every value asserted is read back
 //! through `DescribeTasks`, `ListTasks` and `DescribeServices`.
 
@@ -50,7 +55,7 @@ use crate::ecs_wire::{
 use crate::task_lifecycle::container;
 
 /// The cluster every task below runs in.
-const CLUSTER: &str = "imagefetch";
+pub(crate) const CLUSTER: &str = "imagefetch";
 
 /// How often a poll re-reads a task.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -62,7 +67,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// one span after that) plus the release of the interface the task was allocated, which its
 /// stop waits for (one `state::INTERFACE_RELEASE_STEP_SPAN` per step of
 /// `state::INTERFACE_DETACH_LIFECYCLE`), with margin for a loaded test machine.
-const POLL_BUDGET: Duration = AWSVPC_START
+pub(crate) const POLL_BUDGET: Duration = AWSVPC_START
     .saturating_add(
         service_com_amazonaws_ecs_amazonec2containerservicev20141113::state::FAILED_IMAGE_FETCH_TIMEOUT,
     )
@@ -82,10 +87,10 @@ const PUBLIC_IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 const HUB_IMAGE: &str = "nginx:1.27";
 
 /// `Task$lastStatus` of a task that is running.
-const RUNNING: &str = "RUNNING";
+pub(crate) const RUNNING: &str = "RUNNING";
 
 /// `Task$lastStatus` of a task that has stopped.
-const STOPPED: &str = "STOPPED";
+pub(crate) const STOPPED: &str = "STOPPED";
 
 /// `Task$stopCode` of a task Amazon ECS could not launch the containers of
 /// (`smithy_query(query="shape",shape="TaskStopCode")`).
@@ -100,7 +105,7 @@ const CANNOT_PULL: &str = "CannotPullContainerError";
 /// the image it names are pushed through Amazon ECR's own API ([`push_ecr_image`]), because
 /// what these rows are about is the PATH to the registry: an image the registry does not
 /// hold cannot be fetched from any placement.
-fn ecr_image() -> String {
+pub(crate) fn ecr_image() -> String {
     format!("{ACCOUNT}.dkr.ecr.{SIGNED_REGION}.amazonaws.com/{ECR_REPOSITORY}:{ECR_TAG}")
 }
 
@@ -118,7 +123,7 @@ const ECR_MANIFEST: &str = concat!(
 );
 
 /// Create [`ECR_REPOSITORY`] and push its one tagged image, through Amazon ECR's own API.
-async fn push_ecr_image(router: &MultiServiceRouter, case: &str) {
+pub(crate) async fn push_ecr_image(router: &MultiServiceRouter, case: &str) {
     ecr(
         router,
         "CreateRepository",
@@ -140,15 +145,18 @@ async fn push_ecr_image(router: &MultiServiceRouter, case: &str) {
 }
 
 /// The subnets the rows place tasks in, each created through Amazon EC2's own API.
-struct Network {
+pub(crate) struct Network {
     /// A subnet whose route table sends `0.0.0.0/0` to an attached internet gateway.
-    routed_by_gateway: String,
+    pub(crate) routed_by_gateway: String,
     /// A subnet whose route table sends `0.0.0.0/0` to a PUBLIC NAT gateway.
     routed_by_nat: String,
     /// A subnet whose route table sends `0.0.0.0/0` to a PRIVATE NAT gateway.
     routed_by_private_nat: String,
     /// A subnet whose own route table has no route for traffic leaving the VPC.
-    isolated: String,
+    pub(crate) isolated: String,
+    /// A SECOND subnet, in another zone, sharing that same route table — so a placement may
+    /// name a PAIR of isolated subnets, with the interface created in one of them.
+    pub(crate) isolated_second: String,
     /// A subnet of a VPC that holds the three endpoints Amazon ECR is reached through,
     /// and that is associated with no route table of its own — so its VPC's MAIN table,
     /// which has no route off the VPC either, is the one that applies.
@@ -252,7 +260,7 @@ async fn vpc_endpoint(
 }
 
 /// Build the whole network the table below places tasks in, through Amazon EC2's own API.
-async fn network(router: &MultiServiceRouter) -> Network {
+pub(crate) async fn network(router: &MultiServiceRouter) -> Network {
     let case = "network";
     let vpc = ec2_element(
         &ec2(router, "CreateVpc", &[("CidrBlock", "10.96.0.0/16")], case).await,
@@ -263,6 +271,7 @@ async fn network(router: &MultiServiceRouter) -> Network {
     let routed_by_nat = subnet(router, &vpc, "10.96.16.0/20", "b", case).await;
     let routed_by_private_nat = subnet(router, &vpc, "10.96.32.0/20", "c", case).await;
     let isolated = subnet(router, &vpc, "10.96.48.0/20", "a", case).await;
+    let isolated_second = subnet(router, &vpc, "10.96.64.0/20", "b", case).await;
 
     // "To use an internet gateway, your subnet's route table must contain a route that
     // directs internet-bound traffic to the internet gateway" (Amazon VPC User Guide).
@@ -330,9 +339,19 @@ async fn network(router: &MultiServiceRouter) -> Network {
     )
     .await;
 
-    // The isolated subnet gets a route table of its own and no route in it, which is what
-    // makes it isolated: every route table comes with the local route of its VPC alone.
-    route_table(router, &vpc, &isolated, case).await;
+    // The isolated subnets get a route table of their own and no route in it, which is what
+    // makes them isolated: every route table comes with the local route of its VPC alone.
+    let isolated_table = route_table(router, &vpc, &isolated, case).await;
+    ec2(
+        router,
+        "AssociateRouteTable",
+        &[
+            ("RouteTableId", &isolated_table),
+            ("SubnetId", &isolated_second),
+        ],
+        case,
+    )
+    .await;
 
     // A second VPC whose subnet is associated with no route table at all — so the VPC's
     // MAIN table applies, which has no route off the VPC either — holding the three
@@ -366,6 +385,7 @@ async fn network(router: &MultiServiceRouter) -> Network {
         routed_by_nat,
         routed_by_private_nat,
         isolated,
+        isolated_second,
         reached_by_endpoints,
     }
 }
@@ -396,9 +416,15 @@ async fn register(router: &MultiServiceRouter, family: &str, image: &str, case: 
 
 /// The `networkConfiguration` a launch into `subnet_id` carries.
 fn placement(subnet_id: &str, assign_public_ip: &str) -> Value {
+    placement_in(&[subnet_id.to_string()], assign_public_ip)
+}
+
+/// The same, for a launch naming SEVERAL subnets — "the IDs of the subnets associated with the
+/// task or service" is a list, and the interface is created in one of them.
+pub(crate) fn placement_in(subnets: &[String], assign_public_ip: &str) -> Value {
     json!({
         "awsvpcConfiguration": {
-            "subnets": [subnet_id],
+            "subnets": subnets,
             "securityGroups": ["sg-0123456789abcdef0"],
             "assignPublicIp": assign_public_ip,
         }
@@ -413,6 +439,18 @@ async fn run(
     assign_public_ip: &str,
     case: &str,
 ) -> String {
+    let subnets = [subnet_id.to_string()];
+    run_in(router, family, &subnets, assign_public_ip, case).await
+}
+
+/// The same, for a launch naming SEVERAL subnets.
+pub(crate) async fn run_in(
+    router: &MultiServiceRouter,
+    family: &str,
+    subnets: &[String],
+    assign_public_ip: &str,
+    case: &str,
+) -> String {
     let body = ok(
         router,
         "RunTask",
@@ -420,7 +458,7 @@ async fn run(
             "cluster": CLUSTER,
             "taskDefinition": family,
             "launchType": "FARGATE",
-            "networkConfiguration": placement(subnet_id, assign_public_ip),
+            "networkConfiguration": placement_in(subnets, assign_public_ip),
         }),
         case,
     )
@@ -434,7 +472,7 @@ async fn run(
 
 /// Read ONE task back through `DescribeTasks` — the stored record, not the answer of the
 /// call that launched it.
-async fn describe(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Value {
+pub(crate) async fn describe(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Value {
     let body = ok(
         router,
         "DescribeTasks",
@@ -450,7 +488,7 @@ async fn describe(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Va
 
 /// Poll one task until it SETTLES — running, or stopped — and answer the record it
 /// settled as.
-async fn settled(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Value {
+pub(crate) async fn settled(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Value {
     let deadline = Instant::now() + POLL_BUDGET;
     loop {
         let task = describe(router, task_arn, case).await;
@@ -468,7 +506,7 @@ async fn settled(router: &MultiServiceRouter, task_arn: &str, case: &str) -> Val
 }
 
 /// Assert that `task` is the terminal stop a failed image fetch of `image` earns.
-fn assert_failed_to_start(task: &Value, image: &str, case: &str) {
+pub(crate) fn assert_failed_to_start(task: &Value, image: &str, case: &str) {
     assert_eq!(
         string(task, "lastStatus", case),
         STOPPED,

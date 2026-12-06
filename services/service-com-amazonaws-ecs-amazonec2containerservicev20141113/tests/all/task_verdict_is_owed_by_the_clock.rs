@@ -419,7 +419,11 @@ async fn wait_for_a_released_interface(
 
 /// The subnets the one `ElasticNetworkInterface` attachment of `task` names, asserting an `awsvpc`
 /// task carries exactly one such attachment.
-fn attachment_subnets(task: &Value, case: &str) -> Vec<String> {
+///
+/// The ONE reader of that attachment for this binary's suites: a suite that asserts on where the
+/// interface of an `awsvpc` task was created shares this one ([`crate::image_pull_placement`] does)
+/// rather than keeping a copy of it.
+pub(crate) fn attachment_subnets(task: &Value, case: &str) -> Vec<String> {
     let interfaces: Vec<&Value> = task["attachments"]
         .as_array()
         .into_iter()
