@@ -198,13 +198,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_authorized(&input.arn));
         }
 
+        // `TagKeys` is a query-string list, so its entries reach here with whatever repeats
+        // the caller wrote, and a key named more than once names ONE tag of the rule: the
+        // keys are collapsed to the distinct set once, and that set is what is tested and
+        // what is then removed.
+        let keys = st::distinct_tag_keys(input.tag_keys.iter().map(String::as_str));
+
         // Both tests a caller-supplied set of tag keys is subject to belong to the KEYS,
         // not to one operation, so the path that names keys to remove applies them — and
         // words each refusal — through the same helper the paths that name keys to apply
-        // use, in the same order: the count bound is a property of the request as a whole,
-        // so a request that breaks it is refused before any of its keys is looked at, and
-        // the reserved-prefix test follows it.
-        if let Some(refusal) = st::tag_keys_refusal(input.tag_keys.iter().map(String::as_str)) {
+        // use, in the same order: the count bound is a property of the SET as a whole, so a
+        // set no rule can hold is refused before any of its keys is looked at, and the
+        // reserved-prefix test follows it. Passing that bound is also what caps the set at
+        // `st::MAX_TAGS_PER_RULE` keys, and with it the work below.
+        if let Some(refusal) = st::tag_keys_refusal(keys.iter().copied()) {
             return Err(refused_tag_keys(refusal));
         }
 
@@ -224,10 +231,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removal is by KEY and nothing else: a key the rule carries leaves it with its
         // value, a key it does not carry leaves the map as it was (so the same request
-        // repeated reaches the same state), and no other key is touched.
+        // repeated reaches the same state), and no other key is touched. The walk is over
+        // the distinct set the bound above let through, so it is at most
+        // `st::MAX_TAGS_PER_RULE` removals however many entries the request wrote.
         let mut removed = false;
-        for key in &input.tag_keys {
-            removed |= rule.tags.remove(key).is_some();
+        for key in &keys {
+            removed |= rule.tags.remove(*key).is_some();
         }
         // Removing a key MODIFIES the rule, so the instant it reports as the one it was
         // most recently updated at moves to this write — the same step every other

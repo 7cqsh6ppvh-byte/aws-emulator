@@ -1220,21 +1220,33 @@ impl TagKeysRefusal {
     }
 }
 
+/// The DISTINCT keys a caller-supplied set of tag keys names, in key order.
+///
+/// The bound every tagging path applies is on the tags one RULE holds, and a key the same
+/// request names more than once names one tag of that rule, so what a request names is a
+/// SET of keys whatever the multiplicity of the member that carried them: a query-string
+/// list reaches a handler with its repeats intact, a map has already collapsed them.
+/// Collapsing them ONCE, here, is what lets both tests and the work a path then does read
+/// the same set — and it is what bounds that work, because the set a path walks is at most
+/// [`MAX_TAGS_PER_RULE`] keys wide once [`tag_keys_refusal`] has let the request through.
+pub fn distinct_tag_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
+    keys.into_iter().collect()
+}
+
 /// The refusal for a caller-supplied set of tag keys, in the ONE order this service
 /// applies the two tests, or `None` when the set breaks neither.
 ///
 /// This is the one place that ORDER lives, so no path that supplies tag keys — naming
 /// them to apply or to remove — can answer a given violated condition with a different
-/// error than another path does.
+/// error than another path does. It is also the one place the COUNT lives, and it counts
+/// the DISTINCT keys the request names, so neither refusal depends on the order or the
+/// multiplicity the request happened to name them in.
 pub fn tag_keys_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<TagKeysRefusal> {
-    let keys: Vec<&str> = keys.into_iter().collect();
-    // The count bound is a property of the request as a WHOLE: a request naming more tag
-    // keys than one rule can hold can never succeed, so it is refused before any single
-    // one of its keys is looked at.
-    if keys.len() > MAX_TAGS_PER_RULE {
+    let distinct = distinct_tag_keys(keys);
+    if distinct.len() > MAX_TAGS_PER_RULE {
         return Some(TagKeysRefusal::OverLimit(over_tag_limit()));
     }
-    reserved_tag_key_refusal(keys).map(TagKeysRefusal::ReservedKey)
+    reserved_tag_key_refusal(distinct).map(TagKeysRefusal::ReservedKey)
 }
 
 /// The tags a rule stores, refusing the key names the API documents as reserved.

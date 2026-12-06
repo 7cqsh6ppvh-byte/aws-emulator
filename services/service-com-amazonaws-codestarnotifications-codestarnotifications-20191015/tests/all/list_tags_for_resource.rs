@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::notification_rule_lifecycle::{error_code, message, string, tags_of, Emulator};
-use crate::tag_resource::reserved_message;
+use crate::tag_resource::{over_tag_limit_message, reserved_message};
 
 /// A well-formed `CreateNotificationRule` body, tagged with `tags`.
 fn create_body(name: &str, tags: &[(&str, &str)]) -> Value {
@@ -885,6 +885,224 @@ async fn a_tag_key_that_only_resembles_the_reserved_prefix_is_removed() {
             tags_of(&remaining),
             expected,
             "case {key:?}: expected {expected:?}, got {remaining}"
+        );
+    }
+}
+
+/// The `tagKeys` entries a request names: every key in `keys`, each named `each` times,
+/// with the repeats INTERLEAVED, so the multiplicity does not arrive as one run per key.
+fn repeated_keys(keys: &[String], each: usize) -> Vec<String> {
+    let mut entries = Vec::with_capacity(keys.len() * each);
+    for _ in 0..each {
+        entries.extend(keys.iter().cloned());
+    }
+    entries
+}
+
+/// RULE: the per-rule tag bound counts the DISTINCT keys a request names — a key named more
+/// than once names one tag of the rule — so the multiplicity the request's own list happened
+/// to carry never changes the answer. `TagKeys` declares no length of its own
+/// (`smithy_query(query="shape",shape="TagKeys")` gives the constraints on its MEMBER only)
+/// and is bound to the query string, so repeated entries reach the handler verbatim.
+///
+/// The rows differ in how the entries the request names relate to the distinct keys among
+/// them: one key named once, the bound's worth of times, one past the bound and far past it;
+/// the bound's worth of distinct keys each named twice (twice the bound in entries); and the
+/// rows the bound really refuses, one and far more than one past the bound in DISTINCT keys.
+/// Every count is taken from the constant rather than written as a literal.
+#[tokio::test]
+async fn the_tag_bound_counts_the_distinct_keys_the_request_names() {
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+
+    // (case, distinct keys named beside the one the rule holds, times each is named, accepted)
+    let rows: &[(&str, usize, usize, bool)] = &[
+        ("the held key named once", 0, 1, true),
+        ("the held key named the bound's worth of times", 0, max, true),
+        ("the held key named one past the bound", 0, max + 1, true),
+        ("the held key named far past the bound", 0, max * 4, true),
+        (
+            "the bound's worth of distinct keys, each named twice",
+            max - 1,
+            2,
+            true,
+        ),
+        (
+            "one distinct key past the bound, each named twice",
+            max,
+            2,
+            false,
+        ),
+        ("one distinct key past the bound, named once", max, 1, false),
+        ("far past the bound in distinct keys", max * 4, 1, false),
+    ];
+
+    let emulator = Emulator::new();
+
+    for (index, (case, extra, each, accepted)) in rows.iter().enumerate() {
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(
+                    &format!("untag-multiplicity-{index}"),
+                    &[("team", "dev"), ("kept", "yes")],
+                ),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        // The distinct keys: the one the rule holds, plus `extra` the rule does not.
+        let mut distinct = vec!["team".to_string()];
+        distinct.extend((0..*extra).map(|n| format!("key-{n}")));
+        let entries = repeated_keys(&distinct, *each);
+        let borrowed: Vec<&str> = entries.iter().map(String::as_str).collect();
+
+        let (status, body) = emulator
+            .post(&untag_path(&arn, &borrowed), &json!({}))
+            .await;
+        let remaining = if *accepted {
+            assert_eq!(
+                status,
+                200,
+                "case {case:?}: {} distinct keys in {} entries must be accepted, got {status} with {body}",
+                distinct.len(),
+                entries.len()
+            );
+            // The key the request named left the rule; the one it did not name stayed.
+            tag_map(&[("kept", "yes")])
+        } else {
+            assert_eq!(
+                status,
+                400,
+                "case {case:?}: {} distinct keys must be refused, got {status} with {body}",
+                distinct.len()
+            );
+            assert_eq!(
+                error_code(&body),
+                "LimitExceededException",
+                "case {case:?}: got {body}"
+            );
+            let stated = message(&body);
+            let expected = over_tag_limit_message();
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            // A refused call removes nothing.
+            tag_map(&[("kept", "yes"), ("team", "dev")])
+        };
+
+        let listed = emulator
+            .ok(case, "/listTagsForResource", &json!({ "Arn": arn }))
+            .await;
+        assert_eq!(
+            tags_of(&listed),
+            remaining,
+            "case {case:?}: expected {remaining:?}, got {listed}"
+        );
+    }
+}
+
+/// RULE: both tests a submitted set of tag keys is subject to are applied over that same
+/// distinct set, in the one order — the count bound first, the reserved-prefix test after —
+/// so the repeats a request carries cannot turn one refusal into the other: a request whose
+/// entries are all one reserved key is the `ValidationException` for that key, and a request
+/// naming more distinct keys than a rule holds is the bound's `LimitExceededException` even
+/// when a reserved key travels among them.
+///
+/// The rows differ in the distinct keys named, how often each is named, and so in which
+/// condition the set breaks.
+#[tokio::test]
+async fn repeats_do_not_change_which_refusal_a_set_of_keys_gets() {
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+
+    // (case, distinct keys named, times each is named, the error code expected)
+    let mut rows: Vec<(String, Vec<String>, usize, &str)> = vec![
+        (
+            "one reserved key named far past the bound".to_string(),
+            vec!["aws:cost".to_string()],
+            max + 1,
+            "ValidationException",
+        ),
+        (
+            "two reserved keys, each named the bound's worth of times".to_string(),
+            vec!["aws:owner".to_string(), "aws:cost".to_string()],
+            max,
+            "ValidationException",
+        ),
+        (
+            "a reserved key beside an ordinary one, both repeated".to_string(),
+            vec!["team".to_string(), "aws:cost".to_string()],
+            3,
+            "ValidationException",
+        ),
+    ];
+    // One past the bound in distinct keys, one of them reserved: the count is tested first,
+    // so this is the bound's refusal and not the reserved key's.
+    let mut over: Vec<String> = (0..max).map(|n| format!("key-{n}")).collect();
+    over.push("aws:cost".to_string());
+    rows.push((
+        format!("{} distinct keys, one of them reserved", over.len()),
+        over,
+        1,
+        "LimitExceededException",
+    ));
+
+    let emulator = Emulator::new();
+
+    for (index, (case, distinct, each, expected_code)) in rows.iter().enumerate() {
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &create_body(&format!("untag-order-{index}"), &[("team", "dev")]),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        let entries = repeated_keys(distinct, *each);
+        let borrowed: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let (status, body) = emulator
+            .post(&untag_path(&arn, &borrowed), &json!({}))
+            .await;
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            *expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
+        );
+        // The reserved refusal lists the submitted reserved keys in key order, without
+        // repeats; the bound's refusal names nothing of the request.
+        let expected = if *expected_code == "LimitExceededException" {
+            over_tag_limit_message()
+        } else {
+            let mut listed: Vec<&str> = distinct
+                .iter()
+                .map(String::as_str)
+                .filter(|key| key.starts_with("aws:"))
+                .collect();
+            listed.sort_unstable();
+            reserved_message(&listed)
+        };
+        let stated = message(&body);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+
+        // A refused call removes nothing.
+        let listed = emulator
+            .ok(case, "/listTagsForResource", &json!({ "Arn": arn }))
+            .await;
+        let want = tag_map(&[("team", "dev")]);
+        assert_eq!(
+            tags_of(&listed),
+            want,
+            "case {case:?}: a refused untag must leave {want:?}, got {listed}"
         );
     }
 }

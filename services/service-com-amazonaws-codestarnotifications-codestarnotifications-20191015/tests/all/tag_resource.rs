@@ -637,7 +637,10 @@ async fn a_rule_holds_a_bounded_number_of_tags() {
 
 /// The text this service states for a request that names more tags than one rule holds:
 /// the bound is read off the constant rather than written as a literal.
-fn over_tag_limit_message() -> String {
+///
+/// `pub(crate)`: every suite of this test target that asserts the bound's refusal asserts
+/// it against this ONE statement of the wording, whichever path stated it.
+pub(crate) fn over_tag_limit_message() -> String {
     format!(
         "A notification rule holds at most {} tags",
         codestar::state::MAX_TAGS_PER_RULE
