@@ -6,10 +6,11 @@
 //!
 //! The rule under test: `Repository$repositoryUri` is "The URI for the repository. You can
 //! use this URI for container image `push` and `pull` operations"
-//! (`smithy_query(query="shape", shape="Repository")`), so it is a value a container client
-//! DIALS to reach a public registry. It therefore carries the `host[:port]` THIS emulator is
-//! SERVED at — the address the core bound, which is the one address a client of this emulator
-//! reaches it on — then the registry's alias and the repository's own name. Which PRINCIPAL
+//! (`smithy_query(query="shape", shape="Repository")`), and `Registry$registryUri` "contains a
+//! universal prefix and the registry alias", so the value LEADS with that universal prefix — the
+//! fixed labels `public` and `ecr` — written over the zone and the port THIS emulator is SERVED
+//! at, the address the core bound, and then carries the registry's alias and the repository's
+//! own name. Which PRINCIPAL
 //! asked reaches none of it, and neither does the endpoint that caller claims to have dialled,
 //! the Region its credential scope names, or the owning account, which is published in
 //! `registryId` instead.
@@ -58,10 +59,15 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 const ADMIN_KEY: &str = "AKIDECRPUBLICGALLERYADMIN";
 
 /// The fixed labels AWS leads its own public-gallery authority with, spelled out here rather
-/// than taken from the service crate: no URI this emulator publishes is written in that
-/// authority's zone, because the name resolves at the real public registry rather than at this
+/// than taken from the service crate: every URI this emulator publishes LEADS with them, as
+/// `Registry$registryUri`'s "universal prefix" does, and none is written in the ZONE AWS serves
+/// that gallery in, because such a name resolves at the real public registry rather than at this
 /// process, so no push or pull aimed there reaches the gallery that handed the URI out.
 const PUBLIC_REGISTRY_PREFIX: &str = "public.ecr.";
+
+/// The authority AWS serves its own public gallery at — the fixed labels over AWS's own zone —
+/// which no URI this emulator publishes may name.
+const AWS_GALLERY_HOST: &str = "public.ecr.aws";
 
 /// The address this suite's emulator is served at.
 const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
@@ -70,10 +76,13 @@ const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
 
 /// The authority published to every call this emulator answers while it is served at
-/// [`SERVED_URL_BASE`]: that base's own `host[:port]`. Spelled out rather than
+/// [`SERVED_URL_BASE`]: the universal prefix over the zone that base's host is announced in —
+/// an IP literal names no zone of its own, so the name stands over the zone RFC 6761 reserves
+/// for the loopback interface the core binds on — carrying the port this emulator is served on.
+/// Spelled out rather than
 /// derived, so what is asserted is the value itself and not a recomputation of the
 /// implementation's own reading.
-const PUBLISHED_SERVED_AUTHORITY: &str = "127.0.0.1:9297";
+const PUBLISHED_SERVED_AUTHORITY: &str = "public.ecr.localhost:9297";
 
 /// The grants the creating principal carries: it may create a repository and read one back.
 const AUTHOR_GRANTS: &[&str] = &[
@@ -129,7 +138,7 @@ fn addressed() -> Vec<Addressed> {
             // written by hand states: it resolves at the real public registry, so it is never
             // published back.
             case: "the public-registry authority AWS serves its gallery at",
-            host: Some("public.ecr.aws".to_string()),
+            host: Some(AWS_GALLERY_HOST.to_string()),
             published: PUBLISHED_SERVED_AUTHORITY.to_string(),
         },
         Addressed {
@@ -376,8 +385,9 @@ fn published_uri(case: &str, repository: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `uri` is the address `name` is published at — the `host[:port]` this emulator
-/// is served at, the registry's `alias`, then the repository's own name — and that nothing of
+/// Assert that `uri` is the address `name` is published at — the universal prefix over the
+/// address this emulator is served at, the registry's `alias`, then the repository's own name —
+/// and that nothing of
 /// WHO asked, or of what that caller claimed to have dialled, reached it.
 fn assert_published_uri(
     case: &str,
@@ -390,7 +400,7 @@ fn assert_published_uri(
     assert_eq!(
         uri,
         format!("{authority}/{alias}/{name}"),
-        "case {case:?}: expected the address this emulator is served at, the registry's alias \
+        "case {case:?}: expected the authority this emulator publishes, the registry's alias \
          and the repository's own name, got {uri:?}"
     );
     let (published, _path) = uri
@@ -401,12 +411,20 @@ fn assert_published_uri(
         !published.is_empty() && !published.contains('@') && !published.contains("//"),
         "case {case:?}: expected a host[:port] a client can dial, got {published:?}"
     );
-    // Never the authority AWS serves its own gallery in, nor a name of this emulator's own
-    // invention written over those labels: both resolve somewhere other than this process, so
-    // a push aimed at either reaches no gallery that holds the repository.
+    // The universal prefix a client reads a public registry by leads the authority — and what
+    // follows it is never the zone AWS serves its own gallery in, which resolves somewhere
+    // other than this process, so a push aimed there reaches no gallery holding the repository.
     assert!(
-        !published.starts_with(PUBLIC_REGISTRY_PREFIX),
-        "case {case:?}: {published:?} is a public-gallery name rather than the socket this \
+        published.starts_with(PUBLIC_REGISTRY_PREFIX),
+        "case {case:?}: {published:?} carries no {PUBLIC_REGISTRY_PREFIX:?} universal prefix, so \
+         nothing reading it can tell this public registry from any other address"
+    );
+    assert!(
+        !published
+            .split(':')
+            .next()
+            .is_some_and(|host| host.eq_ignore_ascii_case(AWS_GALLERY_HOST)),
+        "case {case:?}: {published:?} names the gallery AWS serves rather than an address this \
          emulator answers on, so nothing dialling it reaches this registry"
     );
     // And nothing of WHO asked: the Region its credential scope named, the principal it

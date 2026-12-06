@@ -3,15 +3,17 @@
 //! Two rules about what a READER of this registry is handed, driven end to end over the wire.
 //!
 //! The ADDRESS rule, the parent suite's rule taken to what a request CLAIMS: the authority
-//! `Registry$registryUri` and `Repository$repositoryUri` carry is the `host[:port]` THIS
-//! emulator is served at — the address the core bound — and is composed from nothing the
+//! `Registry$registryUri` and `Repository$repositoryUri` carry is the universal prefix AWS
+//! leads a public-registry authority with, written over the zone and the port THIS emulator is
+//! served at — the address the core bound — and is composed from nothing the
 //! request states. A `Host` field, an absolute-form target and the `X-Forwarded-*` fields a
 //! front end writes are all the caller's own claim about where it dialled: a port named there
 //! is a port this process need never have bound, and taking it would publish an address nothing
 //! answers on, and a different one to every reader of the same repository. So the rows below
 //! span those claims — ports and hosts this emulator is NOT served on, the gallery host AWS
-//! serves, and the universal prefix written over this emulator's own zone — and every one of
-//! them is answered the one address this process answers on.
+//! serves, and the universal prefix written over this emulator's own zone with another port —
+//! and every one of them is answered the one authority composed over the address this process
+//! answers on.
 //!
 //! The ORDER rule: `DescribeRepositories` reports "a list of repository objects" in the order
 //! the repositories were CREATED, oldest first, filtered or paged alike — `RepositoryList`
@@ -38,9 +40,16 @@ const TARGET_PREFIX: &str = "SpencerFrontendService";
 /// what `OperationContext::endpoint` reports to a handler.
 const SERVED_BASE: &str = "https://127.0.0.1:41125";
 
-/// The `host[:port]` half of [`SERVED_BASE`] — the authority every URI published to every call
-/// below has to carry. Spelled out rather than derived, so what is asserted is the address.
+/// The `host[:port]` half of [`SERVED_BASE`] — the socket every call below is answered at, and
+/// the `Host` a caller that dialled it states.
 const SERVED_AUTHORITY: &str = "127.0.0.1:41125";
+
+/// The authority every URI published to every call below has to carry: the universal prefix over
+/// the zone [`SERVED_AUTHORITY`]'s host is announced in — an IP literal names no zone of its
+/// own, so the name stands over the zone RFC 6761 reserves for the loopback interface the core
+/// binds on — carrying the port this emulator is served on. Spelled out rather than derived, so
+/// what is asserted is the address.
+const PUBLISHED_AUTHORITY: &str = "public.ecr.localhost:41125";
 
 /// One emulator carrying only this service, served at [`SERVED_BASE`].
 fn emulator() -> MultiServiceRouter {
@@ -130,7 +139,7 @@ struct Stated {
 
 /// The claims the table drives, spanning where a request states an endpoint and what it names.
 ///
-/// Every row is published [`SERVED_AUTHORITY`]: that is the rule — none of these claims is
+/// Every row is published [`PUBLISHED_AUTHORITY`]: that is the rule — none of these claims is
 /// evidence of what this process bound, and the forwarded rows and the public-registry row name
 /// ports and hosts nothing here is listening on at all.
 fn stated_endpoints() -> Vec<Stated> {
@@ -214,12 +223,12 @@ fn listed_names(case: &str, answered: &Value) -> Vec<String> {
 
 #[tokio::test]
 async fn no_endpoint_a_request_states_reaches_a_published_uri() {
-    // RULE: every URI this registry publishes carries the address this emulator is SERVED at,
-    // whatever endpoint the request states and wherever it states it.
+    // RULE: every URI this registry publishes carries the universal prefix over the address this
+    // emulator is SERVED at, whatever endpoint the request states and wherever it states it.
     for stated in stated_endpoints() {
         let router = emulator();
         let case = stated.case;
-        let registry_uri = format!("{SERVED_AUTHORITY}/{}", registry_alias());
+        let registry_uri = format!("{PUBLISHED_AUTHORITY}/{}", registry_alias());
 
         let registries = call_stating(
             &router,
@@ -233,8 +242,8 @@ async fn no_endpoint_a_request_states_reaches_a_published_uri() {
         let published = string_at(case, &registries, &["registries", "0", "registryUri"]);
         assert_eq!(
             published, registry_uri,
-            "case {case:?}: expected the registry URI on the address this emulator is served \
-             at, got {published:?}"
+            "case {case:?}: expected the registry URI on the authority this emulator publishes, \
+             got {published:?}"
         );
 
         for name in CREATED_IN_ORDER {
@@ -290,16 +299,14 @@ async fn no_endpoint_a_request_states_reaches_a_published_uri() {
                     .split_once('/')
                     .unwrap_or_else(|| panic!("case {case:?}: {published:?} names no path"));
                 assert_eq!(
-                    authority, SERVED_AUTHORITY,
-                    "case {case:?}: expected {operation} to publish the address this emulator \
-                     is served at, got {authority:?}"
+                    authority, PUBLISHED_AUTHORITY,
+                    "case {case:?}: expected {operation} to publish the authority this emulator \
+                     publishes, got {authority:?}"
                 );
                 // Nothing the request claimed survives into the address: not the port it
-                // named, and not the host either.
+                // named, not the host either, and not the socket it dialled, since what is
+                // published is composed over the serving address rather than copied from it.
                 for (field, value) in stated.fields {
-                    if *value == SERVED_AUTHORITY {
-                        continue;
-                    }
                     assert!(
                         !published.contains(value),
                         "case {case:?}: expected {operation} to publish nothing the request's \
