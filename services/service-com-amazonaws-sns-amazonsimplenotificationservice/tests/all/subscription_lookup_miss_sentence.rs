@@ -214,8 +214,8 @@ async fn a_repeated_unsubscribe_succeeds_and_the_deletion_is_counted_once() {
     assert_lookup_miss(case, &arn, &get_attributes(&sns, &arn).await);
 
     // And the deletion the FIRST call performed is accounted for exactly once: the
-    // counter follows the subscriptions actually removed, not the calls made, so it never
-    // runs ahead of the one removal …
+    // census counts the subscriptions actually removed, not the calls made, so it never
+    // counts more than the one removal …
     let deleted = |answer: &Answer| -> String {
         attribute_map(answer)
             .get("SubscriptionsDeleted")
@@ -236,18 +236,19 @@ async fn a_repeated_unsubscribe_succeeds_and_the_deletion_is_counted_once() {
     });
     assert!(
         counted <= 1,
-        "case {case:?}: the deleted count never runs ahead of the one removal the three \
-         calls performed, got {}",
+        "case {case:?}: the deleted census never counts more than the one removal the \
+         three calls performed, got {}",
         before.body
     );
 
-    // … and reports the ONE deletion the three calls performed between them once it is.
-    sns.make_the_deletions_due(case, &topic);
+    // … and counts no deleted subscription at all once that one deletion has settled.
+    sns.settle_the_deletions(case, &topic);
     let after = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
     assert_eq!(
         deleted(&after),
-        "1",
-        "case {case:?}: one removed subscription is one deletion, got {}",
+        "0",
+        "case {case:?}: a settled deletion is no longer one of the topic's deleted \
+         subscriptions, got {}",
         after.body
     );
 }

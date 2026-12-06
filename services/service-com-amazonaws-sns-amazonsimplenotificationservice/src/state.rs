@@ -423,15 +423,14 @@ pub struct TopicRecord {
     /// A FIFO topic: its name ends with `.fifo`.
     pub is_fifo: bool,
     pub created_at: SystemTime,
-    /// How many of this topic's subscriptions have been deleted LONG ENOUGH AGO for the
-    /// count to have settled — the part of the `SubscriptionsDeleted` attribute that is
-    /// already reported. It outlives the subscription records.
-    pub subscriptions_deleted: u64,
-    /// The deletions this topic's `SubscriptionsDeleted` count has not taken up yet, each
-    /// held as the instant it is DUE to: SNS does not advance the deleted count as part of
-    /// the `Unsubscribe` call, so a read taken straight after one can still report the
-    /// count from before it — for no longer than
-    /// [`SUBSCRIPTION_DELETION_SETTLES_AFTER`], which a polling client converges inside.
+    /// The subscriptions of this topic an `Unsubscribe` has deleted whose deletion has not
+    /// settled yet, each held as the instant it settles at.
+    ///
+    /// This is what the topic's `SubscriptionsDeleted` attribute is a census OF: a deleted
+    /// subscription is one of the topic's deleted subscriptions until its deletion settles
+    /// ([`SUBSCRIPTION_DELETION_SETTLES_AFTER`]) and one of nothing afterwards, so the
+    /// count a topic reports returns to 0 once every deletion has settled rather than
+    /// carrying a tally of the unsubscribes the topic has ever seen.
     pub subscriptions_deleting: Vec<SystemTime>,
     /// When this topic's message archive came into force: the instant the
     /// [`ARCHIVE_POLICY_ATTRIBUTE`] was last added to a topic that was not archiving,
@@ -475,31 +474,28 @@ pub const SUBSCRIPTIONS_CONFIRMED_ATTRIBUTE: &str = "SubscriptionsConfirmed";
 pub const SUBSCRIPTIONS_DELETED_ATTRIBUTE: &str = "SubscriptionsDeleted";
 pub const EFFECTIVE_DELIVERY_POLICY_ATTRIBUTE: &str = "EffectiveDeliveryPolicy";
 
-/// How long after an `Unsubscribe` the deletion it performed is taken up by the topic's
-/// [`SUBSCRIPTIONS_DELETED_ATTRIBUTE`] count.
-///
-/// The deleted count is NOT part of the unsubscribe: SNS removes the subscription
-/// synchronously — it stops being listed and stops being delivered to at once, and the
-/// confirmed and pending counts follow it immediately — while the per-topic DELETED count
-/// is taken up a moment later, on a cycle of the service's own.
+/// How long after an `Unsubscribe` the deletion it performed has SETTLED, which is how
+/// long that deleted subscription is one the topic's
+/// [`SUBSCRIPTIONS_DELETED_ATTRIBUTE`] census reports.
 ///
 /// `GetTopicAttributesResponse$Attributes` documents `SubscriptionsDeleted` as "The number
-/// of deleted subscriptions for the topic" and states NO settling period for it, so the
-/// span is this emulator's own: it is the span every transition this emulator owes the
-/// clock is due on, short enough that the client polling the three counters after an
-/// unsubscribe converges on a consistent view of the topic within one bounded loop, while
-/// still being a lag rather than part of the call.
+/// of deleted subscriptions for the topic" and states NO span for it, so the span is this
+/// emulator's own: it is the span every transition this emulator owes the clock is due on.
+/// It is never zero, so a client reading the topic straight after an unsubscribe still sees
+/// the deletion counted, and it is short enough that a client polling the three counters
+/// converges on the topic's settled census — every counter back to the subscriptions the
+/// topic actually holds — inside one bounded loop.
 pub const SUBSCRIPTION_DELETION_SETTLES_AFTER: Duration = Duration::from_secs(3);
 
-/// How many not-yet-counted deletions ONE topic holds the instants of.
+/// How many unsettled deletions ONE topic holds the instants of.
 ///
 /// This is NOT an AWS quota: it is this emulator's own memory ceiling on a store a caller
 /// grows by unsubscribing, the deletion counterpart of [`MAX_RECORDS_PER_STORE`]. Each
 /// `Unsubscribe` of a topic adds one instant until that instant arrives, so without a
 /// ceiling a caller subscribing and unsubscribing in a loop would grow one topic record
-/// for the whole span. Crossing it takes the OLDEST pending deletions up early — they are
-/// the next to settle anyway — so the count a topic reports is never lost, only reported
-/// sooner.
+/// for the whole span. Crossing it settles the OLDEST deletions early — they are the next
+/// to settle anyway — so the census a topic reports is never above the deletions performed
+/// inside the span, only below it sooner.
 pub const MAX_SETTLING_DELETIONS_PER_TOPIC: usize = 64;
 
 /// The topic attribute a FIFO topic's message archive is configured under:
@@ -860,43 +856,37 @@ pub fn permission_statement(
 }
 
 impl TopicRecord {
-    /// What [`SUBSCRIPTIONS_DELETED_ATTRIBUTE`] reports for this topic now: the deletions
-    /// that have settled, which is every one the clock has made due.
+    /// What [`SUBSCRIPTIONS_DELETED_ATTRIBUTE`] reports for this topic now: the
+    /// subscriptions of it whose deletion has not settled yet.
     ///
-    /// COMPUTED from the record and the clock rather than stored, so reading it moves
-    /// nothing: a deletion becomes part of the count when its instant arrives, whether or
-    /// not anybody reads the topic in between.
+    /// A CENSUS of the topic's deleted subscriptions, exactly as the confirmed and pending
+    /// counts are a census of the subscriptions it still holds — not a tally of past
+    /// unsubscribes — so it returns to 0 once the last deletion has settled, whether or not
+    /// anybody read the topic in between. COMPUTED from the record and the clock rather
+    /// than stored, so reading it moves nothing.
     pub fn reported_subscriptions_deleted(&self) -> u64 {
         let now = SystemTime::now();
-        let settled = self
+        let unsettled = self
             .subscriptions_deleting
             .iter()
-            .filter(|due| **due <= now)
+            .filter(|settles_at| **settles_at > now)
             .count();
-        self.subscriptions_deleted
-            .saturating_add(settled.try_into().unwrap_or(u64::MAX))
+        unsettled.try_into().unwrap_or(u64::MAX)
     }
 
-    /// Record one more deleted subscription, due to be counted once
-    /// [`SUBSCRIPTION_DELETION_SETTLES_AFTER`] has passed.
+    /// Record one more deleted subscription, part of this topic's census of deleted
+    /// subscriptions until [`SUBSCRIPTION_DELETION_SETTLES_AFTER`] has passed.
     ///
-    /// The deletions whose instant has already arrived are folded into the settled count
-    /// as they are passed, so the pending list holds only the deletions of the last span
-    /// rather than growing with every `Unsubscribe` the topic ever sees — and no more than
-    /// [`MAX_SETTLING_DELETIONS_PER_TOPIC`] of those, past which the oldest are taken up
-    /// early. The total is never lost either way: a deletion only ever reaches the count
-    /// sooner.
+    /// The deletions that have settled are dropped as they are passed — they are part of
+    /// the census no longer, so nothing is lost by forgetting them — which is also what
+    /// keeps the list to the deletions of the last span rather than growing it with every
+    /// `Unsubscribe` the topic ever sees. No more than
+    /// [`MAX_SETTLING_DELETIONS_PER_TOPIC`] of those are held, past which the oldest
+    /// settle early.
     pub fn count_deleted_subscription(&mut self) {
         let now = SystemTime::now();
-        let settled = self
-            .subscriptions_deleting
-            .iter()
-            .filter(|due| **due <= now)
-            .count();
-        self.subscriptions_deleted = self
-            .subscriptions_deleted
-            .saturating_add(settled.try_into().unwrap_or(u64::MAX));
-        self.subscriptions_deleting.retain(|due| *due > now);
+        self.subscriptions_deleting
+            .retain(|settles_at| *settles_at > now);
         self.subscriptions_deleting
             .push(now + SUBSCRIPTION_DELETION_SETTLES_AFTER);
         // The list is a caller-grown store — one entry per `Unsubscribe` of this topic —
@@ -908,9 +898,6 @@ impl TopicRecord {
             .saturating_sub(MAX_SETTLING_DELETIONS_PER_TOPIC);
         if over > 0 {
             self.subscriptions_deleting.drain(..over);
-            self.subscriptions_deleted = self
-                .subscriptions_deleted
-                .saturating_add(over.try_into().unwrap_or(u64::MAX));
         }
     }
 

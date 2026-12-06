@@ -6,8 +6,9 @@
 //! `SubscriptionsPending` and `SubscriptionsDeleted` — and every suite that drives them
 //! needs the same reads of those three, the same `Subscribe` call and the same table of
 //! subscription shapes, so they live here once rather than once per suite:
-//! `subscription_deletion_counter` asserts WHEN a deletion is taken up by the count, and
-//! `topic_counter_convergence` asserts that a client polling the counters reaches it.
+//! `subscription_deletion_counter` asserts WHAT the deleted census counts and for how long,
+//! and `topic_counter_convergence` asserts that a client polling the counters converges on
+//! it.
 //!
 //! This module holds no test of its own: automod compiles it as one module of the crate's
 //! single test target, so every suite reaches it as `super::subscription_counters::…`.

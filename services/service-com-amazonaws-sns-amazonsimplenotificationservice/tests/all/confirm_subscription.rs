@@ -76,7 +76,11 @@ async fn subscribe(sns: &Sns, case: &str, topic: &str, protocol: &str, endpoint:
 
 /// The confirmation token the subscription under `arn` holds, read from persisted state
 /// because AWS sends it to the endpoint and no response carries it.
-fn token_of(sns: &Sns, case: &str, arn: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that has to CONFIRM a subscription to carry it through
+/// its lifecycle reads the token through the same seam rather than a second copy of this
+/// read.
+pub(crate) fn token_of(sns: &Sns, case: &str, arn: &str) -> String {
     let state = sns.state();
     // `guard` is declared after `state`, so it is dropped first.
     let guard = state.lock();

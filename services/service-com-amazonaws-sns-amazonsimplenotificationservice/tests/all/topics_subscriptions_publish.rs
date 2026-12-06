@@ -153,21 +153,25 @@ impl Sns {
     }
 
     /// Do for `topic` what the CLOCK would have done: move every instant it holds an
-    /// uncounted subscription deletion at into the past, so the next read of the topic's
-    /// counters is the read a client taking it after the lag makes.
+    /// unsettled subscription deletion at into the past, so the next read of the topic's
+    /// counters is the read a client taking it once those deletions have settled makes.
     ///
-    /// `pub(crate)` so every suite that asserts a deletion being taken up drives the
-    /// clock through the SAME seam rather than waiting a span out — a wait would say
-    /// something about how fast this host runs, and nothing about the service.
-    pub(crate) fn make_the_deletions_due(&self, case: &str, topic: &str) {
+    /// `pub(crate)` so every suite that asserts a deletion settling drives the clock
+    /// through the SAME seam rather than waiting a span out — a wait would say something
+    /// about how fast this host runs, and nothing about the service.
+    pub(crate) fn settle_the_deletions(&self, case: &str, topic: &str) {
         let store = self.state();
         let mut store = store.lock();
         let held = store
             .topics
             .get_mut(topic)
             .unwrap_or_else(|| panic!("case {case:?}: the topic must be held"));
-        let due = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
-        held.subscriptions_deleting = held.subscriptions_deleting.iter().map(|_| due).collect();
+        let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        held.subscriptions_deleting = held
+            .subscriptions_deleting
+            .iter()
+            .map(|_| settled)
+            .collect();
     }
 }
 
@@ -1508,14 +1512,14 @@ async fn get_topic_attributes_derives_its_subscription_counts() {
     };
     assert!(
         deleted_count(&deleted_after) <= 1,
-        "case \"straight after one unsubscribe\": the deleted count never runs ahead of \
-         the one removal, got {}",
+        "case \"straight after one unsubscribe\": the deleted census never counts more \
+         than the one removal, got {}",
         after.body
     );
 
     // A read must not change what the next read sees: the counters are computed from the
-    // store and the clock, so the deleted count only ever goes forward and the other two
-    // are untouched by the reading.
+    // store and the clock, so the deleted census only ever drains and the other two are
+    // untouched by the reading.
     let again = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
     let (confirmed_again, pending_again, deleted_again) = counts(&again);
     assert_eq!(
@@ -1525,21 +1529,21 @@ async fn get_topic_attributes_derives_its_subscription_counts() {
         again.body
     );
     assert!(
-        deleted_count(&deleted_again) >= deleted_count(&deleted_after)
-            && deleted_count(&deleted_again) <= 1,
-        "GetTopicAttributes must not move the deleted count, got {deleted_again} after \
+        deleted_count(&deleted_again) <= deleted_count(&deleted_after),
+        "GetTopicAttributes must not grow the deleted census, got {deleted_again} after \
          {deleted_after}"
     );
 
-    // Once the clock has made the deletion due, the deleted count reports it — exactly
-    // once, with the other two counters untouched. The clock owes the change, so the due
-    // instant is moved into the past rather than waited for.
-    sns.make_the_deletions_due("straight after one unsubscribe", &topic);
+    // Once the deletion has settled, that subscription is one of the topic's deleted
+    // subscriptions no longer and the census reports none — with the other two counters
+    // untouched. The clock owes the change, so the instant is moved into the past rather
+    // than waited for.
+    sns.settle_the_deletions("straight after one unsubscribe", &topic);
     let settled = sns.call("GetTopicAttributes", &[("TopicArn", &topic)]).await;
     assert_eq!(
         counts(&settled),
-        ("1".to_string(), "1".to_string(), "1".to_string()),
-        "the one removal must be counted once the clock has made it due, got {}",
+        ("1".to_string(), "1".to_string(), "0".to_string()),
+        "a settled deletion leaves the topic counting no deleted subscription, got {}",
         settled.body
     );
 

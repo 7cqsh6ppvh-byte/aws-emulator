@@ -470,7 +470,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 data_protection_policy: input.data_protection_policy,
                 is_fifo,
                 created_at: std::time::SystemTime::now(),
-                subscriptions_deleted: 0,
                 subscriptions_deleting: Vec::new(),
                 archive_enabled_at: None,
             };

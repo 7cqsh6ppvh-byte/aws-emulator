@@ -324,10 +324,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> Unsubscribe<Eng> 
         let Some(removed) = store.remove_subscription(&input.subscription_arn) else {
             return Ok(None);
         };
-        // The messages delivered to a subscription go with it, but the topic keeps
-        // counting the deletion: that is its `SubscriptionsDeleted` attribute, which the
-        // topic takes up once the count settles rather than as part of this call
-        // ([`state::SUBSCRIPTION_DELETION_SETTLES_AFTER`]).
+        // The messages delivered to a subscription go with it, and the subscription joins
+        // the topic's census of DELETED subscriptions — its `SubscriptionsDeleted`
+        // attribute — which it is part of until the deletion settles
+        // ([`state::SUBSCRIPTION_DELETION_SETTLES_AFTER`]) and part of nothing afterwards.
         if let Some(topic) = store.topics.get_mut(&removed.topic_arn) {
             topic.count_deleted_subscription();
         }

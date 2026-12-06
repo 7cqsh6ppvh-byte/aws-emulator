@@ -5,11 +5,12 @@
 //! topic's subscription state.
 //!
 //! RULE: `SubscriptionsConfirmed`, `SubscriptionsPending` and `SubscriptionsDeleted` are
-//! read-time counts of ONE topic's subscription state, so every change a call makes to that
-//! state is reported by them within a span a polling client converges on — the confirmed and
-//! pending counts as part of the call, the deleted count no later than the span this service
-//! lags it by. A counter a client cannot reach inside a bounded poll is not a count of the
-//! topic's state at all.
+//! read-time counts of ONE topic's own subscriptions — a census, not a tally of past calls
+//! — so a client polling them converges, inside a bounded loop, on the subscriptions the
+//! topic actually holds: the confirmed and pending counts as part of the call that changed
+//! them, and the deleted count back to 0 once the deletions it counts have settled. A
+//! census that keeps counting a subscription the topic no longer holds is not a count of
+//! the topic's state at all.
 //!
 //! The rows are the shared table (`super::subscription_counters::rows`), which differs along
 //! what the rule generalises over: how many subscriptions the topic holds, how many of them
@@ -21,7 +22,7 @@
 //! Every call goes over the wire through the router the emulator serves in production, and
 //! nothing here reaches into the store: the counters are read the only way a client reads
 //! them. The waits are poll loops over the CONDITION each case names, bounded by a deadline
-//! far above the span the service lags the deleted count by, so the suite says nothing about
+//! far above the span this service settles a deletion after, so the suite says nothing about
 //! how fast this host runs.
 
 use std::collections::HashMap;
@@ -30,15 +31,15 @@ use std::time::{Duration, Instant};
 use super::subscription_counters::{counters, rows, subscribe};
 use super::topics_subscriptions_publish::Sns;
 
-/// How long a case keeps looking for the counter to take a deletion up: far above the span
-/// the service lags the count by, so a loaded host only makes the loop go round again.
+/// How long a case keeps looking for the deleted census to drain: far above the span this
+/// service settles a deletion after, so a loaded host only makes the loop go round again.
 const CONVERGENCE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long a case waits before looking at the counters again.
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// A topic whose subscribes and unsubscribes a row has already performed, waiting for its
-/// deleted count to take those deletions up.
+/// deleted census to drain.
 struct Unsubscribed {
     case: &'static str,
     arn: String,
@@ -49,9 +50,11 @@ struct Unsubscribed {
     deletions: u64,
 }
 
-/// Look at `topic`'s counters until its deleted count has taken `deletions` up, the way a
-/// client that unsubscribed and wants the deletion accounted for looks.
-async fn poll_until_counted(
+/// Look at `topic`'s counters until its deleted census counts no deleted subscription, the
+/// way a client that unsubscribed and waits for the topic's subscriptions to drain looks —
+/// asserting on every read that the census never counts more than the `deletions`
+/// performed.
+async fn poll_until_drained(
     sns: &Sns,
     case: &str,
     topic: &str,
@@ -59,20 +62,27 @@ async fn poll_until_counted(
 ) -> HashMap<&'static str, u64> {
     let deadline = Instant::now() + CONVERGENCE_DEADLINE;
     let mut seen = counters(sns, case, topic).await;
-    while seen["SubscriptionsDeleted"] < deletions {
+    loop {
+        assert!(
+            seen["SubscriptionsDeleted"] <= deletions,
+            "case {case:?}: the deleted census never counts more than the {deletions} \
+             deletion(s) performed, got {seen:?}"
+        );
+        if seen["SubscriptionsDeleted"] == 0 {
+            return seen;
+        }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected SubscriptionsDeleted to reach {deletions} within a \
-             client's poll, got {seen:?}"
+            "case {case:?}: expected SubscriptionsDeleted to drain to 0 within a client's \
+             poll, got {seen:?}"
         );
         tokio::time::sleep(LOOK_AGAIN).await;
         seen = counters(sns, case, topic).await;
     }
-    seen
 }
 
 #[tokio::test]
-async fn the_deleted_count_follows_an_unsubscribe_within_a_clients_poll() {
+async fn the_counters_converge_on_the_topics_own_subscriptions_after_an_unsubscribe() {
     let sns = Sns::new();
 
     // Every row's calls first, so the rows wait out ONE span between them rather than one
@@ -158,25 +168,24 @@ async fn the_deleted_count_follows_an_unsubscribe_within_a_clients_poll() {
             answer.body
         );
 
-        // A client's poll: look again until the deleted count has taken every deletion
-        // up, which is what makes the three counters one consistent view of the topic.
-        let seen = poll_until_counted(&sns, case, &topic.arn, topic.deletions).await;
+        // A client's poll: look again until the topic counts no deleted subscription,
+        // which is what makes the three counters one consistent view of the topic.
+        let seen = poll_until_drained(&sns, case, &topic.arn, topic.deletions).await;
 
-        // What it converged on is the topic's whole subscription state: the deletions
-        // counted exactly once, beside the subscriptions that are still there.
+        // What it converged on is the topic's whole subscription state: the subscriptions
+        // that are still there, and no deleted one.
         assert_eq!(
             (
                 seen["SubscriptionsDeleted"],
                 seen["SubscriptionsConfirmed"],
                 seen["SubscriptionsPending"]
             ),
-            (topic.deletions, topic.confirmed_left, topic.pending_left),
+            (0, topic.confirmed_left, topic.pending_left),
             "case {case:?}: the three counters must agree on the topic's subscriptions, \
              got {seen:?}"
         );
 
-        // And the converged count stands: reading it again neither advances it nor loses
-        // it.
+        // And the converged census stands: reading it again reports the same counts.
         let again = counters(&sns, case, &topic.arn).await;
         assert_eq!(
             again, seen,
@@ -187,10 +196,10 @@ async fn the_deleted_count_follows_an_unsubscribe_within_a_clients_poll() {
 
 #[tokio::test]
 async fn a_deletion_is_counted_against_its_own_topic_only() {
-    // One topic's unsubscribe is no other topic's deletion: the count follows the
-    // subscriptions of the topic it is read from. The untouched topic is read AFTER the
-    // deletion has been counted on the topic that owns it, so the assertion waits on the
-    // condition rather than on the clock.
+    // One topic's unsubscribe is no other topic's deletion: the census follows the
+    // subscriptions of the topic it is read from. The untouched topic is read on every
+    // round of the poll the topic that owns the deletion converges over, so the assertion
+    // waits on the condition rather than on the clock.
     let case = "two topics, one unsubscribe";
     let sns = Sns::new();
     let removed_from = sns.topic("converge-owner").await;
@@ -218,20 +227,39 @@ async fn a_deletion_is_counted_against_its_own_topic_only() {
         answer.status, answer.body
     );
 
-    let owner = poll_until_counted(&sns, case, &removed_from, 1).await;
-    assert_eq!(
-        owner["SubscriptionsDeleted"], 1,
-        "case {case:?}: the one deletion is counted once, got {owner:?}"
-    );
+    let deadline = Instant::now() + CONVERGENCE_DEADLINE;
+    loop {
+        // The topic nothing was unsubscribed from counts no deleted subscription at any
+        // point of the other topic's convergence, and keeps the subscription it holds.
+        let bystander = counters(&sns, case, &untouched).await;
+        assert_eq!(
+            (
+                bystander["SubscriptionsDeleted"],
+                bystander["SubscriptionsConfirmed"]
+            ),
+            (0, 1),
+            "case {case:?}: a topic nothing was unsubscribed from counts no deletion, got \
+             {bystander:?}"
+        );
 
-    let bystander = counters(&sns, case, &untouched).await;
-    assert_eq!(
-        (
-            bystander["SubscriptionsDeleted"],
-            bystander["SubscriptionsConfirmed"]
-        ),
-        (0, 1),
-        "case {case:?}: a topic nothing was unsubscribed from counts no deletion, got \
-         {bystander:?}"
-    );
+        let owner = counters(&sns, case, &removed_from).await;
+        assert!(
+            owner["SubscriptionsDeleted"] <= 1,
+            "case {case:?}: the one deletion is counted at most once, got {owner:?}"
+        );
+        if owner["SubscriptionsDeleted"] == 0 {
+            assert_eq!(
+                owner["SubscriptionsConfirmed"], 0,
+                "case {case:?}: the unsubscribed topic holds no confirmed subscription, \
+                 got {owner:?}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the owning topic's deleted census to drain within a \
+             client's poll, got {owner:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
