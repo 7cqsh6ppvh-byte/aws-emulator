@@ -422,9 +422,14 @@ async fn a_refusal_made_before_a_handler_ran_still_states_why() {
              with {answered}"
         );
         let text = detail_text_in(case, &answered, MODEL_MEMBER_DETAIL);
+        // RECORDED: that plane's 404 is one FIXED sentence, naming nothing of the request
+        // — what this suite asserts is that the text is THERE, under the member this plane
+        // keys it by (the suite that owns the sentence itself is
+        // `tests/all/resource_tagging/recorded_refusal_form.rs`).
         assert!(
-            text.contains(arn),
-            "case {case:?}: the 404 must name the ARN the request asked for, got {text:?}"
+            !text.is_empty() && !text.contains(arn),
+            "case {case:?}: the 404 must carry its fixed sentence and name nothing from \
+             the request, got {text:?}"
         );
     }
 }

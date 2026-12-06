@@ -28,6 +28,14 @@ use serde_json::{json, Value};
 
 use crate::domain_subscription_lifecycle::{string_at, Emulator};
 
+/// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
+/// with at most millisecond precision, so a reported instant is the clock's own truncated to
+/// that — which is at most this much BELOW the reading the test took before the call.
+///
+/// Source: the form the recorded wire carries for every timestamp of this service's API; the
+/// crate truncates to it in one place (`state::to_timestamp`).
+const REPORTING_RESOLUTION: f64 = 0.001;
+
 /// Now, as epoch seconds — the clock the handlers stamp their timestamps from, and the
 /// unit the modelled `Timestamp` members are serialised in by this protocol.
 fn epoch_now() -> f64 {
@@ -186,7 +194,7 @@ async fn every_activation_stamps_the_record_whatever_status_it_held() {
         // served rather than left at whatever the record carried before.
         let activated_at = seconds_at(case, &answered, "activatedAt");
         assert!(
-            (before..=after).contains(&activated_at),
+            (before - REPORTING_RESOLUTION..=after).contains(&activated_at),
             "case {case:?}: activatedAt must be the instant this activation was served, \
              in [{before}, {after}], got {activated_at}"
         );
@@ -303,7 +311,7 @@ async fn repeated_activations_each_restamp_the_record() {
                 transition(&emulator, case, &domain_id, &target, "activate").await;
             let activated_at = seconds_at(case, &answered, "activatedAt");
             assert!(
-                (before..=after).contains(&activated_at),
+                (before - REPORTING_RESOLUTION..=after).contains(&activated_at),
                 "case {case:?} round {round}: activatedAt must be stamped by THIS call, \
                  in [{before}, {after}], got {activated_at}"
             );

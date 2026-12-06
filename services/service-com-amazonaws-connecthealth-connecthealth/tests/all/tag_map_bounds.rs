@@ -64,6 +64,17 @@ use crate::resource_tagging::{domain_tags, entries, tags_path};
 /// the rule accepts every one of them.
 type EntriesCase<'t> = (&'t str, Vec<(&'t String, &'t String)>, bool);
 
+/// The member the shared check is driven at here. WHICH entries the bounds accept does not
+/// depend on it — it is the name a refusal reports the map under, which the suite that
+/// asserts a refusal's wording covers
+/// (`tests/all/tag_entry_refusal_completeness.rs`) — so one member is enough for the sweep
+/// below, and the member a create reports its own map under is the one used.
+const CHECKED_MEMBER: &str = "tags";
+
+/// The member the tagging call reports ITS map under, which is the one part of a refusal
+/// the two operations state differently.
+const ADDED_TAGS_MEMBER: &str = "addedTags";
+
 /// A `tags` map of exactly one entry, built from a key and a value this suite computes.
 ///
 /// `pub(crate)` so the sibling suite that sweeps the UNIT the bound is measured in
@@ -156,7 +167,7 @@ fn the_shared_tag_bounds_check_refuses_exactly_the_entries_outside_the_modelled_
         for (length, inside) in length_sweep(MIN_TAG_KEY_LEN, MAX_TAG_KEY_LEN) {
             let key = of_length(character, length);
             let value = "v".to_string();
-            let violation = tag_bounds_violation([(&key, &value)]);
+            let violation = tag_bounds_violation(CHECKED_MEMBER, [(&key, &value)]);
             let case = format!("a {form} key of {length} characters");
             assert_eq!(
                 violation.is_none(),
@@ -168,7 +179,7 @@ fn the_shared_tag_bounds_check_refuses_exactly_the_entries_outside_the_modelled_
         for (length, inside) in length_sweep(MIN_TAG_VALUE_LEN, MAX_TAG_VALUE_LEN) {
             let key = "k".to_string();
             let value = of_length(character, length);
-            let violation = tag_bounds_violation([(&key, &value)]);
+            let violation = tag_bounds_violation(CHECKED_MEMBER, [(&key, &value)]);
             let case = format!("a {form} value of {length} characters");
             assert_eq!(
                 violation.is_none(),
@@ -204,7 +215,7 @@ fn the_shared_tag_bounds_check_refuses_exactly_the_entries_outside_the_modelled_
         ("no entries at all", vec![], true),
     ];
     for (case, entries, inside) in cases {
-        let violation = tag_bounds_violation(entries);
+        let violation = tag_bounds_violation(CHECKED_MEMBER, entries);
         assert_eq!(
             violation.is_none(),
             inside,
@@ -381,11 +392,14 @@ async fn every_operation_that_accepts_a_tag_map_enforces_the_same_entry_bounds()
                 "case {case:?}: no reader may report a refused entry, got {listed:?}"
             );
             // The bound belongs to the shape, so the two operations cannot word the same
-            // violation differently.
+            // violation differently — except for the member each reports its own map
+            // under, which is the one part of a refusal an operation states for itself.
+            let as_the_create_words_it = message.replace(ADDED_TAGS_MEMBER, CHECKED_MEMBER);
             assert_eq!(
                 create_refusal.as_deref(),
-                Some(message.as_str()),
-                "case {case:?}: both operations must refuse the entry identically"
+                Some(as_the_create_words_it.as_str()),
+                "case {case:?}: both operations must refuse the entry identically, \
+                 differing only in the member each reports its map under"
             );
         }
     }

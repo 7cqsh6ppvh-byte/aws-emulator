@@ -516,10 +516,7 @@ async fn an_arn_the_owning_service_holds_no_resource_for_fails_with_its_own_refu
         );
         assert_eq!(
             failure["ErrorMessage"].as_str(),
-            Some(
-                owner_connecthealth::service::error_detail::resource_not_found_message(ghost)
-                    .as_str()
-            ),
+            Some(owner_connecthealth::service::error_detail::RESOURCE_NOT_FOUND_MESSAGE),
             "case {case:?}: and that service's own sentence, got {failure}"
         );
         // Nothing was created for it, while the ARN beside it in the same batch was

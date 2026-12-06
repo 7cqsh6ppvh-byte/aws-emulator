@@ -711,7 +711,7 @@ fn health_agent<Eng: Send + Sync + 'static>(
         return absent_with_status(
             404,
             "ResourceNotFoundException",
-            owner_connecthealth::service::error_detail::resource_not_found_message(&arn.arn),
+            owner_connecthealth::service::error_detail::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
         );
     }
     let mut held: Tags = state.tags_for(&arn.arn);

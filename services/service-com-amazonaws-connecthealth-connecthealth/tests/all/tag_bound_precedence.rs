@@ -60,8 +60,15 @@ use crate::domain_subscription_lifecycle::{error_code, string_at, tag_map, Emula
 use crate::resource_tag_removal::untag_path;
 use crate::resource_tagging::{domain_tags, entries, tags_path};
 use crate::tag_count_cap::held_domains;
-use crate::tag_entry_refusal_completeness::{at_least, at_most, clause, envelope};
+use crate::tag_entry_refusal_completeness::{at_most, clause, envelope, map_key_clause};
 use crate::tag_map_bounds::detail;
+
+/// The member each operation that carries a `TagMap` reports it under in a refusal: the
+/// create reports the member the model binds the map to, and the tagging call reports the
+/// service's own name for the entries it adds. Written out here rather than imported, so a
+/// row's expectation is independent of the code under test.
+const CREATE_TAGS_MEMBER: &str = "tags";
+const ADDED_TAGS_MEMBER: &str = "addedTags";
 
 /// Which refusal — or none — the rule gives a map.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,11 +159,11 @@ fn with_entries(base: &Value, extra: &[(String, String)]) -> Value {
     Value::Object(map)
 }
 
-/// The refusal text the shared seam gives this map, which is what both operations have to
-/// answer with: the request's entries in key order, refused for the first the service does
-/// not accept.
-fn seam_refusal(tags: &Value) -> Option<String> {
-    accepted_entries(entries(tags)).err()
+/// The refusal text the shared seam gives this map AT `member`, which is what the
+/// operation reporting its map under that member has to answer with: the request's entries
+/// in key order, with one clause per entry the service does not accept.
+fn seam_refusal(member: &str, tags: &Value) -> Option<String> {
+    accepted_entries(member, entries(tags)).err()
 }
 
 /// What one operation answered for a map, asserted against the rule — and, when the
@@ -165,6 +172,7 @@ fn seam_refusal(tags: &Value) -> Option<String> {
 fn assert_answer(
     case: &str,
     want: Expected,
+    member: &str,
     tags: &Value,
     handler_refused: bool,
     status: u16,
@@ -179,12 +187,21 @@ fn assert_answer(
                  400 whatever else the map breaks, got {status} with {body}"
             );
             let message = detail(case, body);
+            // The member a refusal names is the member whoever WORDED it reports the map
+            // under: the handler reports the operation's own, while the boundary walk —
+            // which refuses a map's VALUE before any handler runs — names the member the
+            // model binds the map to.
+            let named = if handler_refused {
+                member
+            } else {
+                CREATE_TAGS_MEMBER
+            };
             assert!(
-                message.contains("tags"),
-                "case {case:?}: the refusal must name the member the map was bound to, \
-                 got {message:?}"
+                message.contains(named),
+                "case {case:?}: the refusal must name the member its author reports the \
+                 map under ({named}), got {message:?}"
             );
-            let seam = seam_refusal(tags);
+            let seam = seam_refusal(member, tags);
             assert!(
                 seam.is_some(),
                 "case {case:?}: the shared entry check must refuse this map too, got \
@@ -348,6 +365,7 @@ async fn both_operations_refuse_a_map_that_breaks_two_rules_for_its_entry_and_wo
             assert_answer(
                 &format!("{case} (CreateDomain)"),
                 want,
+                CREATE_TAGS_MEMBER,
                 &tags,
                 handler_refused,
                 status,
@@ -387,6 +405,7 @@ async fn both_operations_refuse_a_map_that_breaks_two_rules_for_its_entry_and_wo
             assert_answer(
                 &format!("{case} (TagResource)"),
                 want,
+                ADDED_TAGS_MEMBER,
                 &tags,
                 handler_refused,
                 status,
@@ -397,10 +416,16 @@ async fn both_operations_refuse_a_map_that_breaks_two_rules_for_its_entry_and_wo
                 "case {case:?}: a refused merge must write nothing, got {reported:?}"
             );
             if want == Expected::Entry {
+                // ONE sentence for one map, differing only in the member each operation
+                // reports its map under: the clause form, the entries named and their
+                // order are the shared rule's.
+                let as_the_create_words_it =
+                    detail(&case, &body).replace(ADDED_TAGS_MEMBER, CREATE_TAGS_MEMBER);
                 assert_eq!(
                     create_refusal.as_deref(),
-                    Some(detail(&case, &body).as_str()),
-                    "case {case:?}: one map must earn one sentence from both operations"
+                    Some(as_the_create_words_it.as_str()),
+                    "case {case:?}: one map must earn one sentence from both operations, \
+                     differing only in the member each reports its map under"
                 );
             }
         }
@@ -453,7 +478,15 @@ async fn the_entry_rule_outranks_the_count_on_a_resource_that_already_holds_tags
             let (status, body) = emulator
                 .send("POST", &tags_path(&arn), Some(&json!({ "tags": tags })))
                 .await;
-            assert_answer(&label, Expected::Entry, &tags, handler_refused, status, &body);
+            assert_answer(
+                &label,
+                Expected::Entry,
+                ADDED_TAGS_MEMBER,
+                &tags,
+                handler_refused,
+                status,
+                &body,
+            );
             let reported = domain_tags(&emulator, &domain_id).await;
             assert_eq!(
                 reported, held,
@@ -527,7 +560,15 @@ async fn the_entry_rule_is_decided_before_the_arn_is_resolved_and_the_count_afte
                     Some(&json!({ "tags": tags })),
                 )
                 .await;
-            assert_answer(&case, Expected::Entry, &tags, handler_refused, status, &body);
+            assert_answer(
+                &case,
+                Expected::Entry,
+                ADDED_TAGS_MEMBER,
+                &tags,
+                handler_refused,
+                status,
+                &body,
+            );
         }
     }
 
@@ -600,50 +641,48 @@ fn the_shared_entry_check_reports_one_map_one_way_however_the_request_ordered_it
         .min_by(|left, right| left.0.cmp(&right.0))
         .cloned()
         .expect("the catalog is not empty");
-    let one_entry_refusal = accepted_entries([first_by_key.clone()])
+    let one_entry_refusal = accepted_entries(CREATE_TAGS_MEMBER, [first_by_key.clone()])
         .expect_err("the catalog's entries are unacceptable");
     // And that sentence itself, written out here rather than only compared to the check's
-    // own output: the framework's envelope over the clause naming the value, the member
-    // the map is bound to and the bound that was violated. The catalog's first key by
-    // order is the one below the modelled minimum, so this is the sentence a map of that
-    // entry alone earns.
+    // own output: AWS's envelope over the MAP-KEY clause, which quotes the map, names the
+    // member it is reported under and states the whole constraint the key's shape declares.
+    // The catalog's first key by order is the one below the modelled minimum, so this is
+    // the sentence a map of that entry alone earns.
     let worded = format!(
-        "1 validation error detected: Value '' at 'tags' failed to satisfy constraint: \
-         Member must have length greater than or equal to {MIN_TAG_KEY_LEN}"
+        "1 validation error detected: {}",
+        map_key_clause(CREATE_TAGS_MEMBER, std::slice::from_ref(&first_by_key))
     );
     assert_eq!(
         one_entry_refusal, worded,
-        "the refusal must state the violated bound the way a boundary refusal does, \
+        "the refusal must state the violated constraint the way AWS words a map key, \
          got {one_entry_refusal:?}"
     );
 
     // The refusal a map of ALL of them earns, worded here from the bounds themselves
-    // rather than taken from the check's own output: one clause per entry outside a
-    // modelled length, in key order, under a count that agrees with how many are stated.
-    // The reserved-namespace entry contributes none — its sentence is the service's own
-    // rather than one of AWS's envelope clauses, so it is not mixed into an envelope the
-    // map already earns.
+    // rather than taken from the check's own output: ONE clause for the constraint its
+    // KEYS broke — quoting the whole map, since the constraint belongs to the map's key
+    // shape — then one clause per entry whose VALUE broke its own bound. The
+    // reserved-namespace entry contributes none: its sentence is the service's own rather
+    // than one of AWS's envelope clauses, so it is not mixed into an envelope the map
+    // already earns.
     let mut key_ordered = forwards.clone();
     key_ordered.sort_by(|left, right| left.0.cmp(&right.0));
-    let clauses: Vec<String> = key_ordered
-        .iter()
-        .filter_map(|(key, value)| {
-            if key.chars().count() < MIN_TAG_KEY_LEN {
-                Some(clause(key, "tags", &at_least(MIN_TAG_KEY_LEN)))
-            } else if key.chars().count() > MAX_TAG_KEY_LEN {
-                Some(clause(key, "tags", &at_most(MAX_TAG_KEY_LEN)))
-            } else if value.chars().count() > MAX_TAG_VALUE_LEN {
-                Some(clause(
-                    value,
-                    &format!("tags.{key}.member"),
-                    &at_most(MAX_TAG_VALUE_LEN),
-                ))
-            } else {
-                // The reserved namespace: refused, but by no modelled constraint.
-                None
-            }
+    let mut clauses: Vec<String> = Vec::new();
+    if key_ordered.iter().any(|(key, _)| {
+        key.chars().count() < MIN_TAG_KEY_LEN || key.chars().count() > MAX_TAG_KEY_LEN
+    }) {
+        clauses.push(map_key_clause(CREATE_TAGS_MEMBER, &key_ordered));
+    }
+    clauses.extend(key_ordered.iter().filter_map(|(key, value)| {
+        let key_inside = (MIN_TAG_KEY_LEN..=MAX_TAG_KEY_LEN).contains(&key.chars().count());
+        (key_inside && value.chars().count() > MAX_TAG_VALUE_LEN).then(|| {
+            clause(
+                value,
+                &format!("{CREATE_TAGS_MEMBER}.{key}.member"),
+                &at_most(MAX_TAG_VALUE_LEN),
+            )
         })
-        .collect();
+    }));
     assert!(
         clauses.len() > 1,
         "the catalog must carry several entries outside a modelled length, so the \
@@ -655,7 +694,8 @@ fn the_shared_entry_check_reports_one_map_one_way_however_the_request_ordered_it
         ("the catalog in order", forwards.clone()),
         ("the catalog reversed", backwards),
     ] {
-        let reported = accepted_entries(pairs).expect_err("an unacceptable entry");
+        let reported =
+            accepted_entries(CREATE_TAGS_MEMBER, pairs).expect_err("an unacceptable entry");
         assert_eq!(
             reported, expected_refusal,
             "case {case:?}: the refusal must name every unacceptable entry in key order, \
@@ -676,7 +716,8 @@ fn the_shared_entry_check_reports_one_map_one_way_however_the_request_ordered_it
     let mut reversed = acceptable.clone();
     reversed.reverse();
     for (case, pairs) in [("in order", acceptable), ("reversed", reversed)] {
-        let accepted = accepted_entries(pairs).expect("every entry is acceptable");
+        let accepted =
+            accepted_entries(CREATE_TAGS_MEMBER, pairs).expect("every entry is acceptable");
         assert_eq!(
             accepted, expected_set,
             "case {case:?}: an acceptable map must come back as the set it asked for, \

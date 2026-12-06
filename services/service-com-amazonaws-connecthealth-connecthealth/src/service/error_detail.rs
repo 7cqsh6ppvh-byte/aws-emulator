@@ -28,19 +28,22 @@
 //! `TagMap`'s entries, which that walk cannot reach at all, are enforced in
 //! [`crate::service::tag_bounds`] by driving the walk itself.
 //!
-//! Every sentence stated here names the value the request addressed, because that is what
-//! tells one refusal from another — and names it through ONE bounded rendering,
-//! [`echoed`], which every handler of this service that interpolates a request value into
-//! a sentence of its own goes through as well. A value read off the request may not size
-//! the response it is answered with, whether or not its member carries a modelled bound:
-//! that is the rule [`crate::service::tag_bounds`] keeps for the entries a tag refusal
-//! names and [`crate::state`] for the cursor it decodes and the credential-scope region it
-//! files a record under, and a refusal built here is held to it in the same way.
+//! Every sentence stated here that names a value of the request names it through ONE
+//! bounded rendering, [`echoed`], which every handler of this service that interpolates a
+//! request value into a sentence of its own goes through as well. A value read off the
+//! request may not size the response it is answered with, whether or not its member
+//! carries a modelled bound: that is the rule [`crate::service::tag_bounds`] keeps for the
+//! entries a tag refusal names and [`crate::state`] for the cursor it decodes and the
+//! credential-scope region it files a record under, and a refusal built here is held to it
+//! in the same way.
 //!
-//! The ONE FIXED sentence of the patient-insights runtime endpoint stated here
-//! ([`REQUEST_VALIDATION_FAILED_MESSAGE`]) is a `const` rather than a constructor for the
-//! opposite reason: that endpoint states it with nothing read off the request at all, so
-//! there is no value to name and none to bound. The two sentences its authorization layer
+//! Not every sentence of this service names a value, though: the two FIXED ones stated
+//! here are `const`s rather than constructors for the opposite reason — the plane that
+//! answers states them with nothing read off the request at all, so there is no value to
+//! name and none to bound. They are the patient-insights runtime endpoint's refusal of a
+//! request its shapes reject ([`REQUEST_VALIDATION_FAILED_MESSAGE`]) and the tagging
+//! plane's refusal of a `resourceArn` that resolves to no resource this service holds
+//! ([`RESOURCE_NOT_FOUND_MESSAGE`]). The two sentences its authorization layer
 //! states are fixed in the same way and live with that layer
 //! ([`crate::service::authorizer_refusal`]), because the status and the wire key they travel
 //! under are that layer's too. The one refusal of that endpoint which DOES name values of
@@ -256,17 +259,19 @@ pub fn subscription_not_found_message(domain_id: &str, subscription_id: &str) ->
 /// The detail text of the `ResourceNotFoundException` answered when the ARN a tagging
 /// call names resolves to no resource this service holds.
 ///
-/// The same `<resource kind> not found: <identifier>` form as the two constructors
-/// above, with the identifier the request used — here a resource ARN, since that is
-/// what the tagging operations address a resource by.
+/// RECORDED: the tagging plane states this refusal as ONE FIXED sentence — it names
+/// neither the ARN the request supplied nor the kind of resource it addressed, unlike the
+/// `<resource kind> not found: <identifier>` form the constructors above carry for an
+/// identifier a MODELLED member bounds. A `const` rather than a constructor for the same
+/// reason [`REQUEST_VALIDATION_FAILED_MESSAGE`] is one: there is no value in the sentence
+/// to build, so there is none to bound either — which is also why `resourceArn`, the one
+/// identifier this service echoes that its model bounds in no way at all, cannot size the
+/// body answering a request for it.
 ///
-/// That identifier is the one this service echoes which its model bounds in no way at all
-/// (`resourceArn` is a bare `String`), so it is the one this module's bounded rendering
-/// ([`echoed`]) actually bites on: a caller-sized ARN is named as far as a caller can act
-/// on it and no further.
-pub fn resource_not_found_message(resource_arn: &str) -> String {
-    format!("Resource not found: {}", echoed(resource_arn))
-}
+/// Stated ONCE for the three operations addressed by a `resourceArn` (`TagResource`,
+/// `ListTagsForResource`, `UntagResource`), so the reader, the writer and the remover
+/// cannot word one unresolvable ARN three ways.
+pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
 #[cfg(test)]
 mod tests {
@@ -344,10 +349,6 @@ mod tests {
                 "subscription_not_found_message",
                 subscription_not_found_message(&huge, &huge),
             ),
-            (
-                "resource_not_found_message",
-                resource_not_found_message(&huge),
-            ),
         ];
         for (case, sentence) in &rows {
             assert!(
@@ -378,11 +379,6 @@ mod tests {
         let subscription_id = "sub-000000000000000000000";
         let job_arn = format!("{arn}/patient-insights-job/job-0123456789abcdef");
         for (case, sentence, expected) in [
-            (
-                "resource_not_found_message",
-                resource_not_found_message(arn),
-                format!("Resource not found: {arn}"),
-            ),
             (
                 "domain_not_found_message",
                 domain_not_found_message(domain_id),

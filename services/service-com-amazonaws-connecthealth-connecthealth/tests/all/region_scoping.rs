@@ -40,7 +40,7 @@ use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refus
     AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS, DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
-    domain_not_found_message, resource_not_found_message, subscription_not_found_message,
+    domain_not_found_message, subscription_not_found_message, RESOURCE_NOT_FOUND_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::state::{
     MAX_DOMAINS_HELD, MAX_DOMAINS_PER_ACCOUNT, MAX_DOMAIN_REGIONS,
@@ -372,7 +372,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "GET",
             tags_path(&domain_arn),
             None,
-            resource_not_found_message(&domain_arn),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
             NOT_FOUND,
         ),
         (
@@ -380,7 +380,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "GET",
             tags_path(&subscription_arn),
             None,
-            resource_not_found_message(&subscription_arn),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
             NOT_FOUND,
         ),
         (
@@ -388,7 +388,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "POST",
             tags_path(&domain_arn),
             Some(json!({ "tags": { "env": "crossed" } })),
-            resource_not_found_message(&domain_arn),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
             NOT_FOUND,
         ),
         (
@@ -396,7 +396,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "POST",
             tags_path(&subscription_arn),
             Some(json!({ "tags": { "env": "crossed" } })),
-            resource_not_found_message(&subscription_arn),
+            RESOURCE_NOT_FOUND_MESSAGE.to_string(),
             NOT_FOUND,
         ),
         (

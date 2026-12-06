@@ -376,15 +376,17 @@ async fn an_arn_that_names_no_resource_is_refused_and_removes_nothing() {
             "case {case:?} ({unresolved}): expected 404 ResourceNotFoundException, \
              got {status} with {body}"
         );
-        // The detail text is built from the REQUEST: it names the ARN the caller asked
-        // for, which is what tells one 404 from another.
+        // RECORDED: the detail text is FIXED — this plane names neither the ARN the caller
+        // asked for nor the kind of resource it addressed, which is what the suite that
+        // owns that rule asserts in full
+        // (`tests/all/resource_tagging/recorded_refusal_form.rs`).
         let message = body
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: the 404 must carry a Message, got {body}"));
         assert!(
-            message.contains(unresolved.as_str()),
-            "case {case:?}: the message must name the ARN the request asked for, got {message:?}"
+            !message.contains(unresolved.as_str()),
+            "case {case:?}: the message must name nothing from the request, got {message:?}"
         );
     }
 

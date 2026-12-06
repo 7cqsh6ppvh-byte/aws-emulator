@@ -17,8 +17,15 @@
 //! arrives ordered by the request, so its clauses keep the order the caller spelled the
 //! keys in. The modelled-constraint clauses and the service's own reserved-namespace
 //! sentence are two classes, so one refusal states one of them: a request that breaks a
-//! modelled length gets the constraint envelope, and a request whose only fault is the
+//! modelled constraint gets the constraint envelope, and a request whose only fault is the
 //! namespace gets the sentence, naming every key it spells in that namespace.
+//!
+//! Each clause is worded by the CLASS of what it refused: a constraint on the map's KEY is
+//! AWS's map-key clause (the whole `{key=value}` entry, at the member the operation reports
+//! its map under, with the whole constraint the key's shape declares), and one on a map's
+//! VALUE is the per-member clause at that entry's own position. The member is the only
+//! thing two operations' refusals of ONE map differ in, so every row below is driven at
+//! each member an operation of this service reports a `TagMap` under.
 //!
 //! The rows differ along what the rule generalises over: how many entries are refused
 //! (one, two, three), which bound each one falls outside (a key below its minimum, a key
@@ -113,6 +120,34 @@ pub(crate) fn clause(value: &str, at: &str, requirement: &str) -> String {
     )
 }
 
+/// AWS's clause for a constraint the KEYS of a map broke, which is NOT the per-member one:
+/// ONE clause at the member the map is reported under, quoting the MAP itself as the value
+/// (its entries in KEY order, the one order the same map renders the same way in), and
+/// stating the WHOLE constraint the key's shape declares — its maximum then its minimum —
+/// rather than only the bound a key fell outside.
+///
+/// The map is quoted WHOLE here: the ceiling a quoted collection is held to is far larger
+/// than the per-value echo ([`clause`]'s), and no row below reaches it — the suite that
+/// drives a map past it asserts the valueless form
+/// (`tests/all/resource_tagging/recorded_refusal_form.rs`).
+///
+/// `pub(crate)` for the same reason [`clause`] is.
+pub(crate) fn map_key_clause(member: &str, entries: &[(String, String)]) -> String {
+    let mut ordered: Vec<&(String, String)> = entries.iter().collect();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    let rendered: Vec<String> = ordered
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    format!(
+        "Value '{{{}}}' at '{member}' failed to satisfy constraint: Map keys must satisfy \
+         constraint: [{}, {}]",
+        rendered.join(", "),
+        at_most(MAX_TAG_KEY_LEN),
+        at_least(MIN_TAG_KEY_LEN)
+    )
+}
+
 /// The requirement a value below a `@length` minimum failed.
 pub(crate) fn at_least(min: usize) -> String {
     format!("Member must have length greater than or equal to {min}")
@@ -172,8 +207,9 @@ fn reserved_keys() -> (String, String) {
 }
 
 /// The table every class of fault a `TagMap` entry can carry, driven through the shared
-/// check.
-fn rows() -> Vec<Row> {
+/// check at the member `member` names — the name the operation that carried the map
+/// reports it under, which is the one thing two operations' refusals of one map differ in.
+fn rows(member: &str) -> Vec<Row> {
     // One character past each published bound, in an ASCII form and in a multi-byte one
     // (`@length` counts characters while a refusal echoes BYTES, so the two are different
     // rows).
@@ -190,32 +226,42 @@ fn rows() -> Vec<Row> {
             None,
         ),
         (
-            // Two faults of two different bounds in one request: the clauses are stated
-            // in the order of the keys that carried them ("" before "k").
+            // Two faults of two different CLASSES in one request: the key's constraint is
+            // worded as ONE map-key violation quoting the map, and the value's as the
+            // per-member clause at its own entry.
             "an empty key and an over-long value".to_string(),
             vec![entry("", "v"), entry("k", &past_longest_value)],
             Some(envelope(&[
-                clause("", "tags", &at_least(MIN_TAG_KEY_LEN)),
+                map_key_clause(
+                    member,
+                    &[entry("", "v"), entry("k", &past_longest_value)],
+                ),
                 clause(
                     &past_longest_value,
-                    "tags.k.member",
+                    &format!("{member}.k.member"),
                     &at_most(MAX_TAG_VALUE_LEN),
                 ),
             ])),
         ),
         (
-            // An over-long KEY is reported at the member the map is bound to; a key of
-            // "k"s sorts before "zebra".
+            // An over-long KEY is reported at the member the map is reported under, with
+            // the whole map quoted; a key of "k"s sorts before "zebra".
             "an over-long key and an over-long value".to_string(),
             vec![
                 entry("zebra", &past_longest_value),
                 entry(&past_longest_key, "v"),
             ],
             Some(envelope(&[
-                clause(&past_longest_key, "tags", &at_most(MAX_TAG_KEY_LEN)),
+                map_key_clause(
+                    member,
+                    &[
+                        entry("zebra", &past_longest_value),
+                        entry(&past_longest_key, "v"),
+                    ],
+                ),
                 clause(
                     &past_longest_value,
-                    "tags.zebra.member",
+                    &format!("{member}.zebra.member"),
                     &at_most(MAX_TAG_VALUE_LEN),
                 ),
             ])),
@@ -230,13 +276,21 @@ fn rows() -> Vec<Row> {
                 entry("retired", ""),
             ],
             Some(envelope(&[
-                clause("", "tags", &at_least(MIN_TAG_KEY_LEN)),
+                map_key_clause(
+                    member,
+                    &[
+                        entry("env", "prod"),
+                        entry("", "v"),
+                        entry("alpha", &past_longest_value),
+                        entry(&past_longest_key, "v"),
+                        entry("retired", ""),
+                    ],
+                ),
                 clause(
                     &past_longest_value,
-                    "tags.alpha.member",
+                    &format!("{member}.alpha.member"),
                     &at_most(MAX_TAG_VALUE_LEN),
                 ),
-                clause(&past_longest_key, "tags", &at_most(MAX_TAG_KEY_LEN)),
             ])),
         ),
         (
@@ -247,7 +301,7 @@ fn rows() -> Vec<Row> {
             ],
             Some(envelope(&[clause(
                 &past_longest_value_multibyte,
-                "tags.héritage.member",
+                &format!("{member}.héritage.member"),
                 &at_most(MAX_TAG_VALUE_LEN),
             )])),
         ),
@@ -261,47 +315,54 @@ fn rows() -> Vec<Row> {
             ],
             Some(envelope(&[clause(
                 &past_longest_value,
-                "tags.k.member",
+                &format!("{member}.k.member"),
                 &at_most(MAX_TAG_VALUE_LEN),
             )])),
         ),
     ];
     // The rows whose faults are the KEYS' are the ones a handler is the only refuser of,
     // so they are driven through the shared check AND over the wire.
-    rows.extend(key_fault_rows());
+    rows.extend(key_fault_rows(member));
     rows
 }
 
 /// The rows whose every fault is a KEY's — below the modelled minimum, past the modelled
-/// maximum, or in the reserved namespace. These reach a handler over the wire, so they are
-/// the rows the end-to-end test drives as well.
-fn key_fault_rows() -> Vec<Row> {
+/// maximum, or in the reserved namespace — reported at `member`. These reach a handler over
+/// the wire, so they are the rows the end-to-end test drives as well.
+fn key_fault_rows(member: &str) -> Vec<Row> {
     let past_longest_key = past_longest_key();
     let (reserved_lower, reserved_upper) = reserved_keys();
     vec![
         (
             "one entry with an empty key".to_string(),
             vec![entry("", "v"), entry("env", "prod")],
-            Some(envelope(&[clause("", "tags", &at_least(MIN_TAG_KEY_LEN))])),
+            Some(envelope(&[map_key_clause(
+                member,
+                &[entry("", "v"), entry("env", "prod")],
+            )])),
         ),
         (
-            // Two keys outside two different ends of one bound: both clauses are stated,
-            // in key order ("" before a key of "k"s).
+            // Two keys outside two different ends of one bound: ONE clause, because the
+            // constraint belongs to the map's key shape rather than to either key.
             "an empty key and an over-long key".to_string(),
             vec![
                 entry(&past_longest_key, "v"),
                 entry("", "v"),
                 entry("env", "prod"),
             ],
-            Some(envelope(&[
-                clause("", "tags", &at_least(MIN_TAG_KEY_LEN)),
-                clause(&past_longest_key, "tags", &at_most(MAX_TAG_KEY_LEN)),
-            ])),
+            Some(envelope(&[map_key_clause(
+                member,
+                &[
+                    entry(&past_longest_key, "v"),
+                    entry("", "v"),
+                    entry("env", "prod"),
+                ],
+            )])),
         ),
         (
             "one key in the reserved namespace".to_string(),
             vec![entry(&reserved_lower, "mine"), entry("env", "prod")],
-            Some(reserved_sentence("tags", &[&reserved_lower])),
+            Some(reserved_sentence(member, &[&reserved_lower])),
         ),
         (
             // Both keys are in the namespace however they are spelled, and one sentence
@@ -313,7 +374,7 @@ fn key_fault_rows() -> Vec<Row> {
                 entry(&reserved_upper, "mine"),
             ],
             Some(reserved_sentence(
-                "tags",
+                member,
                 &[&reserved_upper, &reserved_lower],
             )),
         ),
@@ -323,20 +384,22 @@ fn key_fault_rows() -> Vec<Row> {
                 entry(&reserved_lower, "mine"),
                 entry(&past_longest_key, "v"),
             ],
-            Some(envelope(&[clause(
-                &past_longest_key,
-                "tags",
-                &at_most(MAX_TAG_KEY_LEN),
+            Some(envelope(&[map_key_clause(
+                member,
+                &[
+                    entry(&reserved_lower, "mine"),
+                    entry(&past_longest_key, "v"),
+                ],
             )])),
         ),
     ]
 }
 
-/// `entries` handed to the shared check, in the order given.
-fn checked(entries: &[(String, String)]) -> Option<String> {
+/// `entries` handed to the shared check at `member`, in the order given.
+fn checked(member: &str, entries: &[(String, String)]) -> Option<String> {
     let borrowed: Vec<(&String, &String)> =
         entries.iter().map(|(key, value)| (key, value)).collect();
-    tag_entry_violation(borrowed)
+    tag_entry_violation(member, borrowed)
 }
 
 /// `entries` as the `tags` member of a request body.
@@ -356,28 +419,42 @@ fn detail(case: &str, body: &Value) -> String {
         .to_string()
 }
 
+/// The member each operation that carries a `TagMap` reports it under in a refusal.
+///
+/// RECORDED: the tagging call that ADDS entries to an existing resource reports its map as
+/// `addedTags` — the service's own name for them, not the wire member name `tags` the model
+/// binds the map to; the create reports its own map under the member the model names, which
+/// nothing recorded shows it naming otherwise.
+const ADDED_TAGS_MEMBER: &str = "addedTags";
+const CREATE_TAGS_MEMBER: &str = "tags";
+
 #[test]
 fn the_shared_tag_entry_check_names_every_refused_entry_whatever_order_it_meets_them_in() {
-    for (case, entries, owed) in rows() {
-        // The same entries handed over three ways: as the row spells them, reversed, and
-        // rotated by one. The rule is on the entries, not on the sequence they arrive in,
-        // so all three must be answered identically.
-        let reversed: Vec<(String, String)> = entries.iter().rev().cloned().collect();
-        let mut rotated = entries.clone();
-        if !rotated.is_empty() {
-            rotated.rotate_left(1);
-        }
-        for (order, handed) in [
-            ("as spelled", &entries),
-            ("reversed", &reversed),
-            ("rotated", &rotated),
-        ] {
-            let reported = checked(handed);
-            assert_eq!(
-                reported.as_deref(),
-                owed.as_deref(),
-                "case {case:?} handed over {order}: expected {owed:?}, got {reported:?}"
-            );
+    // Both members an operation of this service reports a `TagMap` under: one rule, each
+    // refusal naming the member its own operation reports the map by.
+    for member in [CREATE_TAGS_MEMBER, ADDED_TAGS_MEMBER] {
+        for (case, entries, owed) in rows(member) {
+            // The same entries handed over three ways: as the row spells them, reversed,
+            // and rotated by one. The rule is on the entries, not on the sequence they
+            // arrive in, so all three must be answered identically.
+            let reversed: Vec<(String, String)> = entries.iter().rev().cloned().collect();
+            let mut rotated = entries.clone();
+            if !rotated.is_empty() {
+                rotated.rotate_left(1);
+            }
+            for (order, handed) in [
+                ("as spelled", &entries),
+                ("reversed", &reversed),
+                ("rotated", &rotated),
+            ] {
+                let reported = checked(member, handed);
+                assert_eq!(
+                    reported.as_deref(),
+                    owed.as_deref(),
+                    "case {case:?} at {member} handed over {order}: expected {owed:?}, \
+                     got {reported:?}"
+                );
+            }
         }
     }
 }
@@ -400,14 +477,14 @@ fn a_refusal_names_no_more_entries_than_a_resource_may_hold() {
         .map(|index| {
             clause(
                 &past_longest_value,
-                &format!("tags.key-{index:04}.member"),
+                &format!("{ADDED_TAGS_MEMBER}.key-{index:04}.member"),
                 &at_most(MAX_TAG_VALUE_LEN),
             )
         })
         .collect();
     let owed = envelope(&named);
     for (order, handed) in [("as spelled", &entries), ("reversed", &reversed)] {
-        let reported = checked(handed);
+        let reported = checked(ADDED_TAGS_MEMBER, handed);
         assert_eq!(
             reported.as_deref(),
             Some(owed.as_str()),
@@ -493,68 +570,69 @@ fn the_shared_removed_key_check_names_every_refused_key_in_the_order_the_list_sp
 async fn both_operations_answer_one_request_with_the_identical_refusal_every_time() {
     // Each request is deserialized into a map of its own, so a refusal chosen by that
     // map's layout would differ between repetitions and between the two operations.
-    for (case, entries, owed) in key_fault_rows() {
-        let owed = owed.unwrap_or_else(|| panic!("case {case:?}: a refused row owes a refusal"));
-        let tags = tags_object(&entries);
-        let emulator = Emulator::new("us-east-1");
-        let created = emulator
-            .create_domain(&json!({ "name": "clinic-tagged" }))
-            .await;
-        let domain_id = string_at(&created, "domainId");
-        let arn = string_at(&created, "arn");
-
-        for repeat in 1..=REPEATS {
-            let label = format!("{case} (TagResource, call {repeat})");
-            let (status, body) = emulator
-                .send("POST", &tags_path(&arn), Some(&json!({ "tags": tags })))
+    //
+    // The rows are driven once per operation, each against the member that operation
+    // reports its map under: the clause form, the entries named and their order are the
+    // shared rule's, and the member is the one thing an operation states for itself.
+    let by_operation = [
+        (
+            "TagResource",
+            ADDED_TAGS_MEMBER,
+            key_fault_rows(ADDED_TAGS_MEMBER),
+        ),
+        (
+            "CreateDomain",
+            CREATE_TAGS_MEMBER,
+            key_fault_rows(CREATE_TAGS_MEMBER),
+        ),
+    ];
+    for (operation, member, rows) in by_operation {
+        for (case, entries, owed) in rows {
+            let owed =
+                owed.unwrap_or_else(|| panic!("case {case:?}: a refused row owes a refusal"));
+            let tags = tags_object(&entries);
+            let emulator = Emulator::new("us-east-1");
+            let created = emulator
+                .create_domain(&json!({ "name": "clinic-tagged" }))
                 .await;
-            assert_eq!(
-                status, 400,
-                "case {label:?}: expected HTTP 400, got {status} with {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "ValidationException",
-                "case {label:?}: got {body}"
-            );
-            assert_eq!(
-                detail(&label, &body),
-                owed,
-                "case {label:?}: expected {owed:?}"
-            );
+            let domain_id = string_at(&created, "domainId");
+            let arn = string_at(&created, "arn");
 
-            // The same entries on a CREATE are refused with the same sentence: the rule
-            // belongs to the shape both operations carry.
-            let label = format!("{case} (CreateDomain, call {repeat})");
-            let (status, body) = emulator
-                .send(
-                    "POST",
-                    "/domain",
-                    Some(&json!({ "name": "clinic", "tags": tags })),
-                )
-                .await;
+            for repeat in 1..=REPEATS {
+                let label = format!("{case} ({operation} at {member}, call {repeat})");
+                let (method, path, body) = match operation {
+                    "TagResource" => ("POST", tags_path(&arn), json!({ "tags": tags })),
+                    _ => (
+                        "POST",
+                        "/domain".to_string(),
+                        json!({ "name": "clinic", "tags": tags }),
+                    ),
+                };
+                let (status, answered) = emulator.send(method, &path, Some(&body)).await;
+                assert_eq!(
+                    status, 400,
+                    "case {label:?}: expected HTTP 400, got {status} with {answered}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "ValidationException",
+                    "case {label:?}: got {answered}"
+                );
+                assert_eq!(
+                    detail(&label, &answered),
+                    owed,
+                    "case {label:?}: expected {owed:?}"
+                );
+            }
+
+            // And every one of those refused requests wrote nothing at all.
+            let reported = domain_tags(&emulator, &domain_id).await;
             assert_eq!(
-                status, 400,
-                "case {label:?}: expected HTTP 400, got {status} with {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                "ValidationException",
-                "case {label:?}: got {body}"
-            );
-            assert_eq!(
-                detail(&label, &body),
-                owed,
-                "case {label:?}: expected {owed:?}"
+                reported,
+                BTreeMap::new(),
+                "case {case:?} ({operation}): a refused call must write nothing, got \
+                 {reported:?}"
             );
         }
-
-        // And every one of those refused requests wrote nothing at all.
-        let reported = domain_tags(&emulator, &domain_id).await;
-        assert_eq!(
-            reported,
-            BTreeMap::new(),
-            "case {case:?}: a refused TagResource must write nothing, got {reported:?}"
-        );
     }
 }

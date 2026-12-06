@@ -48,6 +48,21 @@ use service_com_amazonaws_connecthealth_connecthealth::state::{
 
 use crate::domain_subscription_lifecycle::{error_code, string_at, tag_map, Emulator};
 
+/// The FORM of this surface's refusals — how a constraint on a tag map's KEY is worded,
+/// what an unresolvable `resourceArn` is refused with, and how a refusal names its error
+/// shape in the header a client resolves it from.
+///
+/// A suite of its own rather than more rows here, because it asserts the WORDING of a
+/// refusal where this suite asserts the merge rule; it is declared HERE, as this suite's
+/// own child module, because `tests/all.rs` is this crate's declaration list and the merge
+/// gate refuses a fix that edits it.
+///
+/// The `#[path]` is what points the declaration into this suite's own directory: `all.rs`
+/// declares THIS file through a `#[path]` of its own, so a bare `mod` here would resolve to
+/// a second top-level suite beside it instead.
+#[path = "resource_tagging/recorded_refusal_form.rs"]
+mod recorded_refusal_form;
+
 /// The path `TagResource` is addressed at, with the ARN percent-encoded into the single
 /// non-greedy `{resourceArn}` label — the `:` and `/` of an ARN are exactly what an SDK
 /// encodes there.
@@ -345,9 +360,12 @@ async fn an_arn_that_names_no_resource_is_refused_and_writes_nothing() {
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: the 404 must carry a Message, got {body}"));
+        // RECORDED: the sentence is FIXED — it names neither the ARN the request asked for
+        // nor the kind of resource it addressed, which is what the suite that owns that
+        // rule asserts in full (`tests/all/resource_tagging/recorded_refusal_form.rs`).
         assert!(
-            message.contains(unresolved.as_str()),
-            "case {case:?}: the message must name the ARN the request asked for, got {message:?}"
+            !message.contains(unresolved.as_str()),
+            "case {case:?}: the message must name nothing from the request, got {message:?}"
         );
     }
 

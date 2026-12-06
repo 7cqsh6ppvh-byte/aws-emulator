@@ -24,10 +24,15 @@ use serde_json::{json, Value};
 
 use super::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 
-/// The onboarding generations this service records — one per provisioning path it
-/// implements (`crate::state::OnboardingGeneration`). A domain's generation is always
-/// one of these.
-const ONBOARDING_GENERATIONS: [&str; 1] = ["LEGACY"];
+/// The onboarding generations this service records — one per provisioning path the
+/// recorded endpoint reports for a created domain (`crate::state::OnboardingGeneration`).
+/// A domain's generation is always one of these.
+const ONBOARDING_GENERATIONS: [&str; 1] = ["A2A_STREAMING"];
+
+/// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
+/// with at most millisecond precision, so a reported instant is the clock's own truncated to
+/// that — at most this much BELOW the reading taken before the call.
+const REPORTING_RESOLUTION: f64 = 0.001;
 
 /// `DomainStatus`'s terminal and non-terminal deletion values
 /// (`smithy_query(query="shape", shape="DomainStatus")`: ACTIVE | DELETING | DELETED).
@@ -324,7 +329,7 @@ async fn delete_domain_reports_the_status_it_reached_and_when_the_deletion_was_r
              {created_at}"
         );
         assert!(
-            (before..=after).contains(&deleted_at),
+            (before - REPORTING_RESOLUTION..=after).contains(&deleted_at),
             "case {case:?}: deletedAt must be the instant the delete was served, \
              in [{before}, {after}], got {deleted_at}"
         );

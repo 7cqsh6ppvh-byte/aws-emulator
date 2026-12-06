@@ -214,7 +214,9 @@ fn the_shared_tag_entry_check_refuses_exactly_the_keys_in_the_reserved_namespace
         let pairs: Vec<(String, String)> = entries(&tags);
         let borrowed: Vec<(&String, &String)> =
             pairs.iter().map(|(key, value)| (key, value)).collect();
-        let violation = tag_entry_violation(borrowed);
+        // The member a create reports its map under; this row's rule is the reserved
+        // namespace, which is worded the same at every member a key can be spelled at.
+        let violation = tag_entry_violation("tags", borrowed);
         assert_eq!(
             violation.is_none(),
             accepted,
@@ -314,11 +316,14 @@ async fn every_operation_that_accepts_a_tag_map_refuses_a_reserved_key_and_write
                 "case {case:?}: no reader may report a refused entry, got {listed:?}"
             );
             // The rule belongs to the shape, so the two operations cannot word the same
-            // refusal differently.
+            // refusal differently — except for the member each reports its own map under,
+            // which is the one part of a refusal an operation states for itself.
+            let as_the_create_words_it = message.replace("addedTags", "tags");
             assert_eq!(
                 create_refusal.as_deref(),
-                Some(message.as_str()),
-                "case {case:?}: both operations must refuse the entry identically"
+                Some(as_the_create_words_it.as_str()),
+                "case {case:?}: both operations must refuse the entry identically, \
+                 differing only in the member each reports its map under"
             );
         }
     }

@@ -230,11 +230,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // where the boundary would have decided it. So neither operation enforces half
         // the rule, and neither answers a different refusal for one map. Nothing is
         // written: the store has not even been looked at yet.
-        let requested_tags = crate::service::tag_bounds::accepted_entries(input.tags).map_err(
-            |detail| {
-                TagResourceErrorModeled::ValidationException(crate::state::invalid_request(detail))
-            },
-        )?;
+        // The entries are refused under the member THIS operation reports its map by
+        // (`addedTags`, the service's own name for the tags a tagging call adds), which is
+        // the one thing its refusal and a create's differ in.
+        let requested_tags = crate::service::tag_bounds::accepted_entries(
+            crate::service::tag_bounds::ADDED_TAGS_MEMBER,
+            input.tags,
+        )
+        .map_err(|detail| {
+            TagResourceErrorModeled::ValidationException(crate::state::invalid_request(detail))
+        })?;
 
         let mut store = state.lock();
         // The preamble every handler shares materialises what the CLOCK already made due
@@ -250,9 +255,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.holds_resource_arn(&region, &input.resource_arn) {
             return Err(TagResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::service::error_detail::resource_not_found_message(
-                        &input.resource_arn,
-                    )),
+                    message: Some(
+                        crate::service::error_detail::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                    ),
                     ..Default::default()
                 },
             )

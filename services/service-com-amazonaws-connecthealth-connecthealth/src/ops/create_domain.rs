@@ -312,7 +312,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entry for the check to decide on.
         let requested_tags = input
             .tags
-            .map(crate::service::tag_bounds::accepted_entries)
+            .map(|tags| {
+                crate::service::tag_bounds::accepted_entries(
+                    crate::service::tag_bounds::TAG_MAP_MEMBER,
+                    tags,
+                )
+            })
             .transpose()
             .map_err(|detail| {
                 CreateDomainErrorModeled::ValidationException(crate::state::invalid_request(detail))
@@ -452,9 +457,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // mutate and delete it.
             region: region.clone(),
             // Every domain this emulator creates is onboarded through the one
-            // provisioning path it implements; the generation is fixed here, at
-            // creation, and read back from the record by every response.
-            onboarding_generation: crate::state::OnboardingGeneration::Legacy,
+            // provisioning path the recorded endpoint reports for a created domain; the
+            // generation is fixed here, at creation, and read back from the record by
+            // every response.
+            onboarding_generation: crate::state::OnboardingGeneration::A2aStreaming,
             name: input.name,
             kms_key_arn: input.kms_key_arn,
             encryption_type,

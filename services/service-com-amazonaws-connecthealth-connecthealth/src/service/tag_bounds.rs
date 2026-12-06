@@ -40,13 +40,28 @@
 //! likewise the only place that can apply it — and it is applied in one place here, so
 //! the operations that name a tag key cannot disagree about it either.
 //!
-//! NOTHING about constraint checking or its wording is reimplemented: the two bounds are
-//! re-declared in the framework's own form (a [`TraitMap`] carrying a [`LengthTrait`])
-//! hung on a member schema named after the member the tag is bound to, the check is
-//! [`validate`] — the same walk the request boundary runs, so the length is counted in
-//! characters and an over-long value is elided exactly as it would be there — and the
-//! text is [`envelope`]'s. A refusal of a LENGTH made here therefore reads exactly like
-//! one made at the boundary; the reserved-namespace refusal is the service's own sentence,
+//! The CHECKING is not reimplemented: the two bounds are re-declared in the framework's
+//! own form (a [`TraitMap`] carrying a [`LengthTrait`]) hung on a member schema, and the
+//! check is [`validate`] — the same walk the request boundary runs, so the length is
+//! counted in characters and an over-long value is elided exactly as it would be there.
+//!
+//! Neither is the WORDING of a bound, nor the shape of a grouped refusal: every
+//! requirement clause below is the framework's own, reached through the shared
+//! [`requirement`], and so is every clause about a value ([`Violation::message`]). What a
+//! clause about a map's KEY states is not a sentence the framework can render, though, and
+//! AWS does not state it as the per-member one. For a constraint on the keys of a map, AWS
+//! reports ONE clause at the member the service names the map by, quoting the MAP itself as
+//! the value ([`rendered_map_in_key_order`]) and stating the WHOLE constraint the key's
+//! shape declares as a clause list (`Map keys must satisfy constraint: [<bound>, <bound>]`)
+//! rather than only the bound a key fell outside — the shape a violation inside a
+//! collection takes, which `vendor/smithy-schema-server/src/constraints.rs` records as a
+//! known gap in its own walk (`map_value_pattern_reports_key_path`) because it has no
+//! wrapper clauses. That clause, its bracketed list and the envelope over the clauses of
+//! one refusal are `service-common`'s ([`collection_clause`],
+//! [`map_key_set_requirement`], [`envelope_over`]) rather than this crate's, so this
+//! service cannot word one constraint set differently from another service of this
+//! emulator. A refusal of a VALUE's length made here therefore still reads exactly like one
+//! made at the boundary; the reserved-namespace refusal is the service's own sentence,
 //! because no modelled constraint states that rule for it to borrow.
 //!
 //! That parity covers a request that breaks several rules at once. The boundary walk
@@ -89,8 +104,11 @@ use std::sync::LazyLock;
 
 use ::aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
 use ::aws_smithy_schema::{Schema, ShapeId, ShapeType, TraitMap};
-use ::aws_smithy_schema_server::constraints::{path, validate, LengthTrait, Violation};
-use ::aws_smithy_schema_server::envelope;
+use ::aws_smithy_schema_server::constraints::{path, validate, LengthTrait, Violation, ViolationKind};
+use ::service_common::validation::rendered_map_in_key_order;
+use ::service_common::validation_message::{
+    collection_clause, envelope_over, map_key_set_requirement, requirement,
+};
 
 use crate::state::{
     MAX_TAGS_PER_RESOURCE, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN, MIN_TAG_KEY_LEN,
@@ -102,23 +120,75 @@ const NAMESPACE: &str = "com.amazonaws.connecthealth";
 
 /// How many entries one refusal names.
 ///
-/// Every clause echoes the value it refused, so a refusal that named every entry of an
-/// arbitrarily long request would turn one request into a response sized by it. The most
-/// entries a caller could usefully be told about is the most a resource may hold
+/// A clause about a VALUE echoes the value it refused, so a refusal that named every entry
+/// of an arbitrarily long request would turn one request into a response sized by it. The
+/// most entries a caller could usefully be told about is the most a resource may hold
 /// ([`MAX_TAGS_PER_RESOURCE`]) — a request naming more than that cannot be served whatever
-/// its entries say — so collecting stops there, and the count a refusal states is the
-/// number of entries it names.
+/// its entries say — so collecting stops there. The clause about the map's KEYS is ONE
+/// clause however many keys are refused, bounded by the largest value a clause quotes
+/// ([`rendered_map_in_key_order`], which states no value at all past it).
 const MAX_NAMED_ENTRIES: usize = MAX_TAGS_PER_RESOURCE;
 
-/// The member every operation of this service binds a `TagMap` to — `CreateDomainInput`
-/// and `TagResourceInput` both spell it `tags` — which is the path a violation of one of
-/// its entries is reported at.
-const TAG_MAP_MEMBER: &str = "tags";
+/// The member a request's `TagMap` is reported at by the operation that CREATES the
+/// resource carrying it: `CreateDomainInput` spells its map `tags`, and nothing recorded
+/// shows that create naming it otherwise.
+pub const TAG_MAP_MEMBER: &str = "tags";
+
+/// The member a request's `TagMap` is reported at by the operation that ADDS tags to a
+/// resource that already exists.
+///
+/// RECORDED: `TagResource`'s refusal names its map `addedTags` — the service's own name
+/// for the entries a tagging call adds — not the wire member name `tags` the model binds
+/// the map to (`smithy_query(query="operation",operation="TagResource")`). A member path is
+/// the name the SERVICE reports a value under, which a model states for the wire and not
+/// for a refusal, so it is stated here per operation rather than read off the input shape.
+pub const ADDED_TAGS_MEMBER: &str = "addedTags";
 
 /// The member the one operation that NAMES tag keys rather than tag entries binds its
 /// `TagKeyList` to — `UntagResourceInput` spells it `tagKeys` — which is the path a
 /// violation of one of its elements is reported at.
 const TAG_KEY_LIST_MEMBER: &str = "tagKeys";
+
+/// The whole constraint `TagKey` declares, as the clause list a MAP-KEY refusal states:
+/// every bound of the key's shape rather than only the one a key fell outside, which is
+/// what tells AWS's map-key clause from its per-member one.
+///
+/// The maximum is stated first and the minimum second, the order a recorded refusal states
+/// them in; each sentence is the framework's own wording (the shared [`requirement`]) over
+/// the numbers `TagKey` declares, stated once in [`crate::state`]. `TagKey` carries no
+/// `@pattern`, so the list names those two bounds and nothing more.
+static TAG_KEY_REQUIREMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    vec![
+        requirement(ViolationKind::MaxLength(MAX_TAG_KEY_LEN as i64)),
+        requirement(ViolationKind::MinLength(MIN_TAG_KEY_LEN as i64)),
+    ]
+});
+
+/// AWS's clause for a constraint the KEYS of a map broke: ONE clause at the member the
+/// service reports the map under, quoting the map itself as the value it is about, and
+/// stating the WHOLE constraint the key shape declares ([`TAG_KEY_REQUIREMENTS`]).
+///
+/// One clause for the map rather than one per refused key: the constraint belongs to the
+/// map's KEY shape, which the walk reports at the collection member rather than at a leaf
+/// of its own, so a caller is told what the keys of that member have to satisfy once.
+///
+/// The map is quoted in KEY order and only while its rendering is within the largest value
+/// a clause quotes; past that the clause states no value at all, which is what keeps one
+/// request from sizing the refusal answering it. Both the rendering and the clause are the
+/// shared ones every service of this emulator words a grouped refusal with
+/// ([`service_common::validation`], [`service_common::validation_message`]), so this
+/// service cannot word one constraint set differently from another.
+fn map_key_clause(member: &str, entries: &[(&String, &String)]) -> String {
+    let quoted: Vec<(&str, String)> = entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), (*value).clone()))
+        .collect();
+    collection_clause(
+        member,
+        rendered_map_in_key_order(&quoted).as_deref(),
+        &map_key_set_requirement(&TAG_KEY_REQUIREMENTS),
+    )
+}
 
 /// `TagKey`'s modelled `@length`, in the framework's own form.
 static TAG_KEY_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
@@ -140,9 +210,10 @@ static TAG_VALUE_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
     traits
 });
 
-/// The schema a tag KEY is walked against: its name gives the violation path — so the
-/// refusal names `tags`, exactly as a boundary refusal would — and its trait map carries
-/// `TagKey`'s bound.
+/// The schema a tag KEY is walked against, carrying `TagKey`'s bound — WHETHER a key is
+/// inside the bound is all this schema decides, since the clause a refused key earns names
+/// the member the caller's map is reported under (a runtime value) rather than this
+/// schema's name.
 static M_TAG_KEY: Schema = Schema::new_member(
     ShapeId::from_static(
         "com.amazonaws.connecthealth#CheckedTagEntry$tags",
@@ -262,12 +333,17 @@ fn reserved_violation(member: &str, keys: &[String]) -> Option<String> {
 /// members.
 ///
 /// The two classes are kept apart because different authorities word them: a modelled
-/// length is the framework's clause inside AWS's envelope, while the reserved namespace
-/// is a rule no modelled constraint states and so is the service's own sentence.
+/// constraint is a clause inside AWS's envelope, while the reserved namespace is a rule no
+/// modelled constraint states and so is the service's own sentence.
 #[derive(Debug, Default)]
 struct Refused {
-    /// Violations of a modelled `@length`, in the order the halves were walked in.
-    lengths: Vec<Violation>,
+    /// Whether any KEY of the map broke the constraint `TagKey` declares. One flag rather
+    /// than one clause per key: the constraint belongs to the map's key SHAPE, and AWS
+    /// states it once at the map member ([`map_key_clause`]).
+    key_constraint: bool,
+    /// The envelope clauses of the other modelled constraints this request violated — a
+    /// map's VALUE, or a key named for REMOVAL — in the order the halves were walked in.
+    clauses: Vec<String>,
     /// The keys that lie in the reserved namespace, in that same order.
     reserved: Vec<String>,
 }
@@ -275,27 +351,19 @@ struct Refused {
 impl Refused {
     /// Whether this refusal already names as many entries as one refusal names.
     fn full(&self) -> bool {
-        self.lengths.len() + self.reserved.len() >= MAX_NAMED_ENTRIES
+        self.clauses.len() + self.reserved.len() >= MAX_NAMED_ENTRIES
     }
 
-    /// Record whatever `key` does not satisfy, and report whether it satisfied
-    /// everything — a caller holding the rest of the entry needs to know, since an entry
-    /// whose key is refused has no position to report its value at.
+    /// Record whatever the KEY of a map entry does not satisfy, and report whether it
+    /// satisfied everything — a caller holding the rest of the entry needs to know, since
+    /// an entry whose key is refused has no position to report its value at.
     ///
     /// The ONE place the two per-key rules and their ORDER are stated, so every member a
-    /// key can be spelled at is held to the same rules in the same sequence: the length
-    /// first, because a key outside its bound has no further rule to answer to.
-    ///
-    /// `member_schema` carries `TagKey`'s bound under the name of the member that carried
-    /// the key; `at` is the path a LENGTH violation is reported at when it is not that
-    /// member's own name — a list element names its 1-based position, where a map's key
-    /// names the member it is bound to.
-    fn key(&mut self, member_schema: &'static Schema, key: &str, at: Option<String>) -> bool {
-        if let Some(mut violation) = checked(member_schema, key) {
-            if let Some(path) = at {
-                violation.path = path;
-            }
-            self.lengths.push(violation);
+    /// key can be spelled at is held to the same rules in the same sequence: the
+    /// constraint first, because a key outside it has no further rule to answer to.
+    fn map_key(&mut self, key: &str) -> bool {
+        if checked(&M_TAG_KEY, key).is_some() {
+            self.key_constraint = true;
             return true;
         }
         if reserved(key) {
@@ -305,31 +373,55 @@ impl Refused {
         false
     }
 
-    /// Record whatever the value of the entry keyed `key` does not satisfy. Only the KEY
-    /// answers to the namespace rule — a VALUE may say anything its own length allows.
-    fn value(&mut self, key: &str, value: &str) {
+    /// The same two rules for a key named for REMOVAL, whose refusal reads as the walk
+    /// words a scalar inside a LIST: the framework's own clause at the element's 1-based
+    /// `position` in the list bound to `member`.
+    fn list_element_key(&mut self, member: &str, position: usize, key: &str) {
+        if let Some(mut violation) = checked(&M_REMOVED_TAG_KEY, key) {
+            violation.path = format!("{member}.{}", path::element(position));
+            self.clauses.push(violation.message());
+            return;
+        }
+        if reserved(key) {
+            self.reserved.push(key.to_string());
+        }
+    }
+
+    /// Record whatever the value of the entry keyed `key`, in the map bound to `member`,
+    /// does not satisfy. Only the KEY answers to the namespace rule — a VALUE may say
+    /// anything its own length allows.
+    fn value(&mut self, member: &str, key: &str, value: &str) {
         if let Some(mut violation) = checked(&M_TAG_VALUE, value) {
             // A map value's path is `<member>.<key>.member` — the spelling the walk
             // itself gives a map entry (`constraints::path::entry`), applied here because
             // the key is known only at request time.
-            violation.path = format!("{TAG_MAP_MEMBER}.{}", path::entry(key));
-            self.lengths.push(violation);
+            violation.path = format!("{member}.{}", path::entry(key));
+            self.clauses.push(violation.message());
         }
     }
 
-    /// The refusal text for everything recorded, or `None` when nothing was: the
-    /// framework's envelope over every modelled-constraint clause — so its count is the
-    /// number of clauses it states — and otherwise the service's own sentence for the
-    /// keys in the reserved namespace, reported at `member`.
+    /// The refusal text for everything recorded, or `None` when nothing was: AWS's
+    /// envelope over every modelled-constraint clause — so its count is the number of
+    /// clauses it states — and otherwise the service's own sentence for the keys in the
+    /// reserved namespace, reported at `member`.
     ///
-    /// A request that breaks a modelled length is answered by the envelope ALONE, with
+    /// The clause about the map's KEYS comes first and quotes `entries`, the whole map the
+    /// request carried, because that is the value the member held; the per-entry clauses
+    /// follow it.
+    ///
+    /// A request that breaks a modelled constraint is answered by the envelope ALONE, with
     /// the reserved keys it also named left unstated: the envelope's clauses are AWS's
     /// words for a modelled constraint and the namespace sentence is this service's, so
     /// appending one to the other would put a sentence no constraint states inside a count
     /// of constraint violations. The caller is told the whole of one class, and a request
     /// whose only fault is the namespace is told the whole of the other.
-    fn text(&self, member: &str) -> Option<String> {
-        envelope(&self.lengths).or_else(|| reserved_violation(member, &self.reserved))
+    fn text(&self, member: &str, entries: &[(&String, &String)]) -> Option<String> {
+        let mut clauses: Vec<String> = Vec::with_capacity(self.clauses.len() + 1);
+        if self.key_constraint {
+            clauses.push(map_key_clause(member, entries));
+        }
+        clauses.extend(self.clauses.iter().cloned());
+        envelope_over(&clauses).or_else(|| reserved_violation(member, &self.reserved))
     }
 }
 
@@ -338,13 +430,14 @@ impl Refused {
 /// applies to its `tagKeys` list. At most [`MAX_NAMED_ENTRIES`] of them are named.
 ///
 /// The per-key rules are exactly the ones [`violation`] applies to the keys of a
-/// `TagMap`, because both go through [`Refused::key`]: a key outside the modelled
-/// `TagKey` length, and a key in the reserved namespace, which names a tag no caller may
-/// set OR remove. A length violation is reported at the element's own 1-based position in
-/// the list — the spelling the boundary walk itself gives a list element
-/// (`constraints::path::element`) — because a request may name up to fifty keys and the
-/// caller has to know which one was refused. A list is ordered by the request, so the
-/// clauses are reported in the order the caller spelled the keys in.
+/// `TagMap`, because both go through [`Refused`]: a key outside the constraint `TagKey`
+/// declares, and a key in the reserved namespace, which names a tag no caller may set OR
+/// remove. What DIFFERS is how a refusal reads, which follows the key's position rather
+/// than the rule: a key in a LIST is a scalar the walk reports at its own 1-based position
+/// (`constraints::path::element`), where a map's key is reported at the map member
+/// ([`map_key_clause`]) — so a request naming up to fifty keys still learns which one was
+/// refused. A list is ordered by the request, so the clauses are reported in the order the
+/// caller spelled the keys in.
 ///
 /// The caller renders the text through its own `ValidationException` channel (HTTP 400)
 /// and writes nothing.
@@ -354,16 +447,9 @@ pub fn removed_key_violation<'k>(keys: impl IntoIterator<Item = &'k String>) -> 
         if refused.full() {
             break;
         }
-        refused.key(
-            &M_REMOVED_TAG_KEY,
-            key,
-            Some(format!(
-                "{TAG_KEY_LIST_MEMBER}.{}",
-                path::element(index + 1)
-            )),
-        );
+        refused.list_element_key(TAG_KEY_LIST_MEMBER, index + 1, key);
     }
-    refused.text(TAG_KEY_LIST_MEMBER)
+    refused.text(TAG_KEY_LIST_MEMBER, &[])
 }
 
 /// The refusal text for every entry of `tags` this service does not accept — one outside
@@ -371,10 +457,17 @@ pub fn removed_key_violation<'k>(keys: impl IntoIterator<Item = &'k String>) -> 
 /// is refused and an empty value is not), or one whose key lies in the reserved
 /// [`RESERVED_TAG_KEY_PREFIX`] namespace — or `None` when every entry is acceptable.
 ///
-/// Every refused entry is named, up to [`MAX_NAMED_ENTRIES`], and the entries are walked
-/// in order of their KEY: `tags` reaches a handler as an unordered map, so the key is the
-/// only ordering the entries themselves fix, and one request therefore has exactly one
-/// refusal text — the same text whichever operation carried the map.
+/// `member` is the name the operation that carried the map reports it under
+/// ([`TAG_MAP_MEMBER`] for a create, [`ADDED_TAGS_MEMBER`] for a tagging call), which is
+/// the only thing two operations' refusals of one map differ in: every clause's FORM, and
+/// which entries it names, are this one rule's.
+///
+/// A constraint the map's KEYS broke is ONE clause at that member, quoting the map
+/// ([`map_key_clause`]); every other refused entry is named by its own clause, up to
+/// [`MAX_NAMED_ENTRIES`]. The entries are walked in order of their KEY: `tags` reaches a
+/// handler as an unordered map, so the key is the only ordering the entries themselves fix,
+/// and one request therefore has exactly one refusal text per member — the same text
+/// however that map was built.
 ///
 /// This is the CONTENT of the per-entry rule. A handler reaches it through
 /// [`accepted_entries`], which is where the rule's place in a handler is stated: calling
@@ -383,26 +476,28 @@ pub fn removed_key_violation<'k>(keys: impl IntoIterator<Item = &'k String>) -> 
 /// The caller renders the text through its own `ValidationException` channel (HTTP 400)
 /// and writes nothing.
 pub fn violation<'t>(
+    member: &str,
     tags: impl IntoIterator<Item = (&'t String, &'t String)>,
 ) -> Option<String> {
     let mut entries: Vec<(&String, &String)> = tags.into_iter().collect();
     entries.sort_by_key(|(key, _)| *key);
     let mut refused = Refused::default();
-    for (key, value) in entries {
+    for (key, value) in &entries {
         if refused.full() {
             break;
         }
         // The key first, by the rule every key of this service answers to; an entry whose
         // key is refused contributes that refusal alone.
-        if !refused.key(&M_TAG_KEY, key, None) {
-            refused.value(key, value);
+        if !refused.map_key(key) {
+            refused.value(member, key, value);
         }
     }
-    refused.text(TAG_MAP_MEMBER)
+    refused.text(member, &entries)
 }
 
 /// The entries a request asks for, key-ordered and every one of them acceptable, or the
-/// refusal text naming every entry this service does not accept ([`violation`]).
+/// refusal text naming every entry this service does not accept ([`violation`]), stated at
+/// the `member` the calling operation reports its map under.
 ///
 /// This states the per-entry rule's PLACE as well as its content, which is why both
 /// operations that accept a `TagMap` enter the rule through here. The rule is decided
@@ -420,10 +515,11 @@ pub fn violation<'t>(
 /// The caller renders an `Err` through its own `ValidationException` channel (HTTP 400)
 /// and hands an `Ok` on as the request's entries to merge; nothing is written here.
 pub fn accepted_entries(
+    member: &str,
     requested: impl IntoIterator<Item = (String, String)>,
 ) -> Result<BTreeMap<String, String>, String> {
     let requested: BTreeMap<String, String> = requested.into_iter().collect();
-    match violation(requested.iter()) {
+    match violation(member, requested.iter()) {
         Some(refusal) => Err(refusal),
         None => Ok(requested),
     }
@@ -464,27 +560,43 @@ pub fn merged_within_cap(
 mod tests {
     use super::*;
 
-    /// A key outside its bound is refused at the member the map is bound to, a value
-    /// outside its bound at its own entry, and each sentence is the framework's: the
-    /// `1 validation error detected: …` envelope over the clause naming the value, the
-    /// path and the bound that was violated.
+    /// A refused KEY is reported in AWS's map-key form — the map as the value, at the
+    /// member the operation reports it under, and the whole constraint the key's shape
+    /// declares — while a refused VALUE keeps the per-member clause at its own entry; both
+    /// inside the `1 validation error detected: …` envelope.
     #[test]
-    fn a_refused_entry_reads_like_a_boundary_refusal() {
+    fn a_refused_entry_reads_as_aws_words_its_class() {
         let key = String::new();
         let value = "v".to_string();
-        let reported = violation([(&key, &value)]);
+        let reported = violation(TAG_MAP_MEMBER, [(&key, &value)]);
         assert_eq!(
             reported.as_deref(),
             Some(
-                "1 validation error detected: Value '' at 'tags' failed to satisfy \
-                 constraint: Member must have length greater than or equal to 1"
+                "1 validation error detected: Value '{=v}' at 'tags' failed to satisfy \
+                 constraint: Map keys must satisfy constraint: [Member must have length \
+                 less than or equal to 128, Member must have length greater than or equal \
+                 to 1]"
             ),
-            "an empty key must be refused at the tags member, got {reported:?}"
+            "an empty key must be refused as a map key at the tags member, got {reported:?}"
+        );
+
+        // The same entry on the operation that reports its map under its own name: one
+        // clause form, one member name per operation.
+        let reported = violation(ADDED_TAGS_MEMBER, [(&key, &value)]);
+        assert_eq!(
+            reported.as_deref(),
+            Some(
+                "1 validation error detected: Value '{=v}' at 'addedTags' failed to satisfy \
+                 constraint: Map keys must satisfy constraint: [Member must have length \
+                 less than or equal to 128, Member must have length greater than or equal \
+                 to 1]"
+            ),
+            "the member a refusal names is the operation's own, got {reported:?}"
         );
 
         let key = "env".to_string();
         let value = "v".repeat(MAX_TAG_VALUE_LEN + 1);
-        let reported = violation([(&key, &value)]);
+        let reported = violation(TAG_MAP_MEMBER, [(&key, &value)]);
         let expected = format!(
             "1 validation error detected: Value '{}... [{} bytes]' at 'tags.env.member' \
              failed to satisfy constraint: Member must have length less than or equal to {}",
@@ -497,6 +609,35 @@ mod tests {
             Some(expected.as_str()),
             "an over-long value must be refused at its own entry, elided by the \
              framework's own ceiling, got {reported:?}"
+        );
+    }
+
+    /// The clause about the map's KEYS quotes the WHOLE map in key order — the value that
+    /// member held — and is ONE clause however many of its keys are refused, beside the
+    /// per-entry clause a refused VALUE earns.
+    #[test]
+    fn a_refused_key_is_one_clause_quoting_the_whole_map() {
+        // Two keys outside the bound, beside an acceptable entry: one clause, quoting the
+        // map in key order.
+        let empty = String::new();
+        let over_long = "k".repeat(MAX_TAG_KEY_LEN + 1);
+        let env = "env".to_string();
+        let value = "v".to_string();
+        let prod = "prod".to_string();
+        let reported = violation(
+            ADDED_TAGS_MEMBER,
+            [(&empty, &value), (&over_long, &value), (&env, &prod)],
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{{={value}, env={prod}, {over_long}={value}}}' \
+             at 'addedTags' failed to satisfy constraint: Map keys must satisfy constraint: \
+             [Member must have length less than or equal to {MAX_TAG_KEY_LEN}, Member must \
+             have length greater than or equal to {MIN_TAG_KEY_LEN}]"
+        );
+        assert_eq!(
+            reported.as_deref(),
+            Some(expected.as_str()),
+            "several refused keys must earn one clause quoting the map, got {reported:?}"
         );
     }
 
@@ -539,7 +680,7 @@ mod tests {
                 "v".to_string(),
             ),
         ] {
-            let reported = violation([(&key, &value)]);
+            let reported = violation(TAG_MAP_MEMBER, [(&key, &value)]);
             assert!(
                 reported.is_none(),
                 "case {case:?}: must be accepted, got {reported:?}"
@@ -554,7 +695,7 @@ mod tests {
         let value = "anything".to_string();
         for spelling in ["aws:", "AWS:", "Aws:", "aWs:"] {
             let key = format!("{spelling}owner");
-            let reported = violation([(&key, &value)]);
+            let reported = violation(TAG_MAP_MEMBER, [(&key, &value)]);
             let text = reported.unwrap_or_else(|| {
                 panic!("case {key:?}: a reserved key must be refused, got nothing")
             });

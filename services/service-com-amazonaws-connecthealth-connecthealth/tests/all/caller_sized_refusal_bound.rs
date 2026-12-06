@@ -1,23 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP coverage of the rule that ONE REQUEST CANNOT SIZE THE RESPONSE IT IS
-//! ANSWERED WITH.
+//! ANSWERED WITH, on the surface where the value a refusal is about carries no modelled
+//! bound at all.
 //!
-//! The RULE under test, asserted over tables rather than one recorded request: a refusal
-//! this service words itself names the value the request addressed only through the
-//! bounded rendering `service::error_detail::echoed` — the value whole while it is within
-//! `MAX_ECHOED_VALUE_LEN` bytes, and past that a prefix of that many bytes followed by the
-//! length of the whole value — so the body answering a request is sized by this service,
-//! never by the caller, whether or not the member that carried the value declares a
-//! modelled bound.
+//! The RULE under test, asserted over a table rather than one recorded request: the tagging
+//! plane refuses a `resourceArn` it resolves to no resource of this service with ONE FIXED
+//! sentence, which names nothing of the request — so the body answering a request is sized
+//! by this service whatever the caller sent, and the ceiling the service holds the values it
+//! DOES echo to (`service::error_detail::echoed`) is never even reached on this path.
 //!
 //! The rows differ along what the rule generalises over: the SIZE of the value (an
-//! ordinary one, one byte short of the ceiling, exactly the ceiling, one byte past it, and
-//! far past it) and WHICH operation is addressed by it (the reader, the writer and the
-//! remover of a resource's tags, which must all bound one ARN the same way). The value
-//! travels in a URI label, so these rows are ASCII; the multi-byte FORM of the rule — a
-//! value that may not be cut mid-character — is asserted on the rendering itself, in
-//! `service::error_detail`'s own tests.
+//! ordinary one, one byte short of the ceiling that bounds an echoed value, exactly that
+//! ceiling, one byte past it, and far past it) and WHICH operation is addressed by it (the
+//! reader, the writer and the remover of a resource's tags, which must all answer one ARN
+//! the same way).
 //!
 //! Sources for every bound written by hand here:
 //!
@@ -25,6 +22,12 @@
 //!   — `resourceArn` is an `@httpLabel` targeting the prelude `String`: required, and
 //!   bounded by neither `@length` nor `@pattern`, so nothing below the service bounds what
 //!   a refusal naming it would echo.
+//! * The sentence itself is RECORDED behaviour, written out below rather than borrowed from
+//!   the crate; the suite that asserts it over every way an ARN fails to resolve is
+//!   `tests/all/resource_tagging/recorded_refusal_form.rs`.
+//!
+//! The multi-byte FORM of the echo rule — a value that may not be cut mid-character — is
+//! asserted on the rendering itself, in `service::error_detail`'s own tests.
 //!
 //! The harness (`Emulator`, `error_code`, `string_at`) and the routes are the sibling
 //! suites': one way of driving this service, not two.
@@ -37,11 +40,10 @@ use crate::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 use crate::resource_tag_removal::untag_path;
 use crate::resource_tagging::tags_path;
 
-/// The elision an over-long value is echoed with: the whole value's length, stated after
-/// the prefix that was echoed of it.
-fn elision(value: &str) -> String {
-    format!("... [{} bytes]", value.len())
-}
+/// The FIXED sentence the tagging plane refuses an unresolvable `resourceArn` with — the
+/// whole message, with no variable part at all. Written out here rather than borrowed from
+/// the crate, so this expectation is independent of the code under test.
+const RESOURCE_NOT_FOUND: &str = "Resource was not found";
 
 /// The `Message` member of a refusal body, which every refusal of this service carries.
 fn message(case: &str, body: &Value) -> String {
@@ -51,53 +53,23 @@ fn message(case: &str, body: &Value) -> String {
         .to_string()
 }
 
-/// Assert that `message` names `value` the way the rule says: whole while the value is
-/// within the ceiling, and otherwise as a leading prefix of at most the ceiling followed
-/// by the whole value's length — never the value itself.
-fn names_the_value_bounded(case: &str, message: &str, value: &str) {
-    if value.len() <= MAX_ECHOED_VALUE_LEN {
-        assert!(
-            message.contains(value),
-            "case {case:?}: a value within the ceiling must be named whole, got {message:?}"
-        );
-        return;
-    }
+/// Assert that `message` is the fixed sentence: it names no part of `value`, however large
+/// the caller made it, and it is the same length whatever the request carried.
+fn names_nothing_of_the_request(case: &str, message: &str, value: &str) {
+    assert_eq!(
+        message, RESOURCE_NOT_FOUND,
+        "case {case:?}: expected the fixed sentence {RESOURCE_NOT_FOUND:?}, got {message:?}"
+    );
+    // A prefix of the value no shorter than an ARN's fixed opening: a sentence that
+    // interpolated any of it would contain this.
+    let opening = &value[..value.len().min(32)];
     assert!(
-        !message.contains(value),
-        "case {case:?}: the whole value must not be echoed, got a {}-byte message",
-        message.len()
+        !message.contains(opening),
+        "case {case:?}: the sentence must name nothing from the request, got {message:?}"
     );
     assert!(
-        message.contains(&elision(value)),
-        "case {case:?}: the message must state the elided value's whole length, \
-         got {message:?}"
-    );
-    // The prefix that WAS echoed is the value's own leading bytes, cut on a character
-    // boundary (so a multi-byte value is not cut mid-character) and no longer than the
-    // ceiling.
-    let elided = elision(value);
-    let cut = message
-        .find(&elided)
-        .unwrap_or_else(|| panic!("case {case:?}: the elision must be in {message:?}"));
-    let prefix: String = message[..cut]
-        .chars()
-        .rev()
-        .take_while(|character| value.contains(*character))
-        .collect::<Vec<char>>()
-        .into_iter()
-        .rev()
-        .collect();
-    assert!(
-        !prefix.is_empty() && value.starts_with(&prefix) && prefix.len() <= MAX_ECHOED_VALUE_LEN,
-        "case {case:?}: the echoed prefix must be the value's own leading characters \
-         within the ceiling, got {prefix:?}"
-    );
-    // And the sentence as a whole is sized by this service: the ceiling, the elision and
-    // the service's own words, with room for a second echoed value, and nothing that grows
-    // with the request.
-    assert!(
-        message.len() <= 2 * (MAX_ECHOED_VALUE_LEN + elided.len()) + 256,
-        "case {case:?}: the message must not be sized by the request, got {} bytes for a \
+        message.len() <= RESOURCE_NOT_FOUND.len(),
+        "case {case:?}: the sentence must not grow with the request, got {} bytes for a \
          {}-byte value",
         message.len(),
         value.len()
@@ -171,12 +143,13 @@ async fn the_arn_not_found_refusal_is_sized_by_the_service() {
                 refused.to_string().len()
             );
             let stated = message(&label, &refused);
-            names_the_value_bounded(&label, &stated, &arn);
+            names_nothing_of_the_request(&label, &stated, &arn);
         }
     }
 
     // The bound changes nothing about the service's answers: the ARN it does hold is
-    // still served, and its own refusal wording for an ordinary ARN is unchanged.
+    // still served, and an ARN of ordinary length earns the same fixed refusal as one the
+    // caller sized.
     let (status, listed) = emulator.send("GET", &tags_path(&held_arn), None).await;
     assert_eq!(
         status, 200,
@@ -187,7 +160,7 @@ async fn the_arn_not_found_refusal_is_sized_by_the_service() {
     assert_eq!(status, 404, "an unheld ARN must be refused, got {refused}");
     assert_eq!(
         message("an ARN of ordinary length", &refused),
-        format!("Resource not found: {unheld}"),
-        "an ARN of ordinary length must be named exactly as before, got {refused}"
+        RESOURCE_NOT_FOUND,
+        "an ARN of ordinary length must earn the same fixed sentence, got {refused}"
     );
 }

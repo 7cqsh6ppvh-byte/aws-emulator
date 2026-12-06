@@ -278,7 +278,9 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
         whole: true,
         member: MODEL_MEMBER_DETAIL,
     });
-    // 404 on an ARN the tagging operations resolve to no resource of this service.
+    // 404 on an ARN the tagging operations resolve to no resource of this service: ONE
+    // FIXED sentence, naming nothing of the request (see
+    // `tests/all/resource_tagging/recorded_refusal_form.rs`).
     rows.push(Refusal {
         case: "ListTagsForResource of an ARN that names nothing".to_string(),
         method: "GET",
@@ -286,7 +288,7 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
         body: None,
         status: 404,
         code: "ResourceNotFoundException",
-        opening: format!("Resource not found: {unresolvable_arn}"),
+        opening: "Resource was not found".to_string(),
         whole: true,
         member: MODEL_MEMBER_DETAIL,
     });

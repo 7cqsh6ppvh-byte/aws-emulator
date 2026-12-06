@@ -190,9 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !store.holds_resource_arn(&region, &input.resource_arn) {
             return Err(ListTagsForResourceErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(crate::service::error_detail::resource_not_found_message(
-                        &input.resource_arn,
-                    )),
+                    message: Some(
+                        crate::service::error_detail::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                    ),
                     ..Default::default()
                 },
             )

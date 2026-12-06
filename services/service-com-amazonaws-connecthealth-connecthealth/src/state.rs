@@ -17,7 +17,7 @@
 //! one shared, editable home.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -338,21 +338,22 @@ impl SubscriptionStatus {
 /// provisioning path a domain uses. It is a property of the domain, fixed when the
 /// domain is created and stored on the record, never recomputed per read.
 ///
-/// This emulator provisions a domain through exactly one path — the legacy web-app /
-/// Identity Center onboarding every `CreateDomain` input in this model describes
-/// (`webAppSetupConfiguration` naming an Identity Center instance) — so `LEGACY` is
-/// the generation it records. The enum, rather than a bare string, is what keeps the
-/// value a closed discriminator with room for a later generation.
+/// RECORDED: a domain this service creates reports `A2A_STREAMING` — the generation the
+/// endpoint onboards a plainly created domain through, with no input member of
+/// `CreateDomain` selecting one. It is stamped on the record when the domain is created
+/// ([`crate::ops::create_domain`]) and read back from it by every response. The enum,
+/// rather than a bare string, is what keeps the value a closed discriminator with room
+/// for a generation a later recording shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingGeneration {
-    Legacy,
+    A2aStreaming,
 }
 
 impl OnboardingGeneration {
     /// The wire value.
     pub fn as_wire(self) -> &'static str {
         match self {
-            Self::Legacy => "LEGACY",
+            Self::A2aStreaming => "A2A_STREAMING",
         }
     }
 }
@@ -1912,9 +1913,34 @@ pub fn region_of(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
 }
 
-/// A stored instant as the modelled timestamp type.
+/// How many SUBSECOND digits a timestamp this service reports carries.
+///
+/// RECORDED: a timestamp of this service's API travels with at most millisecond
+/// resolution — the epoch-seconds number a Domain response carries states three
+/// fractional digits or none, never the finer precision the emulator's own clock reads.
+/// The model types every such member as `smithy.api#Timestamp` and says nothing about
+/// precision, so this is the resolution the service reports one at.
+const SUBSECOND_DIGITS: u32 = 3;
+
+/// A stored instant as the modelled timestamp type, at the resolution this service
+/// reports one at ([`SUBSECOND_DIGITS`]).
+///
+/// The ONE encoder for every timestamp this service reports — a `Domain`'s `createdAt`,
+/// a `Subscription`'s instants, a `Dataset`'s and a job's — so no shape's projection can
+/// report an instant in a different form from another's, whether the member travels as
+/// the protocol's epoch-seconds number or as the RFC 3339 text a `@timestampFormat`
+/// member declares ([`crate::state::timestamp_wire`]).
+///
+/// TRUNCATED rather than rounded, so a reported instant never moves ahead of the one the
+/// clock read: the stored instant keeps its own precision for the comparisons this module
+/// makes on it, and only what goes on the wire is coarsened.
 pub fn to_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let since_epoch = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let scale = 10_u32.pow(9 - SUBSECOND_DIGITS);
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        (since_epoch.subsec_nanos() / scale) * scale,
+    )
 }
 
 /// A stored instant as the date-time TEXT a document this service WRITES carries — an

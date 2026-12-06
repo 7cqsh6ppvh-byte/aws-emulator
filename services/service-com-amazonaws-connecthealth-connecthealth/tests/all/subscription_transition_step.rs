@@ -89,6 +89,14 @@ const DEACTIVATE: Step = Step {
     idempotent: true,
 };
 
+/// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
+/// with at most millisecond precision, so a reported instant is the clock's own truncated to
+/// that — at most this much BELOW the reading taken before the call.
+///
+/// Source: the form the recorded wire carries for every timestamp of this service's API;
+/// the crate truncates to it in one place (`state::to_timestamp`).
+const REPORTING_RESOLUTION: f64 = 0.001;
+
 /// Now, as epoch seconds — the unit this protocol serialises a modelled `Timestamp` in,
 /// so the window a call was served in can be compared with the stamp it wrote.
 fn epoch_now() -> f64 {
@@ -202,7 +210,7 @@ async fn take_step(
         // `lastUpdatedAt` moves to the same instant.
         let stamp = seconds_at(case, &answered, step.stamp);
         assert!(
-            (before..=after).contains(&stamp),
+            (before - REPORTING_RESOLUTION..=after).contains(&stamp),
             "case {case:?}: {} must stamp {} with the instant it was served, in \
              [{before}, {after}], got {stamp}",
             step.what,

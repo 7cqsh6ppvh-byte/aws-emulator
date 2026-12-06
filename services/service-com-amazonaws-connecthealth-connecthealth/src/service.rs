@@ -63,10 +63,16 @@
 //! ([`authorizer_refusal::serve`]), which is the only place such an order — and the status
 //! that layer refuses with, which this model declares on no shape — can be stated: the
 //! wording seams above are reached only after the boundary has already refused the request.
+//!
+//! One question this file deliberately does NOT answer is how the `x-amzn-errortype`
+//! response header names an error shape: the framework's renderer writes the modelled
+//! shape's own name there and nothing here overrides it, for the reason
+//! [`error_type_header`] records.
 
 pub mod authorizer_refusal;
 pub mod domain_id_refusal;
 pub mod error_detail;
+pub mod error_type_header;
 pub mod required_query_route;
 pub mod tag_bounds;
 
@@ -100,6 +106,7 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
+    /// The generated entry, which every request of this service resolves through.
     entry: crate::ServiceDefinition<Eng>,
     /// The one event-stream operation this service serves. It is in the generated
     /// routing table too, but not in a servable form: the generated `ErasedOperation`
