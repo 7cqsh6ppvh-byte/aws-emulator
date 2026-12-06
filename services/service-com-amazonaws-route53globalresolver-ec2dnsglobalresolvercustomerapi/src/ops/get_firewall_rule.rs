@@ -200,10 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(rule) = state.firewall_rules.get(&input.firewall_rule_id) else {
             return Err(GetFirewallRuleErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(
-                    crate::state::FIREWALL_RULE_KIND,
-                    &input.firewall_rule_id,
-                ),
+                crate::state::firewall_rule_not_found(&input.firewall_rule_id),
             )
             .into());
         };

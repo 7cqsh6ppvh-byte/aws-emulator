@@ -833,16 +833,13 @@ pub fn state_unavailable() -> InternalServerException {
 /// (`kind`, one of [`GLOBAL_RESOLVER_KIND`] and its siblings) and the id the
 /// REQUEST named, verbatim.
 ///
-/// The shape also models the two members that state the same two values on their
-/// own, `resourceType` (`@required`) and `resourceId`
-/// (`smithy_query(query="shape",shape="ResourceNotFoundException")`), so a client
-/// branching on them does not have to read the sentence: both carry what the
-/// message states.
+/// The sentence is the WHOLE body: the shape's two locator members are not part of
+/// what this service puts on the wire for this error, and the type they are built
+/// into carries neither (`crate::ops::types::ResourceNotFoundException`), so the
+/// kind and the id reach the caller only here.
 pub fn not_found(kind: &str, id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: format!("[{NOT_FOUND_BY_ID_CODE}] No {kind} found with the ID: {id}"),
-        resource_id: Some(id.to_string()),
-        resource_type: kind.to_string(),
     }
 }
 
@@ -864,8 +861,6 @@ pub fn listed_global_resolver_not_found(id: &str) -> ResourceNotFoundException {
         message: format!(
             "[{LISTED_PARENT_NOT_FOUND_CODE}] No {GLOBAL_RESOLVER_KIND} found with ID {id}"
         ),
-        resource_id: Some(id.to_string()),
-        resource_type: GLOBAL_RESOLVER_KIND.to_string(),
     }
 }
 

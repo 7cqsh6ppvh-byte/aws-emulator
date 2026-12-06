@@ -48,8 +48,14 @@ mod public_ip_status;
 #[path = "global_resolver_lifecycle/access_sources.rs"]
 mod access_sources;
 
+// What a not-found refusal of this service SERIALIZES — the one error class whose two
+// locator members this service leaves off the wire — as a sixth child module of this suite,
+// in the same directory and reusing this file's emulator for the same reason.
+#[path = "global_resolver_lifecycle/not_found_locator_members.rs"]
+mod not_found_locator_members;
+
 // The ROUTABILITY of an access source's IP address range — the one member-level rule a
-// create decides before it resolves the view it names — as a sixth child module of this
+// create decides before it resolves the view it names — as a seventh child module of this
 // suite, in the same directory and reusing this file's emulator for the same reason.
 #[path = "global_resolver_lifecycle/cidr_routability.rs"]
 mod cidr_routability;
@@ -100,6 +106,33 @@ impl Answer {
             })
             .unwrap_or_default()
     }
+
+    /// The MODELLED members this body carries, sorted. `__type` is the protocol's own
+    /// error discriminator rather than a member of the shape, so it is left out: what is
+    /// left is exactly what the service serialized. Stated here once, so every suite of
+    /// this file's slice reads a refusal body the same way.
+    fn modelled_members(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .body
+            .as_object()
+            .map(|members| {
+                members
+                    .keys()
+                    .filter(|name| name.as_str() != "__type")
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+}
+
+/// The message a not-found refusal of a resource addressed by its id carries: this
+/// service's code for that class, the kind the id was looked up as, and the id the
+/// REQUEST named. Stated here once for the suites of this slice that assert it.
+fn not_found_by_id(kind: &str, id: &str) -> String {
+    format!("[GR-ERR00309] No {kind} found with the ID: {id}")
 }
 
 impl Emulator {

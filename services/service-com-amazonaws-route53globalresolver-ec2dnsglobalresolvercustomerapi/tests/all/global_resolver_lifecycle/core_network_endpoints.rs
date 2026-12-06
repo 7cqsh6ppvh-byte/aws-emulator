@@ -585,11 +585,10 @@ async fn an_entry_this_service_cannot_store_is_the_modelled_400() {
                 "case {case:?}: expected this service's own not-found wording, got {:?}",
                 answer.text("message")
             );
-            assert_eq!(
-                answer.text("resourceId"),
-                missing,
-                "case {case:?}: expected the id the request named, got {:?}",
-                answer.text("resourceId")
+            assert!(
+                answer.member("resourceId").is_null() && answer.member("resourceType").is_null(),
+                "case {case:?}: the sentence is the whole refusal body, got {}",
+                answer.body
             );
         }
     }

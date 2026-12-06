@@ -198,6 +198,13 @@ fn not_found_message(kind: &str, id: &str) -> String {
     format!("[GR-ERR00309] No {kind} found with the ID: {id}")
 }
 
+/// The `ResourceNotFoundException` body the path that resolves a `firewallRuleId` words
+/// itself with: this service gives that lookup its own code and its own sentence, which
+/// states the id with no colon before it.
+fn rule_not_found_message(id: &str) -> String {
+    format!("[GR-ERR04500] No FirewallRule found with ID {id}")
+}
+
 /// A created rule is reported by `GetFirewallRule` with the members the store holds, whatever
 /// combination of the optional ones the create carried.
 #[tokio::test]
@@ -897,7 +904,7 @@ async fn a_deleted_resolver_takes_the_rules_of_its_views_with_it() {
             );
             assert_eq!(
                 answer.text("message"),
-                not_found_message("FirewallRule", orphan),
+                rule_not_found_message(orphan),
                 "case {case:?}: expected this service's not-found wording, got {:?}",
                 answer.text("message")
             );

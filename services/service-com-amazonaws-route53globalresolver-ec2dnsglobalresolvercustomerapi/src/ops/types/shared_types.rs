@@ -32,12 +32,23 @@ pub struct InternalServerException {
     pub retry_after_seconds: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.route53globalresolver#ResourceNotFoundException")]
+// The shape models two locator members beside the sentence — `resourceId` and
+// `resourceType` (`@required`) — but this service puts NEITHER on the wire for this
+// error: every recorded not-found body of it, whichever resource the id was looked up
+// as and whichever operation reported it, carries `message` alone. Both members are
+// therefore declared unsupported, which keeps them out of the shape's schema and so
+// out of the body the framework writes, rather than filling them with a kind and an id
+// a client branching on their presence would take for the service's own. The kind and
+// the id stay in the sentence, which is where this service states them. The sibling
+// `ConflictException` and `ServiceQuotaExceededException` keep both: this service does
+// report them there.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.route53globalresolver#ResourceNotFoundException",
+    unsupported = ["resourceId", "resourceType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ResourceNotFoundException {
     pub message: String,
-    pub resource_id: Option<String>,
-    pub resource_type: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.route53globalresolver#ThrottlingException")]

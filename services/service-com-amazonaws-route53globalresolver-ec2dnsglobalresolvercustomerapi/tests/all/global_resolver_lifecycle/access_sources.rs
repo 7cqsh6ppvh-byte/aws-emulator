@@ -693,17 +693,10 @@ async fn a_create_this_service_cannot_serve_is_the_modelled_refusal() {
         "expected this service's not-found wording, got {:?}",
         fetched.text("message")
     );
-    assert_eq!(
-        fetched.text("resourceType"),
-        "AccessSource",
-        "expected the refusal to state the kind, got {:?}",
-        fetched.text("resourceType")
-    );
-    assert_eq!(
-        fetched.text("resourceId"),
-        "as-ffffffffffff",
-        "expected the refusal to state the id, got {:?}",
-        fetched.text("resourceId")
+    assert!(
+        fetched.member("resourceType").is_null() && fetched.member("resourceId").is_null(),
+        "expected the sentence to be the whole refusal body, got {}",
+        fetched.body
     );
 }
 

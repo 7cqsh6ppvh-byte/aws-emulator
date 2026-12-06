@@ -7,64 +7,38 @@
 //! recorded shape:
 //!
 //! 1. a not-found refusal states this service's own bracketed error code followed by the
-//!    kind the id was looked up as and the id the request named, and carries the two
-//!    members that state those same two values on their own — `resourceType`, which the
-//!    shape makes `@required`, and `resourceId`
-//!    (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — and nothing else;
+//!    kind the id was looked up as and the id the request named, and carries that
+//!    sentence and nothing else: the shape's two locator members (`resourceId`, and
+//!    `resourceType`, which the shape makes `@required`) are not part of what this
+//!    service serializes for this error, so the kind and the id reach a client only
+//!    through the sentence;
 //! 2. a `@pattern` requirement in a validation message quotes the expression
 //!    WITHOUT the whole-value anchors the model writes around it, while the check
 //!    itself still runs the model's anchored pattern.
 
 use serde_json::{json, Value};
 
-use super::{Answer, Emulator};
+use super::{not_found_by_id, Emulator};
 
-/// The MODELLED members a refusal body carries, sorted. `__type` is the
-/// protocol's own error discriminator rather than a member of the shape, so it is
-/// left out: what is left is exactly what the service put on the wire.
-fn modelled_members(answer: &Answer) -> Vec<String> {
-    let mut names: Vec<String> = answer
-        .body
-        .as_object()
-        .map(|members| {
-            members
-                .keys()
-                .filter(|name| name.as_str() != "__type")
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    names
-}
-
-/// The message a not-found refusal of a resource addressed by its id carries:
-/// this service's code for that class, the kind the id was looked up as, and the
-/// id the REQUEST named.
-fn not_found_by_id(kind: &str, id: &str) -> String {
-    format!("[GR-ERR00309] No {kind} found with the ID: {id}")
-}
-
-/// The members a not-found body carries: the sentence, and the kind and the id it states.
+/// The members a not-found body carries: the sentence, alone.
 fn not_found_members() -> Vec<String> {
-    vec![
-        "message".to_string(),
-        "resourceId".to_string(),
-        "resourceType".to_string(),
-    ]
+    vec!["message".to_string()]
 }
 
 /// One row of the not-found table: an operation, the request it makes against an
-/// id, and the message this service words that refusal with.
-struct NotFoundRoute {
-    operation: &'static str,
-    method: &'static str,
-    request: fn(&str) -> (String, Option<Value>),
-    message: fn(&str) -> String,
+/// id, and the message this service words that refusal with. Reached by the sibling
+/// suite that asserts what a not-found body SERIALIZES, which spans these routes and
+/// the rest of this service's id lookups.
+pub(super) struct NotFoundRoute {
+    pub(super) operation: &'static str,
+    pub(super) method: &'static str,
+    pub(super) request: fn(&str) -> (String, Option<Value>),
+    pub(super) message: fn(&str) -> String,
 }
 
-/// Every route of this service that resolves a caller-supplied id to a resource.
-fn not_found_routes() -> Vec<NotFoundRoute> {
+/// Every route of the Global Resolver / DNS View / domain-list slice that resolves a
+/// caller-supplied id to a resource.
+pub(super) fn not_found_routes() -> Vec<NotFoundRoute> {
     vec![
         NotFoundRoute {
             operation: "GetGlobalResolver",
@@ -171,22 +145,10 @@ async fn a_not_found_body_is_this_services_own_wording_and_states_the_kind_and_t
                 answer.text("message")
             );
             assert_eq!(
-                modelled_members(&answer),
+                answer.modelled_members(),
                 not_found_members(),
-                "case {case:?}: the body carries the sentence and the two members that \
-                 state the kind and the id, got {}",
+                "case {case:?}: the body carries the sentence alone, got {}",
                 answer.body
-            );
-            assert_eq!(
-                answer.text("resourceId"),
-                id,
-                "case {case:?}: expected the id the request named, got {:?}",
-                answer.text("resourceId")
-            );
-            assert!(
-                (route.message)(id).contains(&format!("No {} found", answer.text("resourceType"))),
-                "case {case:?}: expected the kind the message states, got {:?}",
-                answer.text("resourceType")
             );
         }
     }

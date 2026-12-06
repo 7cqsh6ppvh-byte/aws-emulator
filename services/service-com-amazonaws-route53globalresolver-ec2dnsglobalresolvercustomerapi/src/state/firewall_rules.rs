@@ -15,7 +15,7 @@
 use std::time::SystemTime;
 
 use super::{field_validation, CrResourceStatus};
-use crate::ops::types::{CreateFirewallRuleInput, ValidationException};
+use crate::ops::types::{CreateFirewallRuleInput, ResourceNotFoundException, ValidationException};
 
 /// The leading characters of every firewall rule id this service mints.
 pub const FIREWALL_RULE_ID_PREFIX: &str = "fr-";
@@ -59,6 +59,15 @@ const RULE_TARGET_CODE: &str = "GR-ERR04003";
 /// The error code the same service leads a BLOCK rule carrying no `blockResponse` with.
 const BLOCK_RESPONSE_CODE: &str = "GR-ERR04001";
 
+/// The error code this service leads the message of a firewall rule id that names no rule
+/// with.
+///
+/// Resolving a RULE by its id is its own refusal class of this service, with its own code
+/// rather than the one every other id lookup reports ([`super::not_found`]) — and, like the
+/// DNS View list path ([`super::listed_global_resolver_not_found`]), its own sentence, which
+/// states the id with no colon before it.
+const RULE_NOT_FOUND_CODE: &str = "GR-ERR04500";
+
 /// The `ValidationExceptionReason` a cross-field refusal of this service reports.
 ///
 /// `FIELD_VALIDATION_FAILED` is the reason that carries a `fieldList`
@@ -72,6 +81,18 @@ const CROSS_FIELD_REASON: &str = "OTHER";
 /// a list page resumes deterministically.
 pub fn firewall_rule_id(sequence: u64) -> String {
     format!("{FIREWALL_RULE_ID_PREFIX}{sequence:012x}")
+}
+
+/// The modelled 404 for a firewall rule id that names no rule in the store: this path's own
+/// [`RULE_NOT_FOUND_CODE`] and its own wording, carrying the id the REQUEST named, verbatim.
+///
+/// Every path that resolves a `firewallRuleId` to a rule answers with it, so one error class
+/// has one wording whichever operation reports it. The sentence is the whole body, for the
+/// reason [`super::not_found`] states.
+pub fn firewall_rule_not_found(id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: format!("[{RULE_NOT_FOUND_CODE}] No {FIREWALL_RULE_KIND} found with ID {id}"),
+    }
 }
 
 /// The modelled 400 for a request that names neither of a rule's two targets, or both of
