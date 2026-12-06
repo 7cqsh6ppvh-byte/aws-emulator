@@ -1306,14 +1306,24 @@ async fn each_failed_precondition_gets_the_modelled_error_of_its_class() {
                 let body: serde_json::Value =
                     serde_json::from_str(&reply.body).unwrap_or(serde_json::Value::Null);
                 // The vended session is a session of the END of the chain, and the answer
-                // reports the permanent role identity of that end — which is how a chain
-                // that silently fell back to the association's own role would be caught.
-                let expected = chain_role_arn(role_name);
+                // reports the `sts` assumed-role identity of that session — which is how a
+                // chain that silently fell back to the association's own role would be
+                // caught.
+                let session_name = crate::assumed_role_user_id::session_name_of(
+                    body["assumedRoleUser"]["assumeRoleId"]
+                        .as_str()
+                        .unwrap_or_default(),
+                );
+                let expected =
+                    crate::assumed_role_user_is_the_session_identity::assumed_role_user_arn_of(
+                        &chain_role_arn(role_name),
+                        session_name,
+                    );
                 let reported = body["assumedRoleUser"]["arn"].as_str().unwrap_or_default();
                 assert_eq!(
                     reported, expected,
-                    "case {:?}: expected the IAM role ARN of {role_name} ({expected}), got \
-                     {reported:?}",
+                    "case {:?}: expected the assumed-role ARN of a session of {role_name} \
+                     ({expected}), got {reported:?}",
                     row.case
                 );
                 // The access key id alone: the secret and the session token the body also

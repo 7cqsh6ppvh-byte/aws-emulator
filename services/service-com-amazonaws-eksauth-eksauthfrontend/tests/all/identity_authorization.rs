@@ -523,13 +523,23 @@ async fn the_callers_identity_policies_decide_the_credential_exchange() {
                     row.case,
                     reply.body
                 );
-                // The PERMANENT half of `assumedRoleUser`: "the ARN of the IAM role that
-                // the temporary credentials authenticate to", which is the IAM role ARN the
-                // association binds — not the `sts` assumed-role identity of the session.
+                // `assumedRoleUser` names the session the exchange minted: its `arn` is that
+                // session's `sts` assumed-role identity of the role the credentials
+                // authenticate to, with the session name the reported id also carries.
+                let assume_role_id = served["assumedRoleUser"]["assumeRoleId"]
+                    .as_str()
+                    .unwrap_or_default();
+                let session_name = crate::assumed_role_user_id::session_name_of(assume_role_id);
+                let expected_session_arn =
+                    crate::assumed_role_user_is_the_session_identity::assumed_role_user_arn_of(
+                        ROLE_ARN,
+                        session_name,
+                    );
                 assert_eq!(
                     served["assumedRoleUser"]["arn"].as_str(),
-                    Some(ROLE_ARN),
-                    "case {:?}: expected the associated role's own ARN, got {}",
+                    Some(expected_session_arn.as_str()),
+                    "case {:?}: expected the assumed-role ARN {expected_session_arn:?} of the \
+                     minted session, got {}",
                     row.case,
                     reply.body
                 );

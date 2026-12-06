@@ -252,12 +252,6 @@ fn assert_session_of(
         "assumedRoleUser.arn",
         &answer.body["assumedRoleUser"]["arn"],
     );
-    // The permanent IAM role identity of the role the credentials authenticate to, which is
-    // that role's own ARN — the session half of the pair is `assumeRoleId`.
-    assert_eq!(
-        assumed, expected_role_arn,
-        "case {case:?}: the answer must name the IAM role {expected_role_arn}, got {assumed:?}"
-    );
     let assume_role_id = str_member(
         case,
         "assumedRoleUser.assumeRoleId",
@@ -269,6 +263,21 @@ fn assert_session_of(
             .is_some_and(|(role_id, session_name)| !role_id.is_empty() && !session_name.is_empty()),
         "case {case:?}: the answer must name the session of {role_name} as the role's id, a \
          colon and the session name, got {assume_role_id:?}"
+    );
+    // The assumed-role user the credentials speak as: the `sts` identity of the session that
+    // was minted of the role they authenticate to, naming that role and the session the id's
+    // second half names.
+    let session_name = assume_role_id
+        .split_once(':')
+        .map_or("", |(_role_id, name)| name);
+    let expected_session_arn = format!(
+        "arn:aws:sts::{}:assumed-role/{role_name}/{session_name}",
+        engine::emulator_account_id()
+    );
+    assert_eq!(
+        assumed, expected_session_arn,
+        "case {case:?}: the answer must name the session {expected_session_arn} of \
+         {expected_role_arn}, got {assumed:?}"
     );
     session.access_key_id
 }

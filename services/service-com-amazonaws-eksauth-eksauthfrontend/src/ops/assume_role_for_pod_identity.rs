@@ -408,7 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             association_id: association.association_id.clone(),
             // The role the session SPEAKS FOR — the end of the chain, which is the target
             // role for an association that chains into one, and the association's own role
-            // otherwise. The same value the answer reports for the session.
+            // otherwise. The answer names the SESSION of that role rather than the role.
             assumed_role_arn: vended.role_arn.clone(),
             assume_role_id: vended.assume_role_id.clone(),
             namespace: identity.namespace.clone(),
@@ -451,13 +451,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 association_id: association.association_id,
             },
             assumed_role_user: AssumedRoleUser {
-                // "An object with the permanent IAM role identity and the temporary session
-                // name": the PERMANENT half is this member, "the ARN of the IAM role that
-                // the temporary credentials authenticate to" — so it is the ARN of the role
-                // the vended session speaks for, the target role where the association
-                // chains into one. The session's own `sts` assumed-role identity is not a
-                // role ARN at all; the temporary half of the pair is `assumeRoleId`.
-                arn: vended.role_arn,
+                // The identity of the SESSION that was just minted, which is what an
+                // assumed-role user names everywhere AWS reports one: the `sts`
+                // assumed-role ARN of the role the credentials authenticate to —
+                // `arn:<partition>:sts::<account>:assumed-role/<role name>/<session
+                // name>` for the role at the end of the chain — paired with that
+                // session's own unique id in `assumeRoleId`. Both halves come from the
+                // mint, so this member names the very principal every service resolves
+                // the returned credentials to, and it carries the per-call session name.
+                arn: vended.assumed_role_user_arn,
                 assume_role_id: vended.assume_role_id,
             },
             credentials: Credentials {

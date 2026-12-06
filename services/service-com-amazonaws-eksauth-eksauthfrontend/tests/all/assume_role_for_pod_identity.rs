@@ -333,17 +333,21 @@ async fn every_seeded_association_exchanges_its_token_for_credentials_from_state
             "case {seed:?}: expected a UUID after the pod name, got {uuid:?}"
         );
 
-        // `assumedRoleUser` is "an object with the permanent IAM role identity and the
-        // temporary session name", and this member is the PERMANENT half: "the ARN of the
-        // IAM role that the temporary credentials authenticate to". So it is the
-        // association's role ARN exactly as the association names it — path and all — and
-        // never the `sts` assumed-role identity of the session, which the temporary half
-        // (`assumeRoleId`) already carries.
+        // `assumedRoleUser` is the assumed-role user of the session that was just minted,
+        // so this member is that session's `sts` identity: the role at the end of the chain,
+        // named in its own partition and account by its NAME (IAM addresses a role by its
+        // name, so the path this seed's role sits under is no part of it), followed by the
+        // session name the temporary half also carries.
+        let expected_session_arn =
+            crate::assumed_role_user_is_the_session_identity::assumed_role_user_arn_of(
+                &association.role_arn,
+                session_name,
+            );
         assert_eq!(
             body["assumedRoleUser"]["arn"].as_str(),
-            Some(association.role_arn.as_str()),
-            "case {seed:?}: expected the permanent IAM role ARN {:?}, got {}",
-            association.role_arn,
+            Some(expected_session_arn.as_str()),
+            "case {seed:?}: expected the assumed-role ARN {expected_session_arn:?} of the \
+             minted session, got {}",
             body["assumedRoleUser"]["arn"]
         );
 

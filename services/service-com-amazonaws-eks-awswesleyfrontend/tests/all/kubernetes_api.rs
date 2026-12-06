@@ -1047,8 +1047,8 @@ async fn a_pod_bound_token_is_exchanged_for_the_associated_role() {
             exchanged.body
         );
         // The credentials ARE a session of the associated role: `assumedRoleUser` names the
-        // permanent IAM role identity of that role ("the ARN of the IAM role that the
-        // temporary credentials authenticate to") beside the temporary session name, and the
+        // assumed-role user that session is — the `sts` identity of the role the credentials
+        // authenticate to, with the session name the temporary half carries — and the
         // session itself is recorded where every service resolves a temporary credential's
         // principal — carrying the pod identity session tags, so a policy conditioned on
         // `aws:PrincipalTag/<key>` decides what the pod may do.
@@ -1065,11 +1065,18 @@ async fn a_pod_bound_token_is_exchanged_for_the_associated_role() {
             "case {label:?}: the exchange names the session the credentials speak under, got \
              {assume_role_id:?}"
         );
+        // `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, composed
+        // from the role the association names and the session the exchange reported.
+        let role_name = ROLE_ARN.rsplit('/').next().unwrap_or_default();
+        let expected_session_arn = format!(
+            "arn:aws:sts::{}:assumed-role/{role_name}/{session_name}",
+            engine::emulator_account_id()
+        );
         assert_eq!(
             exchanged.body["assumedRoleUser"]["arn"],
-            serde_json::json!(ROLE_ARN),
-            "case {label:?}: the exchange names the permanent IAM role of the association, got \
-             {:?}",
+            serde_json::json!(expected_session_arn),
+            "case {label:?}: the exchange names the session of the association's role \
+             ({expected_session_arn}), got {:?}",
             exchanged.body
         );
         let access_key_id = exchanged.body["credentials"]["accessKeyId"]

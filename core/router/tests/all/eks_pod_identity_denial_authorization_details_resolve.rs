@@ -344,17 +344,16 @@ fn a_pod_identity_refusal_points_at_authorization_details_that_resolve() {
                     &service_account,
                     &format!("{service_account}-pod"),
                 );
-                let (access_key_id, reported_role_arn, session_name) =
+                let (access_key_id, reported_session_arn, session_name) =
                     exchange(&router, &runtime, case, cluster, &token);
-                assert_eq!(
-                    reported_role_arn,
-                    role_arn(&role_name),
-                    "case {case:?}: the exchange must report the permanent IAM role ARN the \
-                     credentials authenticate to, got {reported_role_arn:?}"
-                );
                 // The identity the session SIGNS as, which a refusal of its request names it
-                // by — the role identity the exchange reports and the session name it reports.
+                // by — and which is what the exchange reports for the session it minted.
                 let session_arn = session_arn(&role_name, &session_name);
+                assert_eq!(
+                    reported_session_arn, session_arn,
+                    "case {case:?}: the exchange must report the assumed-role identity of the \
+                     session it minted, got {reported_session_arn:?}"
+                );
 
                 // The call the pod then makes with that credential.
                 let answered = iam_as(&router, &runtime, &access_key_id, row.action, &[]);

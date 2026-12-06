@@ -28,6 +28,7 @@ use service_com_amazonaws_eksauth_eksauthfrontend::state::{
 };
 
 use crate::assume_role_for_pod_identity::Harness;
+use crate::assumed_role_user_is_the_session_identity::assumed_role_user_arn_of;
 use crate::identity_authorization::{credential_scope, form_encode, ACCOUNT_KEY};
 
 /// The cluster these rows run in, registered by programming its associations — its own,
@@ -71,8 +72,8 @@ impl Reply {
             .unwrap_or_default()
     }
 
-    /// `assumedRoleUser.arn`, as the response reports it: the ARN of the permanent IAM
-    /// role the vended session speaks for.
+    /// `assumedRoleUser.arn`, as the response reports it: the `sts` assumed-role identity
+    /// of the session the exchange minted.
     fn assumed_role_user_arn(&self) -> &str {
         self.body["assumedRoleUser"]["arn"].as_str().unwrap_or_default()
     }
@@ -334,7 +335,9 @@ const CHAIN_ROWS: &[ChainRow] = &[
 const ACCESS_DENIED_VERDICT: &str = "400 AccessDeniedException";
 
 /// The role session name an assumed-role user id names: everything after its colon.
-fn session_name_of(assume_role_id: &str) -> &str {
+/// `pub(crate)` for the same reason as [`iam_call`]: the suite that reads the assumed-role
+/// user's ARN needs the session name the same id carries.
+pub(crate) fn session_name_of(assume_role_id: &str) -> &str {
     assume_role_id
         .split_once(':')
         .map_or("", |(_role_id, session_name)| session_name)
@@ -495,8 +498,9 @@ async fn one_assumed_role_user_id_answers_the_trust_policy_and_the_response() {
         );
         assert_eq!(
             reply.assumed_role_user_arn(),
-            role_arn(row.target_role),
-            "case {:?}: expected the permanent IAM role ARN of the target role, got {:?}",
+            assumed_role_user_arn_of(&role_arn(row.target_role), &session),
+            "case {:?}: expected the assumed-role ARN of this session of the target role, \
+             got {:?}",
             row.case,
             reply.assumed_role_user_arn()
         );
@@ -623,8 +627,9 @@ async fn the_reported_user_id_is_the_roles_own_id_and_the_session_name() {
         );
         assert_eq!(
             reply.assumed_role_user_arn(),
-            association.role_arn,
-            "case {:?}: expected the permanent IAM role ARN the association names, got {:?}",
+            assumed_role_user_arn_of(&association.role_arn, &session),
+            "case {:?}: expected the assumed-role ARN of this session of the role the \
+             association names, got {:?}",
             row.case,
             reply.assumed_role_user_arn()
         );

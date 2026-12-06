@@ -445,8 +445,8 @@ pub(crate) fn pod_bound_token(
 }
 
 /// Exchange `token` at `AssumeRoleForPodIdentity`, and answer the access key id of the
-/// session, the ARN of the permanent IAM role the answer reports it authenticates to, and
-/// the role session name the answer's `assumeRoleId` names.
+/// session, the ARN of the assumed-role user the answer reports for it, and the role session
+/// name the answer's `assumeRoleId` names.
 pub(crate) fn exchange(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
@@ -471,7 +471,7 @@ pub(crate) fn exchange(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no credentials in {}", answer.text))
         .to_string();
-    let reported_role_arn = answer.body["assumedRoleUser"]["arn"]
+    let reported_session_arn = answer.body["assumedRoleUser"]["arn"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no assumedRoleUser in {}", answer.text))
         .to_string();
@@ -481,7 +481,7 @@ pub(crate) fn exchange(
         .as_str()
         .and_then(|id| id.split_once(':').map(|(_role_id, name)| name.to_string()))
         .unwrap_or_else(|| panic!("case {case:?}: no assumeRoleId in {}", answer.text));
-    (access_key_id, reported_role_arn, session_name)
+    (access_key_id, reported_session_arn, session_name)
 }
 
 /// The `sts` assumed-role identity of the session `session_name` of the role `role_name`,
@@ -607,17 +607,17 @@ fn a_pod_identity_credential_from_the_published_endpoint_carries_the_roles_permi
                     &service_account,
                     &format!("{service_account}-pod"),
                 );
-                let (access_key_id, reported_role_arn, session_name) =
+                let (access_key_id, reported_session_arn, session_name) =
                     exchange(&router, &runtime, case, cluster, &token);
-                assert_eq!(
-                    reported_role_arn,
-                    role_arn(&role_name),
-                    "case {case:?}: the exchange must report the permanent IAM role ARN the \
-                     credentials authenticate to, got {reported_role_arn:?}"
-                );
-                // The identity that session signs AS, which is not what the exchange reports:
-                // the role identity it reports and the session name it reports make it.
+                // The identity that session signs AS, which is what the exchange reports:
+                // the `sts` assumed-role identity of the role the credentials authenticate
+                // to, with the session name the reported id names.
                 let session_arn = session_arn(&role_name, &session_name);
+                assert_eq!(
+                    reported_session_arn, session_arn,
+                    "case {case:?}: the exchange must report the assumed-role identity of the \
+                     session it minted, got {reported_session_arn:?}"
+                );
 
                 // The call the pod then makes with that credential.
                 let listed = iam_as(&router, &runtime, &access_key_id, "ListRoles", &[]);
