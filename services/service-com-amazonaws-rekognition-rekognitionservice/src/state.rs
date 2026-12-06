@@ -81,7 +81,10 @@
 //! the media's own properties absent rather than invented. Where an analysis's detections ARE a
 //! measurement of the pictures, they are measured: a video's SHOTS are the runs of frames that
 //! continue each other and its black stretches are the frames whose own pixels are black, both
-//! in [`video_segments`].
+//! in [`video_segments`]. A video's CELEBRITIES are measured the same way a submitted image's
+//! are: the faces of each measured frame, resolved against the seeded catalogue in
+//! [`celebrity_catalogue`], so a person a video is reported as carrying is one this service
+//! holds and never one inferred from the pixels.
 //!
 //! The one comparison this emulator can make about two STORED faces is IDENTITY:
 //! [`image_signature`] digests what an image is, so two indexed faces can be told to have

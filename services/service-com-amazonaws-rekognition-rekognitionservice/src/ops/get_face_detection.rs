@@ -305,7 +305,7 @@ fn detected_faces(media: &crate::state::video_media::MeasuredMedia) -> Vec<FaceD
         .flat_map(|frame| {
             frame.faces.iter().map(move |face| FaceDetection {
                 timestamp: frame.timestamp_millis,
-                face: Some(face.clone()),
+                face: Some(face.detail.clone()),
             })
         })
         .collect()

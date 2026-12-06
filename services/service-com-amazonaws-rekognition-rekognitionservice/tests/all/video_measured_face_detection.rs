@@ -45,8 +45,8 @@ const CLIP_KEY: &str = "faces/clip.mp4";
 const OPAQUE_KEY: &str = "faces/not-a-video.mp4";
 
 /// The clip's own length and rate. The geometry is the drawn portrait's own.
-const CLIP_FRAMES: u32 = 6;
-const CLIP_RATE: u32 = 3;
+pub(crate) const CLIP_FRAMES: u32 = 6;
+pub(crate) const CLIP_RATE: u32 = 3;
 
 /// The attribute sets a start may ask its analysis for
 /// (`smithy_query(query="shape",shape="Attribute")` holds the values `DEFAULT` and `ALL` among
@@ -66,7 +66,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The portrait every frame of the clip shows: the one centred face the still-image suites
 /// submit, so a face reported for a frame of this clip is the face that picture carries.
-fn portrait() -> Portrait {
+pub(crate) fn portrait() -> Portrait {
     Portrait::one_face()
 }
 
@@ -85,7 +85,10 @@ fn frame_samples() -> (Vec<u8>, u32, u32) {
 /// The fixture clip: [`CLIP_FRAMES`] coded pictures of the drawn portrait, shown [`CLIP_RATE`]
 /// times a second, in an MP4 file — a real H.264 video, encoded with the same codec this
 /// emulator decodes and framed by the workspace's one H.264/MP4 seam.
-fn fixture_clip() -> Vec<u8> {
+///
+/// Shared with the suites of the other analyses that measure the FACES of a stored video, so
+/// each of them is given the same pictures to measure.
+pub(crate) fn fixture_clip() -> Vec<u8> {
     let (rgb, width, height) = frame_samples();
     let mut encoder = ::openh264::encoder::Encoder::with_api_config(
         ::openh264::OpenH264API::from_source(),

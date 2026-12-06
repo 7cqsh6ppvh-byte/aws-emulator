@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCelebrityRecognition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCelebrityRecognition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCelebrityRecognition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting a celebrity recognition of a stored video REPORTS A JOB: the identifier is
+//! resolved to a job this operation's own `Start…` minted, its status is read off the clock,
+//! and the celebrities it reports are the faces that start measured in the media's frames
+//! resolved against the celebrities this service holds
+//! ([`crate::state::celebrity_catalogue`]) — the same resolution `RecognizeCelebrities` makes
+//! for a face of a submitted image, against the same seeded catalogue, so the answer is the
+//! same for every caller and for every read of one job. Nothing is written here.
 //!
 //! ## Shape of an operation
 //!
@@ -139,6 +138,16 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+// Every modelled error this handler answers with is built through this trait, so each one
+// carries its `Code` member beside its `Message`.
+use crate::state::celebrity_catalogue::CelebrityCatalogue;
+use crate::state::face_detection::FaceAppearance;
+use crate::state::modeled_error::ModeledError;
+use crate::state::video_jobs::JobStatus;
+use crate::state::video_media::MeasuredMedia;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -211,20 +220,199 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        // Reporting a job reads this service's own store and nothing of the request beyond its
+        // modelled members, so no request metadata is needed here.
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCelebrityRecognition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCelebrityRecognitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCelebrityRecognition"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetCelebrityRecognitionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Reporting a stored-video analysis job is one sequence for the whole `Get…` family —
+        // the identifier resolved to a job of THIS analysis, the status the clock owes it, then
+        // the page of results asked for — so it is run from [`crate::state::video_report`]
+        // rather than written out here. Nothing is written: this operation reports a job, and a
+        // job's status is the same for the caller that polls it and the caller that does not.
+        let reported =
+            crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
+                .map_err(not_reported)?;
+
+        // "GetCelebrityRecognition returns detected celebrities and the time(s) they are
+        // detected": each face this job's own start measured in a frame of its media, resolved
+        // against the celebrities this service holds, and a face the catalogue names nobody for
+        // is left out — "no information is returned for faces not recognized as celebrities".
+        // The resolution is a READ of seeded state, so one job answers the same however often it
+        // is read, and the guard is held for the resolution alone — bounded by the frames the
+        // start measured, the faces it measured in one of them and the entries the catalogue
+        // holds, all three of them ceilings of this service rather than the request's to choose.
+        let recognised: Vec<CelebrityRecognition> = {
+            let held = state.lock();
+            reported
+                .job
+                .media
+                .as_ref()
+                .map(|media| recognised_celebrities(&held.celebrities, media))
+                .unwrap_or_default()
+        };
+        // The order the request asked for, which is the order the page below is cut from. The
+        // page is computed whatever the results hold, because WHICH of them a caller is served
+        // is the request's to say: a `NextToken` no page of this analysis minted is refused
+        // either way.
+        let recognised = sorted(recognised, input.sort_by.as_deref());
+        let page = crate::state::video_report::results_page(
+            ANALYSIS,
+            &recognised,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .map_err(not_reported)?;
+
+        // "To get the results of the celebrity recognition analysis, first check that the status
+        // value published to the Amazon SNS topic is SUCCEEDED": the results of an analysis that
+        // is still running are not reported, and neither is a cursor into them or what was
+        // measured of the media.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
+        let (celebrities, next_token) = match reported.status {
+            JobStatus::Succeeded => (Some(page.results), page.next_token),
+            JobStatus::InProgress => (None, None),
+        };
+
+        Ok(GetCelebrityRecognitionOutput {
+            // "The current status of the celebrity recognition job", which is the clock's answer.
+            job_status: Some(reported.status.modeled().to_string()),
+            // "If the job fails, StatusMessage provides a descriptive error message": no job of
+            // this service fails, so nothing describes one.
+            status_message: None,
+            // "Information about a video that Amazon Rekognition Video analyzed" — the codec,
+            // format, duration, frame rate and pixel dimensions the media the job runs on
+            // declares ([`crate::state::video_media`]). Media this process could not read
+            // measured none of it, so for such a job the member stays absent.
+            video_metadata: measured.map(|media| media.metadata.clone()),
+            next_token,
+            celebrities,
+            // The job's own identity, as the start that minted it recorded it.
+            job_id: Some(reported.job.job_id.clone()),
+            video: Some(reported.job.video.modeled()),
+            job_tag: reported.job.job_tag.clone(),
+        })
     }
+}
+
+/// The analysis whose jobs this operation reports: the `Start…` operation that minted them.
+///
+/// "Analysis is started by a call to StartCelebrityRecognition which returns a job identifier
+/// (JobId)", so the jobs this operation can report are that operation's, and an identifier
+/// minted by another analysis of the family names none of them.
+const ANALYSIS: &str = "StartCelebrityRecognition";
+
+/// The `CelebrityRecognitionSortBy` value that sorts the reported array BY CELEBRITY: "specify
+/// ID to sort by the celebrity identifier" (the member's own documentation). The other value
+/// the enum admits, `TIMESTAMP`, is the order the array is in already, and is also the order a
+/// request that chose no sorting is served in: "by default, the Celebrities array is sorted by
+/// time (milliseconds from the start of the video)".
+const SORT_BY_ID: &str = "ID";
+
+/// The celebrities a finished job reports: one element per face the detector located in a
+/// measured frame AND the catalogue names a person for, each carrying the moment of the media
+/// that frame was taken at.
+///
+/// The faces of one frame are resolved as one picture's faces are — the entry a face resembles
+/// most of those no larger face of that frame has taken, so one person is named once per frame
+/// — which is the resolution `RecognizeCelebrities` makes for a submitted image. The frames
+/// are measured in the order of the media's own timeline, so the array is sorted by the time
+/// each celebrity was recognised without anything being re-ordered here.
+fn recognised_celebrities(
+    catalogue: &CelebrityCatalogue,
+    media: &MeasuredMedia,
+) -> Vec<CelebrityRecognition> {
+    let mut recognised: Vec<CelebrityRecognition> = Vec::new();
+    for frame in &media.frames {
+        let appearances: Vec<FaceAppearance> = frame
+            .faces
+            .iter()
+            .map(|face| face.appearance.clone())
+            .collect();
+        for (face, identified) in frame.faces.iter().zip(catalogue.identify(&appearances)) {
+            let Some(entry) = identified else {
+                continue;
+            };
+            recognised.push(CelebrityRecognition {
+                // "The time, in milliseconds from the start of the video, that the celebrity was
+                // recognized", which is the moment of the media the measured frame was taken at.
+                timestamp: frame.timestamp_millis,
+                celebrity: Some(CelebrityDetail {
+                    urls: Some(entry.entry().urls()),
+                    name: Some(entry.entry().name().to_string()),
+                    id: Some(entry.entry().id().to_string()),
+                    // "The confidence, in percentage, that Amazon Rekognition has that the
+                    // recognized face is the celebrity": the resemblance measured between this
+                    // face and the entry's reference face.
+                    confidence: Some(entry.match_confidence()),
+                    // "Bounding box around the BODY of a celebrity": nothing in this process
+                    // locates a body, so the member stays absent rather than carrying the box of
+                    // the face, which `Face.BoundingBox` already reports.
+                    bounding_box: None,
+                    // "Face details for the recognized celebrity" — and
+                    // "GetCelebrityRecognition only returns the default facial attributes
+                    // (BoundingBox, Confidence, Landmarks, Pose, and Quality)", which are
+                    // exactly the members this detector measures off a frame's pixels.
+                    face: Some(face.detail.clone()),
+                    known_gender: Some(entry.entry().known_gender()),
+                }),
+            });
+        }
+    }
+    recognised
+}
+
+/// The reported array in the order `sort_by` asks for: by the celebrity's identifier when the
+/// request asked for that, and otherwise in the order the recognitions were made, which is by
+/// the time of the media each was recognised at.
+///
+/// The sort is STABLE, so sorting by celebrity keeps each person's own recognitions in the order
+/// of the media's timeline.
+fn sorted(
+    mut recognised: Vec<CelebrityRecognition>,
+    sort_by: Option<&str>,
+) -> Vec<CelebrityRecognition> {
+    if sort_by == Some(SORT_BY_ID) {
+        recognised.sort_by(|left, right| celebrity_id(left).cmp(celebrity_id(right)));
+    }
+    recognised
+}
+
+/// The identifier of the celebrity one recognition names, as the sorting by celebrity orders the
+/// array on.
+fn celebrity_id(recognition: &CelebrityRecognition) -> &str {
+    recognition
+        .celebrity
+        .as_ref()
+        .and_then(|celebrity| celebrity.id.as_deref())
+        .unwrap_or_default()
+}
+
+/// The modelled answer for a job this operation did not report: one modelled error per reason,
+/// each carrying the reason's own message.
+fn not_reported(reason: crate::state::video_report::NotReported) -> GetCelebrityRecognitionError {
+    use crate::state::video_report::NotReported;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotReported::UnknownJob(_) => {
+            GetCelebrityRecognitionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException::with_message(message),
+            )
+        }
+        NotReported::InvalidPaginationToken(_) => {
+            GetCelebrityRecognitionErrorModeled::InvalidPaginationTokenException(
+                InvalidPaginationTokenException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

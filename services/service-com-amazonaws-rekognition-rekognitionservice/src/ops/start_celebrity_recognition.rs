@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartCelebrityRecognition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartCelebrityRecognition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartCelebrityRecognition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starting a celebrity recognition on a stored video RECORDS A JOB: the video the request
+//! names is confirmed against this emulator's own Amazon S3, the faces its sampled frames
+//! carry are measured, the request and that measurement are written to this service's
+//! video-job store ([`crate::state::video_jobs`]) and the `JobId` that store keyed it by is
+//! what the caller gets back, so the same token sent again answers with that same job rather
+//! than starting a second one. WHICH PEOPLE those measured faces are is the business of
+//! `GetCelebrityRecognition`, which resolves each of them against the celebrities this service
+//! holds ([`crate::state::celebrity_catalogue`]) the same way `RecognizeCelebrities` resolves
+//! a face of a submitted image.
 //!
 //! ## Shape of an operation
 //!
@@ -111,6 +112,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Every modelled error this handler answers with is built through this trait, so each
+// one carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -187,18 +192,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartCelebrityRecognition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartCelebrityRecognitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartCelebrityRecognition"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartCelebrityRecognitionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Starting a stored-video analysis is one sequence for the whole `Start…` family —
+        // the token it may already have committed, the object store's answer about the
+        // video, the ceiling on running jobs, then the job record — so it is run from
+        // [`crate::state::video_analysis`] rather than written out here.
+        let job_id = crate::state::video_analysis::start(
+            &state,
+            ctx,
+            crate::state::video_analysis::StartRequest {
+                analysis: Self::NAME,
+                video: &input.video,
+                client_request_token: input.client_request_token.as_deref(),
+                job_tag: input.job_tag.as_deref(),
+                notification_channel: input.notification_channel.as_ref(),
+                // The FACES the video's frames carry ARE measured here, by the geometric
+                // detector `DetectFaces` runs over a still image: a recognised celebrity of a
+                // video is one of those faces resolved against the celebrities this service
+                // holds, so the faces are what the analysis measures off the media.
+                measurement: crate::state::video_media::Measurement::Faces,
+                // This operation models no member that configures its analysis beyond the ones
+                // the whole family carries, so there is nothing of its own to record.
+                parameters: Vec::new(),
+            },
+        )
+        .await
+        .map_err(not_started)?;
+
+        // "StartCelebrityRecognition returns a job identifier (JobId) which you use to get the
+        // results of the analysis", and that is the response's only member.
+        Ok(StartCelebrityRecognitionOutput {
+            job_id: Some(job_id),
+        })
     }
+}
+
+/// The modelled answer for a start this operation did not carry out: one modelled error per
+/// reason, each carrying the reason's own message.
+fn not_started(
+    reason: crate::state::video_analysis::NotStarted,
+) -> StartCelebrityRecognitionError {
+    use crate::state::video_analysis::NotStarted;
+    use crate::state::video_source::UnreachableVideo;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotStarted::IdempotentParameterMismatch(_) => {
+            StartCelebrityRecognitionErrorModeled::IdempotentParameterMismatchException(
+                IdempotentParameterMismatchException::with_message(message),
+            )
+        }
+        NotStarted::ConcurrencyLimitReached(_) => {
+            StartCelebrityRecognitionErrorModeled::LimitExceededException(
+                LimitExceededException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
+            StartCelebrityRecognitionErrorModeled::InvalidParameterException(
+                InvalidParameterException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Unreadable(_)) => {
+            StartCelebrityRecognitionErrorModeled::InvalidS3ObjectException(
+                InvalidS3ObjectException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

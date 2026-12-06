@@ -24,9 +24,11 @@
 //! 3. **What a frame carries** — the frames the analysis SAMPLES ([`FRAME_SAMPLE_INTERVAL`])
 //!    are measured by the same detectors this service runs over a still image: the labels of
 //!    the entities in them ([`super::label_detection::labels_in_decoded_frame`]) and the faces
-//!    located in them ([`super::face_detection::faces_in_decoded_image`]). A label or a face
-//!    reported for a frame of a video is therefore the one that frame would be reported with
-//!    as an image. An analysis of the video's own SEGMENTS measures how each sampled frame is
+//!    located in them ([`super::face_detection::measured_faces_in_decoded_image`]). A label or
+//!    a face reported for a frame of a video is therefore the one that frame would be reported
+//!    with as an image, and a measured face is kept with the appearance of its own pixels, so
+//!    an analysis that resolves a face against an identity this service holds resolves the face
+//!    that was measured. An analysis of the video's own SEGMENTS measures how each sampled frame is
 //!    LIT instead ([`super::video_segments::appearance_of_decoded_frame`]), which is what the
 //!    runs of frames continuing each other and the black stretches are read off. Each sampled
 //!    frame keeps the moment of the media it was taken at, which is what a reported detection's
@@ -58,7 +60,7 @@ use std::time::{Duration, Instant};
 use ::openh264::formats::YUVSource;
 use ::service_common::h264_mp4;
 
-use crate::ops::types::{FaceDetail, GeneralLabelsSettings, Label, VideoMetadata};
+use crate::ops::types::{GeneralLabelsSettings, Label, VideoMetadata};
 
 /// The most frames one analysis measures labels in.
 ///
@@ -127,7 +129,10 @@ pub enum Measurement {
         settings: Option<GeneralLabelsSettings>,
     },
     /// The media's properties and the FACES located in its sampled frames, as the geometric
-    /// detector behind `DetectFaces` measures one.
+    /// detector behind `DetectFaces` measures one: the members each face reports, and the
+    /// appearance of its own pixels beside them. It is what every analysis OF THE FACES of a
+    /// video measures — the one that reports the faces themselves, and the one that resolves
+    /// each of them against an identity this service holds.
     Faces,
     /// The media's properties and how each of its sampled frames is LIT, which is what a
     /// segment analysis reads its shots and its black stretches off
@@ -170,7 +175,7 @@ impl Measurement {
                 );
             }
             Self::Faces => {
-                measured.faces = super::face_detection::faces_in_decoded_image(frame);
+                measured.faces = super::face_detection::measured_faces_in_decoded_image(frame);
             }
             Self::Segments {
                 max_pixel_threshold,
@@ -204,9 +209,11 @@ pub struct MeasuredFrame {
     /// The labels of the entities measured in this frame, as `DetectLabels` reports them for
     /// a still image. Empty for an analysis that measures something else off a frame.
     pub labels: Vec<Label>,
-    /// The faces located in this frame, as `DetectFaces` reports them for a still image.
+    /// The faces located in this frame, as `DetectFaces` reports them for a still image, each
+    /// beside the appearance of its own pixels — the one measurement two faces can be compared
+    /// by, which is how a face of a frame is resolved against an identity this service holds.
     /// Empty for an analysis that measures something else off a frame.
-    pub faces: Vec<FaceDetail>,
+    pub faces: Vec<super::face_detection::MeasuredFace>,
     /// How this frame is LIT, for the analysis that reads a video's segments off its pictures.
     /// `None` for an analysis that measures something else off a frame.
     pub appearance: Option<super::video_segments::FrameAppearance>,

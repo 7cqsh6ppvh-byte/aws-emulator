@@ -78,6 +78,11 @@ pub(crate) struct Analysis {
 /// `Start…`/`Get…` pair is still a 501 stub are left out: they mint no identifier to read back.
 pub(crate) const FAMILY: &[Analysis] = &[
     Analysis {
+        start: "StartCelebrityRecognition",
+        get: "GetCelebrityRecognition",
+        extra: &[],
+    },
+    Analysis {
         start: "StartContentModeration",
         get: "GetContentModeration",
         extra: &[],
