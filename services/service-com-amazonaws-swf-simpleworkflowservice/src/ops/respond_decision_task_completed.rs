@@ -97,6 +97,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use ::std::collections::HashSet;
+
 use ::aws_smithy_types::DateTime;
 
 use crate::state::{Domain, EventAttributes};
@@ -488,6 +490,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied and dispatched once the store lock is given back: the invocation is served
         // by this same process, and nothing of its outcome is decided here.
         let mut lambda_tasks: Vec<crate::state::LambdaTask> = Vec::new();
+        // The ids this completion's decisions have taken for new work of the run, carried
+        // across the whole list rather than re-read from the run each time.
+        let mut claimed = ClaimedIds::default();
         for decision in &decisions {
             // A closed run's history takes no further events, so the decisions after one
             // that closed the run are not applied.
@@ -533,6 +538,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &domain_name,
                 &region,
                 &mut lambda_tasks,
+                &mut claimed,
             );
         }
 
@@ -986,6 +992,21 @@ fn operation_not_permitted_event(
     }
 }
 
+/// The ids the decisions of ONE completion have already taken for new work of the run.
+///
+/// A decision that gives the run work to wait on takes an id for it — an activity task's
+/// `activityId`, a timer's `timerId`, a Lambda task's `id` — and a second decision naming
+/// an id that is already taken is refused with that decision's own "already in use" cause
+/// instead of being applied. A decider composes one decision list from ONE history, so
+/// the id an earlier decision of that list took is in use for every later decision of the
+/// same list, whatever became of the work it was taken for in the meantime.
+#[derive(Debug, Default)]
+struct ClaimedIds {
+    activity_ids: HashSet<String>,
+    timer_ids: HashSet<String>,
+    lambda_ids: HashSet<String>,
+}
+
 /// Apply ONE decision of a completed decision task to the run `key` names.
 ///
 /// Every outcome is an event of a stored history: the one the decision's own doc gives
@@ -1002,11 +1023,12 @@ fn apply_decision(
     domain_name: &str,
     region: &str,
     lambda_tasks: &mut Vec<crate::state::LambdaTask>,
+    claimed: &mut ClaimedIds,
 ) {
     match decision.decision_type.as_str() {
         "ScheduleActivityTask" => {
             if let Some(attributes) = &decision.schedule_activity_task_decision_attributes {
-                schedule_activity_task(domain, key, attributes, completed_event_id, at);
+                schedule_activity_task(domain, key, attributes, completed_event_id, at, claimed);
             }
         }
         "RequestCancelActivityTask" => {
@@ -1126,7 +1148,7 @@ fn apply_decision(
         }
         "StartTimer" => {
             if let Some(attributes) = &decision.start_timer_decision_attributes {
-                start_timer(domain, key, attributes, completed_event_id, at);
+                start_timer(domain, key, attributes, completed_event_id, at, claimed);
             }
         }
         "CancelTimer" => {
@@ -1163,6 +1185,7 @@ fn apply_decision(
                     at,
                     domain_name,
                     region,
+                    claimed,
                 ));
             }
         }
@@ -1200,6 +1223,7 @@ fn schedule_activity_task(
     attributes: &ScheduleActivityTaskDecisionAttributes,
     completed_event_id: i64,
     at: DateTime,
+    claimed: &mut ClaimedIds,
 ) {
     let failed = |domain: &mut Domain, cause: &str| {
         record(
@@ -1227,10 +1251,13 @@ fn schedule_activity_task(
         failed(domain, CAUSE_ACTIVITY_TYPE_DEPRECATED);
         return;
     }
-    if domain
-        .executions
-        .get(key)
-        .is_some_and(|execution| execution.open_activity_task(&attributes.activity_id).is_some())
+    // The `activityId` is taken when an activity task of this run holds it — one in
+    // flight, or one an earlier decision of this same list scheduled.
+    if claimed.activity_ids.contains(&attributes.activity_id)
+        || domain
+            .executions
+            .get(key)
+            .is_some_and(|execution| execution.open_activity_task(&attributes.activity_id).is_some())
     {
         failed(domain, CAUSE_ACTIVITY_ID_ALREADY_IN_USE);
         return;
@@ -1291,6 +1318,7 @@ fn schedule_activity_task(
     );
     execution.open_activity_tasks += 1;
     execution.latest_activity_task_timestamp = Some(at);
+    claimed.activity_ids.insert(attributes.activity_id.clone());
 }
 
 /// A `RequestCancelActivityTask` decision: "Attempts to cancel a previously scheduled
@@ -1355,11 +1383,16 @@ fn start_timer(
     attributes: &StartTimerDecisionAttributes,
     completed_event_id: i64,
     at: DateTime,
+    claimed: &mut ClaimedIds,
 ) {
     let Some(execution) = domain.executions.get_mut(key) else {
         return;
     };
-    if execution.open_timer(&attributes.timer_id).is_some() {
+    // The `timerId` is taken when a timer of this run holds it — one still running, or
+    // one an earlier decision of this same list started.
+    if claimed.timer_ids.contains(&attributes.timer_id)
+        || execution.open_timer(&attributes.timer_id).is_some()
+    {
         execution.append_event(
             at,
             EventAttributes::StartTimerFailed(StartTimerFailedEventAttributes {
@@ -1382,6 +1415,7 @@ fn start_timer(
         }),
     );
     execution.open_timers += 1;
+    claimed.timer_ids.insert(attributes.timer_id.clone());
 }
 
 /// A `CancelTimer` decision: "Cancels a previously started timer and records a
@@ -1948,7 +1982,7 @@ fn resolve_run_config(
 }
 
 /// A `ScheduleLambdaFunction` decision: the Lambda task is recorded as scheduled
-/// (`LambdaFunctionScheduled`), and an `id` already in flight is `ID_ALREADY_IN_USE`.
+/// (`LambdaFunctionScheduled`), and an `id` already taken is `ID_ALREADY_IN_USE`.
 ///
 /// A Lambda task runs under the IAM role attached to the execution — `lambdaRole`, "the
 /// IAM role to attach to this workflow execution ... In order for this workflow execution
@@ -1961,6 +1995,7 @@ fn resolve_run_config(
 /// carries it, and the invocation and the terminal event it records are
 /// [`crate::state::LambdaTask`]'s. A task that was not scheduled at all, and one that could
 /// not start, are answered `None` — there is nothing left in flight to invoke for.
+#[allow(clippy::too_many_arguments)]
 fn schedule_lambda_function(
     domain: &mut Domain,
     key: &(String, String),
@@ -1969,9 +2004,15 @@ fn schedule_lambda_function(
     at: DateTime,
     domain_name: &str,
     region: &str,
+    claimed: &mut ClaimedIds,
 ) -> Option<crate::state::LambdaTask> {
     let execution = domain.executions.get_mut(key)?;
-    if execution.open_lambda_function(&attributes.id).is_some() {
+    // The `id` is taken when a Lambda task of this run holds it — one in flight, or one
+    // an earlier decision of this same list scheduled, whose own invocation may already
+    // have ended by the time the rest of the list is applied.
+    if claimed.lambda_ids.contains(&attributes.id)
+        || execution.open_lambda_function(&attributes.id).is_some()
+    {
         execution.append_event(
             at,
             EventAttributes::ScheduleLambdaFunctionFailed(
@@ -1998,6 +2039,7 @@ fn schedule_lambda_function(
         }),
     );
     execution.open_lambda_functions += 1;
+    claimed.lambda_ids.insert(attributes.id.clone());
 
     if execution.effective_config.lambda_role.is_none() {
         execution.append_event(

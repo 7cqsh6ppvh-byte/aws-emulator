@@ -55,6 +55,18 @@ mod unpermitted_decisions;
 #[path = "respond_decision_task_completed/a_close_batched_with_new_work.rs"]
 mod a_close_batched_with_new_work;
 
+/// The lists that take ONE id twice for new work of the run, where the second use is
+/// refused with that decision's own "already in use" cause — a module of THIS suite for
+/// the same reason the three above are.
+#[path = "respond_decision_task_completed/an_id_taken_earlier_in_the_same_list.rs"]
+mod an_id_taken_earlier_in_the_same_list;
+
+/// What the service reports back to a run about the child it asked for, and the decision
+/// task that report gets it — a module of THIS suite for the same reason the three above
+/// are.
+#[path = "respond_decision_task_completed/a_child_run_the_parent_is_told_about.rs"]
+mod a_child_run_the_parent_is_told_about;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("decider-wf", "1.0");
 
@@ -1348,8 +1360,9 @@ async fn the_child_policy_reaches_the_children_of_a_terminated_parent_only() {
                 )
                 .await;
         } else {
-            // The child start gave the parent no new decision task — it is waiting on
-            // its child — so a signal is what gives it the task it closes itself in.
+            // The child start got the parent a decision task carrying the service's
+            // report that the child started; a signal gives the parent something to
+            // decide about, and it closes itself in the task it is handed.
             emulator
                 .ok(
                     &case,
@@ -1510,14 +1523,16 @@ async fn a_deep_chain_of_child_runs_is_terminated_without_recursing_on_the_chain
     seed(&emulator, domain).await;
     let root = start(&emulator, "deep chain", domain, "root", json!({})).await;
 
-    // At every step exactly one decision task is waiting: the one the newly started
-    // child begins with, since starting a child gives its parent no new task. The
-    // child's `runId` is read off the parent that started it, which is the only place
-    // the service reports it.
-    let mut deepest = ("root".to_string(), root.clone());
+    // Each run of the chain decides on a task list of its own, so the poll that gives the
+    // chain its next link always addresses the deepest run: starting a child gets its
+    // parent a decision task too (the service's report that the child started), and both
+    // would otherwise wait on one shared list. The child's `runId` is read off the parent
+    // that started it, which is the only place the service reports it.
+    let mut deepest = ("root".to_string(), root.clone(), DECIDER_LIST.to_string());
     for depth in 1..=DEPTH {
-        let token = poll_token(&emulator, "deep chain", domain, DECIDER_LIST).await;
+        let token = poll_token(&emulator, "deep chain", domain, &deepest.2).await;
         let child = format!("child-{depth}");
+        let lane = format!("lane-{depth}");
         respond(
             &emulator,
             "deep chain",
@@ -1527,6 +1542,7 @@ async fn a_deep_chain_of_child_runs_is_terminated_without_recursing_on_the_chain
                 "startChildWorkflowExecutionDecisionAttributes": {
                     "workflowType": { "name": WORKFLOW_TYPE.0, "version": WORKFLOW_TYPE.1 },
                     "workflowId": child,
+                    "taskList": { "name": lane },
                 },
             }]),
             json!({}),
@@ -1545,7 +1561,7 @@ async fn a_deep_chain_of_child_runs_is_terminated_without_recursing_on_the_chain
             &started,
             "/childWorkflowExecutionStartedEventAttributes/workflowExecution/runId",
         );
-        deepest = (child, child_run);
+        deepest = (child, child_run, lane);
     }
 
     let described = describe(&emulator, "deep chain", domain, &deepest.0, &deepest.1).await;

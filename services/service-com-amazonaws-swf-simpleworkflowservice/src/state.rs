@@ -846,9 +846,13 @@ impl EventAttributes {
             },
             // Everything else a decider has to act on but that takes nothing out of
             // flight: what arrived from outside the run, and what a child or an external
-            // run reported back.
+            // run reported back — including the report that the child run a decision
+            // only ASKED for ("requests that a child workflow execution be started") did
+            // start, which is the service's own answer to that request and not something
+            // the decision itself established.
             Self::WorkflowExecutionSignaled(_)
             | Self::WorkflowExecutionCancelRequested(_)
+            | Self::ChildWorkflowExecutionStarted(_)
             | Self::ChildWorkflowExecutionCompleted(_)
             | Self::ChildWorkflowExecutionFailed(_)
             | Self::ChildWorkflowExecutionCanceled(_)
@@ -879,7 +883,6 @@ impl EventAttributes {
             | Self::MarkerRecorded(_)
             | Self::TimerStarted(_)
             | Self::StartChildWorkflowExecutionInitiated(_)
-            | Self::ChildWorkflowExecutionStarted(_)
             | Self::SignalExternalWorkflowExecutionInitiated(_)
             | Self::RequestCancelExternalWorkflowExecutionInitiated(_)
             | Self::LambdaFunctionScheduled(_)
