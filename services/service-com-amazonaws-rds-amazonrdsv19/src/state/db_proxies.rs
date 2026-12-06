@@ -734,6 +734,16 @@ pub struct DbProxyRecord {
     pub status: String,
     /// The status change the clock owes this record, if any.
     pub pending_status: Option<PendingStatus>,
+    /// The instant the clock makes — or made — this proxy READY for the first time: the due
+    /// instant of the provisioning transition it was stored with. What a resource provisioned
+    /// FROM this proxy — an endpoint a caller adds to it — charges its own span from
+    /// ([`super::provisioning_to`]), which is why it is RECORDED rather than read off the
+    /// clock when it is wanted: a span charged from the instant somebody asked would be
+    /// charged once per call instead of once per dependency level, and the chain a client
+    /// polls would cost it a poll interval at every level however long the proxy had been
+    /// ready. It is the same instant every other record of this store keeps for the same
+    /// reason ([`super::DbInstanceRecord::ready_at`]).
+    pub ready_at: Instant,
     /// `CreatedDate`.
     pub created_date: ::aws_smithy_types::DateTime,
     /// `UpdatedDate`.
@@ -769,17 +779,19 @@ impl DbProxyRecord {
         self.status == DB_PROXY_STATUS_DELETING
     }
 
-    /// The instant from which the proxy is ready to pool connections: NOW for one already
-    /// reporting [`DB_PROXY_STATUS_AVAILABLE`], else the instant the clock owes it that
-    /// status at.
+    /// The instant from which the proxy is ready to pool connections: the instant it BECAME
+    /// ready for a proxy that owes the clock nothing, else the instant the clock owes it its
+    /// next status at.
     ///
     /// What a TARGET's health waits for, because a target is reached through the proxy: the
     /// registration a caller makes against a proxy that is still coming up comes into force
-    /// no earlier than the proxy itself does.
+    /// no earlier than the proxy itself does. And what an endpoint a caller ADDS to the proxy
+    /// charges its own span from, which is why a settled proxy answers the instant on its
+    /// record and never the instant of the call that read it: see [`Self::ready_at`].
     pub fn available_at(&self) -> Instant {
         match self.pending_status.as_ref() {
             Some(pending) => pending.due_at,
-            None => Instant::now(),
+            None => self.ready_at,
         }
     }
 

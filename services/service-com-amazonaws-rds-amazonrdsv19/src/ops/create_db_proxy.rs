@@ -313,7 +313,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let engine_family = input.engine_family;
             // A new proxy is not ready to handle requests yet: it reports `creating` and
             // reaches `available` on its own. The due instant is stored on the record —
-            // nothing sleeps.
+            // nothing sleeps — and so is the instant it makes the proxy ready, which is what
+            // a resource provisioned from this proxy charges its own span from
+            // (`crate::state::provisioning_to`): one span per dependency level, counted from
+            // the proxy's readiness rather than from the call that reads it.
+            let (provisioning, ready_at) =
+                crate::state::provisioning_to(crate::state::DB_PROXY_STATUS_AVAILABLE, None);
             crate::state::DbProxyRecord {
                 name: input.db_proxy_name,
                 region: region.clone(),
@@ -342,9 +347,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 endpoint_host: crate::state::mint_endpoint_host(mint),
                 served_endpoint: None,
                 status: crate::state::DB_PROXY_STATUS_CREATING.to_string(),
-                pending_status: Some(crate::state::PendingStatus::in_a_moment(
-                    crate::state::DB_PROXY_STATUS_AVAILABLE,
-                )),
+                pending_status: Some(provisioning),
+                ready_at,
                 created_date: now,
                 updated_date: now,
                 // The proxy's one target group comes up with the proxy, with the connection
