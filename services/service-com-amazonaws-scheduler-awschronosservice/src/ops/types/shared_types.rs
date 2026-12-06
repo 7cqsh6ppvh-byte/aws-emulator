@@ -78,7 +78,18 @@ pub struct RetryPolicy {
     pub maximum_retry_attempts: Option<i32>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.scheduler#EcsParameters")]
+// `skip_validation = ["Tags"]`: the tags an ECS target's parameters carry are judged by the
+// SERVICE rather than by the request boundary, so this member's modelled constraint traits
+// are kept off the boundary walk and `crate::state::ecs_tags` takes their place — the
+// recorded behaviour is that a tag VALUE is held to no length at all (a 257-character value
+// is stored and read back unchanged) while a tag KEY over 128 characters is refused in the
+// service's own sentence, neither of which is what the model's `TagMap` key and value shapes
+// declare. `skip_validation` drops only this member's traits, so every other member of
+// `EcsParameters` keeps the bound the model gives it and is still refused at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.scheduler#EcsParameters",
+    skip_validation = ["Tags"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct EcsParameters {
     pub task_definition_arn: String,

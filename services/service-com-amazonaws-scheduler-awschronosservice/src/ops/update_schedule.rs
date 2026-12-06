@@ -302,6 +302,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.
             .or_else(|| crate::state::ecs_target_violation(&input.target))
+            // The same rules about the TAGS an ECS target's parameters carry: an update that
+            // would leave a task tagged with a key past the service's cap, or with more tags
+            // than the member admits, is refused rather than applied — and a tag VALUE of any
+            // length is applied, because this service holds one to no bound
+            // (`crate::state::ecs_tags`).
+            .or_else(|| crate::state::ecs_tags_violation(&input.target))
             // The same requirement about WHERE the dead-letter queue lives: an update that
             // would leave a schedule pointing at a queue outside the Region the request was
             // made in is refused rather than applied, since this service makes that

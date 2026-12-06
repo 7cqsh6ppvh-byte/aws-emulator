@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. Return `Some(op)` to route one yourself. Taken here
+//!   twice: every modelled operation is served through this service's own table of
+//!   wrapped operations, and a request that left out a `@required` query-bound member is
+//!   handed to the operation whose route it addressed ([`required_query_route`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -93,6 +96,7 @@
 
 mod clause_order;
 mod error_detail;
+mod required_query_route;
 pub(crate) mod validation;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -335,9 +339,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // and the operation it names is the one served — wrapped in `StatedPerOperation` so
         // a refused request is worded the way this service words it. A key the model does
         // not name resolves to `None` here exactly as it does in the generated table, so
-        // the router's routing-error path is unchanged.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.stated.get(key)
+        // the router's routing-error path is unchanged — except for the ONE class of
+        // request whose route the framework withholds although this model binds it to
+        // exactly one operation: one leaving out a `@required` query-bound member, which is
+        // that operation's request and is refused as such ([`required_query_route`]).
+        match self.entry.protocol().routing_key(req) {
+            Ok(key) => self.stated.get(key),
+            Err(_) => required_query_route::addressed_operation(&self.stated, req),
+        }
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

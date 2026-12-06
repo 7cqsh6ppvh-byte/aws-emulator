@@ -27,9 +27,12 @@
 //!    demand a whole-string match (`service_common::validation::unanchored`), with the ARN
 //!    PARTITION stated the way this service's own validator prints it
 //!    ([`PRINTED_PARTITION`]);
-//! 4. an enum's value set is listed as the service's OWN validator lists it, which for
-//!    several of this service's enums is not the order the public model declares them in
-//!    ([`REPORTED_VALUE_SETS`]);
+//! 4. an enum's value set is listed in the order the front door's own TABLE of those values
+//!    is walked, which for several of this service's enums is not the order the public model
+//!    declares them in — the shared derivation
+//!    (`service_common::validation_message::in_hashed_enum_order`), applied to EVERY
+//!    enumerated type of this model rather than to a table of the ones a report happened to
+//!    cite;
 //! 5. a constraint broken by a list ELEMENT is stated once at the LIST member — no position
 //!    and no `member` step — quoting the list the caller sent and nesting the ELEMENT
 //!    shape's WHOLE declared constraint set inside `Member must satisfy constraint: [ … ]`.
@@ -64,7 +67,7 @@ use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
 use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating_quoting_withholding, element_constraint_set,
-    element_set_requirement, in_stated_enum_order, requirement, StatedEnumValueSets,
+    element_set_requirement, in_hashed_enum_order, requirement,
 };
 use ::smithy_server_runtime::{Refusal, Refused};
 
@@ -75,36 +78,27 @@ use ::smithy_server_runtime::{Refusal, Refused};
 /// alone.
 pub(super) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The value sets this service's own validator REPORTS, keyed by the set the public Smithy
-/// model declares (rule 4).
+/// The order an enumerated type's admissible values are LISTED in when a refusal states the
+/// set (rule 4): the shared derivation, computed from the values themselves.
 ///
-/// A value set is identified by the values it holds, because a runtime [`Violation`] carries
-/// the set rather than the shape it came from, so every member targeting one enum — of any
-/// operation, at any depth — is reported with the one order. Every enum NOT listed here is
-/// reported exactly as the model declares it — `ScheduleState` and `AssignPublicIp`
-/// (`[ENABLED, DISABLED]`), `ScheduleGroupState` (`[ACTIVE, DELETING]`),
-/// `PlacementStrategyType` (`[random, spread, binpack]`) and `PropagateTags`
-/// (`[TASK_DEFINITION]`) (`smithy_query(query="shape", shape="<Enum>")` for each).
+/// A listing is the order the table of those values is walked — each value's bucket
+/// ascending, the bucket being the low bits of the value's own string hash, and two values
+/// sharing a bucket read from the head each was pushed onto, so the later-declared of the two
+/// comes first (`service_common::validation_message::hashed_enum_order`). Because it is
+/// computed from the values, it belongs to the enumerated TYPE rather than to a member, an
+/// operation or a nesting depth: every member targeting one enum is listed alike, and an enum
+/// this model gains is listed without a row anywhere. It reproduces this service's recorded
+/// listings — `ActionAfterCompletion` as `[DELETE, NONE]`, `LaunchType` as
+/// `[FARGATE, EXTERNAL, EC2]`, `PlacementConstraintType` as
+/// `[memberOf, distinctInstance]`, `FlexibleTimeWindowMode` as `[FLEXIBLE, OFF]`, and
+/// `ScheduleState` / `AssignPublicIp` as the model's own `[ENABLED, DISABLED]` — which the
+/// tests below pin against the model rather than against a second hand list.
 ///
-/// Only the REPORTED order changes — which values a request may carry stays the model's,
-/// which is what the boundary walk enforces.
-const REPORTED_VALUE_SETS: &StatedEnumValueSets<'static> = &[
-    // `ActionAfterCompletion`. The model declares `[NONE, DELETE]`; the recorded refusal of
-    // a value outside it lists the set as below.
-    (&["NONE", "DELETE"], &["DELETE", "NONE"]),
-    // `LaunchType`. The model declares `[EC2, FARGATE, EXTERNAL]`.
-    (
-        &["EC2", "FARGATE", "EXTERNAL"],
-        &["FARGATE", "EXTERNAL", "EC2"],
-    ),
-    // `PlacementConstraintType`. The model declares `[distinctInstance, memberOf]`.
-    (
-        &["distinctInstance", "memberOf"],
-        &["memberOf", "distinctInstance"],
-    ),
-    // `FlexibleTimeWindowMode`. The model declares `[OFF, FLEXIBLE]`.
-    (&["OFF", "FLEXIBLE"], &["FLEXIBLE", "OFF"]),
-];
+/// Only the LISTED order is this; which values a request may carry stays the model's, which
+/// is what the boundary walk enforces.
+fn listed_value_set(violation: &Violation) -> Violation {
+    in_hashed_enum_order(violation)
+}
 
 /// How the MODEL writes the partition of an ARN-valued member's `@pattern`: the optional
 /// `-<suffix>` group every ARN pattern of this model carries
@@ -173,7 +167,7 @@ fn message(
 ) -> Option<String> {
     let reported: Vec<Violation> = violations
         .iter()
-        .map(|violation| in_stated_enum_order(violation, REPORTED_VALUE_SETS))
+        .map(listed_value_set)
         .collect();
     aws_validation_refusal_over_elements_stating_quoting_withholding(
         &Refusal::Invalid(reported),
@@ -232,22 +226,19 @@ fn stated_requirement(kind: ViolationKind) -> String {
 /// other class exactly as the framework describes it.
 ///
 /// Both renderings are routed through the one statement of each — [`as_printed_expression`]
-/// and [`REPORTED_VALUE_SETS`] — so a requirement nested inside a collection's clause cannot
+/// and [`listed_value_set`] — so a requirement nested inside a collection's clause cannot
 /// drift from the same requirement stated at a member of its own.
 fn as_reported(kind: &ViolationKind) -> ViolationKind {
     match kind {
         ViolationKind::Pattern(pattern) => ViolationKind::Pattern(as_printed_expression(pattern)),
         ViolationKind::EnumValue(_) => {
-            let reported = in_stated_enum_order(
-                &Violation {
-                    path: String::new(),
-                    kind: kind.clone(),
-                    value: None,
-                    sensitive: false,
-                },
-                REPORTED_VALUE_SETS,
-            );
-            reported.kind
+            listed_value_set(&Violation {
+                path: String::new(),
+                kind: kind.clone(),
+                value: None,
+                sensitive: false,
+            })
+            .kind
         }
         other => other.clone(),
     }
@@ -261,6 +252,8 @@ mod tests {
     //! `tests/all/schedule_definition_rules.rs` and `tests/all/reserved_schedule_group.rs`.
 
     use super::*;
+
+    use ::service_common::validation_message::hashed_enum_order;
 
     /// This service's Smithy model, as it ships beside this crate. Read at test time rather
     /// than embedded: it is megabytes of JSON that no non-test build needs.
@@ -304,55 +297,126 @@ mod tests {
                 .all(|wanted| values.iter().any(|value| value == wanted))
     }
 
-    /// GUARD on how [`REPORTED_VALUE_SETS`] identifies an enum: a runtime violation carries
-    /// the value SET rather than the shape it came from, so each key must be a set exactly
-    /// ONE enum of this model declares — otherwise a second enum sharing it would silently
-    /// be reported with the wrong set.
+    /// The order this service is RECORDED listing each enumerated type of this model in
+    /// (rule 4), as (the shape, the values the model declares, the values as a refusal lists
+    /// them).
+    ///
+    /// Written out here rather than derived, so [`listed_value_set`] is checked against the
+    /// listings themselves instead of against itself: four of them are not the model's own
+    /// declaration order, and three are. The declared halves come from
+    /// `smithy_query(query="shape", shape="com.amazonaws.scheduler#<Enum>")` and are pinned
+    /// against the model by
+    /// [`a_listed_value_set_holds_the_values_the_model_declares`].
+    #[allow(clippy::type_complexity)]
+    const RECORDED_LISTINGS: &[(&str, &[&str], &[&str])] = &[
+        (
+            "ActionAfterCompletion",
+            &["NONE", "DELETE"],
+            &["DELETE", "NONE"],
+        ),
+        (
+            "LaunchType",
+            &["EC2", "FARGATE", "EXTERNAL"],
+            &["FARGATE", "EXTERNAL", "EC2"],
+        ),
+        (
+            "PlacementConstraintType",
+            &["distinctInstance", "memberOf"],
+            &["memberOf", "distinctInstance"],
+        ),
+        (
+            "FlexibleTimeWindowMode",
+            &["OFF", "FLEXIBLE"],
+            &["FLEXIBLE", "OFF"],
+        ),
+        (
+            "PlacementStrategyType",
+            &["random", "spread", "binpack"],
+            &["binpack", "random", "spread"],
+        ),
+        // The three whose listing IS the model's own order, so the rule cannot pass for one
+        // that moves every set.
+        (
+            "ScheduleState",
+            &["ENABLED", "DISABLED"],
+            &["ENABLED", "DISABLED"],
+        ),
+        (
+            "AssignPublicIp",
+            &["ENABLED", "DISABLED"],
+            &["ENABLED", "DISABLED"],
+        ),
+        (
+            "ScheduleGroupState",
+            &["ACTIVE", "DELETING"],
+            &["ACTIVE", "DELETING"],
+        ),
+        (
+            "PropagateTags",
+            &["TASK_DEFINITION"],
+            &["TASK_DEFINITION"],
+        ),
+    ];
+
+    /// RULE 4 over every enumerated type this model declares: the set is listed in the order
+    /// the shared derivation computes from the values themselves, which is the order this
+    /// service is recorded listing each of them in.
     #[test]
-    fn each_reported_value_set_names_exactly_one_enum_of_the_model() {
+    fn every_enum_of_the_model_is_listed_in_the_recorded_order() {
+        for (case, declared, listed) in RECORDED_LISTINGS {
+            let declared: Vec<String> = declared.iter().map(|value| (*value).to_string()).collect();
+            let listed: Vec<String> = listed.iter().map(|value| (*value).to_string()).collect();
+            assert_eq!(
+                as_reported(&ViolationKind::EnumValue(declared.clone())),
+                ViolationKind::EnumValue(listed.clone()),
+                "case {case:?}: expected the set listed as {listed:?}"
+            );
+            // The same derivation, asked for the values rather than for a violation, so a
+            // clause nested in a collection's cannot list one set differently.
+            assert_eq!(
+                hashed_enum_order(&declared),
+                listed.iter().map(String::as_str).collect::<Vec<&str>>(),
+                "case {case:?}: expected the shared derivation to give {listed:?}"
+            );
+        }
+    }
+
+    /// A listed set holds exactly the values the MODEL declares — the order is the listing's,
+    /// the membership is the model's — and every enum of this model is covered by a row
+    /// above, so one the model gains is listed deliberately rather than by accident.
+    #[test]
+    fn a_listed_value_set_holds_the_values_the_model_declares() {
         let enums = modelled_enums();
         assert!(
-            enums.len() >= 4,
+            enums.len() >= 9,
             "case the model's enums: expected this service's enums, got {enums:?}"
         );
 
-        for (declared, reported) in REPORTED_VALUE_SETS {
-            let matching: Vec<&str> = enums
+        for (shape, values) in &enums {
+            let rows: Vec<&(&str, &[&str], &[&str])> = RECORDED_LISTINGS
                 .iter()
-                .filter(|(_, values)| is_set_of(values, declared))
-                .map(|(id, _)| id.as_str())
+                .filter(|(_, declared, _)| is_set_of(values, declared))
                 .collect();
-            assert_eq!(
-                matching.len(),
-                1,
-                "case the set {declared:?} (reported as {reported:?}): exactly one enum of \
-                 this model may declare it, got {matching:?}"
-            );
-        }
-    }
-
-    /// A reported set holds exactly the values the model declares: the ORDER is the
-    /// service's, the membership is the model's.
-    #[test]
-    fn a_reported_value_set_holds_the_values_the_model_declares() {
-        for (declared, reported) in REPORTED_VALUE_SETS {
-            let declared: Vec<String> = declared.iter().map(|value| (*value).to_string()).collect();
-            let reported: Vec<String> = reported.iter().map(|value| (*value).to_string()).collect();
             assert!(
-                is_set_of(&reported, &declared.iter().map(String::as_str).collect::<Vec<_>>()),
-                "case the set {declared:?}: a reported set may reorder the model's values, \
-                 never change them, got {reported:?}"
+                !rows.is_empty(),
+                "case {shape}: every enum of this model is covered by a recorded listing, \
+                 and this one declares {values:?}"
             );
-            assert_eq!(
-                as_reported(&ViolationKind::EnumValue(declared.clone())),
-                ViolationKind::EnumValue(reported.clone()),
-                "case the set {declared:?}: expected it reported as {reported:?}"
-            );
+            for (case, declared, listed) in rows {
+                assert!(
+                    is_set_of(
+                        &listed.iter().map(|value| (*value).to_string()).collect::<Vec<String>>(),
+                        declared
+                    ),
+                    "case {case:?}: a listing may reorder the model's values, never change \
+                     them, got {listed:?}"
+                );
+            }
         }
     }
 
-    /// Every other class is worded exactly as the framework words it, and a set no entry
-    /// names is reported as the model declares it.
+    /// Every other class is worded exactly as the framework words it, and a set whose listing
+    /// IS the model's declaration order is left as the model declares it.
     #[test]
     fn a_class_this_service_does_not_restate_keeps_the_frameworks_wording() {
         let untouched = [

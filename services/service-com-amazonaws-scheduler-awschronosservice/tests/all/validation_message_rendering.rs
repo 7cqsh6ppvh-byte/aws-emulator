@@ -14,8 +14,9 @@
 //! 2. a constraint broken by a list ELEMENT is stated ONCE at the LIST member, quoting that
 //!    list and nesting the element shape's WHOLE declared constraint set inside
 //!    `Member must satisfy constraint: [ … ]`;
-//! 3. an enum refusal lists the value set in the order this service's own validator lists
-//!    it, which for several of its enums is not the model's declaration order;
+//! 3. an enum refusal lists the value set in the order this service's own front door lists
+//!    it — each value's bucket ascending, computed from the value's own string hash — which
+//!    for several of its enums is not the model's declaration order;
 //! 4. a member breaking both a `@pattern` and a `@length` bound states BOTH clauses inside
 //!    the `N validation errors detected` envelope, in the order this service's refusals of
 //!    that position are recorded in — whether that expression is one the request boundary
@@ -355,9 +356,19 @@ async fn a_list_element_is_refused_at_the_list_with_the_whole_element_constraint
 #[tokio::test]
 async fn an_enum_refusal_lists_the_value_set_in_the_order_the_service_lists_it() {
     // (case, uri, body, member path, the rejected value, the value set as the clause lists
-    // it). One row per enum a refusable member of this service targets: the three whose
+    // it). One row per enum a refusable member of this service targets: the four whose
     // served order is not the model's, and the two whose order IS the model's.
     let rows: Vec<(&str, &str, serde_json::Value, String, &str, &str)> = vec![
+        (
+            "a placement strategy type outside the enum",
+            "/schedules/bad-strategy-type",
+            ecs_body(serde_json::json!({
+                "PlacementStrategy": [{ "type": "least" }]
+            })),
+            "target.ecsParameters.placementStrategy.1.member.type".to_string(),
+            "least",
+            "binpack, random, spread",
+        ),
         (
             "a launch type outside the enum",
             "/schedules/bad-launch-type",

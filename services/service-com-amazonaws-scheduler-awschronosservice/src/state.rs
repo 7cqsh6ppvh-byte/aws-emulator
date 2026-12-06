@@ -31,7 +31,8 @@
 //! templated EventBridge target, whose own kind and the parameters it carries are
 //! [`event_bridge_target`]. A target naming an ECS CLUSTER is a templated ECS
 //! target, whose parameters carry one requirement across two members:
-//! [`ecs_target`]. WHICH templated parameter block a target may carry at all — the block's
+//! [`ecs_target`], and whose task TAGS this service holds to its own rules rather than to
+//! the bounds the model's tag shapes declare: [`ecs_tags`]. WHICH templated parameter block a target may carry at all — the block's
 //! own API operation and the target's own ARN naming the same service — is
 //! [`target_parameters`], and WHAT a QUEUE target's own block has to state — the message group a
 //! FIFO queue requires and only a FIFO queue takes — is [`queue_target`]. An ECS target's
@@ -68,6 +69,7 @@ mod client_token;
 mod dead_letter;
 mod default_event;
 mod ecs_run_task;
+mod ecs_tags;
 mod ecs_target;
 mod event_bridge_target;
 mod kinesis_stream;
@@ -94,6 +96,7 @@ pub mod schedule_metrics;
 pub use caller_authorization::{caller_denial, ANY_RESOURCE};
 pub use client_token::{missing_client_token_refusal, MISSING_CLIENT_TOKEN_REFUSAL};
 pub use dead_letter::RETRY_INTERVAL;
+pub(crate) use ecs_tags::ecs_tags_violation;
 pub(crate) use ecs_target::ecs_target_violation;
 pub(crate) use event_bridge_target::unapplied_source_violations;
 pub use invocation::{drive_invocation_clock, Invocations};
@@ -892,8 +895,9 @@ pub async fn execution_role_violation(
                 });
             (!trusted).then(|| EXECUTION_ROLE_REFUSAL.to_string())
         }
-        // IAM says this account holds no such role: the refusal is grounded.
-        Err(error) if role_is_absent(&error) => Some(EXECUTION_ROLE_REFUSAL.to_string()),
+        // IAM ANSWERED about the role, and its answer is no role: the refusal is
+        // grounded.
+        Err(error) if role_is_unresolvable(&error) => Some(EXECUTION_ROLE_REFUSAL.to_string()),
         // Any other answer is this emulator failing to ask, not IAM reporting a
         // bad role, so it refuses nothing — and it is worth a warning, because a
         // deployment with no IAM to ask is one where this gate does not run.
@@ -908,17 +912,54 @@ pub async fn execution_role_violation(
     }
 }
 
+/// One IAM `GetRole` failure, as the generated client hands it back.
+type GetRoleFailure = ::aws_sdk_iam::error::SdkError<
+    ::aws_sdk_iam::operation::get_role::GetRoleError,
+    ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+>;
+
+/// Whether an IAM `GetRole` failure is IAM ANSWERING that there is no such role to
+/// resolve — as opposed to the call not reaching IAM, which is evidence of nothing.
+///
+/// Two answers say that, and both are IAM's own statement about the role this request
+/// named:
+///
+/// * `NoSuchEntity` — this account holds no role of that name ([`role_is_absent`]);
+/// * a refusal of the lookup itself ([`role_name_is_not_one_iams_own`]) — IAM will not
+///   take the name as a role name at all, which is what a `Target$RoleArn` inside the
+///   `@length` and `@pattern` its own member declares but outside what IAM mints a role
+///   under earns. A name no role of any account can carry names no role, so this service
+///   can no more assume it than one that was deleted.
+///
+/// Anything else — a transport failure, IAM's own server error, no IAM in the engine at
+/// all — leaves the gate nothing to decide on, so it refuses nothing.
+fn role_is_unresolvable(error: &GetRoleFailure) -> bool {
+    role_is_absent(error) || role_name_is_not_one_iams_own(error)
+}
+
 /// Whether an IAM `GetRole` failure is IAM reporting that the role does not
 /// exist (`NoSuchEntity`), as opposed to the call not reaching IAM.
-fn role_is_absent(
-    error: &::aws_sdk_iam::error::SdkError<
-        ::aws_sdk_iam::operation::get_role::GetRoleError,
-        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
-    >,
-) -> bool {
+fn role_is_absent(error: &GetRoleFailure) -> bool {
     error
         .as_service_error()
         .is_some_and(::aws_sdk_iam::operation::get_role::GetRoleError::is_no_such_entity_exception)
+}
+
+/// Whether IAM REFUSED the lookup as a bad request — the 400 it answers a `RoleName`
+/// outside what IAM takes for one, which is a statement about the name the request named
+/// and not about IAM's own health.
+///
+/// Read off the status IAM answered rather than off one error shape, because what IAM
+/// refuses such a name with is IAM's business: a 400 is IAM having read the request and
+/// judged it. Only that status, so nothing about a deployment with no IAM to ask is read as
+/// an answer: a router that mounts no IAM answers the lookup 404 `UnknownService`, which is
+/// evidence of nothing and refuses nothing — as are the authorization classes, which are
+/// about the CALLER of the lookup (this emulator's own credentials) rather than about the
+/// role being resolved, and IAM's own 5xx.
+fn role_name_is_not_one_iams_own(error: &GetRoleFailure) -> bool {
+    error
+        .raw_response()
+        .is_some_and(|answer| answer.status().as_u16() == 400)
 }
 
 /// Refuse a `FlexibleTimeWindow` whose `MaximumWindowInMinutes` does not match

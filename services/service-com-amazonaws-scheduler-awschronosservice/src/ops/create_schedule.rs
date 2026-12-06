@@ -280,6 +280,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // assigns none is refused here rather than stored as a schedule whose
             // occurrences could never run the task.
             .or_else(|| crate::state::ecs_target_violation(&input.target))
+            // The TAGS an ECS target's parameters carry are this service's own rather than
+            // the bounds the model's tag shapes declare — no bound on a tag's value, a cap
+            // on a tag's key, the member's own bound on how many there are
+            // (`crate::state::ecs_tags`) — so the member carries `skip_validation` and is
+            // judged here, before anything is persisted.
+            .or_else(|| crate::state::ecs_tags_violation(&input.target))
             // A target's DEAD-LETTER queue is where this service puts the events an
             // occurrence could not deliver, and it makes that delivery in the Region the
             // schedule lives in: a queue in another Region could never receive them, so a
