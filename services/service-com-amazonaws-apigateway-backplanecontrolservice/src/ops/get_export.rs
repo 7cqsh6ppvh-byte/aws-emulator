@@ -17,13 +17,16 @@
 //! policy the `x-amazon-apigateway-security-policy` extension, the API's binary media
 //! types the `x-amazon-apigateway-binary-media-types` extension, the gateway responses
 //! configured on the API the `x-amazon-apigateway-gateway-responses` extension, and the
-//! invoke endpoint of the stage the dialect's own member names it in — the address this
-//! emulator ANNOUNCES for the stage
-//! (`crate::service::invoke::announced_invoke_address`, the endpoint the request reached,
-//! else the api's own `execute-api` host) for a 2.0 document's `host`/`basePath`/`schemes`
-//! and for the ONE Server Object of a 3.0 document (`servers`), whose URL carries that same
-//! address with the stage in its `{basePath}` variable, so a client, a generator or a spec
-//! importer built from the exported definition calls an endpoint this emulator answers on.
+//! invoke endpoint of the stage the dialect's own member names it in, stated as the AUTHORITY
+//! that member carries beside the stage's own base path, with no segment of this emulator's own
+//! addressing in between — for a 2.0 document's `host`/`basePath`/`schemes` the address this
+//! emulator ANNOUNCES for the stage (`crate::service::invoke::announced_invoke_address`, the
+//! endpoint the request reached, else the api's own `execute-api` host), which is a bare host a
+//! client of that document dials as given, and for the ONE Server Object of a 3.0 document
+//! (`servers`) the api's own default `execute-api` endpoint with the stage in its `{basePath}`
+//! variable ([`server_object`], which states that reading) — so a client, a generator or a spec
+//! importer built from the exported definition composes an endpoint this emulator answers the
+//! api at.
 //! The vendor extensions that describe
 //! a CONFIGURATION a caller made — an integration, an authorizer, a customized gateway
 //! response, a documentation snapshot — are rendered only when the request's `parameters`
@@ -784,17 +787,28 @@ fn content_disposition(
 
 /// The document a `GetExport` call answers with.
 ///
-/// `address` is the address this emulator announces for the stage
-/// ([`crate::service::invoke::announced_invoke_address`]), which a 2.0 document carries as
-/// its HOST beside the stage's own `basePath`: `{host}{basePath}` is the one address a
-/// client of a 2.0 document dials, so it is the address the caller reached this emulator at.
-/// A 3.0 document declares ONE Server Object instead, whose URL is that same address with a
-/// `{basePath}` variable for the stage — see [`server_object`].
+/// Each dialect states the stage's invoke endpoint as an AUTHORITY beside the stage's own base
+/// path, because that is all either of them can carry: a 2.0 document's `host` is "the host
+/// (name or ip) serving the API" beside a `basePath`, and a 3.0 document declares ONE Server
+/// Object whose url is an authority with a `{basePath}` variable for the stage. Neither
+/// carries a path segment of this emulator's own between the two.
+///
+/// WHICH authority each states is the dialect's own, the contents of an exported definition
+/// being recorded behavior only:
+///
+/// * `address` — the address this emulator announces for the stage
+///   ([`crate::service::invoke::announced_invoke_address`]) — is the 2.0 `host`, a bare
+///   authority a client of that document DIALS as given, so it is the address this emulator
+///   answers the stage at;
+/// * the 3.0 Server Object states the api's own default `execute-api` endpoint, which is the
+///   url AWS's own export carries and an address this data plane claims host-style (see
+///   [`server_object`]).
 fn export_document(
     api: &RestApiEntry,
     stage: &StageEntry,
     deployment: &DeploymentEntry,
     address: &AnnouncedInvokeAddress,
+    region: &str,
     dialect: Dialect,
     extensions: Extensions,
 ) -> Value {
@@ -826,6 +840,11 @@ fn export_document(
         Dialect::Swagger => {
             document.insert("swagger".to_string(), Value::from(SWAGGER_DOCUMENT_VERSION));
             document.insert("info".to_string(), info_object(api, deployment));
+            // The AUTHORITY this emulator serves the stage at, alone: a 2.0 `host` "MUST be the
+            // host only and does not include the scheme nor sub-paths"
+            // (`AnnouncedInvokeAddress::advertised_url` states the same form as a url), so the
+            // document names no segment of this emulator's own addressing and a client of it
+            // dials the authority as given.
             document.insert("host".to_string(), Value::from(address.host.as_str()));
             // A 2.0 `basePath` "MUST start with a leading slash", and is the stage's own
             // base path: `{host}{basePath}` is the address a client of this document calls,
@@ -849,7 +868,7 @@ fn export_document(
             document.insert("info".to_string(), info_object(api, deployment));
             document.insert(
                 "servers".to_string(),
-                Value::Array(vec![server_object(address, &stage.stage_name)]),
+                Value::Array(vec![server_object(&api.id, region, &stage.stage_name)]),
             );
             document.insert("paths".to_string(), Value::Object(paths));
             // A 3.0 document holds its reusable definitions in ONE Components Object,
@@ -900,21 +919,30 @@ fn export_document(
     Value::Object(document)
 }
 
-/// The one server of an `oas30` document: the endpoint this emulator SERVES the stage at,
-/// with the stage name as the `{basePath}` variable's value.
+/// The one server of an `oas30` document: the api's own default invoke endpoint, with the
+/// stage name as the `{basePath}` variable's value.
 ///
-/// A 3.0 Server Object is "a URL to the target host", and an exported definition is the
-/// artifact a client generator, a contract test, a spec importer or an API client is pointed
-/// at: the URL it names has to be one a client of this document can actually call, which is
-/// the address this emulator announces for the stage
-/// ([`crate::service::invoke::announced_invoke_address`]) — the endpoint the export request
-/// itself reached, and the api's own `execute-api` host only for a client that resolves AWS's
-/// own hosts. Whatever names the api on that address — the host's leading DNS label on the
-/// api's own endpoint, the reserved data-plane prefix on the emulator's own — stands ahead of
-/// the `{basePath}` variable, so the ONE URL the document carries addresses this api's data
-/// plane whatever its stages are called, and the 2.0 dialect's `host`/`basePath` pair states
-/// the same address.
-fn server_object(address: &AnnouncedInvokeAddress, stage_name: &str) -> Value {
+/// A 3.0 Server Object is "a URL to the target host", and what a reader of it does is dial the
+/// url's AUTHORITY and append only the document's own base path — so every segment of the url
+/// belongs to the API and no segment of this emulator's own addressing may stand between the
+/// authority and the `{basePath}` template.
+///
+/// The authority is the api's own default `execute-api` endpoint
+/// (`{api-id}.execute-api.{region}.amazonaws.com`, the endpoint
+/// `RestApi$disableExecuteApiEndpoint` documents and
+/// [`crate::service::invoke::AnnouncedInvokeAddress::own_execute_api_endpoint`] states), which
+/// is the url AWS's own export carries here and an address this data plane CLAIMS host-style
+/// (`crate::service::invoke::resolve`, which resolves an api by the leading label of such a
+/// host): the exported definition is the artifact a client generator, a spec importer, a
+/// contract test and a documentation pipeline read, and those compare it with, re-import it
+/// into and generate from a definition of the same API taken elsewhere — a server block naming
+/// a local address makes every one of those differ from the API's own.
+///
+/// The 2.0 dialect's `host` is a bare authority a client DIALS as given rather than a url of
+/// the API's, so it states the address this emulator serves the stage at (see
+/// [`export_document`]); each dialect therefore carries what the recording of that dialect's
+/// export carries, the document's contents being recorded behavior only.
+fn server_object(api_id: &str, region: &str, stage_name: &str) -> Value {
     let mut default = Map::new();
     default.insert("default".to_string(), Value::from(stage_name));
     let mut variables = Map::new();
@@ -922,9 +950,14 @@ fn server_object(address: &AnnouncedInvokeAddress, stage_name: &str) -> Value {
     let mut server = Map::new();
     server.insert(
         "url".to_string(),
-        Value::from(
-            address.templated_invoke_url(INVOKE_SCHEME, &format!("{{{BASE_PATH_VARIABLE}}}")),
-        ),
+        Value::from(crate::service::invoke::AnnouncedInvokeAddress::advertised_url(
+            &crate::service::invoke::AnnouncedInvokeAddress::own_execute_api_endpoint(
+                api_id, region,
+            )
+            .host,
+            INVOKE_SCHEME,
+            &format!("{{{BASE_PATH_VARIABLE}}}"),
+        )),
     );
     server.insert("variables".to_string(), Value::Object(variables));
     Value::Object(server)
@@ -1823,17 +1856,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The address a client of this document dials is the address this emulator
-        // announces for the stage: the 2.0 dialect carries it as its `host` beside the
-        // stage's `basePath`, and the ONE server a 3.0 document declares is that same
-        // address with the stage in its `{basePath}` variable ([`server_object`]).
+        // The address a client of this document dials: the 2.0 dialect states the HOST this
+        // emulator serves the stage at beside the stage's own `basePath`, and the ONE Server
+        // Object of a 3.0 document states the api's own `execute-api` endpoint
+        // ([`server_object`]).
         let address = crate::service::invoke::announced_invoke_address(
             &api.id,
             &region,
             ctx.parts(),
             ctx.endpoint().as_str(),
         );
-        let document = export_document(api, stage, deployment, &address, dialect, extensions);
+        let document =
+            export_document(api, stage, deployment, &address, &region, dialect, extensions);
         let body = serialization
             .render(&document)
             .map_err(export_not_written)?;
