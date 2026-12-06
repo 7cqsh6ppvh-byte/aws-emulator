@@ -40,3 +40,48 @@ Actual (emulator): the positive-control poll returns no Messages on every iterat
 3. sqs.send_message(QueueUrl=SourceQueueGoodUrl, MessageBody='{"marker":"<good-marker>"}').
 4. Poll sqs.receive_message(QueueUrl=ResultQueueGoodUrl, MaxNumberOfMessages=10, WaitTimeSeconds=5) for up to 150 s, deleting each message received, and expect a body whose marker equals the good marker. On the emulator nothing ever arrives and the check is killed with `Check timed out after 60.0s` here.
 5. (Unreached) pipes.create_pipe(Name=<bad>, RoleArn=PipeRoleBadArn, Source=SourceQueueBadArn, SourceParameters={"SqsQueueParameters":{"BatchSize":1}}, Target=ForwarderFunctionBadArn, TargetParameters={"LambdaFunctionParameters":{"InvocationType":"REQUEST_RESPONSE"}}); poll pipes.describe_pipe(Name=<bad>) for CurrentState in {RUNNING, START_FAILED, CREATE_FAILED}; send a marker message to SourceQueueBadUrl; assert nothing arrives on ResultQueueBadUrl and that get_queue_attributes(SourceQueueBadUrl, ["ApproximateNumberOfMessages"]) reports >= 1.
+
+## Resolution
+
+SERVED, and NOT REPRODUCIBLE as reported. Nothing in this change repairs a data-plane defect, so
+a later reader must NOT take the pipes data plane or the `AWS::Pipes::Pipe` provider as having
+been repaired here: the non-delivery this report names — a template-provisioned pipe that reports
+healthy while performing no source receive and no target invocation — was not found in any
+configuration the report's own scenario can be driven in. What the report asks for is served, and
+the one axis of it that no suite covered is now pinned.
+
+What was driven, and what each leg answered:
+
+1. The report's whole deployment, with every detail it states — four queues, one function
+   execution role granting `sqs:SendMessage` on BOTH result-queue ARNs beside
+   `logs:CreateLogGroup`/`CreateLogStream`/`PutLogEvents` on `*`, two inline-`ZipFile` python3.12
+   forwarders with a 30-second `Timeout` and `RESULT_QUEUE_URL` from `{"Ref": <result queue>}`,
+   both pipe execution roles, and the well-permissioned leg's `AWS::Pipes::Pipe` whose `Name` the
+   declaration leaves for CloudFormation to compute (no resource in the template is named) —
+   reaches `CREATE_COMPLETE`, the declared pipe rests `RUNNING`, the record sent to its source
+   reaches the Lambda target, the body the handler forwards reads back off the result queue, and
+   the record is deleted from the source. The under-permissioned pipe created afterwards through
+   `CreatePipe` over the same stack's resources — role granting ONLY `sqs:GetQueueAttributes` on
+   its own source — is accepted, rests in a terminal startup state, forwards nothing, and leaves
+   its record AVAILABLE on its source with nothing in flight, which is the differential the
+   scenario's negative leg grades.
+2. The axis no suite covered is the READING the consumer downstream of the target does: every
+   suite that already pinned this chain sends the source record FIRST and only then begins
+   reading the destination, while the scenario's consumer long-polls the result queue across the
+   whole of the delivery. `core/router/tests/all/cfn_declared_pipe_delivers_to_a_long_polling_consumer.rs`
+   tables that — a five-second long poll and a one-second one already IN FLIGHT when the record is
+   sent, the same long poll begun afterwards, and a short poll — beside the count of records the
+   pipe moves, each message deleted as it is read.
+   `core/router/tests/all/cfn_pipes_missing_role_differential.rs` drives the permission
+   differential over one deployment, and
+   `core/router/tests/all/pipes_deployed_sqs_source_lambda_target_diag.rs` drives the waiting long
+   poll against the emulator a client STARTS — the built binary on its own port, request
+   authentication on, every call signed over TLS.
+
+The check's own replay key is unchanged: a harness `Timeout` with no assertion reached, which
+reports no status, error code, error message or member that differs. The replay carries no
+step-level evidence of which leg stalls, and every leg the scenario drives is served and asserted
+green by the suites above beside the ones that already pinned this chain
+(`core/router/tests/all/cfn_declared_pipe_delivery_whatever_the_template_states.rs`,
+`core/router/tests/all/pipes_sqs_source_lambda_target_delivery.rs`,
+`core/router/tests/all/pipes_deployed_sqs_source_lambda_target.rs`).
