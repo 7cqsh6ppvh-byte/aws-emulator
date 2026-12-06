@@ -38,6 +38,11 @@ const ROLE: &str = "arn:aws:iam::000000000000:role/r";
 /// The task definition an ECS block runs.
 const TASK_DEFINITION: &str = "arn:aws:ecs:eu-west-2:000000000000:task-definition/roll-up:1";
 
+/// A STANDARD queue, which takes no message group at all: the queue of [`TARGETS`] is a FIFO
+/// one, whose target has to state one, so the row that carries no templated block names this
+/// queue instead.
+const STANDARD_QUEUE: &str = "arn:aws:sqs:eu-west-2:000000000000:q";
+
 /// A target ARN of each kind this model's templated blocks are about, plus the two kinds
 /// that take no templated block at all (a function, and a universal target, which names an
 /// API operation rather than a resource).
@@ -240,6 +245,14 @@ async fn a_target_carrying_no_templated_block_is_accepted_on_every_target_kind()
 
     for (index, &(kind, arn)) in TARGETS.iter().enumerate() {
         let name = format!("bare-{index}");
+        // A FIFO queue's target has to state a message group — a requirement about the
+        // target's own parameters rather than about which block it may carry, pinned in
+        // `tests/all/queue_target_message_group.rs` — so the queue driven with no block at
+        // all here is a STANDARD one, which takes none.
+        let arn = match arn.ends_with(".fifo") {
+            true => STANDARD_QUEUE,
+            false => arn,
+        };
         let mut body = write_body(arn, None);
         // The members every target kind may carry: not templated blocks, so none of them
         // is subject to the rule. A UNIVERSAL target's `Input` is the REQUEST its named

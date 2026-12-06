@@ -63,6 +63,10 @@ const QUIET_WINDOW: Duration = Duration::from_secs(15);
 /// of a QUEUE target carries.
 pub(crate) const QUEUE_ACCESS_DENIED: &str = "AccessDenied";
 
+/// The message group a FIFO target's schedule states, which is what makes the send to such
+/// a queue one Amazon SQS takes.
+const MESSAGE_GROUP_ID: &str = "orders";
+
 /// What the row's schedule points its target at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TargetQueue {
@@ -71,8 +75,8 @@ enum TargetQueue {
     /// A queue of this account that was never created, which its own API refuses a
     /// message to.
     Absent,
-    /// A FIFO queue, which refuses a message carrying no message group — the row's
-    /// target states none.
+    /// A FIFO queue with content-based deduplication, whose schedule states the message
+    /// group such a queue's send is made with: it takes the invocation.
     Fifo,
 }
 
@@ -116,12 +120,12 @@ const ROWS: &[Row] = &[
         expected: Expected::DeadLettered(None),
     },
     Row {
-        case: "a FIFO target the schedule names no message group for",
+        case: "a FIFO target the schedule names a message group for",
         target: TargetQueue::Fifo,
         may_invoke: true,
         may_dead_letter: true,
         retries: None,
-        expected: Expected::DeadLettered(None),
+        expected: Expected::Delivered,
     },
     Row {
         case: "an execution role that may not write to the target queue",
@@ -180,6 +184,12 @@ async fn a_failed_invocation_is_reported_to_the_dead_letter_queue() {
         });
         if let Some(retries) = row.retries {
             target["RetryPolicy"] = json!({ "MaximumRetryAttempts": retries });
+        }
+        // A FIFO queue's send is made under a message group, which a schedule states in its
+        // target's own parameters — and which such a target has to state
+        // (`tests/all/queue_target_message_group.rs`).
+        if row.target == TargetQueue::Fifo {
+            target["SqsParameters"] = json!({ "MessageGroupId": MESSAGE_GROUP_ID });
         }
         let name = format!("schedule-{index}");
         let (status, created) = scheduler(
@@ -339,10 +349,20 @@ async fn given_target(
         }
         TargetQueue::Fifo => {
             let name = format!("target-{index}.fifo");
+            // Content-based deduplication, because a schedule's target states no
+            // deduplication id of its own and a FIFO queue takes no message without one:
+            // "if you aren't able to provide a MessageDeduplicationId and you enable
+            // ContentBasedDeduplication for your queue" (Amazon SQS `SendMessage`).
             let (status, created) = sqs(
                 router,
                 "CreateQueue",
-                &json!({ "QueueName": name, "Attributes": { "FifoQueue": "true" } }),
+                &json!({
+                    "QueueName": name,
+                    "Attributes": {
+                        "FifoQueue": "true",
+                        "ContentBasedDeduplication": "true"
+                    }
+                }),
             )
             .await;
             assert_eq!(

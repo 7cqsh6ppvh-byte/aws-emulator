@@ -294,6 +294,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // carry: an update that would leave a block templating a call on another
             // service's resource is refused rather than applied.
             .or_else(|| crate::state::target_parameters_violation(&input.target))
+            // The same requirement about WHAT a queue target's block states: an update that
+            // would leave a FIFO queue's target stating no message group, or a standard
+            // queue's target stating one, is refused rather than applied.
+            .or_else(|| crate::state::queue_target_parameters_violation(&input.target))
             // The same cross-member requirement a create is held to: an update that
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.

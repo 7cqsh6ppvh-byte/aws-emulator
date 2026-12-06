@@ -267,6 +267,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // parameters that would be ignored for ever
             // (`crate::state::target_parameters`).
             .or_else(|| crate::state::target_parameters_violation(&input.target))
+            // A QUEUE target's own block states the FIFO message group its occurrence's
+            // `SendMessage` is made with, and whether that call takes one is decided by the
+            // kind of queue the target's ARN names: a FIFO queue's target stating no group
+            // could never deliver, and a standard queue's target stating one states a value
+            // its invocation has nothing to do with, so either write is refused rather than
+            // stored (`crate::state::queue_target`).
+            .or_else(|| crate::state::queue_target_parameters_violation(&input.target))
             // `AwsVpcConfiguration$AssignPublicIp` states a requirement about TWO
             // members of a target's ECS parameters, which no boundary walk can
             // apply: a task asking for a public address under a launch type that

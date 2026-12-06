@@ -33,7 +33,9 @@
 //! target, whose parameters carry one requirement across two members:
 //! [`ecs_target`]. WHICH templated parameter block a target may carry at all — the block's
 //! own API operation and the target's own ARN naming the same service — is
-//! [`target_parameters`], and an ECS target's occurrence RUNS the task those parameters describe:
+//! [`target_parameters`], and WHAT a QUEUE target's own block has to state — the message group a
+//! FIFO queue requires and only a FIFO queue takes — is [`queue_target`]. An ECS target's
+//! occurrence RUNS the task those parameters describe:
 //! [`ecs_run_task`]. A target naming a SageMaker PIPELINE is a templated SageMaker target,
 //! whose occurrence STARTS a run of that pipeline with the parameters it carries:
 //! [`sagemaker_pipeline`]. A target naming a Kinesis DATA STREAM is a templated Kinesis
@@ -71,6 +73,7 @@ mod event_bridge_target;
 mod kinesis_stream;
 mod kms_key;
 mod occurrence;
+mod queue_target;
 mod reported_timestamps;
 mod sagemaker_pipeline;
 mod schedule_definition;
@@ -98,6 +101,7 @@ pub use kms_key::{
     asymmetric_kms_key_refusal, kms_key_refusal, kms_key_violation, unusable_kms_key_refusal,
 };
 pub use occurrence::Occurrences;
+pub(crate) use queue_target::queue_target_parameters_violation;
 pub use reported_timestamps::to_wire_timestamp;
 pub use schedule_definition::*;
 pub use schedule_metrics::ScheduleMetrics;
