@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Who `BatchGetInvoiceProfile` may be asked about, driven end to end over this service's
-//! wire protocol (`POST /` with `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an
-//! awsJson1_0 body, through the same `MultiServiceRouter` the production router uses).
+//! Which accounts `BatchGetInvoiceProfile` is NOT granted by the identity a request is signed
+//! for, driven end to end over this service's wire protocol (`POST /` with
+//! `X-Amz-Target: Invoicing.BatchGetInvoiceProfile` and an awsJson1_0 body, through the same
+//! `MultiServiceRouter` the production router uses).
 //!
-//! The rule under test: the operation answers for the LINKED accounts of the requester's
+//! The rule under test: the operation answers for the accounts of the requester's own
 //! organization — "the accounts must be linked accounts under the requester management account
-//! organization" (`smithy_query(query="doc",
-//! shape="BatchGetInvoiceProfile")`) — so for EVERY account id, whether a stored configuration
-//! links it is the WHOLE of the decision: the identity the request is signed for grants access
-//! to no account at all, its own included.
+//! organization" (`smithy_query(query="doc", shape="BatchGetInvoiceProfile")`) — so for an
+//! account id that is NOT the one the request is signed for, whether a stored configuration
+//! links it is the WHOLE of the decision: signing a request grants the caller no OTHER
+//! account, however that account is named in the request and whatever id it carries. (What the
+//! identity does admit — the caller's own account — is
+//! `invoice_profile_access_follows_identity_and_links.rs`.)
 //!
-//! The assertion is an EQUIVALENCE one, which is what pins that the identity grants nothing:
-//! each row puts ONE subject account into a role in this service's state, and drives that row
-//! twice — once with the account the caller authenticates as as the subject, once with an
-//! ordinary account id — then requires the two answers to be the SAME, and to be the answer the
-//! role calls for, down to the status, the error code, the reported profiles and the refusal
-//! message, with the subject's own id masked. A row's rows differ along the role state gives
-//! the subject (named nowhere, an invoice unit's `InvoiceReceiver`, a rule's sole
-//! `LinkedAccounts` entry, one entry among several, an entry a later update superseded, an
-//! entry only a deleted unit named, a `BillSourceAccounts` entry only) and along the batch the
-//! subject is asked about in (alone, repeated, at the modelled list maximum, before and after a
-//! linked bystander).
+//! The assertion is an EQUIVALENCE one, which is what pins that no other account is granted by
+//! the identity: each row puts ONE subject account into a role in this service's state, and
+//! drives that row twice with two DIFFERENT ordinary account ids as the subject, then requires
+//! the two answers to be the SAME, and to be the answer the role calls for, down to the status,
+//! the error code, the reported profiles and the refusal message, with the subject's own id
+//! masked. The rows differ along the role state gives the subject (named nowhere, an invoice
+//! unit's `InvoiceReceiver`, a rule's sole `LinkedAccounts` entry, one entry among several, an
+//! entry a later update superseded, an entry only a deleted unit named, a `BillSourceAccounts`
+//! entry only) and along the batch the subject is asked about in (alone, repeated, at the
+//! modelled list maximum, before and after a linked bystander).
 
 use std::sync::Arc;
 
@@ -36,11 +38,6 @@ const MAX_ACCOUNT_IDS: usize = 1000;
 /// What the subject's own account id is replaced by when two rows' answers are compared, so
 /// the comparison is about the ANSWER rather than about which id it was asked for.
 const SUBJECT: &str = "<subject>";
-
-/// What the account the caller authenticates as is replaced by where a refusal names the
-/// REQUESTER: in the row whose subject IS that account, one id fills both parts of the
-/// sentence, so the requester's part is masked on its own before the subject's is.
-const CALLER: &str = "<caller>";
 
 /// A router carrying only this service, over one shared engine — the same assembly the
 /// production router performs, minus the other services.
@@ -108,7 +105,8 @@ fn error_text(body: &Value) -> String {
 }
 
 /// The account the caller authenticates as: read from the one source of truth for the
-/// identity this emulator presents to a caller rather than spelled as a literal.
+/// identity this emulator presents to a caller rather than spelled as a literal. No row's
+/// subject is this account — the rows are about what the identity does NOT grant.
 fn management_account() -> String {
     engine::emulator_account_id().to_string()
 }
@@ -202,7 +200,7 @@ const ROLES: [Role; 7] = [
 
 impl Role {
     /// Whether the role LINKS the subject into the requester's organization, which is the
-    /// whole of what makes an account readable.
+    /// whole of what makes an account other than the caller's own readable.
     fn links_the_subject(self) -> bool {
         matches!(
             self,
@@ -328,12 +326,6 @@ fn mask(id: &str, subject: &str) -> String {
     id.replace(subject, SUBJECT)
 }
 
-/// Mask a refusal's text: the requester the sentence opens with first (it is the same
-/// account in every row), then the subject wherever it appears.
-fn mask_message(text: &str, subject: &str) -> String {
-    mask(&text.replacen(&management_account(), CALLER, 1), subject)
-}
-
 /// Ask `requested` and render the answer with `subject` masked.
 async fn answer(router: &MultiServiceRouter, requested: &[String], subject: &str) -> Answer {
     let (status, body) = batch_get(router, requested).await;
@@ -356,13 +348,13 @@ async fn answer(router: &MultiServiceRouter, requested: &[String], subject: &str
     Answer {
         status,
         error_code: error_code(&body),
-        message: mask_message(&error_text(&body), subject),
+        message: mask(&error_text(&body), subject),
         profiles,
     }
 }
 
 /// The answer the rule requires for a batch, with the subject masked: a profile per account
-/// asked about (in the order the request first names it) when every id is linked, and the
+/// asked about (in the order the request first names it) when every id is readable, and the
 /// modelled 403 naming the first id that is not otherwise.
 fn required(requested: &[String], subject: &str, subject_is_linked: bool) -> Answer {
     let readable = |id: &String| *id != subject || subject_is_linked;
@@ -370,7 +362,7 @@ fn required(requested: &[String], subject: &str, subject_is_linked: bool) -> Ans
         Some(refused) => Answer {
             status: 403,
             error_code: "AccessDeniedException".to_string(),
-            message: mask_message(
+            message: mask(
                 &format!(
                     "Account {} is not authorized to access resources for account {refused}",
                     management_account()
@@ -397,105 +389,83 @@ fn required(requested: &[String], subject: &str, subject_is_linked: bool) -> Ans
     }
 }
 
-/// RULE: the identity the request is signed for grants the caller no account at all — so the
-/// account the caller authenticates as and a structurally identical ordinary account id in the
-/// same role are answered the SAME way: a profile where a stored configuration links the
-/// subject, and the modelled 403 naming it otherwise.
+/// RULE: signing a request grants the caller no account other than its own — so two different
+/// ordinary account ids in the SAME role are answered the same way: a profile where a stored
+/// configuration links the subject, and the modelled 403 naming it otherwise.
 #[tokio::test]
-async fn the_callers_own_account_is_answered_exactly_as_an_ordinary_one_in_the_same_role() {
-    let ordinary = account(11);
-    let own = management_account();
+async fn an_account_that_is_not_the_callers_own_is_answered_by_its_role_alone() {
+    // Two ordinary account ids, neither of which is the one the request is signed for: the
+    // rows below are about accounts the identity grants nothing.
+    let subjects = [account(11), account(12)];
+    for subject in &subjects {
+        assert_ne!(
+            *subject,
+            management_account(),
+            "case the subjects: a subject here must not be the account the request is signed for"
+        );
+    }
 
     for role in ROLES {
-        // The same role, built twice: once around the account the caller authenticates as,
-        // once around an ordinary account id.
-        let own_router = emulator();
-        arrange(&own_router, role, &own).await;
-        let ordinary_router = emulator();
-        arrange(&ordinary_router, role, &ordinary).await;
+        // The same role, built twice: once around each subject id.
+        let first_router = emulator();
+        arrange(&first_router, role, &subjects[0]).await;
+        let second_router = emulator();
+        arrange(&second_router, role, &subjects[1]).await;
 
-        for (shape, requested) in probes(&own) {
+        for (shape, requested) in probes(&subjects[0]) {
             let label = format!("{role:?}, {shape}");
-            let as_own = answer(&own_router, &requested, &own).await;
-            let for_ordinary: Vec<String> = requested
+            let as_first = answer(&first_router, &requested, &subjects[0]).await;
+            let for_second: Vec<String> = requested
                 .iter()
-                .map(|id| if *id == own { ordinary.clone() } else { id.clone() })
+                .map(|id| {
+                    if *id == subjects[0] {
+                        subjects[1].clone()
+                    } else {
+                        id.clone()
+                    }
+                })
                 .collect();
-            let as_ordinary = answer(&ordinary_router, &for_ordinary, &ordinary).await;
+            let as_second = answer(&second_router, &for_second, &subjects[1]).await;
 
             // Neither subject is granted anything by the identity the request is signed
             // for: its role decides, so both answers are the role's answer.
-            let expected = required(&requested, &own, role.links_the_subject());
+            let expected = required(&requested, &subjects[0], role.links_the_subject());
             assert_eq!(
-                as_own, expected,
-                "case {label}: the account the caller authenticates as is answered as its \
-                 role says, expected {expected:?}, got {as_own:?}"
+                as_first, expected,
+                "case {label}: an account that is not the caller's own is answered as its role \
+                 says, expected {expected:?}, got {as_first:?} for {}",
+                subjects[0]
             );
-            let expected_ordinary =
-                required(&for_ordinary, &ordinary, role.links_the_subject());
+            let expected_second = required(&for_second, &subjects[1], role.links_the_subject());
             assert_eq!(
-                as_ordinary, expected_ordinary,
-                "case {label}: an ordinary account id in the same role is answered as its \
-                 configuration says, expected {expected_ordinary:?}, got {as_ordinary:?} for \
-                 {ordinary}"
+                as_second, expected_second,
+                "case {label}: the other id in the same role is answered as its configuration \
+                 says, expected {expected_second:?}, got {as_second:?} for {}",
+                subjects[1]
             );
             assert_eq!(
-                as_own, as_ordinary,
+                as_first, as_second,
                 "case {label}: the two subjects differ only in WHICH account id they are, so \
-                 the answers must match, got {as_own:?} for the caller's own account and \
-                 {as_ordinary:?} for {ordinary}"
+                 the answers must match, got {as_first:?} and {as_second:?}"
             );
         }
     }
 }
 
-/// RULE, the state half: a configuration is what admits an account, so an account id is refused
-/// before a create links it and reported after — the account the caller authenticates as
-/// included, which starts out refused against a bare organization and is admitted by the same
-/// kind of write — and the read itself changes nothing, so neither answer moves without a
-/// write.
+/// RULE, the state half: a configuration is what admits an account that is not the caller's
+/// own, so such an id is refused before a create links it and reported after, and the read
+/// itself changes nothing, so neither answer moves without a write.
 #[tokio::test]
-async fn a_create_is_what_admits_an_account_the_callers_own_included() {
+async fn a_create_is_what_admits_an_account_the_identity_does_not_grant() {
     let router = emulator();
     let own = management_account();
     let ordinary = account(11);
-    let refusal = format!(
-        "Account {own} is not authorized to access resources for account {ordinary}",
-    );
-    let own_refusal =
-        format!("Account {own} is not authorized to access resources for account {own}");
+    let refusal =
+        format!("Account {own} is not authorized to access resources for account {ordinary}");
 
-    // A bare organization links no account whatsoever, so the account the caller
-    // authenticates as is refused with the sentence naming it as the account it may not
-    // read; repeating either read answers identically.
-    let first = batch_get(&router, std::slice::from_ref(&own)).await;
-    assert_eq!(
-        first.0, 403,
-        "case bare organization: expected HTTP 403 for the caller's own account, got {first:?}"
-    );
-    assert_eq!(
-        error_code(&first.1),
-        "AccessDeniedException",
-        "case bare organization: expected the modelled AccessDeniedException, got {:?}",
-        first.1
-    );
-    assert_eq!(
-        error_text(&first.1),
-        own_refusal,
-        "case bare organization: expected the message {own_refusal:?}, got {:?}",
-        first.1
-    );
-    assert!(
-        first.1.get("Profiles").is_none(),
-        "case bare organization: a refused batch reports no profiles, got {:?}",
-        first.1
-    );
-    assert_eq!(
-        first,
-        batch_get(&router, std::slice::from_ref(&own)).await,
-        "case repeated refusal of the own account: a refused read must answer identically, got \
-         {first:?}"
-    );
+    // A bare organization links no account whatsoever, so an id that is not the caller's own
+    // is refused with the sentence naming it as the account it may not read; repeating the
+    // read answers identically.
     let refused = batch_get(&router, std::slice::from_ref(&ordinary)).await;
     assert_eq!(
         refused.0, 403,
@@ -513,6 +483,11 @@ async fn a_create_is_what_admits_an_account_the_callers_own_included() {
         "case bare organization: expected the message {refusal:?}, got {:?}",
         refused.1
     );
+    assert!(
+        refused.1.get("Profiles").is_none(),
+        "case bare organization: a refused batch reports no profiles, got {:?}",
+        refused.1
+    );
     assert_eq!(
         refused,
         batch_get(&router, std::slice::from_ref(&ordinary)).await,
@@ -528,8 +503,7 @@ async fn a_create_is_what_admits_an_account_the_callers_own_included() {
          {after_others:?}"
     );
 
-    // A configuration that links it is what turns the very same request into an answer — for
-    // the account the caller authenticates as exactly as for the ordinary one.
+    // A configuration that links it is what turns the very same request into an answer.
     create_unit(
         &router,
         "admits-the-ordinary-account",
@@ -549,31 +523,11 @@ async fn a_create_is_what_admits_an_account_the_callers_own_included() {
         "case after a create links it: expected one profile for that account, got {:?}",
         admitted.1
     );
-    create_unit(
-        &router,
-        "admits-the-own-account",
-        &account(5),
-        std::slice::from_ref(&own),
-        &[],
-    )
-    .await;
-    let own_admitted = batch_get(&router, std::slice::from_ref(&own)).await;
-    assert_eq!(
-        own_admitted.0, 200,
-        "case after a create links the own account: expected HTTP 200, got {own_admitted:?}"
-    );
-    assert_eq!(
-        own_admitted.1.get("Profiles"),
-        Some(&json!([{"AccountId": own}])),
-        "case after a create links the own account: expected one profile for that account, got \
-         {:?}",
-        own_admitted.1
-    );
 
     // Reading profiles leaves the invoice units exactly as they were.
     let before = ok(&router, "ListInvoiceUnits", &json!({})).await;
-    let _ = batch_get(&router, &[own.clone(), account(99)]).await;
-    let _ = batch_get(&router, std::slice::from_ref(&own)).await;
+    let _ = batch_get(&router, &[ordinary.clone(), account(99)]).await;
+    let _ = batch_get(&router, std::slice::from_ref(&ordinary)).await;
     let after = ok(&router, "ListInvoiceUnits", &json!({})).await;
     assert_eq!(
         before, after,
