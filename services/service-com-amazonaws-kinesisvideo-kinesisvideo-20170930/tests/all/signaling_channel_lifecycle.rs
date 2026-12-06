@@ -3067,6 +3067,119 @@ async fn an_update_is_served_only_for_a_channel_in_active_status() {
     }
 }
 
+/// One request body for the channel `arn`, quoting the `version` the store holds for it
+/// right now: the rows of the suite below differ by OPERATION, so each row builds its own
+/// body from the same record.
+type ChannelRequest = fn(&str, &str) -> serde_json::Value;
+
+/// RULE: the ONE status a stored signaling channel is available to be acted on in is read
+/// the SAME way by every operation that acts on that channel, so one record in one status
+/// cannot be served by one of them and refused by another: a channel the store holds in
+/// any status other than `ACTIVE` is the modeled `ResourceInUseException` (HTTP 400) from
+/// each of them, carrying that operation's own sentence for the condition, and the very
+/// same requests are served by each of them once the record is `ACTIVE`.
+///
+/// What this suite adds to the per-operation suites above, which state the gate one
+/// operation at a time: the answers are collected from EVERY operation of this surface
+/// whose handler acts on a channel record and declares that error (the channel mutation
+/// guarded by `CurrentVersion`, the endpoint announcement, and the media-storage update)
+/// and asserted as ONE list per status, so the property under test is that they AGREE —
+/// the property a single operation reading the status its own way breaks while every
+/// per-operation suite stays green. Crossed with every value of the modeled `Status` enum
+/// (`kvs::ops::types::STATUS_VALUES`, from `smithy_query(query="shape", shape="Status")`).
+#[tokio::test]
+async fn every_operation_that_acts_on_a_channel_reads_one_status_gate() {
+    let (engine, router) = harness_with_engine();
+    let channel = "channel-one-status-gate";
+    let channel_arn = create_channel(&router, channel).await;
+    wait_until_active(&router, channel).await;
+
+    // (the operation's route, the body it sends for this channel, the sentence THAT
+    // operation words this condition with). Every body quotes the LIVE version, so the
+    // stored status is the only reason a row is refused.
+    let operations: Vec<(&str, ChannelRequest, &str)> = vec![
+        (
+            "/updateSignalingChannel",
+            |arn, version| {
+                serde_json::json!({
+                    "ChannelARN": arn,
+                    "CurrentVersion": version,
+                    "SingleMasterConfiguration": { "MessageTtlSeconds": 90 }
+                })
+            },
+            kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE,
+        ),
+        (
+            "/getSignalingChannelEndpoint",
+            |arn, _version| {
+                serde_json::json!({
+                    "ChannelARN": arn,
+                    "SingleMasterChannelEndpointConfiguration": {
+                        "Protocols": ["HTTPS", "WSS"], "Role": "MASTER"
+                    }
+                })
+            },
+            kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE,
+        ),
+        (
+            "/updateMediaStorageConfiguration",
+            |arn, _version| {
+                serde_json::json!({
+                    "ChannelARN": arn,
+                    "MediaStorageConfiguration": { "Status": "DISABLED" }
+                })
+            },
+            kvs::state::MEDIA_STORAGE_IN_USE_MESSAGE,
+        ),
+    ];
+
+    for status in kvs::ops::types::STATUS_VALUES {
+        // What each operation answered for the one record in this one status: the route,
+        // the HTTP status and the wire error code. The assertion is on this WHOLE list at
+        // once, because the property is that its entries agree.
+        let mut answered: Vec<(&str, u16, String)> = Vec::new();
+        for (route, request, sentence) in &operations {
+            // Every call sees the record in the status this pass is about; a served call
+            // re-mints the version, so each body is built from what the store holds now.
+            set_channel_status(&engine, channel, status);
+            let version = describe_channel(&router, channel).await["Version"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {route} in {status}: ChannelInfo has a Version"))
+                .to_string();
+            let answer = call(&router, route, request(&channel_arn, &version)).await;
+            if *status != kvs::state::STATUS_ACTIVE {
+                // The gate is one rule read one way; the SENTENCE stays each operation's
+                // own, which is why the agreement is asserted on the code and not on it.
+                let actual = answer.message();
+                assert_eq!(
+                    actual, *sentence,
+                    "case {route} on a channel in {status}: expected Message {sentence:?}, got \
+                     {actual:?}"
+                );
+            }
+            answered.push((route, answer.status, answer.error_code()));
+        }
+
+        // The one answer the status alone decides: the served status serves every one of
+        // them, and any other value of the enum refuses every one of them alike.
+        let expected: Vec<(&str, u16, String)> = operations
+            .iter()
+            .map(|(route, _, _)| {
+                if *status == kvs::state::STATUS_ACTIVE {
+                    (*route, 200, String::new())
+                } else {
+                    (*route, 400, "ResourceInUseException".to_string())
+                }
+            })
+            .collect();
+        assert_eq!(
+            answered, expected,
+            "case: a channel in {status} must be answered the same way by every operation \
+             that acts on it, expected {expected:?}, got {answered:?}"
+        );
+    }
+}
+
 /// The media-storage configuration `DescribeMediaStorageConfiguration` reports for
 /// `channel_arn`, as the pair a caller branches on: its `Status`, and the `StreamARN` it
 /// names while there is a mapping.
