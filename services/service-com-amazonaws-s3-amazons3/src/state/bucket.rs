@@ -46,8 +46,8 @@ pub struct Bucket {
     ///
     /// Private, like `tags`, so the accessor pair below is the only way in or out.
     pub(super) object_lock_enabled: bool,
-    /// The default retention the bucket's Object Lock configuration names
-    /// ([`BucketDefaultRetention`]), or `None` while that configuration carries no rule —
+    /// The rule the bucket's Object Lock configuration names
+    /// ([`BucketObjectLockRule`]), or `None` while that configuration carries no rule —
     /// the state a bucket Object Lock was enabled on by `CreateBucket` is in, and what makes
     /// a write place no retention of its own.
     ///
@@ -56,7 +56,7 @@ pub struct Bucket {
     /// [`Self::set_object_lock_configuration`] is the one place either of them moves.
     ///
     /// Private, like `tags`, so the accessor pair below is the only way in or out.
-    pub(super) object_lock_rule: Option<BucketDefaultRetention>,
+    pub(super) object_lock_rule: Option<BucketObjectLockRule>,
     /// The Transfer Acceleration state the last `PutBucketAccelerateConfiguration` set on
     /// the bucket, or `None` while the bucket has none.
     ///
@@ -599,32 +599,32 @@ impl Bucket {
         }
     }
 
-    /// The default retention new objects written to this bucket are locked under, or `None`
-    /// when its Object Lock configuration names no rule — see [`Self::object_lock_rule`].
+    /// The whole rule the bucket's Object Lock configuration carries — the mode and period
+    /// its new objects are locked under and its default event hold
+    /// ([`BucketObjectLockRule`]) — or `None` when it names none.
     ///
-    /// A pure read: a bucket whose configuration carries no rule is reported as carrying
-    /// none rather than having one stored for it.
-    pub fn object_lock_default_retention(&self) -> Option<&BucketDefaultRetention> {
+    /// A pure read: a bucket whose configuration carries no rule is reported as carrying none
+    /// rather than having one stored for it. What the reader of the configuration reports, so
+    /// the subresource answers exactly the rule the put recorded, and what
+    /// [`Self::put_object`] locks a new version by.
+    pub fn object_lock_rule(&self) -> Option<&BucketObjectLockRule> {
         self.object_lock_rule.as_ref()
     }
 
     /// Record the `ObjectLockConfiguration` a `PutObjectLockConfiguration` carried: Object
     /// Lock enabled on the bucket (with the versioning state Object Lock needs, through
-    /// [`Self::enable_object_lock`]), and `default_retention` as the rule its new objects are
-    /// locked under.
+    /// [`Self::enable_object_lock`]), and `rule` as the rule its new objects are locked
+    /// under.
     ///
     /// A REPLACEMENT of the whole subresource, the way [`Self::set_versioning`] replaces the
     /// versioning state: the request carries "the Object Lock configuration that you want to
     /// apply to the specified bucket"
     /// (`PutObjectLockConfigurationRequest$ObjectLockConfiguration`) as its complete
     /// payload, so a configuration naming no rule leaves the bucket carrying none.
-    pub fn set_object_lock_configuration(
-        &mut self,
-        default_retention: Option<BucketDefaultRetention>,
-    ) {
+    pub fn set_object_lock_configuration(&mut self, rule: Option<BucketObjectLockRule>) {
         self.enable_object_lock();
         self.record_configuration_write();
-        self.object_lock_rule = default_retention;
+        self.object_lock_rule = rule;
     }
 
     /// Why S3 refuses a request that would permanently remove the stored version `object`
@@ -2596,19 +2596,27 @@ impl Bucket {
         object.version_id = minted;
         // "The rule specified in the Object Lock configuration will be applied by default to
         // every new object placed in the specified bucket"
-        // (`PutObjectLockConfiguration`'s own documentation), so a bucket carrying a default
-        // retention locks the version this write stores — counted from that version's own
-        // creation time, and only where the write placed no retention itself, because a
-        // retention the request names is the one the object is stored with.
+        // (`PutObjectLockConfiguration`'s own documentation), so a bucket carrying a rule
+        // locks the version this write stores — the default retention counted from that
+        // version's own creation time, and the default event hold enabled for the duration
+        // the rule names ("when configured, new objects will automatically have an event
+        // hold enabled with this duration", `DefaultRetention$DefaultEventHold`).
+        //
+        // Only where the write placed NO Object Lock of its own: the mode, the date and the
+        // event hold a request names are the lock that version is stored with, and the
+        // default is what locks a write that names none — so a write stating its own
+        // retention is not also placed under the rule's hold.
         //
         // Here, because this is the only place that sees both the bucket's configuration and
         // the object being written: every writer gets the default rather than each one
         // re-deriving it. Before the budgets below, so the bytes it retains are inside them.
-        if object.retention.is_none() {
-            object.retention = self
-                .object_lock_rule
-                .as_ref()
-                .and_then(|rule| rule.retention_at(object.last_modified));
+        if object.retention.is_none() && object.event_hold.is_none() {
+            if let Some(rule) = self.object_lock_rule.as_ref() {
+                object.retention = rule
+                    .default_retention()
+                    .and_then(|default| default.retention_at(object.last_modified));
+                object.event_hold = rule.event_hold();
+            }
         }
         let retaining = self.keeps_superseded(key);
         let held = self.object(key).is_some();

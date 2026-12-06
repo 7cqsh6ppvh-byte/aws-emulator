@@ -23,13 +23,15 @@
 //!   running to its own write time plus the rule's period, which `GetObjectRetention`
 //!   reports; a version written before the rule was placed carries none, and nor does one
 //!   written under a configuration that names no rule.
-//! * A configuration that does not describe one mode with one period — "the DefaultRetention
+//! * A configuration that does not describe a rule — "the DefaultRetention
 //!   settings require both a mode and a period. The DefaultRetention period can be either
 //!   Days or Years but you must select one. You cannot specify Days and Years at the same
-//!   time" — or one whose period is outside the published range (at least a day, at most the
+//!   time" — or one whose period is outside the published range (at most the
 //!   100 years *S3 Object Lock* publishes) is a document that does not validate against the
 //!   published schema: HTTP 400 `MalformedXML`, with that code's fixed published sentence,
-//!   and nothing is written.
+//!   and nothing is written. A document that DOES validate and whose period the rule cannot
+//!   use is refused for that argument instead, which
+//!   [`super::bucket_object_lock_default_event_hold`] pins.
 //! * "Object Lock works only in versioned buckets" (Amazon S3 User Guide, *Using S3 Object
 //!   Lock*), so a put addressed to a bucket whose versioning status is not `Enabled` is
 //!   refused HTTP 409 `InvalidBucketState` and writes nothing.
@@ -186,7 +188,10 @@ fn round_trip_rows() -> Vec<Row> {
 
 /// `PUT /<bucket>?object-lock` — `PutObjectLockConfiguration`, with whatever headers the
 /// case carries and `payload` as the `ObjectLockConfiguration` container.
-async fn put_object_lock_configuration(
+///
+/// `pub(crate)`: the default-event-hold suite
+/// ([`super::bucket_object_lock_default_event_hold`]) drives the same subresource.
+pub(crate) async fn put_object_lock_configuration(
     router: &MultiServiceRouter,
     bucket: &str,
     headers: &[(&str, &str)],
@@ -204,7 +209,9 @@ async fn put_object_lock_configuration(
 
 /// `GET /<bucket>?object-lock` — `GetObjectLockConfiguration`, with whatever headers the case
 /// carries.
-async fn get_object_lock_configuration(
+///
+/// `pub(crate)`, for the reason [`put_object_lock_configuration`] is.
+pub(crate) async fn get_object_lock_configuration(
     router: &MultiServiceRouter,
     bucket: &str,
     headers: &[(&str, &str)],
@@ -214,7 +221,9 @@ async fn get_object_lock_configuration(
 
 /// The `ObjectLockConfiguration` container a put carries: the `ObjectLockEnabled` value it
 /// names (when any) and the `Rule` element (when any), and nothing else.
-fn configuration_payload(enabled: Option<&str>, rule: Option<&str>) -> String {
+///
+/// `pub(crate)`, for the reason [`put_object_lock_configuration`] is.
+pub(crate) fn configuration_payload(enabled: Option<&str>, rule: Option<&str>) -> String {
     let mut body =
         String::from("<ObjectLockConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">");
     if let Some(enabled) = enabled {
@@ -258,7 +267,9 @@ fn payload_of(row: &Row) -> String {
 /// A bucket that can take an Object Lock configuration: created plainly, then put in the
 /// versioning state Object Lock needs, so the put under test is what enables Object Lock on
 /// it rather than `CreateBucket`.
-async fn versioned_bucket(router: &MultiServiceRouter, name: &str) {
+///
+/// `pub(crate)`, for the reason [`put_object_lock_configuration`] is.
+pub(crate) async fn versioned_bucket(router: &MultiServiceRouter, name: &str) {
     bucket(router, name).await;
     set_versioning(router, name, VERSIONING_ENABLED_STATUS).await;
 }
@@ -607,8 +618,10 @@ async fn a_configuration_that_describes_no_default_retention_is_refused() {
 
     // Every row is a document the published schema does not accept: no container at all, a
     // container that does not enable Object Lock, a rule with no retention, a retention
-    // missing one half of the mode-and-period pair, one naming both periods at once, one whose
-    // period runs nowhere, and one past each published bound.
+    // missing one half of the mode-and-period pair, one naming both periods at once, and one
+    // past each published bound. A retention whose document DOES validate and whose period
+    // the rule cannot use — a count that is not positive — is a refused ARGUMENT instead,
+    // which [`super::bucket_object_lock_default_event_hold`] pins.
     let rows: Vec<(&str, String)> = vec![
         ("no container at all", String::new()),
         (
@@ -638,20 +651,6 @@ async fn a_configuration_that_describes_no_default_retention_is_refused() {
             configuration_payload(
                 Some(OBJECT_LOCK_ENABLED_STATUS),
                 Some(&rule_element(Some(COMPLIANCE_RETENTION_MODE), Some(1), Some(1))),
-            ),
-        ),
-        (
-            "a period of zero days",
-            configuration_payload(
-                Some(OBJECT_LOCK_ENABLED_STATUS),
-                Some(&rule_element(Some(GOVERNANCE_RETENTION_MODE), Some(0), None)),
-            ),
-        ),
-        (
-            "a period of negative years",
-            configuration_payload(
-                Some(OBJECT_LOCK_ENABLED_STATUS),
-                Some(&rule_element(Some(COMPLIANCE_RETENTION_MODE), None, Some(-1))),
             ),
         ),
         (
@@ -711,39 +710,6 @@ async fn a_configuration_that_describes_no_default_retention_is_refused() {
             text(&read)
         );
     }
-
-    // An event hold is a hold that runs from an event rather than to a date, which nothing
-    // here carries out: the request is refused as UNWRITTEN (501) rather than served as if
-    // the hold had been recorded.
-    let event_hold = put_object_lock_configuration(
-        &router,
-        "object-lock-malformed",
-        &[],
-        &configuration_payload(
-            Some(OBJECT_LOCK_ENABLED_STATUS),
-            Some(
-                "<Rule><DefaultRetention><Mode>GOVERNANCE</Mode><Days>1</Days>\
-                 <DefaultEventHold><Days>1</Days></DefaultEventHold>\
-                 </DefaultRetention></Rule>",
-            ),
-        ),
-    )
-    .await;
-    assert_eq!(
-        event_hold.status, 501,
-        "a default event hold is not emulated, so the request must be refused as unwritten, \
-         got {} with body {:?}",
-        event_hold.status,
-        text(&event_hold)
-    );
-    let read = get_object_lock_configuration(&router, "object-lock-malformed", &[]).await;
-    assert_eq!(
-        read.error_code(),
-        OBJECT_LOCK_CONFIGURATION_NOT_FOUND_CODE,
-        "the refused event-hold put must configure nothing, got {:?} with body {:?}",
-        read.error_code(),
-        text(&read)
-    );
 }
 
 #[tokio::test]

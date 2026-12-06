@@ -6,7 +6,8 @@
 //! Reports the Object Lock configuration `PutObjectLockConfiguration` placed on the
 //! addressed bucket, or the one `CreateBucket` enabled Object Lock with: the
 //! `ObjectLockEnabled` value the bucket carries, and the `Rule` whose `DefaultRetention`
-//! every new object placed in it is locked under, when one was named.
+//! every new object placed in it is locked under — its mode and period, and the
+//! `DefaultEventHold` duration new objects are held for — when one was named.
 //!
 //! `ObjectLockConfiguration` is this output's WHOLE @httpPayload, so a 200 has no way to
 //! report "there is none": a bucket with no Object Lock configuration answers 404
@@ -217,33 +218,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 object_lock_enabled: Some(crate::state::OBJECT_LOCK_ENABLED_STATUS.to_string()),
                 // "The container element for an Object Lock rule", reported only for a
                 // configuration that carries one: a bucket whose Object Lock was enabled
-                // without a default retention locks no new object by itself, and reporting an
+                // without a rule locks no new object by itself, and reporting an
                 // empty rule would claim a default nothing applies.
-                rule: bucket
-                    .object_lock_default_retention()
-                    .map(|default_retention| ObjectLockRule {
-                        default_retention: Some(DefaultRetention {
-                            mode: Some(default_retention.mode.clone()),
-                            // The period is the one the put named, in the unit it named it
-                            // in: "the DefaultRetention period can be either Days or Years
-                            // but you must select one", so exactly one of the pair is
-                            // reported and the other stays absent.
-                            days: match default_retention.period {
-                                crate::state::DefaultRetentionPeriod::Days(days) => Some(days),
-                                crate::state::DefaultRetentionPeriod::Years(_) => None,
-                            },
-                            years: match default_retention.period {
-                                crate::state::DefaultRetentionPeriod::Days(_) => None,
-                                crate::state::DefaultRetentionPeriod::Years(years) => Some(years),
-                            },
-                            // An event hold is not emulated, so no configuration here carries
-                            // one and none is reported: `PutObjectLockConfiguration` refuses
-                            // a rule that names one rather than recording it.
-                            default_event_hold: None,
+                rule: bucket.object_lock_rule().map(|rule| ObjectLockRule {
+                    default_retention: Some(DefaultRetention {
+                        mode: rule.mode.clone(),
+                        // The period is the one the put named, in the unit it named it
+                        // in: "the DefaultRetention period can be either Days or Years
+                        // but you must select one", so exactly one of the pair is
+                        // reported and the other stays absent — and a rule that names only a
+                        // default event hold reports neither.
+                        days: reported_days(rule.period),
+                        years: reported_years(rule.period),
+                        // And the other half of the rule, in the unit the put stated it in:
+                        // "the default event hold duration to be applied to new objects
+                        // placed in the specified bucket"
+                        // (`DefaultRetention$DefaultEventHold`), reported only for a rule
+                        // that carries one.
+                        default_event_hold: rule.default_event_hold.map(|duration| {
+                            EventHoldDuration {
+                                days: reported_days(Some(duration)),
+                                years: reported_years(Some(duration)),
+                            }
                         }),
                     }),
+                }),
             }),
         })
+    }
+}
+
+/// The `Days` member a stored period is reported in, or `None` for one stated in years (and
+/// for no period at all).
+///
+/// "The DefaultRetention period can be either Days or Years but you must select one"
+/// (`PutObjectLockConfiguration`'s own documentation), so a period is reported in the ONE unit
+/// it was stated in and the other member stays absent. One place beside
+/// [`reported_years`], so the two periods this configuration carries — the default retention's
+/// and the default event hold's — are reported alike.
+fn reported_days(period: Option<crate::state::DefaultRetentionPeriod>) -> Option<i32> {
+    match period {
+        Some(crate::state::DefaultRetentionPeriod::Days(days)) => Some(days),
+        _ => None,
+    }
+}
+
+/// The `Years` member a stored period is reported in — the other half of [`reported_days`],
+/// under the same rule.
+fn reported_years(period: Option<crate::state::DefaultRetentionPeriod>) -> Option<i32> {
+    match period {
+        Some(crate::state::DefaultRetentionPeriod::Years(years)) => Some(years),
+        _ => None,
     }
 }
 

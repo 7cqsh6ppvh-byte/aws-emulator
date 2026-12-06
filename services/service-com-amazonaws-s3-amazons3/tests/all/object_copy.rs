@@ -1230,13 +1230,16 @@ async fn a_copy_the_emulator_cannot_serve_is_refused_with_the_code_s3_answers() 
             code: "InvalidRequest",
         },
         RefusalRow {
+            // Half a retention names both headers the pair needs, which is a refused
+            // ARGUMENT rather than a request the service cannot carry out — the whole rule
+            // is `super::object_lock_on_write`'s.
             case: "an Object Lock retention mode without the date it runs to",
             destination_bucket: "copy-refusal-target",
             destination_key: "copies/locked.csv",
             copy_source: "copy-refusal-origin/source.csv",
             headers: vec![("x-amz-object-lock-mode", "GOVERNANCE")],
             status: 400,
-            code: "InvalidRequest",
+            code: "InvalidArgument",
         },
         RefusalRow {
             case: "a copy source naming an object through an access point ARN",

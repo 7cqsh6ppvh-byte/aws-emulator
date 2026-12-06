@@ -718,6 +718,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 return Err(crate::scaffolded::Scaffolded::object_lock_rejection(
                     rejection,
                     crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+                    crate::state::OBJECT_LOCK_MODE_HEADER,
                     input.object_lock_retain_until_date.as_ref(),
                 )
                 .unwrap_or_else(|| {
@@ -1388,6 +1389,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             // destination bucket's own default, and `PutObjectRetention` /
             // `PutObjectLegalHold` are what change either afterwards.
             retention: requested_lock.retention.clone(),
+            event_hold: requested_lock.event_hold,
             legal_hold: requested_lock.legal_hold,
             // And no restore: the copy is stored in a non-archived storage class (the source
             // had to be out of one for this copy to be served at all), so there is nothing

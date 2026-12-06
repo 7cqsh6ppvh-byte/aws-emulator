@@ -552,6 +552,9 @@ pub fn replica_of(
             .then(|| source_version.retention.clone())
             .flatten(),
         legal_hold: object_lock_enabled.then_some(source_version.legal_hold).flatten(),
+        event_hold: object_lock_enabled
+            .then_some(source_version.event_hold)
+            .flatten(),
         restore: None,
         annotations: std::collections::BTreeMap::new(),
         acl: source_version.acl.clone(),
@@ -587,5 +590,8 @@ pub fn apply_replicated_metadata(
         .flatten();
     replica.legal_hold = object_lock_enabled
         .then_some(source_version.legal_hold)
+        .flatten();
+    replica.event_hold = object_lock_enabled
+        .then_some(source_version.event_hold)
         .flatten();
 }

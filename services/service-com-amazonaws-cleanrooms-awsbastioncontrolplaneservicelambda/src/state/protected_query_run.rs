@@ -821,6 +821,7 @@ fn write_object<Eng: Send + Sync + 'static>(
         tags: Vec::new(),
         encryption,
         retention: None,
+        event_hold: None,
         legal_hold: None,
         restore: None,
         annotations: BTreeMap::new(),

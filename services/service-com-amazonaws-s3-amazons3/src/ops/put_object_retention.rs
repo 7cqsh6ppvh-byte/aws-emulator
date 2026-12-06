@@ -302,17 +302,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         RequestedRetention::Replace(Some(crate::state::ObjectRetention {
                             mode: mode.to_string(),
                             retain_until,
-                            event_hold: requested_event_hold,
                         }))
                     }
                     // One member without the other describes no period: a retention runs
-                    // in a mode TO a date, so AWS refuses the half of one. No error code of
-                    // this model says that, so it goes out through the framework's 400
-                    // refusal channel.
+                    // in a mode TO a date, so AWS refuses the half of one — naming both
+                    // members of the pair, which is the one sentence every call that carries
+                    // that pair refuses half of it with
+                    // ([`crate::state::retention_pair_required_message`]).
                     _ => {
-                        return Err(crate::scaffolded::Scaffolded::validation(
-                            "Retention names one of Mode and RetainUntilDate: a retention \
-                             carries both or neither",
+                        return Err(object_lock_refusal(
+                            crate::state::ObjectLockRequestRejection::IncompleteRetention,
+                            None,
                         ))
                     }
                 }
@@ -388,26 +388,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .filter(|retention| retention.in_force_at(now));
 
-        // What the version is to carry afterwards: the retention the container described, or
-        // — for a container naming only the event hold — the retention it already carries
-        // with that hold in place of its own.
-        let requested = match requested {
-            RequestedRetention::Replace(retention) => retention,
+        // What the version is to carry afterwards: the retention the container described with
+        // the event hold beside it, or — for a container naming only the event hold — the
+        // retention it already carries with that hold in place of its own.
+        let (requested, requested_hold) = match requested {
+            RequestedRetention::Replace(retention) => (retention, requested_event_hold),
             RequestedRetention::EventHoldOnly(hold) => {
-                // A hold is a member OF a retention, so a version carrying none has nothing
-                // for the hold to live in: the container names a hold the service cannot
-                // place, refused with the sentence every call that supplies a hold without
-                // the retention it runs in is refused with — rather than answered 200 with
-                // the hold dropped, which no later read could tell from a placed one.
-                let Some(current) = current else {
+                // A hold the API states inside a `Retention` document runs in the mode that
+                // retention names, so a version carrying no period has none for the hold to
+                // run in: the container names a hold the service cannot place, refused with
+                // the sentence every call that supplies a hold without the retention it runs
+                // in is refused with — rather than answered 200 with the hold dropped, which
+                // no later read could tell from a placed one.
+                let Some(kept) = current else {
                     return Err(object_lock_refusal(
                         crate::state::ObjectLockRequestRejection::EventHoldWithoutMode,
                         None,
                     ));
-                };
-                let kept = crate::state::ObjectRetention {
-                    event_hold: Some(hold),
-                    ..current
                 };
                 // The kept period still has to cover an ENABLED hold, judged by the same rule
                 // a container stating its own period is judged by.
@@ -417,7 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         Some(&::aws_smithy_types::DateTime::from(kept.retain_until)),
                     ));
                 }
-                Some(kept)
+                (Some(kept), Some(hold))
             }
         };
 
@@ -467,7 +464,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store reports what the write did, because it may refuse: a retention is
         // retained with the object, so one that would take the bucket or the whole store
         // past the byte budgets this emulator keeps is refused rather than recorded.
-        match store.replace_object_retention(&input.bucket, &input.key, version_id, requested) {
+        match store.replace_object_retention(
+            &input.bucket,
+            &input.key,
+            version_id,
+            requested,
+            requested_hold,
+        ) {
             Some(crate::state::ObjectRetentionWrite::Applied) => {}
             // Unreachable through this handler (the address was just resolved under the
             // same lock), and answered rather than asserted so a future caller of this
@@ -563,11 +566,12 @@ enum RequestedRetention {
 
 /// The refusal this call answers a retention its members cannot describe with: built in the
 /// one place every call of this service that names an Object Lock builds these
-/// ([`crate::scaffolded::Scaffolded::object_lock_rejection`]), with the `RetainUntilDate`
-/// member of the `Retention` document as the field a refused date is reported against.
+/// ([`crate::scaffolded::Scaffolded::object_lock_rejection`]), with the `Mode` and
+/// `RetainUntilDate` members of the `Retention` document as the fields a refused value and a
+/// half-stated pair are reported against.
 ///
-/// A rejection that place leaves to the operation's own modelled `InvalidRequest` — half a
-/// retention, an unrepresentable date, a duration naming no hold — is answered with that same
+/// A rejection that place leaves to the operation's own modelled `InvalidRequest` — an
+/// unrepresentable date, a duration naming no hold — is answered with that same
 /// code through the unmodelled channel, because this operation declares no error shapes: the
 /// `<Message>` is then the one the modelled shape states for itself rather than a sentence
 /// invented here.
@@ -578,6 +582,7 @@ fn object_lock_refusal(
     crate::scaffolded::Scaffolded::object_lock_rejection(
         rejection,
         crate::state::RETAIN_UNTIL_DATE_ARGUMENT,
+        crate::state::RETENTION_MODE_ARGUMENT,
         date,
     )
     .unwrap_or_else(|| {

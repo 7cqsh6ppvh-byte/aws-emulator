@@ -823,6 +823,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             version_id: None,
             encryption: encryption.clone(),
             retention: object_lock.retention.clone(),
+            event_hold: object_lock.event_hold,
             legal_hold: object_lock.legal_hold,
             restore: None,
             annotations: ::std::collections::BTreeMap::new(),

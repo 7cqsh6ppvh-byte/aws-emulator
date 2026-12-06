@@ -2233,10 +2233,11 @@ impl<E> Scaffolded<E> {
     /// where the caller's own modelled `InvalidRequest` is the answer: a parameter that is
     /// not valid for the request, which that error reports with no sentence of its own.
     ///
-    /// `date_argument` is the field the refused retain-until date arrived in — the
-    /// `x-amz-object-lock-retain-until-date` header of an object write, or the
-    /// `RetainUntilDate` member of a `Retention` document — because the
-    /// `<ArgumentName>` / `<ArgumentValue>` pair names what the caller has to change, and
+    /// `date_argument` and `mode_argument` are the fields the refused retention arrived in —
+    /// the `x-amz-object-lock-retain-until-date` / `x-amz-object-lock-mode` headers of an
+    /// object write, or the `RetainUntilDate` / `Mode` members of a `Retention` document —
+    /// because the `<ArgumentName>` / `<ArgumentValue>` pair and the sentence of a
+    /// half-stated pair name what the caller has to change, and
     /// `date` is the value that field carried, rendered the way the refusal carrying it
     /// renders a timestamp.
     ///
@@ -2246,6 +2247,7 @@ impl<E> Scaffolded<E> {
     pub fn object_lock_rejection(
         rejection: crate::state::ObjectLockRequestRejection,
         date_argument: &str,
+        mode_argument: &str,
         date: Option<&::aws_smithy_types::DateTime>,
     ) -> Option<Self> {
         use crate::state::ObjectLockRequestRejection as Rejection;
@@ -2258,12 +2260,21 @@ impl<E> Scaffolded<E> {
             )
         };
         match rejection {
-            // Half a retention, a date outside the range this platform holds, and a duration
-            // naming no hold are each a parameter that is not valid for the request: the
-            // caller's own `InvalidRequest`, which carries no sentence of its own.
-            Rejection::IncompleteRetention
-            | Rejection::UnrepresentableRetainUntilDate
+            // A date outside the range this platform holds, and a duration naming no hold,
+            // are each a parameter that is not valid for the request: the caller's own
+            // `InvalidRequest`, which carries no sentence of its own.
+            Rejection::UnrepresentableRetainUntilDate
             | Rejection::EventHoldDurationWithoutStatus => None,
+            // Half a retention is a bad ARGUMENT instead: a retention runs in a mode TO a
+            // date, so the refusal names BOTH fields the caller has to supply and states
+            // that neither describes a period alone
+            // ([`crate::state::retention_pair_required_message`]). No value of either
+            // travels with it — what the caller has to change is which fields it sends.
+            Rejection::IncompleteRetention => Some(Self::unmodeled(
+                crate::state::INVALID_ARGUMENT_CODE,
+                crate::state::INVALID_ARGUMENT_STATUS,
+                crate::state::retention_pair_required_message(date_argument, mode_argument),
+            )),
             // A date that does not end in the future is a bad VALUE in a named field, so it
             // is that field's `InvalidArgument`, rendering the date the way the service
             // renders a refused timestamp ([`crate::state::refused_timestamp_text`]).

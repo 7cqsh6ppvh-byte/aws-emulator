@@ -71,6 +71,8 @@ fn sized_object(length: usize) -> Object {
         version_id: None,
         // A write places no Object Lock retention; `PutObjectRetention` is what does.
         retention: None,
+        // Nor an event hold; the bucket's default rule or `PutObjectRetention` places one.
+        event_hold: None,
         // Nor a legal hold; `PutObjectLegalHold` is what applies one.
         legal_hold: None,
         // A write initiates no restore either; `RestoreObject` is what does.

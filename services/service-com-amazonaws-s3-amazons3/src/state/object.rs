@@ -94,6 +94,19 @@ pub struct Object {
     /// [`ComAmazonawsS3Amazons3State::replace_object_retention`], which is the one place
     /// that sees the byte budgets it has to stay inside.
     pub retention: Option<ObjectRetention>,
+    /// The Object Lock EVENT HOLD on this stored version — see [`ObjectEventHold`] — or
+    /// `None` while no call has named one for it, which is the state a write into a bucket
+    /// whose Object Lock configuration names no default event hold leaves a version in.
+    ///
+    /// Beside [`Self::retention`] rather than inside it, because a hold does not need a
+    /// period around it: "when configured, new objects will automatically have an event hold
+    /// enabled with this duration" (`DefaultRetention$DefaultEventHold`), and that default is
+    /// one a bucket may carry with no default retention beside it
+    /// ([`BucketObjectLockRule`]), so a version can carry a hold and no period at all. The
+    /// `Retention` document is still where the API puts the pair
+    /// (`ObjectLockRetention$EventHold`), so the one call that replaces a retention states the
+    /// hold with it and every reader reports both from here.
+    pub event_hold: Option<ObjectEventHold>,
     /// The Object Lock LEGAL HOLD on this stored version: `Some(true)` while a hold is in
     /// place, `Some(false)` once one was taken off, and `None` while no legal hold has ever
     /// been applied to it — the state a write leaves a version in.
@@ -493,16 +506,6 @@ pub struct ObjectRetention {
     /// When the retention period runs to: `ObjectLockRetention$RetainUntilDate`, "the date
     /// on which this Object Lock Retention will expire".
     pub retain_until: SystemTime,
-    /// The EVENT HOLD this retention carries — see [`ObjectEventHold`] — or `None` when no
-    /// call has named one for the version, which is the state a write naming only a mode and
-    /// a date leaves it in.
-    ///
-    /// Part of the retention rather than a record beside it, because that is where the API
-    /// puts it: `EventHold` and `EventHoldDuration` are members of `ObjectLockRetention`
-    /// (`smithy_query(query="shape",shape="ObjectLockRetention")`), so the one call that
-    /// replaces a retention replaces the hold with it and the one reader of a retention
-    /// reports both.
-    pub event_hold: Option<ObjectEventHold>,
 }
 
 impl ObjectRetention {
@@ -555,6 +558,34 @@ pub const RETAIN_UNTIL_DATE_NOT_IN_FUTURE_MESSAGE: &str =
 /// (`smithy_query(query="operation",operation="PutObject")` reports
 /// `ObjectLockRetainUntilDate: {httpHeader: "x-amz-object-lock-retain-until-date"}`).
 pub const OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER: &str = "x-amz-object-lock-retain-until-date";
+
+/// The request field a `x-amz-object-lock-mode` a WRITE carries is reported against: the
+/// header itself, which is where that write's retention mode arrives
+/// (`smithy_query(query="operation",operation="PutObject")` reports
+/// `ObjectLockMode: {httpHeader: "x-amz-object-lock-mode"}`).
+pub const OBJECT_LOCK_MODE_HEADER: &str = "x-amz-object-lock-mode";
+
+/// The request field the `Mode` of a `Retention` document is reported against: the member of
+/// that document which carries it
+/// (`smithy_query(query="shape",shape="ObjectLockRetention")` reports `Mode`), the way
+/// [`RETAIN_UNTIL_DATE_ARGUMENT`] names its other half.
+pub const RETENTION_MODE_ARGUMENT: &str = "Mode";
+
+/// The `<Message>` S3 refuses a retention stated in ONE of the two fields that describe it
+/// with: both field names, and the requirement that a call naming either names both.
+///
+/// A retention runs in a mode TO a date, so neither field describes a period on its own —
+/// "the Object Lock mode that you want to apply to this object" with "the date and time when
+/// you want this object's Object Lock to expire" beside it (`PutObjectRequest$ObjectLockMode`
+/// and `$ObjectLockRetainUntilDate`). The two field NAMES are the variable part, taken from
+/// the call that carried the half-retention: the headers of an object write
+/// ([`OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER`] and [`OBJECT_LOCK_MODE_HEADER`]) or the members
+/// of a `Retention` document ([`RETAIN_UNTIL_DATE_ARGUMENT`] and
+/// [`RETENTION_MODE_ARGUMENT`]), so the sentence names the fields the caller must change and
+/// nothing of their values.
+pub fn retention_pair_required_message(date_field: &str, mode_field: &str) -> String {
+    format!("{date_field} and {mode_field} must both be supplied")
+}
 
 /// The `ObjectLockEventHold` value that means an event hold IS enabled on an object version
 /// — "set to `ON` to enable an event hold or `OFF` to disable it"
@@ -789,13 +820,17 @@ pub struct RequestedObjectLock {
     /// The legal hold the write named, for [`Object::legal_hold`] — `None` when it named no
     /// status, which leaves the version with no hold ever applied.
     pub legal_hold: Option<bool>,
+    /// The EVENT HOLD the write named, for [`Object::event_hold`] — `None` when it named no
+    /// status, in which case the bucket's own default event hold is what holds the version
+    /// ([`Bucket::put_object`] applies it).
+    pub event_hold: Option<ObjectEventHold>,
 }
 
 impl RequestedObjectLock {
     /// Whether the write named any Object Lock member at all — what decides whether the
     /// bucket has to carry an Object Lock configuration for it to be served.
     pub fn names_a_member(&self) -> bool {
-        self.retention.is_some() || self.legal_hold.is_some()
+        self.retention.is_some() || self.legal_hold.is_some() || self.event_hold.is_some()
     }
 }
 
@@ -913,7 +948,6 @@ pub fn requested_object_lock(
             Some(ObjectRetention {
                 mode: mode.to_string(),
                 retain_until,
-                event_hold,
             })
         }
         _ => return Err(ObjectLockRequestRejection::IncompleteRetention),
@@ -926,6 +960,7 @@ pub fn requested_object_lock(
         legal_hold: members
             .legal_hold_status
             .map(|status| status == LEGAL_HOLD_ON_STATUS),
+        event_hold,
     })
 }
 
@@ -1012,6 +1047,17 @@ pub const MAX_DEFAULT_RETENTION_YEARS: i32 = 100;
 pub const MAX_DEFAULT_RETENTION_DAYS: i32 =
     MAX_DEFAULT_RETENTION_YEARS * DAYS_PER_RETENTION_YEAR as i32;
 
+/// The `<Message>` S3 refuses a default retention period whose COUNT is not a positive
+/// integer with — fixed text, with no variable part.
+///
+/// A period is "the number of days" or "the number of years that you want to specify for the
+/// default retention period" (`DefaultRetention$Days` / `$Years`) counted forward from the
+/// write it locks, so zero or fewer of either names no period: the document validates as a
+/// document and the VALUE in it is what cannot be used, which is why this goes out with
+/// [`INVALID_ARGUMENT_CODE`] and not [`MALFORMED_XML_CODE`].
+pub const DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE: &str =
+    "Default retention period must be a positive integer value.";
+
 /// The PERIOD a bucket's default Object Lock retention runs for.
 ///
 /// "The DefaultRetention period can be either Days or Years but you must select one. You
@@ -1043,6 +1089,21 @@ impl DefaultRetentionPeriod {
         }
     }
 
+    /// Whether the COUNT the period is stated in is a positive one: a period runs FORWARD
+    /// from the write it locks, so a count of zero or fewer names no period at all — which is
+    /// a value outside what the field accepts rather than a document that does not validate,
+    /// and [`DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE`] is the sentence it is refused
+    /// with.
+    ///
+    /// The lower half of [`Self::is_within_published_bounds`], split out because the two are
+    /// refused differently: this one has a published sentence of its own.
+    pub fn is_positive(self) -> bool {
+        match self {
+            Self::Days(days) => days > 0,
+            Self::Years(years) => years > 0,
+        }
+    }
+
     /// How many days the period runs for — a year counted as [`DAYS_PER_RETENTION_YEAR`] of
     /// them — or `None` when that product leaves the range this type can hold.
     pub(super) fn days(self) -> Option<i64> {
@@ -1064,9 +1125,9 @@ impl DefaultRetentionPeriod {
 ///
 /// The members are `DefaultRetention`'s own
 /// (`smithy_query(query="shape",shape="DefaultRetention")`) less its `DefaultEventHold`,
-/// which is the bucket configuration's own member rather than part of the period: the `Mode`
-/// new objects are locked in and the period that lock runs for. "The DefaultRetention
-/// settings require both a mode and a period"
+/// which is the other half of the rule ([`BucketObjectLockRule`]) rather than part of the
+/// period: the `Mode` new objects are locked in and the period that lock runs for. "The
+/// DefaultRetention settings require both a mode and a period"
 /// (`PutObjectLockConfiguration`'s own documentation), so the pair is ONE value here rather
 /// than two members that could disagree, and a bucket either carries a default retention or
 /// carries none — which is why this lives behind an `Option` on [`Bucket`].
@@ -1097,10 +1158,70 @@ impl BucketDefaultRetention {
         Some(ObjectRetention {
             mode: self.mode.clone(),
             retain_until: written_at.checked_add(std::time::Duration::from_secs(seconds))?,
-            // The rule states a mode and a period and nothing else, so the version it locks
-            // carries no event hold: a hold is named by the call that writes or retains the
-            // version ([`requested_event_hold`]).
-            event_hold: None,
+        })
+    }
+}
+
+/// The RULE a bucket's Object Lock configuration carries: what every new object placed in
+/// the bucket is locked under.
+///
+/// The halves `ObjectLockRule` publishes for its `DefaultRetention` container — "you can
+/// specify: a default retention period, by using Days or Years … a default event hold
+/// duration, by using DefaultEventHold … You can set one or both"
+/// (`smithy_query(query="shape",shape="ObjectLockRule")`) — so a rule carries a period, a
+/// default event hold, or both, and never neither: a container describing nothing is not a
+/// rule at all and no put records one. The `Mode` is the one the locks that rule places run
+/// in, which is why it is kept beside them rather than inside the period.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BucketObjectLockRule {
+    /// An `ObjectLockRetentionMode` value — [`GOVERNANCE_RETENTION_MODE`] or
+    /// [`COMPLIANCE_RETENTION_MODE`] — or `None` for a rule that names none.
+    ///
+    /// "The default Object Lock retention mode you want to apply to new objects placed in
+    /// the specified bucket. Must be used with either Days or Years"
+    /// (`DefaultRetention$Mode`), so a rule that names a PERIOD names this too; a rule whose
+    /// only setting is a default event hold is the one that can carry a mode with no period
+    /// beside it, the way an object write's own event hold needs the mode its retention runs
+    /// in ([`EVENT_HOLD_REQUIRES_MODE_MESSAGE`]).
+    pub mode: Option<String>,
+    /// The PERIOD new objects are locked for, counted from their own write
+    /// ([`Self::default_retention`] is the pair that locks them) — or `None` for a rule that
+    /// names only a default event hold.
+    pub period: Option<DefaultRetentionPeriod>,
+    /// The DURATION of the default event hold new objects are placed under: "the default
+    /// event hold duration to be applied to new objects placed in the specified bucket. When
+    /// configured, new objects will automatically have an event hold enabled with this
+    /// duration" (`DefaultRetention$DefaultEventHold`), stated in one of the two units an
+    /// `EventHoldDuration` carries — or `None` for a rule that names only a period.
+    pub default_event_hold: Option<EventHoldPeriod>,
+}
+
+impl BucketObjectLockRule {
+    /// The default RETENTION this rule locks new objects under — a mode with the period it
+    /// runs for — or `None` for a rule that names no such pair.
+    ///
+    /// "The DefaultRetention settings require both a mode and a period"
+    /// (`PutObjectLockConfiguration`'s own documentation), so only a rule carrying both
+    /// locks a new object for a period at all.
+    pub fn default_retention(&self) -> Option<BucketDefaultRetention> {
+        Some(BucketDefaultRetention {
+            mode: self.mode.clone()?,
+            period: self.period?,
+        })
+    }
+
+    /// The EVENT HOLD an object written into a bucket carrying this rule is placed under, or
+    /// `None` for a rule naming no default event hold.
+    ///
+    /// "New objects will automatically have an event hold ENABLED with this duration"
+    /// (`DefaultRetention$DefaultEventHold`), so the hold the rule places is on and runs for
+    /// the duration the rule names — the same record a write naming the hold in its own
+    /// headers stores ([`requested_event_hold`]), so every reader of a version reports the
+    /// default hold exactly as it reports a requested one.
+    pub fn event_hold(&self) -> Option<ObjectEventHold> {
+        self.default_event_hold.map(|duration| ObjectEventHold {
+            held: true,
+            duration: Some(duration),
         })
     }
 }
@@ -1346,6 +1467,7 @@ impl Object {
             tags: Vec::new(),
             encryption: ObjectEncryption::default(),
             retention: None,
+            event_hold: None,
             legal_hold: None,
             restore: None,
             annotations: BTreeMap::new(),
@@ -1491,10 +1613,7 @@ impl Object {
     ///
     /// ONE place, so `GetObject` and `HeadObject` report one version's lock identically.
     pub fn reported_object_lock(&self) -> ReportedObjectLock {
-        let event_hold = self
-            .retention
-            .as_ref()
-            .and_then(|retention| retention.event_hold);
+        let event_hold = self.event_hold;
         ReportedObjectLock {
             mode: self
                 .retention
@@ -1508,7 +1627,7 @@ impl Object {
                     LEGAL_HOLD_OFF_STATUS.to_string()
                 }
             }),
-            // The event hold of that same retention, with the duration it runs for — reported
+            // The event hold on the version, with the duration it runs for — reported
             // only while the hold is enabled
             // (`GetObjectOutput$ObjectLockEventHoldDurationDays`), in the one unit it was
             // stated in.

@@ -1792,7 +1792,8 @@ impl ComAmazonawsS3Amazons3State {
 
     /// Replace the Object Lock retention of the object version `version_id` names in
     /// `bucket` — the key's current object when it names none — with `retention`, or take
-    /// the retention away when that is `None`. Reports what the write did, or `None` when
+    /// the retention away when that is `None`, and its event hold with `event_hold` the same
+    /// way. Reports what the write did, or `None` when
     /// this emulator holds no such bucket (so a retention write refuses a name that is not
     /// a bucket instead of creating one).
     ///
@@ -1800,7 +1801,9 @@ impl ComAmazonawsS3Amazons3State {
     /// replaces a tag set: `Retention` is "the container element for the Object Retention
     /// configuration" (`PutObjectRetentionRequest$Retention`), so what the version carries
     /// afterwards is exactly what this call carried and nothing of the configuration
-    /// before it.
+    /// before it. The event hold travels with the period because the document carries the
+    /// two together (`ObjectLockRetention$EventHold`), even though the version records them
+    /// side by side ([`Object::event_hold`]).
     ///
     /// This decides NOTHING about whether the write is ALLOWED: whether a retention in
     /// force bars it, and whether the caller asked to bypass a governance one, is the
@@ -1818,6 +1821,7 @@ impl ComAmazonawsS3Amazons3State {
         key: &str,
         version_id: Option<&str>,
         retention: Option<ObjectRetention>,
+        event_hold: Option<ObjectEventHold>,
     ) -> Option<ObjectRetentionWrite> {
         let held = self.buckets.get(bucket)?;
         let Some(object) = held.addressed_object(key, version_id) else {
@@ -1849,6 +1853,7 @@ impl ComAmazonawsS3Amazons3State {
             .and_then(|held| held.addressed_object_mut(key, version_id))
             .map(|object| {
                 object.retention = retention;
+                object.event_hold = event_hold;
                 ObjectRetentionWrite::Applied
             })
     }
@@ -2241,10 +2246,11 @@ impl ComAmazonawsS3Amazons3State {
                     // The store mints a version id only for a versioning-enabled bucket,
                     // and a published bucket carries no versioning state.
                     version_id: None,
-                    // No Object Lock retention, no legal hold, no restore and no
-                    // annotations: nothing placed one, and a published object is readable
+                    // No Object Lock retention, no event hold, no legal hold, no restore and
+                    // no annotations: nothing placed one, and a published object is readable
                     // without one being asked for.
                     retention: None,
+                    event_hold: None,
                     legal_hold: None,
                     restore: None,
                     annotations: BTreeMap::new(),

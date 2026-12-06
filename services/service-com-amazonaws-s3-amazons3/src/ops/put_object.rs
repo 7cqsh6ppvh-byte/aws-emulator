@@ -518,8 +518,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // The Object Lock this write asks for the version it stores to be locked under, read
         // off the members that carry it through the one rule every write in this service
         // reads them by ([`crate::state::requested_object_lock`]). Half a retention describes
-        // no period and a date outside the range this platform holds names no instant: either
-        // is a parameter that is not valid for the request, which is what the modelled
+        // no period, so it is refused for the ARGUMENTS it names, under the sentence stating
+        // that the mode and the date are supplied together; a date outside the range this
+        // platform holds names no instant, which is a parameter that is not valid for the
+        // request and what the modelled
         // `InvalidRequest` reports. A date that is not in the FUTURE, and one that does not
         // cover the event hold beside it, are bad VALUES in a named field instead, and an
         // event hold with no mode to run in or without exactly one duration is an
@@ -542,6 +544,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 return Err(crate::scaffolded::Scaffolded::object_lock_rejection(
                     rejection,
                     crate::state::OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+                    crate::state::OBJECT_LOCK_MODE_HEADER,
                     input.object_lock_retain_until_date.as_ref(),
                 )
                 .unwrap_or_else(|| {
@@ -1255,6 +1258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // and `PutObjectRetention` / `PutObjectLegalHold` are what change either
             // afterwards.
             retention: requested_lock.retention.clone(),
+            event_hold: requested_lock.event_hold,
             legal_hold: requested_lock.legal_hold,
             // A write initiates no restore either: a restore is asked for on an
             // already-archived version afterwards, by `RestoreObject`.

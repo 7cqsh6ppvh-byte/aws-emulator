@@ -974,10 +974,11 @@ fn stored_object(
         metadata: ::std::collections::BTreeMap::new(),
         tags: Vec::new(),
         encryption,
-        // A transferred object carries no Object Lock retention, legal hold, restore,
-        // annotation or ACL of its own, and is written whole: each of those is placed on a
-        // stored object afterwards by Amazon S3's own operation for it.
+        // A transferred object carries no Object Lock retention, event hold, legal hold,
+        // restore, annotation or ACL of its own, and is written whole: each of those is placed
+        // on a stored object afterwards by Amazon S3's own operation for it.
         retention: None,
+        event_hold: None,
         legal_hold: None,
         restore: None,
         annotations: ::std::collections::BTreeMap::new(),

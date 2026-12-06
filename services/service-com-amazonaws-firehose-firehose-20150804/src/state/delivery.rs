@@ -2695,6 +2695,9 @@ fn write_objects<Eng: Send + Sync + 'static>(
             // A delivered object carries no Object Lock retention: a retention is placed
             // on a stored version afterwards, by S3's own `PutObjectRetention`.
             retention: None,
+            // Nor an event hold, which travels with that retention: the bucket's own default
+            // rule or S3's `PutObjectRetention` is what places one.
+            event_hold: None,
             // Nor a legal hold, for the same reason: S3's own `PutObjectLegalHold` is what
             // applies one to a stored version.
             legal_hold: None,

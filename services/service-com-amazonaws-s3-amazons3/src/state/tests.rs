@@ -43,6 +43,9 @@ fn object(size: usize) -> Object {
         version_id: None,
         // A write places no retention; `replace_object_retention` is what does.
         retention: None,
+        // Nor an event hold; the bucket's default rule or `replace_object_retention` is what
+        // places one.
+        event_hold: None,
         // Nor a legal hold; `replace_object_legal_hold` is what does.
         legal_hold: None,
         // A write initiates no restore; `restore_object_version` is what does.

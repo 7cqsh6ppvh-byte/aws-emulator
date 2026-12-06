@@ -3,8 +3,11 @@
 //! @op GetObjectRetention
 //!
 //! Reports the Object Lock retention `PutObjectRetention` placed on the addressed object
-//! version — the one `versionId` names, or the key's current object — and answers 200. A
-//! version with no retention associated with it has no `Retention` container to report, so
+//! version — the one `versionId` names, or the key's current object — and answers 200, with
+//! the event hold that version carries beside the period ("the event hold status for the
+//! object", `ObjectLockRetention$EventHold`), whichever of the two the bucket's rule or a
+//! call placed. A
+//! version with neither has no `Retention` container to report, so
 //! it answers 404 [`crate::state::NO_SUCH_OBJECT_LOCK_CONFIGURATION_CODE`], the way every
 //! other reader of an absent subresource in this crate answers one.
 //!
@@ -243,31 +246,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Retention` is this operation's WHOLE @httpPayload, so there is no way to report
-        // "this version carries none" inside a 200: a version with no retention answers the
-        // subresource-not-there 404 instead.
-        let Some(retention) = object.retention.as_ref() else {
+        // "this version carries none" inside a 200: a version with no Object Lock retention
+        // state at all — neither a period nor an event hold, the two the document carries —
+        // answers the subresource-not-there 404 instead.
+        if object.retention.is_none() && object.event_hold.is_none() {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::NO_SUCH_OBJECT_LOCK_CONFIGURATION_CODE,
                 404,
                 crate::state::NO_SUCH_OBJECT_LOCK_CONFIGURATION_MESSAGE,
             ));
-        };
+        }
+        let retention = object.retention.as_ref();
+        let event_hold = object.event_hold;
 
         Ok(GetObjectRetentionOutput {
             retention: Some(ObjectLockRetention {
-                mode: Some(retention.mode.clone()),
-                retain_until_date: Some(::aws_smithy_types::DateTime::from(
-                    retention.retain_until,
-                )),
-                // The EVENT HOLD this same retention carries — "the event hold status for the
+                mode: retention.map(|retention| retention.mode.clone()),
+                retain_until_date: retention
+                    .map(|retention| ::aws_smithy_types::DateTime::from(retention.retain_until)),
+                // The EVENT HOLD the same version carries — "the event hold status for the
                 // object" with "the event hold duration for the object"
                 // (`ObjectLockRetention$EventHold` / `$EventHoldDuration`) — reported from
                 // the one record the object's own readers report it from
                 // ([`crate::state::ObjectEventHold`]), so this subresource and
-                // `GetObject`/`HeadObject` cannot disagree about the hold. A retention nobody
+                // `GetObject`/`HeadObject` cannot disagree about the hold. A version nobody
                 // has named a hold for reports neither member.
-                event_hold: retention.event_hold.map(|hold| hold.status().to_string()),
-                event_hold_duration: retention.event_hold.and_then(|hold| {
+                event_hold: event_hold.map(|hold| hold.status().to_string()),
+                event_hold_duration: event_hold.and_then(|hold| {
                     let (days, years) = (hold.reported_days(), hold.reported_years());
                     (days.is_some() || years.is_some())
                         .then_some(EventHoldDuration { days, years })

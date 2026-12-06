@@ -401,10 +401,11 @@ pub fn write_exported_objects<Eng: Send + Sync + 'static>(
             // ([`export_object_encryption`]), so each object the task writes is stored under
             // the encryption the request asked for and every reader of it reports that.
             encryption: encryption.clone(),
-            // An exported object carries no Object Lock retention, legal hold, restore or
-            // annotation: each of those is placed on a stored version afterwards, by
-            // Amazon S3's own operation for it.
+            // An exported object carries no Object Lock retention, event hold, legal hold,
+            // restore or annotation: each of those is placed on a stored version afterwards,
+            // by Amazon S3's own operation for it.
             retention: None,
+            event_hold: None,
             legal_hold: None,
             restore: None,
             annotations: ::std::collections::BTreeMap::new(),

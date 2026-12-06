@@ -18,10 +18,20 @@
 //! "Object Lock works only in versioned buckets" (Amazon S3 User Guide, *Using S3 Object
 //! Lock*), so a call addressed to a bucket whose versioning status is not `Enabled` is
 //! refused 409 [`crate::state::INVALID_BUCKET_STATE_CODE`] and nothing is written; a
-//! configuration that does not describe one mode with one period — "the DefaultRetention
-//! settings require both a mode and a period … can be either Days or Years but you must
-//! select one" — is a document that does not validate against the published schema, which
-//! is [`crate::state::MALFORMED_XML_CODE`] (HTTP 400).
+//! configuration that does not describe a rule at all — "the DefaultRetention settings
+//! require both a mode and a period … can be either Days or Years but you must select one" —
+//! is a document that does not validate against the published schema, which is
+//! [`crate::state::MALFORMED_XML_CODE`] (HTTP 400), while a document that DOES validate and
+//! carries a period the rule cannot use — a count that is not positive — is refused for that
+//! argument ([`crate::state::INVALID_ARGUMENT_CODE`], HTTP 400).
+//!
+//! The rule's other half is its `DefaultEventHold`: "the default event hold duration to be
+//! applied to new objects placed in the specified bucket. When configured, new objects will
+//! automatically have an event hold enabled with this duration"
+//! (`DefaultRetention$DefaultEventHold`). "You can set one or both"
+//! (`ObjectLockRule$DefaultRetention`), so a rule may carry a default event hold with no
+//! default retention period beside it, and a write into such a bucket stores a version under
+//! that hold ([`crate::state::BucketObjectLockRule`]).
 //!
 //! ## Shape of an operation
 //!
@@ -250,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(malformed_xml());
         };
 
-        let default_retention = match configuration.rule.as_ref() {
+        let rule = match configuration.rule.as_ref() {
             // "Specifies the Object Lock rule for the specified object"
             // (`ObjectLockConfiguration$Rule`) — a configuration naming no rule enables
             // Object Lock on the bucket and leaves its new objects under no default
@@ -264,18 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(retention) = rule.default_retention.as_ref() else {
                     return Err(malformed_xml());
                 };
-                // The EVENT HOLD member is a hold that runs from an event rather than to a
-                // date (`DefaultRetention$DefaultEventHold`), so it would decide something
-                // no stored retention here could then report. Nothing emulates it, and
-                // answering 200 would claim behaviour nothing performed, so the request is
-                // refused as unwritten rather than quietly stripped of its meaning — the way
-                // `PutObjectRetention` refuses the event hold of one version's retention.
-                if retention.default_event_hold.is_some() {
-                    return Err(crate::scaffolded::Scaffolded::not_implemented(
-                        "PutObjectLockConfiguration with Rule.DefaultRetention.DefaultEventHold",
-                    ));
-                }
-                Some(default_retention_of(retention)?)
+                Some(object_lock_rule_of(retention)?)
             }
         };
 
@@ -304,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        bucket.set_object_lock_configuration(default_retention);
+        bucket.set_object_lock_configuration(rule);
 
         Ok(PutObjectLockConfigurationOutput {
             // "If present, indicates that the requester was successfully charged for the
@@ -315,44 +314,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The default retention `retention` describes, or the refusal for a container that does not
-/// describe one.
+/// The RULE `retention` describes — its default retention period, its default event hold, or
+/// both — or the refusal for a container that describes neither.
 ///
-/// "The DefaultRetention settings require both a mode and a period. The DefaultRetention
-/// period can be either Days or Years but you must select one. You cannot specify Days and
-/// Years at the same time" (this operation's own documentation), and a period has to be one
-/// an object can really be locked for — at least a day and at most the published ceiling
-/// ([`crate::state::MAX_DEFAULT_RETENTION_YEARS`]) — so a mode without a period, a period
-/// without a mode, both periods at once and one outside those bounds are each a document the
-/// published schema does not accept.
-fn default_retention_of(
+/// "You can specify: a default retention period, by using `Days` or `Years` … a default event
+/// hold duration, by using `DefaultEventHold` … You can set one or both"
+/// (`ObjectLockRule$DefaultRetention`), so the container is read in two halves and a container
+/// naming nothing at all describes no rule.
+///
+/// The PERIOD: "the DefaultRetention settings require both a mode and a period. The
+/// DefaultRetention period can be either Days or Years but you must select one. You cannot
+/// specify Days and Years at the same time" (this operation's own documentation), and a period
+/// has to be one an object can really be locked for — a positive count, at most the published
+/// ceiling ([`crate::state::MAX_DEFAULT_RETENTION_YEARS`]). A period without a mode, a
+/// mode with neither a period nor a default event hold, and a period stated in both units at
+/// once are documents the published schema does not accept; a COUNT that is not positive, in
+/// a document that does validate, is refused as the bad argument it is
+/// ([`crate::state::DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE`]).
+///
+/// The EVENT HOLD duration is a period too — "the number of days for the event hold duration.
+/// The minimum value is 1 and the maximum value is 36,500" (`EventHoldDuration$Days`, with
+/// `$Years` publishing the same bounds in years) — so it is judged by exactly those rules,
+/// the same ones a version's own event hold duration is judged by. It carries the span the
+/// hold runs for itself, so a rule naming one needs no retention period beside it.
+fn object_lock_rule_of(
     retention: &DefaultRetention,
-) -> Result<crate::state::BucketDefaultRetention, PutObjectLockConfigurationError> {
+) -> Result<crate::state::BucketObjectLockRule, PutObjectLockConfigurationError> {
+    let period = requested_period(retention.days, retention.years)?;
     // `Mode` targets the `ObjectLockRetentionMode` enum, whose values the boundary validator
     // already refuses anything outside; checked again here because what is stored decides the
     // mode every new version of this bucket is locked in, so an unknown mode must never reach
     // the store.
-    let Some(mode) = retention
+    let mode = retention
         .mode
         .as_deref()
-        .filter(|mode| OBJECT_LOCK_RETENTION_MODE_VALUES.contains(mode))
-    else {
+        .filter(|mode| OBJECT_LOCK_RETENTION_MODE_VALUES.contains(mode));
+    if retention.mode.is_some() && mode.is_none() {
+        // A mode outside the published set names a lock no version could be stored in, which
+        // the boundary validator already refuses before this handler runs; a document that
+        // reached here carrying one still does not satisfy the published schema.
         return Err(malformed_xml());
+    }
+    let default_event_hold = match retention.default_event_hold.as_ref() {
+        None => None,
+        Some(duration) => match requested_period(duration.days, duration.years)? {
+            Some(period) => Some(period),
+            // A `DefaultEventHold` container naming no duration at all states no span for
+            // the hold it configures, so it describes no default event hold.
+            None => return Err(malformed_xml()),
+        },
     };
-    let period = match (retention.days, retention.years) {
+    match (mode, period, default_event_hold) {
+        // A period with no mode to run in: "Must be used with Mode"
+        // (`DefaultRetention$Days` and `$Years`), so half of that pair describes no default
+        // retention.
+        (None, Some(_), _) => return Err(malformed_xml()),
+        // A mode with neither a period nor a default event hold configures nothing: "must be
+        // used with either Days or Years" (`DefaultRetention$Mode`).
+        (Some(_), None, None) => return Err(malformed_xml()),
+        // And a container naming nothing at all is not a rule either, the way a `Rule`
+        // naming no container is not.
+        (None, None, None) => return Err(malformed_xml()),
+        // What is left describes a rule: a mode with its period, a mode with the default
+        // event hold its locks run in — the hold carries its own duration, so no period is
+        // required beside it — or a default event hold alone.
+        _ => {}
+    }
+    Ok(crate::state::BucketObjectLockRule {
+        mode: mode.map(str::to_string),
+        period,
+        default_event_hold,
+    })
+}
+
+/// The PERIOD a pair of day and year counts inside a `DefaultRetention` container describes —
+/// `None` where it names neither — or the refusal for a pair that describes none.
+///
+/// One place for the rule, so the default retention period and the default event hold duration
+/// — the two periods that container carries, each stated in days or in years — are read and
+/// refused alike.
+fn requested_period(
+    days: Option<i32>,
+    years: Option<i32>,
+) -> Result<Option<crate::state::DefaultRetentionPeriod>, PutObjectLockConfigurationError> {
+    let period = match (days, years) {
         (Some(days), None) => crate::state::DefaultRetentionPeriod::Days(days),
         (None, Some(years)) => crate::state::DefaultRetentionPeriod::Years(years),
-        (Some(_), Some(_)) | (None, None) => return Err(malformed_xml()),
+        // Both units at once: "the DefaultRetention period can be either Days or Years but
+        // you must select one. You cannot specify Days and Years at the same time" (this
+        // operation's own documentation), so a container naming both counts is not a period
+        // the published schema accepts — recorded behaviour, which answers that document
+        // with [`malformed_xml`] rather than refusing either value.
+        (Some(_), Some(_)) => return Err(malformed_xml()),
+        (None, None) => return Ok(None),
     };
+    // A count of zero or fewer names no period at all. Here the document DOES validate — one
+    // count, in one of the two units the schema declares — and the value in it is what cannot
+    // be used, so this is the argument's own refusal.
+    if !period.is_positive() {
+        return Err(invalid_period(
+            crate::state::DEFAULT_RETENTION_PERIOD_NOT_POSITIVE_MESSAGE,
+        ));
+    }
     // The put is the only place a period can be refused, so it is refused HERE: a bucket
     // never carries a rule whose date an object written into it could not be locked to.
     if !period.is_within_published_bounds() {
         return Err(malformed_xml());
     }
-    Ok(crate::state::BucketDefaultRetention {
-        mode: mode.to_string(),
-        period,
-    })
+    Ok(Some(period))
+}
+
+/// The refusal for a period inside a well-formed configuration whose VALUE the rule cannot
+/// use: HTTP [`crate::state::INVALID_ARGUMENT_STATUS`]
+/// [`crate::state::INVALID_ARGUMENT_CODE`] carrying `message`, that class's own published
+/// sentence.
+///
+/// Not [`malformed_xml`]: the document validates against the published schema — every member
+/// it names is one the schema declares, in the shape it declares — and what cannot be used is
+/// the value inside it, which is the argument the caller has to change.
+fn invalid_period(message: &'static str) -> PutObjectLockConfigurationError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_ARGUMENT_CODE,
+        crate::state::INVALID_ARGUMENT_STATUS,
+        message,
+    )
 }
 
 /// The refusal for a configuration document the API's published schema does not accept: HTTP

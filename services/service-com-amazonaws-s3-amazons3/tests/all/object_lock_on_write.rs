@@ -23,8 +23,9 @@
 //!    want to apply to the copied object", and the `CreateMultipartUpload` whose initiation
 //!    "specif[ies] the options you want on the finished object", which the completion stores.
 //! 3. A lock the service cannot record is refused and nothing is written: a retention mode
-//!    without the date it runs to (and a date without a mode) with 400 `InvalidRequest`,
-//!    because "a retention runs in a mode to a date", and any of the three members addressed
+//!    without the date it runs to (and a date without a mode) with 400 `InvalidArgument`
+//!    naming both headers the pair needs, because "a retention runs in a mode to a date",
+//!    and any of the three members addressed
 //!    to a bucket with no Object Lock configuration with 400 `InvalidRequest` and the
 //!    sentence S3 publishes for that condition.
 //! 4. An EVENT HOLD is a member of that same retention: "the event hold status for the
@@ -51,13 +52,15 @@
 
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
+use service_com_amazonaws_s3_amazons3::state::retention_pair_required_message;
 use service_com_amazonaws_s3_amazons3::state::{
     content_md5, ACCESS_DENIED_CODE, COMPLIANCE_RETENTION_MODE, EVENT_HOLD_OFF_STATUS,
     EVENT_HOLD_ON_REQUIRES_ONE_DURATION_MESSAGE, EVENT_HOLD_ON_STATUS,
     EVENT_HOLD_REQUIRES_MODE_MESSAGE, GOVERNANCE_RETENTION_MODE, INVALID_ARGUMENT_CODE,
     INVALID_REQUEST_CODE, INVALID_REQUEST_MESSAGE, LEGAL_HOLD_OFF_STATUS, LEGAL_HOLD_ON_STATUS,
     OBJECT_LOCK_ACCESS_DENIED_MESSAGE, OBJECT_LOCK_CONFIGURATION_MISSING_ON_WRITE_MESSAGE,
-    OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE,
+    OBJECT_LOCK_MODE_HEADER, OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER,
+    RETAIN_UNTIL_DATE_UNDER_EVENT_HOLD_FLOOR_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -469,9 +472,9 @@ async fn a_write_that_names_an_object_lock_stores_it_on_the_version_it_writes() 
 }
 
 /// One row of the refusal table: the case name, the bucket the write is addressed to, the
-/// Object Lock headers it carries, and the `<Message>` the refusal must carry (empty where
-/// the row pins the code and status alone).
-type RefusalRow<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, &'a str);
+/// Object Lock headers it carries, the error code the refusal must carry and the `<Message>`
+/// it must carry (empty where the row pins the code and status alone).
+type RefusalRow<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>, &'a str, String);
 
 #[tokio::test]
 async fn a_lock_the_service_cannot_record_is_refused_and_nothing_is_written() {
@@ -482,40 +485,47 @@ async fn a_lock_the_service_cannot_record_is_refused_and_nothing_is_written() {
     bucket(&router, unlocked).await;
     let until = timestamp_in(ONE_HOUR);
 
-    // (case, bucket, headers, the message the refusal must carry). Every row is the same code
-    // and status — `InvalidRequest`, 400 — because each names a lock no version can carry:
-    // half a retention, or a lock on a bucket that locks nothing.
+    // (case, bucket, headers, code, the message the refusal must carry). Every row is HTTP
+    // 400, because each names a lock no version can carry: half a retention — a bad ARGUMENT,
+    // naming the two headers a retention needs — or a lock on a bucket that locks nothing,
+    // which is a request the service cannot carry out.
+    let both_required =
+        retention_pair_required_message(OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, OBJECT_LOCK_MODE_HEADER);
     let rows: Vec<RefusalRow<'_>> = vec![
         (
             "a mode without the date it runs to",
             locked,
-            vec![("x-amz-object-lock-mode", GOVERNANCE_RETENTION_MODE)],
-            "",
+            vec![(OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE)],
+            INVALID_ARGUMENT_CODE,
+            both_required.clone(),
         ),
         (
             "a date without the mode it runs in",
             locked,
-            vec![("x-amz-object-lock-retain-until-date", until.as_str())],
-            "",
+            vec![(OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, until.as_str())],
+            INVALID_ARGUMENT_CODE,
+            both_required.clone(),
         ),
         (
             "a retention on a bucket with no Object Lock configuration",
             unlocked,
             vec![
-                ("x-amz-object-lock-mode", COMPLIANCE_RETENTION_MODE),
-                ("x-amz-object-lock-retain-until-date", until.as_str()),
+                (OBJECT_LOCK_MODE_HEADER, COMPLIANCE_RETENTION_MODE),
+                (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, until.as_str()),
             ],
-            OBJECT_LOCK_CONFIGURATION_MISSING_ON_WRITE_MESSAGE,
+            INVALID_REQUEST_CODE,
+            OBJECT_LOCK_CONFIGURATION_MISSING_ON_WRITE_MESSAGE.to_string(),
         ),
         (
             "a legal hold on a bucket with no Object Lock configuration",
             unlocked,
             vec![("x-amz-object-lock-legal-hold", LEGAL_HOLD_ON_STATUS)],
-            OBJECT_LOCK_CONFIGURATION_MISSING_ON_WRITE_MESSAGE,
+            INVALID_REQUEST_CODE,
+            OBJECT_LOCK_CONFIGURATION_MISSING_ON_WRITE_MESSAGE.to_string(),
         ),
     ];
 
-    for (index, (case, name, headers, message)) in rows.iter().enumerate() {
+    for (index, (case, name, headers, code, message)) in rows.iter().enumerate() {
         let key = format!("refused/row-{index}.bin");
         for write in [Write::Put, Write::Copy, Write::Multipart] {
             let key = format!("{key}.{write:?}");
@@ -529,8 +539,8 @@ async fn a_lock_the_service_cannot_record_is_refused_and_nothing_is_written() {
             );
             assert_eq!(
                 refused.error_code(),
-                INVALID_REQUEST_CODE,
-                "case {case:?} through {write:?}: expected the published code, got {:?}",
+                *code,
+                "case {case:?} through {write:?}: expected the published code {code:?}, got {:?}",
                 refused.error_code()
             );
             if !message.is_empty() {
@@ -561,8 +571,8 @@ const EVENT_HOLD_HEADER: &str = "x-amz-object-lock-event-hold";
 const EVENT_HOLD_DAYS_HEADER: &str = "x-amz-object-lock-event-hold-duration-days";
 /// See [`EVENT_HOLD_HEADER`].
 const EVENT_HOLD_YEARS_HEADER: &str = "x-amz-object-lock-event-hold-duration-years";
-/// The header the mode of the retention a hold lives in arrives in.
-const OBJECT_LOCK_MODE_HEADER: &str = "x-amz-object-lock-mode";
+/// The header the mode of the retention a hold lives in arrives in: the service's own
+/// constant for it ([`OBJECT_LOCK_MODE_HEADER`]), so a row names the header the handler does.
 /// How many seconds a day runs for — what an event-hold row's retain-until offset is written
 /// in terms of.
 const ONE_DAY: i64 = 24 * 60 * 60;
