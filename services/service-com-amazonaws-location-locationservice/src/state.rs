@@ -147,8 +147,9 @@ pub use map_styles::{
 /// the handlers raise themselves.
 mod constraint_refusals;
 pub use constraint_refusals::{
-    constraint_validation_exception, max_length_refusal, modelled_member_path, pattern_refusal,
-    quoted_member, refused_constraint, VALIDATION_EXCEPTION_CODE, VALIDATION_EXCEPTION_STATUS,
+    constraint_validation_exception, element_min_length_exception, max_length_refusal,
+    modelled_member_path, pattern_refusal, quoted_member, refused_constraint,
+    VALIDATION_EXCEPTION_CODE, VALIDATION_EXCEPTION_STATUS,
 };
 
 /// The sprite sheet a map resource publishes and the two paired files a sprite

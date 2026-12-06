@@ -6,8 +6,10 @@
 //! in `DeviceId` order, at most `MaxResults` per page, with a `NextToken` that
 //! resumes at the next device when devices remain past the page. A `FilterGeometry`
 //! narrows the page to the devices whose latest position lies inside the polygon it
-//! names; a cursor this service did not mint and a polygon that names no region are
-//! `ValidationException`s.
+//! names; a cursor this service did not mint, a polygon whose ring is shorter than
+//! the model's own minimum and a polygon that names no region are
+//! `ValidationException`s, and a tracker this read cannot resolve is a
+//! `ResourceNotFoundException`.
 //!
 //! REPORTING ONLY: this read writes nothing, so a page a client fetches leaves the
 //! stored positions exactly as the next caller finds them.
@@ -81,6 +83,8 @@
 //! * `ThrottlingException` (HTTP 429) — The request was denied because of request throttling.
 //! * `ValidationException` (HTTP 400) — The input failed to meet the constraints specified by
 //!   the AWS service.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below):
+//!   The resource that you've entered was not found in your AWS account.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -96,11 +100,24 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-location-locationservic
 // here — hence the `ListDevicePositionsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.location#ListDevicePositions")]
+//
+// Widened with `ResourceNotFoundException`: `TrackerName` names a resource that may
+// not exist, and every sibling read that takes it (`DescribeTracker`,
+// `GetDevicePosition`, `GetDevicePositionHistory`, `ListTrackerConsumers`) declares
+// that shape for exactly this case, while this operation's own `errors` list omits
+// it (`smithy_query(query="operation",operation="ListDevicePositions")`), so it is
+// widened in here through `extra_errors` rather than answered as some other status.
+// The shape is this service's own (`com.amazonaws.location#ResourceNotFoundException`,
+// HTTP 404), declared in `types`.
+#[smithy_macros::operation_error(
+    "com.amazonaws.location#ListDevicePositions",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum ListDevicePositionsErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
+    ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
     ValidationException(ValidationException),
 }
@@ -187,12 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The filter's polygon is read once, before the store is reached: it is a
-        // property of the request, and a polygon that names no region at all is a
-        // bad request rather than an empty page.
+        // property of the request, and a polygon the model does not admit — or one
+        // that names no region at all — is a bad request rather than an empty page.
         let filter = match input.filter_geometry.as_ref() {
             Some(geometry) => Some(
                 crate::state::tracking_filter(geometry)
-                    .map_err(|why| field_validation_failed(&why.member, why.message))?,
+                    .map_err(ListDevicePositionsErrorModeled::ValidationException)?,
             ),
             None => None,
         };
@@ -200,18 +217,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // The positions are held on the tracker, so a name no tracker is stored
-        // under holds no device position to report. This read models no
-        // `ResourceNotFoundException` — the one tracking read of this service that
-        // does not (`smithy_query(query="operation",operation="ListDevicePositions")`
-        // lists AccessDenied, InternalServer, Throttling and Validation only) — so a
-        // tracker it cannot resolve is reported as the empty page a tracker holding
-        // no device reports rather than refused with an error it cannot answer.
-        let Some(tracker) = store.trackers.get(&input.tracker_name) else {
-            return Ok(ListDevicePositionsOutput {
-                entries: Vec::new(),
-                next_token: None,
-            });
-        };
+        // under names no resource this read could page at all: it is refused the way
+        // every other tracker-scoped read of this service refuses one, rather than
+        // answered with the empty page a tracker holding no device reports — those
+        // are different facts and a caller branches on the difference. The shape is
+        // widened onto this operation's error enum above.
+        let tracker = store.trackers.get(&input.tracker_name).ok_or_else(|| {
+            ListDevicePositionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::resource_not_found(
+                    crate::state::TRACKER_RESOURCE,
+                    &input.tracker_name,
+                ),
+            })
+        })?;
 
         let lower = match resume.as_deref() {
             Some(device_id) => ::std::ops::Bound::Included(device_id),

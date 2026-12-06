@@ -4,10 +4,12 @@
 //! filters by, and whether one stored position lies inside it.
 //!
 //! The model declares the SHAPE of that polygon — `TrackingFilterGeometry$Polygon`
-//! targets `LinearRings` (`len 1..`) whose member `LinearRing` is `len 4..`, so the
-//! request boundary refuses a polygon with no ring and a ring with fewer than four
-//! vertices before any handler runs
-//! (`smithy_query(query="shape",shape="TrackingFilterGeometry")`). What it cannot
+//! targets `LinearRings` (`len 1..`) whose member `LinearRing` is `len 4..`
+//! (`smithy_query(query="shape",shape="TrackingFilterGeometry")`). The request
+//! boundary refuses a polygon with no ring, because that bound is the POLYGON
+//! member's own; the four-vertex minimum is the bound of its ELEMENT shape, which
+//! the boundary walk has no schema to read, so this module checks it and states it
+//! as that walk would have ([`super::constraint_refusals`]). What the model cannot
 //! declare is the ring's own semantics: whether its coordinates name points of the
 //! WGS 84 domain, whether it is closed, and how many vertices the whole polygon may
 //! list — "A polygon can have between 4 and 1000 vertices", the
@@ -32,9 +34,10 @@
 use cavalier_contours::core::math::Vector2;
 use cavalier_contours::polyline::Polyline;
 
-use super::geofence_geometry::{open_ring, GeometryRefusal};
+use super::constraint_refusals::element_min_length_exception;
+use super::geofence_geometry::{open_ring, GeometryRefusal, MIN_RING_VERTICES};
 use super::ring_predicates::{closed_ring, encloses};
-use crate::ops::types::TrackingFilterGeometry;
+use crate::ops::types::{TrackingFilterGeometry, ValidationException};
 
 /// The member path of the geometry a device-position list filters by, as a refusal
 /// states it.
@@ -83,31 +86,56 @@ impl TrackingFilter {
     }
 }
 
-/// The region `geometry` names, or the member the refusal concerns and the sentence
-/// it states.
+/// The region `geometry` names, or the `ValidationException` the request is refused
+/// with.
+///
+/// The refusal is a whole body rather than a sentence because two kinds of rule are
+/// read here and they are reported about different members: the `@length` MINIMUM
+/// `LinearRing` declares, which names the ring it was read on
+/// ([`super::constraint_refusals::element_min_length_exception`]), and this service's
+/// own geometry checks, which are reported at the polygon member
+/// ([`super::field_validation_exception`]).
 pub fn tracking_filter(
     geometry: &TrackingFilterGeometry,
-) -> Result<TrackingFilter, GeometryRefusal> {
+) -> Result<TrackingFilter, ValidationException> {
     let Some(rings) = geometry.polygon.as_ref() else {
-        return Err(must_name_a_polygon());
+        return Err(stated(must_name_a_polygon()));
     };
+
+    // The modelled bound first, over every ring, so a polygon the model does not
+    // admit at all is refused before any question is asked about the region it
+    // draws — which is the order the request boundary would have refused it in, had
+    // it a schema to read an element's own `@length` off.
+    for (index, ring) in rings.iter().enumerate() {
+        if ring.len() < MIN_RING_VERTICES {
+            return Err(element_min_length_exception(
+                &[FILTER_GEOMETRY_PATH, POLYGON],
+                index,
+                MIN_RING_VERTICES,
+            ));
+        }
+    }
 
     let path = filter_polygon_path();
     let mut vertices = 0usize;
-    let mut read: Vec<Polyline<f64>> = Vec::with_capacity(rings.len());
+    // Every ring holds at least `MIN_RING_VERTICES` vertices by here, so the vertex
+    // budget below bounds how many rings can be read at all: the capacity taken up
+    // front is that bound rather than the ring count a caller chose.
+    let mut read: Vec<Polyline<f64>> =
+        Vec::with_capacity(rings.len().min(MAX_FILTER_POLYGON_VERTICES / MIN_RING_VERTICES));
     for ring in rings {
         // The budget is checked BEFORE this ring's vertices are read, so the work
         // one request can ask for is bounded by the published bound rather than by
         // the length of a ring the caller chose (`LinearRing` has no maximum).
         vertices += ring.len();
         if vertices > MAX_FILTER_POLYGON_VERTICES {
-            return Err(too_many_vertices());
+            return Err(stated(too_many_vertices()));
         }
         let mut coords: Vec<[f64; 2]> = Vec::with_capacity(ring.len());
         for vertex in ring {
             coords.push(
                 super::wgs84_position(vertex)
-                    .map_err(|why| GeometryRefusal::new(path.clone(), why))?,
+                    .map_err(|why| stated(GeometryRefusal::new(path.clone(), why)))?,
             );
         }
         // "a linear ring is an array of 4 or more vertices, where the first and last
@@ -115,7 +143,7 @@ pub fn tracking_filter(
         // repeat its first position as its last draws no boundary, so it names no
         // region to filter by.
         if coords.first() != coords.last() {
-            return Err(open_ring(&path));
+            return Err(stated(open_ring(&path)));
         }
         read.push(closed_ring(&coords));
     }
@@ -124,12 +152,19 @@ pub fn tracking_filter(
     let Some(exterior) = read.next() else {
         // Unreachable through the request boundary (`LinearRings` is `len 1..`),
         // stated rather than assumed so nothing below reads an empty list.
-        return Err(must_name_a_polygon());
+        return Err(stated(must_name_a_polygon()));
     };
     Ok(TrackingFilter {
         exterior,
         interiors: read.collect(),
     })
+}
+
+/// The body one of this service's own geometry checks is reported in: the sentence
+/// it states, under the member it concerns, in the three-member shape every member
+/// refusal of this service carries.
+fn stated(refusal: GeometryRefusal) -> ValidationException {
+    super::field_validation_exception(&refusal.member, refusal.message)
 }
 
 /// The member path a refusal about this filter's polygon names: the polygon MEMBER

@@ -39,8 +39,17 @@
 //! present and parsable, but it is otherwise invalid"), while a `@required` member
 //! the request never carried is [`super::MISSING_INPUT`] ("The required input is
 //! missing").
+//!
+//! # The one modelled bound a handler has to check itself
+//!
+//! The boundary walk checks a collection's `@length` against the schema of the
+//! member that holds it, and codegen emits no per-element schema, so the `@length`
+//! an ELEMENT shape declares goes unchecked wherever the elements are themselves
+//! collections. A caller may not tell the difference, so the operation that reads
+//! such a list checks that bound itself and states it through
+//! [`element_min_length_exception`], which words it exactly as the walk would have.
 
-use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+use aws_smithy_schema_server::constraints::{path, Violation, ViolationKind};
 use smithy_server_runtime::{Refusal, Refused};
 
 use super::{FIELD_VALIDATION_FAILED, MISSING_INPUT};
@@ -262,6 +271,57 @@ pub fn constraint_validation_exception(
         reason: reason_for(violations).to_string(),
         field_list,
     })
+}
+
+/// The `ValidationException` ONE element of a list is refused with when it is
+/// shorter than the `@length` MINIMUM its element shape declares.
+///
+/// `member` is the path to the list member as the MODEL spells it
+/// (`["FilterGeometry", "Polygon"]`), `index` the element's zero-based position in
+/// it, and `minimum` the bound the model declares on the element shape.
+///
+/// Such a bound is modelled, but the boundary walk cannot reach it: it checks a
+/// collection's own `@length` against the schema of the member that holds it, and
+/// codegen emits no per-element schema, so a list whose elements are THEMSELVES
+/// collections arrives at a handler with its elements' own bound unchecked
+/// (`aws_smithy_schema_server::constraints`' list walk states exactly that). A
+/// caller may not tell the difference, so the bound is enforced where the list is
+/// read and the refusal is worded here — as one violation of that element, spelled
+/// in the framework's own path form and then stated by the same two functions every
+/// other constraint refusal of this service goes through, so one bound reads the
+/// same whoever caught it.
+pub fn element_min_length_exception(
+    member: &[&str],
+    index: usize,
+    minimum: usize,
+) -> crate::ops::types::ValidationException {
+    let mut segments: Vec<String> = member.iter().copied().map(path::member).collect();
+    // The framework counts a collection's elements from 1.
+    segments.push(path::element(index + 1));
+    one_violation(&Violation {
+        path: path::join(&segments),
+        kind: ViolationKind::MinLength(i64::try_from(minimum).unwrap_or(i64::MAX)),
+        // No constraint refusal of this service echoes a value the request sent.
+        value: None,
+        sensitive: true,
+    })
+}
+
+/// The body ONE violation is refused with: the sentence this service states about
+/// it, the reason naming its class, and the single `fieldList` entry naming where in
+/// the request it sat — the same three members
+/// [`constraint_validation_exception`] builds for a whole set.
+fn one_violation(violation: &Violation) -> crate::ops::types::ValidationException {
+    let named = as_modelled(violation);
+    let sentence = stated(&named);
+    crate::ops::types::ValidationException {
+        message: sentence.clone(),
+        reason: reason_for(::std::slice::from_ref(violation)).to_string(),
+        field_list: vec![crate::ops::types::ValidationExceptionField {
+            name: named.path,
+            message: sentence,
+        }],
+    }
 }
 
 /// How this service states `refusal`, or `None` to keep the framework's own
