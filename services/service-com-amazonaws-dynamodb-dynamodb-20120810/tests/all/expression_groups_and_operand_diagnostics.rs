@@ -9,9 +9,10 @@
 //!    still the condition it was. In a `SET` value the group states the WHOLE value, which
 //!    is why an arithmetic operator written after one is where the chain the expression
 //!    spells breaks, and the token the refusal names.
-//! 2. A bracketed list index is spelled in single characters, so an index the lexer cannot
-//!    read is refused at the CHARACTER where it stops being one, quoting that character
-//!    with the one before and the one after it.
+//! 2. A bracketed list index is spelled as the bracket, the digits and the closing bracket,
+//!    each a token of its own, so an index the lexer cannot read is refused at the TOKEN
+//!    where it stops being one — a run of word characters being one token — quoting that
+//!    token with the one before and the one after it.
 //! 3. The legacy `Condition$AttributeValueList` states no operand count, so an `IN` entry
 //!    is compared against every item read however many values it lists; the documented
 //!    100-value ceiling belongs to the `IN` OPERATOR of the expression language.
@@ -350,14 +351,14 @@ async fn a_group_states_a_whole_set_value_so_a_second_operator_is_a_syntax_error
 }
 
 #[tokio::test]
-async fn a_list_index_the_lexer_cannot_read_is_refused_at_the_character_that_breaks_it() {
+async fn a_list_index_the_lexer_cannot_read_is_refused_at_the_token_that_breaks_it() {
     let router = seeded(&["one"]).await;
 
     // Each row: the case, the operation, the request, and the whole message it must earn.
     // The rows differ along the expression MEMBER the index arrived in, the operation that
-    // carried it, the character that breaks the index (a sign, a letter, the closing
-    // bracket, the end of the text), how many digits follow it and whether the name is
-    // written out or aliased.
+    // carried it, the token that breaks the index (a sign, a letter, a WORD of several
+    // letters, the closing bracket, the end of the text), how many digits follow it and
+    // whether the name is written out or aliased.
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "a negative index in a keyed read's projection",
@@ -373,10 +374,12 @@ async fn a_list_index_the_lexer_cannot_read_is_refused_at_the_character_that_bre
             syntax_clause("ProjectionExpression", "-", "[-1"),
         ),
         (
+            // The window runs to the end of the next TOKEN, so the whole number after the
+            // sign is quoted however many digits it has.
             "a negative index of more than one digit",
             "Scan",
             json!({"TableName": TABLE, "ProjectionExpression": "l[-12]"}),
-            syntax_clause("ProjectionExpression", "-", "[-1"),
+            syntax_clause("ProjectionExpression", "-", "[-12"),
         ),
         (
             "a negative index in a later path of the list",
@@ -391,10 +394,40 @@ async fn a_list_index_the_lexer_cannot_read_is_refused_at_the_character_that_bre
             syntax_clause("ProjectionExpression", "]", "[]"),
         ),
         (
+            // The window runs to the END of the next token, so the space the filter spells
+            // between the index and the comparison is quoted as the text has it.
+            "the same empty index before a comparison",
+            "Scan",
+            json!({"TableName": TABLE, "FilterExpression": "l[] = :v",
+                   "ExpressionAttributeValues": {":v": {"S": "x"}}}),
+            syntax_clause("FilterExpression", "]", "[] ="),
+        ),
+        (
             "an index spelled with a letter",
             "Scan",
             json!({"TableName": TABLE, "ProjectionExpression": "l[x]"}),
             syntax_clause("ProjectionExpression", "x", "[x]"),
+        ),
+        (
+            // A run of word characters is ONE token, so the whole word is reported rather
+            // than the letter it starts with.
+            "an index spelled with a word",
+            "Scan",
+            json!({"TableName": TABLE, "ProjectionExpression": "l[abc]"}),
+            syntax_clause("ProjectionExpression", "abc", "[abc]"),
+        ),
+        (
+            "an index whose digits are followed by a word",
+            "Scan",
+            json!({"TableName": TABLE, "ProjectionExpression": "l[1abc]"}),
+            syntax_clause("ProjectionExpression", "abc", "1abc]"),
+        ),
+        (
+            "the same word index in a filter",
+            "Scan",
+            json!({"TableName": TABLE, "FilterExpression": "l[abc] = :v",
+                   "ExpressionAttributeValues": {":v": {"S": "x"}}}),
+            syntax_clause("FilterExpression", "abc", "[abc]"),
         ),
         (
             "an index the text never closes",

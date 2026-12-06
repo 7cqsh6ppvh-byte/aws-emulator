@@ -11,7 +11,9 @@
 //!    sentence: `The parameter '<Member>' is required but was not present in the
 //!    request`, naming the member as the model spells it on the wire and nothing of the
 //!    operation — except on the operations that are observed to state the validating
-//!    walk's clause for that member too (`DeleteTable`, `DescribeTable` and `Scan`).
+//!    walk's clause for that member too (`DeleteTable`, `DescribeTable` and `Scan`), and
+//!    except where the SAME request states no value for another required member either,
+//!    which is reported by the clause for each of them in one envelope.
 //!    Every OTHER required member keeps
 //!    that walk's clause inside the `<N> validation error(s) detected: ` envelope, naming
 //!    the member by the path that walk reports it under, which is lowerCamel.
@@ -102,12 +104,6 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
             json!({"Key": {"pk": {"S": "one"}}}),
         ),
         (
-            "a query with no table name",
-            "Query",
-            json!({"KeyConditionExpression": "pk = :p",
-                   "ExpressionAttributeValues": {":p": {"S": "one"}}}),
-        ),
-        (
             "a backup with no table name",
             "CreateBackup",
             json!({"BackupName": "nightly"}),
@@ -143,10 +139,13 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
     }
 
     // The sentence is the WHOLE message, so a request that omits the member AND breaks
-    // another member's bound still states it alone: the check that finds the parameter
-    // absent is not the validating walk, and it answers before any clause is built. The
-    // rows break a bound of a different class each time — an enum, a `@range` and another
-    // required member — so the precedence is not pinned to one companion fault.
+    // another member's BOUND still states it alone: the check that finds the parameter
+    // absent is not the validating walk, and it answers before any clause is built. A
+    // request that states no value for ANOTHER REQUIRED member is the one case that
+    // aggregates instead
+    // ([`an_absent_table_name_beside_another_absent_member_states_both_clauses`]), and the
+    // operations that state the walk's clause for that absence count every other member's
+    // clause beside it, which is the group above's boundary.
     for (case, operation, request) in [
         (
             "no table name and a value outside an enum's set",
@@ -155,14 +154,8 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
         ),
         (
             "no table name and a page size below its minimum",
-            "Query",
-            json!({"Limit": 0, "KeyConditionExpression": "pk = :p",
-                   "ExpressionAttributeValues": {":p": {"S": "one"}}}),
-        ),
-        (
-            "no table name and no key either",
-            "GetItem",
-            json!({"ReturnConsumedCapacity": "TOTAL"}),
+            "PutItem",
+            json!({"Item": {"pk": {"S": "one"}}, "ReturnValues": "BOGUS"}),
         ),
     ] {
         let (code, stated) = refusal(&router, case, operation, request).await;
@@ -171,6 +164,58 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
             ("ValidationException", expected),
             "case {case:?} ({operation}): expected the parameter-required sentence alone, got \
              {code} with {stated:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_absent_table_name_beside_another_absent_member_states_both_clauses() {
+    let router = emulator();
+
+    // A request that states no value for the table name AND none for another member its
+    // input requires is refused by the clause for EACH of them, counted in one envelope:
+    // what found them is the one reading of the body that found them together, rather than
+    // this service's own check of the selector. The rows span the item operations that
+    // require a second member and the member each of them requires, with the clauses in the
+    // order that operation states its members in. A `Query` carries no second required
+    // member, and states that one absence as the walk's clause of its own accord
+    // ([`an_absent_table_name_is_the_parameter_required_sentence_on_every_operation`] names
+    // the operations that do).
+    let absent = |member: &str| {
+        format!("Value null at '{member}' failed to satisfy constraint: Member must not be null")
+    };
+    for (case, operation, request, clauses) in [
+        (
+            "a keyed read with neither member",
+            "GetItem",
+            json!({}),
+            vec![absent("tableName"), absent("key")],
+        ),
+        (
+            "a keyed delete with neither member",
+            "DeleteItem",
+            json!({}),
+            vec![absent("key"), absent("tableName")],
+        ),
+        (
+            "a keyed update with neither member",
+            "UpdateItem",
+            json!({}),
+            vec![absent("tableName"), absent("key")],
+        ),
+        (
+            "a single-item write with neither member",
+            "PutItem",
+            json!({}),
+            vec![absent("item"), absent("tableName")],
+        ),
+    ] {
+        let (code, stated) = refusal(&router, case, operation, request).await;
+        let expected = format!("2 validation errors detected: {}", clauses.join("; "));
+        assert_eq!(
+            (code.as_str(), stated.as_str()),
+            ("ValidationException", expected.as_str()),
+            "case {case:?} ({operation}): expected {expected:?}, got {code} with {stated:?}"
         );
     }
 }

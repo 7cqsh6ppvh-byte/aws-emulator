@@ -36,11 +36,13 @@ use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_schema_server::constraints::{EnumTrait, LengthTrait, Violation, ViolationKind};
 use smithy_server_runtime::{DeserializableStruct, ServerHttpProtocol};
 
-/// The operation whose elements must each state one of a set of members the model leaves
-/// all four optional, and the member list they arrive in.
+/// The transactional WRITE: the operation whose elements must each state one of a set of
+/// members the model leaves all four optional, and whose action list is quoted back in a
+/// refusal of the member it carries them in.
 const TRANSACT_WRITE_ITEMS: &str = "TransactWriteItems";
 
-/// The list member that carries those elements, as the request spells it on the wire.
+/// The list member that carries those elements on either transaction operation, as the
+/// request spells it on the wire.
 const TRANSACT_ITEMS_MEMBER: &str = "TransactItems";
 
 /// The four members one element may state, as the model spells them
@@ -140,24 +142,25 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 // in (`super`'s "Which form a constraint clause takes") — which is what the batched read's
 // key list past its own cap states.
 //
-// ONE list of REQUEST OBJECTS is quoted back in full: the recorded refusal of the PartiQL
+// A LIST OF REQUEST OBJECTS is quoted back in full: the recorded refusal of the PartiQL
 // transaction's statement list states `Value '[ParameterizedStatement(statement=…, …)]' at
-// 'transactStatements' …` — the same object rendering a refused `BatchWriteItem` request map
-// is quoted in, under the path the request validator reports, with the rejected list echoed.
-// The walk hands [`super::EmulatedService::override_refusal`] its own summary of the
-// collection (`<n> items`) rather than the collection, so there is nothing there to render
-// from. Every OTHER capped list — the two transactional `TransactItems` lists among them —
-// states the member and the bound with NOTHING echoed, in the form the served operation
-// states its clauses in, so no action a caller sent and no value of an item it carried is
-// quoted back inside a refusal.
+// 'transactStatements' …`, and the recorded refusals of the two transactional `TransactItems`
+// lists state the same form over the actions they carry (`Value '[TransactWriteItem(…)]' at
+// 'transactItems' …`) — the same object rendering a refused `BatchWriteItem` request map is
+// quoted in, under the path the request validator reports, with the rejected list echoed. The
+// walk hands [`super::EmulatedService::override_refusal`] its own summary of the collection
+// (`<n> items`) rather than the collection, so there is nothing there to render from. A capped
+// list of SCALARS — the batched read's key list past its own cap — states the member and the
+// bound with nothing echoed, in the form the served operation states its clauses in.
 //
-// That one list is therefore read HERE, where the request still is: decoded by the
+// Those lists are therefore read HERE, where the request still is: decoded by the
 // framework's OWN deserializer for the served operation's input — the same protocol, the
 // same input schema and the same generated reader the dispatch that follows uses, so this
-// layer cannot disagree with it — and rendered by the renderer this crate states that form
-// with (`crate::state::rendered_parameterized_statements`). The BOUND is read off the same
-// generated input schema the walk reads it off, never off a second transcription of the
-// model.
+// layer cannot disagree with it — and rendered by the renderers this crate states that form
+// with (`crate::state::rendered_parameterized_statements`,
+// `crate::state::rendered_transact_write_items`, `crate::state::rendered_transact_get_items`).
+// The BOUND is read off the same generated input schema the walk reads it off, never off a
+// second transcription of the model.
 //
 // Only a list past the MAXIMUM is stated this way, which is the class those recorded
 // refusals carry. A list below the member's minimum is the empty list, whose recorded
@@ -167,6 +170,10 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 
 /// The PartiQL transaction, whose own statement list is quoted back that way.
 const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
+
+/// The transactional READ, whose action list is quoted back the same way its WRITE twin's is
+/// ([`TRANSACT_WRITE_ITEMS`] is that twin).
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
@@ -209,6 +216,38 @@ pub fn capped_list_clause(
                 requirement,
             )
         }
+        TRANSACT_WRITE_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
+            // The element COUNT is read off the body before the input is decoded: a list
+            // inside its bound earns no clause here, so no transaction this service serves
+            // pays a second decode of its actions for a refusal that does not happen.
+            let requirement = past_declared_maximum(
+                schema,
+                TRANSACT_ITEMS_MEMBER,
+                submitted_elements(req, TRANSACT_ITEMS_MEMBER)?,
+            )?;
+            let input: crate::ops::types::TransactWriteItemsInput =
+                decoded(protocol, req, schema)?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                crate::state::rendered_transact_write_items(&input.transact_items),
+                requirement,
+            )
+        }
+        TRANSACT_GET_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
+            let requirement = past_declared_maximum(
+                schema,
+                TRANSACT_ITEMS_MEMBER,
+                submitted_elements(req, TRANSACT_ITEMS_MEMBER)?,
+            )?;
+            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                crate::state::rendered_transact_get_items(&input.transact_items),
+                requirement,
+            )
+        }
         _ => return None,
     };
     // The member is named by the path the request VALIDATOR reports it under and the
@@ -221,6 +260,14 @@ pub fn capped_list_clause(
         path,
         clause: crate::state::constraint_clause(path, Some(&rendered), &requirement),
     })
+}
+
+/// How many elements `req`'s body carries at the top-level list `member` — `None` when the
+/// body is no document or carries no list there, which is a refusal of its own.
+fn submitted_elements(req: &RtRequest, member: &str) -> Option<usize> {
+    let body = req.body().bytes()?;
+    let document = super::request_body_document::document(body)?;
+    Some(document.get(member)?.as_array()?.len())
 }
 
 /// `req`'s body read as the input `schema` declares, by the framework's own deserializer

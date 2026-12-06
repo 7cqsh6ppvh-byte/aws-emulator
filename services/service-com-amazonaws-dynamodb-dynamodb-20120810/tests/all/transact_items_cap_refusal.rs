@@ -5,16 +5,17 @@
 //!
 //! RULE under test: a list member carrying more elements than the `@length` maximum the
 //! model declares for it is refused 400 `ValidationException` whose message is the
-//! framework's constraint envelope over ONE clause that states the member as the API spells
-//! it (`TransactItems`), the bound that was broken, and NOTHING of the rejected list — for a
-//! collection member AWS omits the value, so no action a caller sent and no value of an item
-//! it carried is echoed back. Both transaction operations declare that bound on the same
+//! framework's constraint envelope over ONE clause that QUOTES the rejected list — the
+//! object rendering this service states a refused structure value in, built from the request
+//! itself ([`crate::coral_value_rendering`]) — beside the member path the request validator
+//! reports it under (`transactItems`) and the bound that was broken. Both transaction
+//! operations declare that bound on the same
 //! member (`smithy_query(query="operation",
 //! operation="TransactGetItems,TransactWriteItems")`: `TransactItems` is `@required`, and
 //! `smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are both `@length{min:1,max:100}`), so both state the same member
-//! and the same bound, and neither writes anything. The EMPTY case is the other end of that
-//! bound and states the member and the bound the same way
+//! and the same bound over their own actions, and neither writes anything. The EMPTY case is
+//! the other end of that bound and quotes nothing at all
 //! (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 //!
 //! The rows differ along what the rule generalises over: the operation (the transactional
@@ -31,6 +32,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
@@ -47,12 +49,12 @@ const KEY: &str = "pk";
 const CAP: usize = 100;
 
 /// The WHOLE message a `TransactItems` list past that cap earns, on either transaction
-/// operation: the envelope over one clause naming the member as the API spells it and the
-/// bound it broke, with no value echoed.
-fn expected_message() -> String {
+/// operation: the envelope over one clause quoting the rejected list, naming the member as
+/// the request validator spells it and stating the bound it broke.
+fn expected_message(rendered: &str) -> String {
     format!(
-        "1 validation error detected: Value at 'TransactItems' failed to satisfy constraint: \
-         Member must have length less than or equal to {CAP}"
+        "1 validation error detected: Value '{rendered}' at 'transactItems' failed to satisfy \
+         constraint: Member must have length less than or equal to {CAP}"
     )
 }
 
@@ -161,7 +163,7 @@ fn rows() -> Vec<(String, Action, usize)> {
 }
 
 #[tokio::test]
-async fn a_transaction_past_the_action_cap_is_refused_with_the_member_and_the_bound_alone() {
+async fn a_transaction_past_the_action_cap_is_refused_quoting_the_rejected_list() {
     let router = emulator();
     for table in [TABLE, OTHER] {
         create_active_table(&router, table, &[(KEY, "HASH", "S")]).await;
@@ -169,10 +171,11 @@ async fn a_transaction_past_the_action_cap_is_refused_with_the_member_and_the_bo
 
     for (case, action, count) in rows() {
         let operation = operation_for(action);
+        let elements: Vec<Value> = (0..count).map(|index| action.element(index)).collect();
         let (status, answered) = call(
             &router,
             operation,
-            json!({"TransactItems": action.list(count)}),
+            json!({"TransactItems": Value::Array(elements.clone())}),
         )
         .await;
         assert_eq!(
@@ -182,26 +185,15 @@ async fn a_transaction_past_the_action_cap_is_refused_with_the_member_and_the_bo
              {answered}"
         );
         let stated = message(&answered);
-        let expected = expected_message();
+        let rendered = match action {
+            Action::Get => transact_get_items(&elements),
+            _ => transact_write_items(&elements),
+        };
+        let expected = expected_message(&rendered);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
-        // Nothing of the rejected list: neither an action's own frame, nor the tables its
-        // actions named, nor a value of any item they carried.
-        for leaked in [
-            "TransactGetItem(",
-            "TransactWriteItem(",
-            "AttributeValue(",
-            TABLE,
-            OTHER,
-            "note 0",
-        ] {
-            assert!(
-                !stated.contains(leaked),
-                "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
-            );
-        }
     }
 }
 

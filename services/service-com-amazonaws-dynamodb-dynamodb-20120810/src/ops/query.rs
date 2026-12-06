@@ -1868,15 +1868,28 @@ fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, crate::state::
 /// — "the number of values in the list depends on the ComparisonOperator being used"
 /// (`Condition$AttributeValueList`) — so it holds for every operator the service defines
 /// and is settled first, by the one statement of that rule every legacy condition map of
-/// this service meets ([`crate::state::check_legacy_comparison`]). Only an entry that is
-/// well formed as a comparison is then held to the SHORTER set of operators a key
-/// condition may be stated with.
+/// this service meets ([`crate::state::check_legacy_comparison`]). The entry's operand LIST
+/// is then held to the rule that is the list's alone — one `AttributeValue` type across its
+/// members — because that rule holds whatever comparison the entry names. Only an entry
+/// whose list IS the operands of a comparison is then held to the SHORTER set of operators a
+/// key condition may be stated with.
 fn legacy_comparison(
     attribute: &str,
     condition: &Condition,
 ) -> Result<Comparison, crate::state::RequestError> {
     let operands = condition.attribute_value_list.clone().unwrap_or_default();
-    crate::state::check_legacy_comparison(&condition.comparison_operator, &operands)?;
+    crate::state::check_legacy_comparison(
+        KEY_CONDITIONS_MEMBER,
+        &condition.comparison_operator,
+        &operands,
+    )?;
+    // The operand LIST is held to the one rule that is the list's alone — its members share
+    // one `AttributeValue` type — BEFORE the comparison it was given is held to anything,
+    // this member's shorter set of comparisons included: a list that is not of one type is
+    // the operands of no comparison, so a caller told to change the operator would be told
+    // to fix what is not wrong
+    // ([`crate::state::check_legacy_operand_types_match`]).
+    crate::state::check_legacy_operand_types_match(KEY_CONDITIONS_MEMBER, &operands)?;
     let operator = match condition.comparison_operator.as_str() {
         "EQ" => Operator::Equal,
         "LT" => Operator::LessThan,
@@ -1897,11 +1910,13 @@ fn legacy_comparison(
             return Err(not_an_indexable_operation())
         }
     };
-    // Only once the entry states a comparison a key can be read through is its operand
-    // LIST held to the rules that bind the list as a whole — one `AttributeValue` type
-    // across its members, and a `BETWEEN` range the way round the comparator reads it —
+    // Once the entry states a comparison a key can be read through, its operand LIST is
+    // held to the rules that bind the list against that comparison — the types the
+    // comparison compares, and a `BETWEEN` range the way round the comparator reads it —
     // the one statement of those rules every legacy condition map of this service meets
-    // ([`crate::state::check_legacy_operand_list`]).
+    // ([`crate::state::check_legacy_operand_list`]; the type-homogeneity rule above is the
+    // half of it that holds before the comparison is read at all, and asking it twice is
+    // the same answer).
     crate::state::check_legacy_operand_list(
         KEY_CONDITIONS_MEMBER,
         condition.comparison_operator.as_str(),

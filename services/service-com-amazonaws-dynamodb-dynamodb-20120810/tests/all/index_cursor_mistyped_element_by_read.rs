@@ -11,7 +11,8 @@
 //!    <key> Expected: <declared> Actual: <supplied> IndexName: <index>", with the key
 //!    attribute, the type the table declares for it, the type the token supplied and the
 //!    index named from the request and the table's stored schema — while a QUERY states the
-//!    one fixed invalid-token sentence, "The provided starting key is invalid", for every
+//!    one fixed invalid-token refusal, "The provided starting key is invalid" over the
+//!    mismatch the schema states as its reason, for every
 //!    token it cannot place in the schema it pages, that element included. Every element of
 //!    an index cursor is held to its declared type that way: the index's own key attributes
 //!    and the key attributes of the TABLE the cursor carries beside them, because that cursor
@@ -41,8 +42,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
-/// AWS's fixed sentence for a token the read cannot place in the schema it pages.
-const INVALID: &str = "The provided starting key is invalid";
+/// AWS's fixed refusal of a token the read cannot place in the schema it pages: the
+/// invalid-token sentence over the mismatch that schema states as its reason.
+const INVALID: &str = "The provided starting key is invalid: The provided key element does \
+                       not match the schema";
 
 /// AWS's sentence for an index key element stated in another type than the table's
 /// `AttributeDefinitions` declare for it, written out as a literal so the WORDING is what

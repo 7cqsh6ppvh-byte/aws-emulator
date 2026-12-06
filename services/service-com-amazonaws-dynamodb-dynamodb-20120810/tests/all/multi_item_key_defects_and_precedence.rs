@@ -994,8 +994,8 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"ComparisonOperator": "BETWEEN",
                                       "AttributeValueList": [{"N": "1"}]}}}),
-            "One or more parameter values were invalid: Invalid number of argument(s) for the \
-             BETWEEN ComparisonOperator",
+            "1 validation error detected: One or more parameter values were invalid: Invalid \
+             number of argument(s) for the BETWEEN ComparisonOperator",
         ),
         (
             "an Expected comparison the service does not serve",

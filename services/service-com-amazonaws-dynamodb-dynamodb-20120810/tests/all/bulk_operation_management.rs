@@ -700,13 +700,15 @@ async fn a_listing_cursor_is_held_to_the_form_its_member_models() {
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationNextToken")`
     // gives `@length` 1..1024 and `@pattern ^([0-9a-f]{16})+$`, which a refusal states
     // without its anchors). The rows span the ways a value falls outside it, and the empty
-    // value \u2014 which is below the member's own minimum as well \u2014 earns both clauses.
-    for (case, cursor, clauses) in [
-        ("a value that is not hex at all", "not-a-cursor", 1),
-        ("hex in the other case", "ABCDEF0123456789", 1),
-        ("fewer digits than one group", "00112233", 1),
-        ("a part-filled second group", "0011223344556677aabb", 1),
-        ("the empty value", "", 2),
+    // value, which is below the member's own minimum as well, is reported by that MINIMUM
+    // alone: a member is wrong once, so the clause the refusal states is the first bound its
+    // value broke (`src/service.rs`'s one-clause-per-member rule).
+    for (case, cursor, below_the_minimum) in [
+        ("a value that is not hex at all", "not-a-cursor", false),
+        ("hex in the other case", "ABCDEF0123456789", false),
+        ("fewer digits than one group", "00112233", false),
+        ("a part-filled second group", "0011223344556677aabb", false),
+        ("the empty value", "", true),
     ] {
         let (status, answered) = call(
             &router,
@@ -714,21 +716,18 @@ async fn a_listing_cursor_is_held_to_the_form_its_member_models() {
             json!({"NextToken": cursor}),
         )
         .await;
-        let pattern = format!(
-            "Value '{cursor}' at 'nextToken' failed to satisfy constraint: Member must satisfy \
-             regular expression pattern: ([0-9a-f]{{16}})+"
-        );
-        let expected = if clauses == 2 {
-            validation_envelope(&[
-                format!(
-                    "Value '{cursor}' at 'nextToken' failed to satisfy constraint: Member must \
-                     have length greater than or equal to 1"
-                ),
-                pattern,
-            ])
+        let clause = if below_the_minimum {
+            format!(
+                "Value '{cursor}' at 'nextToken' failed to satisfy constraint: Member must \
+                 have length greater than or equal to 1"
+            )
         } else {
-            validation_envelope(&[pattern])
+            format!(
+                "Value '{cursor}' at 'nextToken' failed to satisfy constraint: Member must \
+                 satisfy regular expression pattern: ([0-9a-f]{{16}})+"
+            )
         };
+        let expected = validation_envelope(&[clause]);
         let stated = message(&answered);
         assert_eq!(
             (status, error_type(&answered), stated.clone()),

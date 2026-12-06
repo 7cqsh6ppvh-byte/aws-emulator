@@ -13,11 +13,12 @@
 //!   outside the refusing operator's domain names that operator's own set — whichever
 //!   surface carried the expression;
 //! * which ENVELOPE a clause about one of the legacy condition members carries follows the
-//!   OPERATION: the two reads that narrow their result with such a member state the clause
-//!   bare, while the single-item writes that state their intent through one count it in the
-//!   `<N> validation error(s) detected: ` envelope;
-//! * a transactional action list past its `@length` maximum states the member the served
-//!   operation names and the bound it broke, and echoes nothing of the list.
+//!   OPERATION and the MEMBER: the comparator of a key condition is stated bare, while the
+//!   comparator of a filter map and of the `Expected` map a single-item write states its
+//!   intent through are counted in the `<N> validation error(s) detected: ` envelope;
+//! * a transactional action list past its `@length` maximum states the member path the
+//!   request validator builds, the bound it broke, and the rejected list quoted in the
+//!   object rendering this service renders a refused structure value in.
 //!
 //! The rows vary the operand's type, the operator, the operation carrying it, the member the
 //! clause is about and the element count, so no row is the shape of one recorded request.
@@ -26,6 +27,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_table;
 
@@ -218,16 +220,26 @@ async fn the_envelope_of_a_legacy_condition_clause_follows_the_operation() {
     let router = seeded().await;
 
     // Each row: the case, the operation, a request whose legacy comparator is outside its
-    // set, and whether that operation counts the clause in the envelope. The READS state it
-    // bare; the single-item WRITES, which state their intent through the member, count it.
+    // set, and whether that operation counts the clause in the envelope. The comparator of a
+    // KEY CONDITION is stated bare — the one legacy map the key-condition code reads itself —
+    // while the comparator of a FILTER map, and the one an `Expected` map carries, are
+    // counted.
     let rows: Vec<(&str, &str, Value, bool)> = vec![
+        (
+            "a keyed read's own key condition",
+            "Query",
+            json!({"TableName": TABLE, "KeyConditions": {
+                "pk": {"ComparisonOperator": "EQUALS", "AttributeValueList": [{"S": "k1"}]},
+            }}),
+            false,
+        ),
         (
             "a table walk's own filter",
             "Scan",
             json!({"TableName": TABLE, "ScanFilter": {
                 "tag": {"ComparisonOperator": "EQUALS", "AttributeValueList": [{"S": "x"}]},
             }}),
-            false,
+            true,
         ),
         (
             "a keyed read's own filter",
@@ -238,7 +250,7 @@ async fn the_envelope_of_a_legacy_condition_clause_follows_the_operation() {
                    "QueryFilter": {
                        "tag": {"ComparisonOperator": "EQUALS", "AttributeValueList": [{"S": "x"}]},
                    }}),
-            false,
+            true,
         ),
         (
             "a single-item delete's expectation",
@@ -347,7 +359,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
 }
 
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
+async fn a_transactional_action_list_past_its_cap_quotes_the_rejected_list() {
     let router = seeded().await;
 
     // Both transaction operations declare the same `@length` maximum on the same member, and
@@ -359,10 +371,6 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
         ("a transactional write one past the cap", "TransactWriteItems", cap + 1),
         ("a transactional write twice the cap", "TransactWriteItems", cap * 2),
     ];
-    let expected = format!(
-        "{ENVELOPE}Value at 'TransactItems' failed to satisfy constraint: Member must have \
-         length less than or equal to {cap}"
-    );
     for (case, operation, count) in rows {
         let actions: Vec<Value> = (0..count)
             .map(|index| {
@@ -374,7 +382,21 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
                 }
             })
             .collect();
-        let (status, body) = call(&router, operation, json!({"TransactItems": actions})).await;
+        let rendered = if operation == "TransactGetItems" {
+            transact_get_items(&actions)
+        } else {
+            transact_write_items(&actions)
+        };
+        let expected = format!(
+            "{ENVELOPE}Value '{rendered}' at 'transactItems' failed to satisfy constraint: \
+             Member must have length less than or equal to {cap}"
+        );
+        let (status, body) = call(
+            &router,
+            operation,
+            json!({"TransactItems": Value::Array(actions.clone())}),
+        )
+        .await;
         let stated = message(&body);
         assert_eq!(
             (status, error_code(&body).as_str()),

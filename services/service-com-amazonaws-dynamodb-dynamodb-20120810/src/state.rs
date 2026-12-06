@@ -161,17 +161,6 @@ pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str =
     "Nesting Levels have exceeded supported limits: Attributes in the item have nested levels \
      beyond supported limit";
 
-/// The same quota as the STATEMENT surface states it: AWS's fixed sentence alone, with no
-/// clause after it.
-///
-/// A statement surface states its refusals bare — no validation envelope and no echoed
-/// value ([`check_statement_value`] is where that is applied) — so the sentence a statement
-/// carrying too deep a value earns is the quota's own sentence and nothing else. The
-/// sentence is entirely fixed text: neither the ceiling nor the depth the value reached is
-/// part of it.
-pub const STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE: &str =
-    "Nesting Levels have exceeded supported limits";
-
 /// How a write that GROWS a stored item past [`MAX_ITEM_SIZE_BYTES`] is refused.
 ///
 /// An update states what to CHANGE rather than the whole item, so the item that crosses
@@ -266,24 +255,40 @@ pub fn missing_statement_item_key_message(attribute: &str) -> String {
     format!("Key attribute should be present in the item: Key {attribute}")
 }
 
-/// How an `ExclusiveStartKey` that is NO KEY of the schema being paged is refused: a
+/// How an `ExclusiveStartKey` this service cannot resume a read from is refused: a
 /// resume token is not an item selector — a caller gets it from the previous page's
-/// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this one fixed sentence that
-/// names neither the attribute nor the schema, with NOTHING appended to it. A map carrying
-/// an attribute the schema declares no key for, one carrying a spare attribute beside the
-/// key, one that LEAVES OUT a key attribute the schema declares, and one carrying no
-/// attribute at all are all of them tokens that are not this schema's key, so all of them
-/// earn it — and so does a token that carries exactly those key attributes while stating one
-/// of them in another TYPE than the schema declares: a key element of another type is no key
-/// of that schema either, and the sentence reports neither which element it was nor what the
-/// schema declares for it.
+/// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this fixed sentence that names
+/// neither the attribute nor the schema, and then the REASON it is invalid for
+/// ([`start_key_invalid_message`]): the sentence is a PREFIX, never the whole message.
 ///
-/// A cursor read through a secondary INDEX tells that last case further, on the read that
+/// The reason a token that is NO KEY of the schema being paged earns is the one mismatch
+/// sentence that schema states ([`KEY_SCHEMA_MISMATCH_MESSAGE`]). A map carrying an
+/// attribute the schema declares no key for, one carrying a spare attribute beside the key,
+/// one that LEAVES OUT a key attribute the schema declares, and one carrying no attribute
+/// at all are all of them tokens that are not this schema's key, so all of them earn it —
+/// and so does a token that carries exactly those key attributes while stating one of them
+/// in another TYPE than the schema declares: a key element of another type is no key of that
+/// schema either, and the reason reports neither which element it was nor what the schema
+/// declares for it. A token whose value the request's reader cannot read at all states the
+/// datatype fact as its reason instead (`crate::service::attribute_value_members`), and a
+/// parallel scan resuming another segment's token states that segment pair
+/// (`crate::ops::scan`).
+///
+/// A cursor read through a secondary INDEX tells the mistyped case further, on the read that
 /// details it: the element is a key of the order that index holds its entries in, so the
 /// sentence names the index beside the attribute and the two types
 /// ([`Table::index_key_of_start_key`], and [`MistypedStartKeyElement`] is which read states
 /// which).
 pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invalid";
+
+/// The whole refusal of such a token: the invalid-token sentence above, and after it the
+/// reason clause for the defect that was found.
+///
+/// The one place the two halves are joined, so every surface that cannot resume a token
+/// states them the same way round and no path states the prefix alone.
+pub fn start_key_invalid_message(reason: &str) -> String {
+    format!("{START_KEY_INVALID_MESSAGE}: {reason}")
+}
 
 /// Which request member a primary key is being read out of.
 ///
@@ -301,8 +306,8 @@ pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invali
 /// write's is, which is the mismatch its cancellation reason states.
 ///
 /// A resume token that leaves a declared key element OUT is no key of the schema being
-/// paged either, so it earns that same one invalid-token sentence
-/// ([`START_KEY_INVALID_MESSAGE`]).
+/// paged either, so it earns that same invalid-token refusal
+/// ([`start_key_invalid_message`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
@@ -326,9 +331,9 @@ impl KeySource {
                 RequestError::Validation(missing_statement_item_key_message(attribute))
             }
             // A resume token that leaves out a key attribute the schema declares carries
-            // no key of that schema, so it is the invalid TOKEN with nothing appended —
-            // the same sentence every other map that is not this schema's key earns, which
-            // is why it shares the arm below.
+            // no key of that schema, so it is the invalid TOKEN over that mismatch as its
+            // reason — the same refusal every other map that is not this schema's key
+            // earns, which is why it shares the arm below.
             Self::StartKey | Self::BatchItem | Self::TransactItem | Self::Key => self.mismatch(),
         }
     }
@@ -349,7 +354,11 @@ impl KeySource {
     /// with, in the terms the member it was read out of is stated in.
     fn mismatch(self) -> RequestError {
         match self {
-            Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
+            // A token that is no key of the schema being paged is the invalid token it is,
+            // with the mismatch that schema states as the REASON clause after it.
+            Self::StartKey => RequestError::Validation(start_key_invalid_message(
+                KEY_SCHEMA_MISMATCH_MESSAGE,
+            )),
             Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }
@@ -1006,11 +1015,14 @@ pub fn nesting_levels_exceeded() -> RequestError {
     refused(NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
 }
 
-/// The same refusal as the STATEMENT surface states it
-/// ([`STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE`]): the quota's fixed sentence, stated
-/// bare the way every refusal about a statement is.
+/// The same refusal as the STATEMENT surface states it: the one quota sentence
+/// ([`NESTING_LEVELS_EXCEEDED_MESSAGE`]) — the quota and the clause that says what about
+/// the item was too deeply nested — stated BARE, the way every refusal about a statement
+/// is. What the statement surface drops is the validation envelope around the clause
+/// ([`check_statement_value`] is where that is applied), never a part of the sentence
+/// itself.
 pub fn statement_nesting_levels_exceeded() -> RequestError {
-    RequestError::Validation(STATEMENT_NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
+    RequestError::Validation(NESTING_LEVELS_EXCEEDED_MESSAGE.to_string())
 }
 
 /// How a write path states a refusal about a value a change would leave in the STORED

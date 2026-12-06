@@ -11,7 +11,8 @@
 //!   from the ATTRIBUTE a value is stored under — so a document at the quota is stored and
 //!   reads back whole, whichever surface wrote it and whether the statement spelled it or
 //!   bound it to a `?` marker, and one level past it is refused with the quota's fixed
-//!   sentence;
+//!   sentence — the quota and the clause that says what about the item was too deeply nested,
+//!   stated bare, without the validation envelope a write's clause carries;
 //! * `set_add`, `set_delete` and `list_append` each take exactly two arguments
 //!   (<https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/ql-reference.update.html>),
 //!   and a call given any other number is refused with the function's name in upper case and
@@ -36,8 +37,11 @@ const TABLE: &str = "PartiqlValueRules";
 const MAX_NESTING_LEVELS: usize = 32;
 
 /// AWS's fixed sentence for a value that nests past the quota, as a STATEMENT earns it: the
-/// sentence alone, the way this surface states every refusal about a statement.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+/// quota's own sentence — the quota and its detail clause — stated bare, the way this surface
+/// states every refusal about a statement, without the validation envelope the item API's
+/// clause carries.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
+                                the item have nested levels beyond supported limit";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf,
 /// which is the level the leaf itself stands at.

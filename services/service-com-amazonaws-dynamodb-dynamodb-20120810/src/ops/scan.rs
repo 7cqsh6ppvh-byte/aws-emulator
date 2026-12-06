@@ -907,7 +907,7 @@ const SEGMENT_NOT_BELOW_TOTAL_SEGMENTS_MESSAGE: &str =
 
 /// How a parallel scan resuming an `ExclusiveStartKey` of ANOTHER segment is refused: the
 /// invalid-token statement every unusable resume token earns
-/// ([`crate::state::START_KEY_INVALID_MESSAGE`]) and then WHY — that the token has to be
+/// ([`crate::state::start_key_invalid_message`]) and then WHY — that the token has to be
 /// presented with its own segment — over the pair the request asked for.
 ///
 /// "The value of LastEvaluatedKey returned from a parallel Scan request must be used as
@@ -916,11 +916,11 @@ const SEGMENT_NOT_BELOW_TOTAL_SEGMENTS_MESSAGE: &str =
 /// `TotalSegments` and `Segment`: they are what tells a worker which share it asked for,
 /// and the key itself is not echoed back.
 fn start_key_of_another_segment(segmentation: &Segmentation) -> crate::state::RequestError {
-    crate::state::RequestError::Validation(format!(
-        "{}: Invalid ExclusiveStartKey. Please use ExclusiveStartKey with correct Segment. \
+    crate::state::RequestError::Validation(crate::state::start_key_invalid_message(&format!(
+        "Invalid ExclusiveStartKey. Please use ExclusiveStartKey with correct Segment. \
          TotalSegments: {} Segment: {}",
-        crate::state::START_KEY_INVALID_MESSAGE, segmentation.total, segmentation.segment
-    ))
+        segmentation.total, segmentation.segment
+    )))
 }
 
 // Which ASK each of this reader's legacy members states, as the position of the expression

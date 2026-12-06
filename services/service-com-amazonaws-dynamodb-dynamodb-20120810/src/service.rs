@@ -575,7 +575,8 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// The ENUMERATED members whose refusal is stated BARE — the clause alone, outside the
 /// `<N> validation error(s) detected: ` envelope — each named by the member the validating
 /// walk reports it under (the LAST segment of the path, so the same member is matched
-/// wherever the input nests it), beside the operations that state it that way.
+/// wherever the input nests it, or the WHOLE path where the carrier tells two of them apart
+/// — [`enum_path_matches`]), beside the operations that state it that way.
 ///
 /// WHICH ENVELOPE such a clause carries is a fact of the OPERATION served and of the MEMBER
 /// the clause is about, and this table is the only place it is recorded: nothing about the
@@ -586,15 +587,20 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 ///
 /// What the rows hold, so the shape of the recorded evidence is visible:
 ///
-/// * the members an operation reads INSIDE a declaration it was handed — the comparator and
-///   the combining operator of a legacy condition map — recorded bare on the READS that
-///   narrow their result with one and inside the envelope on the single-item WRITES that
-///   state their intent through one, which is the same split this service states everywhere
-///   else about the two generations of condition members ([`ENVELOPED_SENTENCE_OPERATIONS`],
-///   [`BARE_CLAUSE_OPERATIONS`]). The members a TABLE DECLARATION carries inside one of its
-///   index declarations — a projection type, a vector index's distance function — are NOT
-///   among them: their recorded refusals carry the counting envelope on the declaring
-///   operations, as a member of an input itself does;
+/// * the comparator of a legacy KEY CONDITION, recorded bare on the query that reads one —
+///   the one legacy map DynamoDB's own key-condition code reads, which is also where it
+///   words the comparisons a key can be read through in its own sentence. A comparator
+///   inside a legacy FILTER map is NOT among them: its recorded refusal carries the counting
+///   envelope on the read that narrows its result with one, as a member of an input itself
+///   does, and so does the comparator of the `Expected` map a single-item WRITE states its
+///   intent through;
+/// * the operator that COMBINES the entries of such a map, recorded bare on the two reads and
+///   inside the envelope on the single-item writes, which is the same split this service
+///   states everywhere else about the two generations of condition members
+///   ([`ENVELOPED_SENTENCE_OPERATIONS`], [`BARE_CLAUSE_OPERATIONS`]). The members a TABLE
+///   DECLARATION carries inside one of its index declarations — a projection type, a vector
+///   index's distance function — are not among them either: their recorded refusals carry the
+///   counting envelope on the declaring operations;
 /// * a member of the operation's OWN input: the capacity-report member, recorded bare on the
 ///   single-item UPDATE and on the VECTOR search and inside the envelope on every other
 ///   operation that carries it. Every other member of an input (`select`, `billingMode`, …) is
@@ -606,8 +612,11 @@ fn states_sentence_in_the_envelope(operation: &str) -> bool {
 /// `tests/all/self_worded_parameter_refusals.rs` read both groups back side by side, so the
 /// difference is visible rather than silent.
 const BARE_ENUM_MEMBERS: &[(&str, &[&str])] = &[
-    ("comparisonOperator", &["Query", "Scan"]),
     ("conditionalOperator", &["Query", "Scan"]),
+    // Named by the WHOLE path the walk reports it under, so the comparator of a legacy key
+    // condition is told apart from the comparator of a legacy filter map, which the same
+    // operation counts in the envelope.
+    ("keyConditions.*.member.comparisonOperator", &["Query"]),
     // The member a request names the capacity report it wants under, stated bare by the
     // single-item UPDATE and by the VECTOR search, while the single-item PUT and DELETE, the
     // reads, the batched surfaces and the transactional ones state it inside the envelope
@@ -631,9 +640,26 @@ fn bare_enum_members(operation: &str) -> Vec<&'static str> {
 
 /// Whether a clause about the member at `path` is one the served operation states bare.
 fn states_enum_clause_bare(path: &str, bare: &[&str]) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|member| bare.contains(&member))
+    bare.iter().any(|named| enum_path_matches(named, path))
+}
+
+/// Whether `path` is the member `named` stands for: a name of ONE segment names that member
+/// wherever the input nests it (the LAST segment of the path), while a DOTTED name is the
+/// whole path, with `*` standing for the one segment a caller keyed (a map entry's key, a
+/// list element's position).
+fn enum_path_matches(named: &str, path: &str) -> bool {
+    if !named.contains('.') {
+        return path.rsplit('.').next() == Some(named);
+    }
+    let mut expected = named.split('.');
+    let mut found = path.split('.');
+    loop {
+        match (expected.next(), found.next()) {
+            (None, None) => return true,
+            (Some(one), Some(two)) if one == "*" || one == two => {}
+            _ => return false,
+        }
+    }
 }
 
 /// Whether every violation this refusal reports is one of the members the served operation
@@ -713,13 +739,38 @@ fn operation_checked_parameters(operation: &str) -> Vec<CheckedParameter> {
 ///
 /// Sorted, which [`states_absent_member_as_clause`] relies on for `binary_search` and
 /// `validator_null_clause_operations_are_sorted` pins.
-const VALIDATOR_NULL_CLAUSE_OPERATIONS: &[&str] = &["DeleteTable", "DescribeTable", "Scan"];
+const VALIDATOR_NULL_CLAUSE_OPERATIONS: &[&str] =
+    &["DeleteTable", "DescribeTable", "Query", "Scan"];
 
 /// Whether `operation` states an absent such member as the walk's clause.
 fn states_absent_member_as_clause(operation: &str) -> bool {
     VALIDATOR_NULL_CLAUSE_OPERATIONS
         .binary_search(&operation)
         .is_ok()
+}
+
+/// The operations whose refusal of a request that states NO VALUE for a member its input
+/// requires is that ABSENCE ALONE, with nothing the table-name form would have said about the
+/// name the same request did carry.
+///
+/// The keyed UPDATE and the single-item WRITE are such operations: a request naming a table
+/// the form turns down and carrying no key (or no item) is refused by that absence and
+/// nothing else, while the keyed READ's refusal of the same pair counts the form's clauses
+/// about the name beside that absence. The
+/// form is the check the handler of a request that gets that far makes of the name, and
+/// nothing about the model distinguishes the operations — the same two members, both
+/// `@required`, the same target shapes — so this list is the only place the difference is
+/// recorded, and an operation later observed to mask the form that way needs its own entry.
+/// `tests/all/validation_envelope_member_forms.rs` reads both sides back side by side.
+/// `tests/all/validation_envelope_member_forms.rs` reads both sides back side by side.
+///
+/// Sorted, which [`masks_the_name_form`] relies on for `binary_search` and
+/// `form_masked_by_an_absence_is_sorted` pins.
+const FORM_MASKED_BY_AN_ABSENCE: &[&str] = &["PutItem", "UpdateItem"];
+
+/// Whether `operation` states such an absence alone.
+fn masks_the_name_form(operation: &str) -> bool {
+    FORM_MASKED_BY_AN_ABSENCE.binary_search(&operation).is_ok()
 }
 
 /// The operations whose request body is read by a reader that words an absent member as
@@ -1341,6 +1392,9 @@ struct ClauseForms {
     /// The parameters this operation requires of its own accord, whose absence it states in
     /// a sentence of its own ([`OPERATION_REQUIRED_PARAMETERS`]).
     required: &'static [RequiredParameter],
+    /// Whether this operation states a request that carries no value for a member its input
+    /// requires as that ABSENCE ALONE ([`FORM_MASKED_BY_AN_ABSENCE`]).
+    masks_the_name_form: bool,
 }
 
 impl ClauseForms {
@@ -1413,6 +1467,7 @@ impl ClauseForms {
 fn clause_forms(operation: &str) -> ClauseForms {
     let worded = worded_bounds(operation);
     let required = required_parameters(operation);
+    let masks_the_name_form = masks_the_name_form(operation);
     CLAUSE_FORMS
         .iter()
         .find(|(named, _, _)| *named == operation)
@@ -1422,12 +1477,14 @@ fn clause_forms(operation: &str) -> ClauseForms {
                 otherwise: EVERY_MEMBER_ALIKE,
                 worded,
                 required,
+                masks_the_name_form,
             },
             |(_, stated, otherwise)| ClauseForms {
                 stated: *stated,
                 otherwise,
                 worded,
                 required,
+                masks_the_name_form,
             },
         )
 }
@@ -2081,23 +2138,24 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 ///   recorded refusals of this service state, whichever member it is;
 ///
 /// A COLLECTION member past its cap is a clause like any other: in the item-request
-/// form the member and the bound, with nothing echoed — which is what the transactional
-/// `TransactItems` lists past their 100-action maximum state, exactly as the same members'
-/// EMPTY case does. ONE recorded AWS refusal of a capped collection — the PartiQL
-/// transaction's `TransactStatements` past its maximum — instead
-/// echoes the rejected list as the service's OWN object rendering of it
+/// form the member and the bound, with nothing echoed — which is what the two transactional
+/// `TransactItems` lists state for the EMPTY case of the same member.
+/// The recorded refusals of a capped list of REQUEST OBJECTS — the PartiQL
+/// transaction's `TransactStatements` and the two `TransactItems` lists past their maximum —
+/// instead
+/// echo the rejected list as the service's OWN object rendering of it
 /// (`[ParameterizedStatement(statement=…, parameters=null,
-/// returnValuesOnConditionCheckFailure=null)]`). That clause is not rendered BY THIS
+/// returnValuesOnConditionCheckFailure=null)]`). Those clauses are not rendered BY THIS
 /// FUNCTION, for a reason about this seam rather than about the rendering: the framework
 /// hands it a count (`<n> items`) rather than the collection, so there is nothing here to
-/// render FROM. It is rendered where the REQUEST still is and substituted for this
+/// render FROM. They are rendered where the REQUEST still is and substituted for this
 /// function's clause about that member
 /// (`request_constraints::capped_list_clause`), exactly as the one member whose
 /// refusal the HANDLER quotes is rendered where that handler has the request
 /// (`crate::state::rendered_batch_write_request_items`, the frame that rendering belongs
 /// to).
-/// Three recorded refusals of the SAME violation class (a `BatchGetItem` key list past the
-/// same 100 cap, a transactional list past its maximum, and one below its minimum) state the
+/// Two recorded refusals of the SAME violation class (a `BatchGetItem` key list past the
+/// same 100 cap, and a transactional list below its minimum) state the
 /// no-value form this function builds, so a clause raised here states what it has: the member
 /// and the bound it broke. `tests/all/collection_cap_constraint_reports.rs` pins that over the
 /// capped collections of the batched and transactional operations.
@@ -2149,20 +2207,48 @@ fn violation_clause(
         ),
         // Every bound the validating walk checks — a `@range`, a `@length`, a
         // `@pattern`, `@uniqueItems` — in the form the served operation states THAT member
-        // in ([`ClauseForms::of`]).
-        _ => match forms.of(&violation.path, alone) {
+        // in ([`stated_clause_form`]).
+        _ => match stated_clause_form(violation, forms, alone) {
             ClauseForm::PathAndValue => Some(as_stated(violation).message()),
             ClauseForm::WireMemberOnly | ClauseForm::ValidatorMemberOnly => {
                 Some(crate::state::constraint_clause(
-                    &forms
-                        .of(&violation.path, alone)
-                        .stated_path(&violation.path),
+                    &stated_clause_form(violation, forms, alone).stated_path(&violation.path),
                     None,
                     &requirement(&violation.kind)?,
                 ))
             }
         },
     }
+}
+
+/// The members whose `@pattern` violation is stated in the request VALIDATOR's own form — the
+/// lowerCamel path with the rejected value echoed — whatever form the served operation states
+/// the rest of its input in, named by the leaf member the walk reports.
+///
+/// The member naming the INDEX a read narrows itself to is such a member: the two paged reads
+/// state their whole input by its wire spelling with nothing echoed, and are recorded stating
+/// that member's `@length` minimum that way, while a name whose CHARACTERS the member's own
+/// `@pattern` does not admit is recorded in the validator's form — one member, two traits, two
+/// forms, with nothing in the model to tell them apart, so this is the only place the
+/// difference is recorded.
+/// `tests/all/validation_message_wording.rs` pins both forms of that member side by side.
+const PATTERN_IN_VALIDATOR_FORM: &[&str] = &["indexName"];
+
+/// The form a clause about `violation` takes: the form the served operation states that member
+/// in ([`ClauseForms::of`]), except for the `@pattern` violations stated in the validator's
+/// own form whichever operation was served ([`PATTERN_IN_VALIDATOR_FORM`]).
+fn stated_clause_form(violation: &Violation, forms: ClauseForms, alone: bool) -> ClauseForm {
+    let leaf = violation
+        .path
+        .rsplit('.')
+        .next()
+        .unwrap_or(violation.path.as_str());
+    if matches!(violation.kind, ViolationKind::Pattern(_))
+        && PATTERN_IN_VALIDATOR_FORM.contains(&leaf)
+    {
+        return ClauseForm::PathAndValue;
+    }
+    forms.of(&violation.path, alone)
 }
 
 /// `violation` with the one requirement this service states differently from the
@@ -2440,6 +2526,12 @@ fn self_worded_refusal(violations: &[Violation]) -> Option<String> {
 ///
 /// `None` declines the whole refusal — see [`requirement`].
 fn validation_envelope(violations: &[Violation]) -> Option<String> {
+    // ONE clause per MEMBER: a value that breaks two of the bounds its member declares — a
+    // name shorter than the minimum whose characters no declared pattern admits either — is
+    // reported by the FIRST of them, in the order the walk ran that member's traits, because
+    // the member is wrong once ([`first_per_member`]).
+    let one_per_member = first_per_member(violations);
+    let violations = one_per_member.as_slice();
     // How the served operation words a clause about an ENUMERATED member, read once for this
     // refusal: which members it states bare, the forms it states the ones the service checks
     // itself in, and the parameters it words in its own sentence ([`EnumClauses`]).
@@ -2565,8 +2657,21 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
     };
     let reported: Vec<&Violation> = read_off_the_body.iter().chain(violations.iter()).collect();
     // A clause about the member that NAMES the table states the form a table NAME takes,
-    // whichever bound the walk reported on it ([`stating_the_table_name_form`]).
-    let reported_form: Vec<Violation> = stating_the_table_name_form(&reported);
+    // whichever bound the walk reported on it ([`stating_the_table_name_form`]) — except on
+    // the operations whose refusal of a request that states NO VALUE for another required
+    // member is that absence alone ([`FORM_MASKED_BY_AN_ABSENCE`]).
+    let masked = served_clause_form().masks_the_name_form
+        && reported
+            .iter()
+            .any(|violation| matches!(violation.kind, ViolationKind::MissingRequiredMember));
+    let reported_form: Vec<Violation> = if masked {
+        reported
+            .iter()
+            .map(|violation| (*violation).clone())
+            .collect()
+    } else {
+        stating_the_table_name_form(&reported)
+    };
     let reported: Vec<&Violation> = reported_form.iter().collect();
     // A member the service checks ITSELF is stated in that check's own words only when the
     // refusal is about that member ALONE: such a check is reached by a request whose shape
@@ -2757,10 +2862,33 @@ const STATED_MEMBER_ORDERS: &[&[&str]] = &[
 const OPERATIONS_IN_DECLARED_ORDER: &[(&str, &::aws_smithy_schema::Schema)] =
     &[("GetItem", crate::ops::types::GET_ITEM_INPUT_SCHEMA)];
 
+/// The operations whose refusal states its members in an order of its OWN, written out as the
+/// paths the validating walk reports them under: one row per operation, because the same
+/// member set is stated in a different order by another operation.
+///
+/// The single-item WRITE states its `Item`'s clause before its table name's and the single-item
+/// DELETE its `Key`'s, while the keyed UPDATE states the table name's first
+/// ([`STATED_MEMBER_ORDERS`]'s item-request entry) and the keyed READ states its members in the
+/// order the model declares them ([`OPERATIONS_IN_DECLARED_ORDER`]) — one member set, four
+/// operations, three orders. Nothing about the model distinguishes them, so the operation is
+/// read off the served request rather than guessed from the members violated, and an operation
+/// later observed to state an order of its own is a row here.
+/// `tests/all/required_member_refusals.rs` reads the orders back side by side.
+const OPERATION_STATED_ORDERS: &[(&str, &[&str])] = &[
+    ("PutItem", &["item", "tableName"]),
+    ("DeleteItem", &["key", "tableName"]),
+];
+
 /// The order `operation` states its own members in, or `None` for an operation with no row:
-/// the paths the validating walk reports its input's members under, in the order the model
-/// declares them.
+/// the order written out for it ([`OPERATION_STATED_ORDERS`]), and otherwise the paths the
+/// validating walk reports its input's members under, in the order the model declares them.
 fn operation_member_order(operation: &str) -> Option<Vec<String>> {
+    if let Some((_, order)) = OPERATION_STATED_ORDERS
+        .iter()
+        .find(|(named, _)| *named == operation)
+    {
+        return Some(order.iter().map(|member| (*member).to_string()).collect());
+    }
     let input = OPERATIONS_IN_DECLARED_ORDER
         .iter()
         .find(|(named, _)| *named == operation)
@@ -2957,19 +3085,52 @@ fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
     ))
 }
 
+/// `violations` with ONE kept per member path: the first the walk reported there.
+///
+/// A member is wrong once. The walk runs every bound a member declares and reports one
+/// violation per bound broken, so a value shorter than its member's `@length` minimum whose
+/// characters its `@pattern` does not admit either is reported twice about the one member,
+/// while the recorded refusal of such a value states the clause for the first bound alone —
+/// the one a caller fixes the value by.
+///
+/// The ONE exception is the member that NAMES a table: the clauses that member earns are not
+/// the walk's at all but the form a table name takes, which states one clause per rule the
+/// submitted name breaks ([`stating_the_table_name_form`] substitutes them for whatever the
+/// walk reported about it).
+fn first_per_member(violations: &[Violation]) -> Vec<Violation> {
+    let mut kept: Vec<Violation> = Vec::with_capacity(violations.len());
+    for violation in violations {
+        if !kept.iter().any(|held| held.path == violation.path) {
+            kept.push(violation.clone());
+        }
+    }
+    kept
+}
+
 /// The member of [`SERVICE_REQUIRED_MEMBERS`] this refusal found absent, named as the
 /// model spells it on the wire, or `None` when the refusal is about anything else.
 ///
-/// One request can omit several members; the one reported is the first in the order the
-/// refusal states them, which is the order the input's members were read.
+/// `None` as well when the SAME request states no value for another required member: this
+/// service's own check of the selector is what words that sentence, and a request missing
+/// another required member never reached it — what found them is the ONE reading of the body
+/// that found them together ([`request_layer`]), so each absent member earns the clause that
+/// reading states for it, counted in one envelope. A request whose table name is the only
+/// member it states no value for keeps the sentence, whatever ELSE it got wrong: a bound a
+/// value broke is not a member the request failed to state.
 fn missing_service_required_member(violations: &[Violation]) -> Option<String> {
-    violations
+    let absent = |violation: &Violation| {
+        matches!(violation.kind, ViolationKind::MissingRequiredMember)
+    };
+    let named = violations
         .iter()
         .find(|violation| {
-            matches!(violation.kind, ViolationKind::MissingRequiredMember)
-                && SERVICE_REQUIRED_MEMBERS.contains(&violation.path.as_str())
+            absent(violation) && SERVICE_REQUIRED_MEMBERS.contains(&violation.path.as_str())
         })
-        .map(|violation| wire_member_path(&violation.path))
+        .map(|violation| wire_member_path(&violation.path))?;
+    let another = violations.iter().any(|violation| {
+        absent(violation) && !SERVICE_REQUIRED_MEMBERS.contains(&violation.path.as_str())
+    });
+    (!another).then_some(named)
 }
 
 /// ANY TOP-LEVEL member this refusal found absent, named as the model spells it on the
@@ -3235,13 +3396,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 #[cfg(test)]
 mod tests {
     use super::{
-        checks_its_own_members, clause_forms, holds_table_name_to_its_form,
+        checks_its_own_members, clause_forms, holds_table_name_to_its_form, masks_the_name_form,
         reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
         states_absent_member_as_clause, states_sentence_in_the_envelope,
         states_service_checked_clause_bare, states_unusable_table_name_clause, ClauseForm,
         ATTRIBUTES_TO_GET_MEMBER,
         BARE_CLAUSE_OPERATIONS,
         BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
+        FORM_MASKED_BY_AN_ABSENCE,
         PUBLISHED_ENUM_ORDERS, SELF_CHECKED_MEMBER_OPERATIONS, TABLE_NAME_FORM_OPERATIONS,
         UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
     };
@@ -3299,6 +3461,30 @@ mod tests {
                 sorted.len(),
                 before,
                 "case {published:?}: expected each value stated once, got {sorted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn form_masked_by_an_absence_is_sorted() {
+        let mut sorted = FORM_MASKED_BY_AN_ABSENCE.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            FORM_MASKED_BY_AN_ABSENCE,
+            sorted.as_slice(),
+            "case the masked-form list: expected it sorted for `binary_search`, got \
+             {FORM_MASKED_BY_AN_ABSENCE:?}"
+        );
+        for operation in FORM_MASKED_BY_AN_ABSENCE {
+            assert!(
+                masks_the_name_form(operation),
+                "case {operation:?}: expected the absence stated alone"
+            );
+        }
+        for operation in ["GetItem", "DeleteItem", "Scan"] {
+            assert!(
+                !masks_the_name_form(operation),
+                "case {operation:?}: expected the name form stated beside the absence"
             );
         }
     }
@@ -3374,7 +3560,7 @@ mod tests {
             "DescribeKinesisStreamingDestination",
             "GetItem",
             "PutItem",
-            "Query",
+            "UpdateItem",
         ] {
             assert!(
                 !states_absent_member_as_clause(operation),

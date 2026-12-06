@@ -244,15 +244,13 @@ async fn every_constraint_violation_the_request_carries_is_counted_in_one_envelo
         ),
         (
             // An element naming SEVERAL actions states no single action either, which is
-            // its own constraint rather than this one.
+            // the element's OWN defect rather than a violation of the list member, so it is
+            // stated bare and names the four actions the way AWS's sentence for it does.
             "an element naming two actions",
             json!({"TransactItems": [{"Put": {"TableName": TABLE, "Item": {"pk": {"S": "x"}}},
                                       "Delete": {"TableName": TABLE,
                                                  "Key": {"pk": {"S": "y"}}}}]}),
-            "1 validation error detected: Value at 'transactItems' failed to satisfy \
-             constraint: Member must contain exactly one of ConditionCheck, Put, Delete or \
-             Update"
-                .to_string(),
+            "TransactItems can only contain one of Check, Put, Update or Delete".to_string(),
         ),
     ];
 

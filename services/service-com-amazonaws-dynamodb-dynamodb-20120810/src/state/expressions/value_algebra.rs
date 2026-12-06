@@ -245,7 +245,11 @@ pub(super) fn check_union_members(stored: usize, incoming: usize) -> Result<(), 
 /// Membership is tested against a SORTED index of the stored members rather than by
 /// scanning them per incoming member: both counts come from the request, so a scan per
 /// member would cost their product.
+///
+/// `member` is the member the update was stated through, which decides only how a stored type
+/// the operand cannot be added to is worded ([`incorrect_update_operand_type`]).
 pub(super) fn set_union(
+    member: &str,
     existing: &AttributeValue,
     addition: &AttributeValue,
 ) -> Result<AttributeValue, RequestError> {
@@ -283,14 +287,16 @@ pub(super) fn set_union(
             }
             Ok(AttributeValue::Bs(members))
         }
-        (_held, _incoming) => Err(incorrect_update_operand_type()),
+        (_held, _incoming) => Err(incorrect_update_operand_type(member)),
     }
 }
 
 /// `DELETE`'s set form: "those values are subtracted from the old set". An empty
 /// result is no set at all, so the attribute goes away with its last member. The
-/// members to remove are indexed first, for the reason [`set_union`] gives.
+/// members to remove are indexed first, for the reason [`set_union`] gives, and `member`
+/// decides the wording of a mismatch exactly as it does there.
 pub(super) fn set_difference(
+    member: &str,
     existing: &AttributeValue,
     removal: &AttributeValue,
 ) -> Result<Option<AttributeValue>, RequestError> {
@@ -322,7 +328,7 @@ pub(super) fn set_difference(
                 .collect();
             (!members.is_empty()).then_some(AttributeValue::Bs(members))
         }
-        (_held, _removed) => return Err(incorrect_update_operand_type()),
+        (_held, _removed) => return Err(incorrect_update_operand_type(member)),
     };
     Ok(remaining)
 }

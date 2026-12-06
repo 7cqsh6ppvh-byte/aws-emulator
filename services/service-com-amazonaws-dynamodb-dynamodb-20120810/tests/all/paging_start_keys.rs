@@ -12,7 +12,8 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid, and not the bare mismatch AWS words for a `Key` member, which addresses ONE
+//!    invalid and then the schema's own mismatch as the reason, rather than that mismatch
+//!    ALONE, which is what AWS words for a `Key` member that addresses ONE
 //!    item and is what `GetItem` and `DeleteItem` carry;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can
 //!    declare, and a refused request pages nothing.
@@ -27,15 +28,14 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, emulator, error_code, message, ok};
 
-/// The sentence AWS states for a starting key that is not a key of the schema being
-/// paged, as this crate records it.
-const START_KEY_INVALID: &str =
-    service_com_amazonaws_dynamodb_dynamodb_20120810::state::START_KEY_INVALID_MESSAGE;
-
-/// The sentence AWS states for a starting key that carries that schema's key
-/// attributes with one of them in another TYPE than the schema declares: a key element of
-/// another type is no key of that schema either, so it is the same sentence.
-const START_KEY_TYPE_MISMATCH: &str = START_KEY_INVALID;
+/// The refusal AWS states for a starting key that is not a key of the schema being
+/// paged, as this crate records it: the invalid-token sentence over the reason clause for
+/// that defect, which is the mismatch the schema states.
+fn start_key_invalid() -> String {
+    service_com_amazonaws_dynamodb_dynamodb_20120810::state::start_key_invalid_message(
+        KEY_SCHEMA_MISMATCH,
+    )
+}
 
 /// The sentence AWS states for a `Key` MEMBER that is not the table's primary key, which
 /// the paged reads must NOT borrow.
@@ -173,56 +173,61 @@ async fn a_starting_key_that_is_not_a_key_of_the_schema_is_an_invalid_token() {
     simple_table(&router, "TokensSimple", 3).await;
     composite_table(&router, "TokensComposite", 3).await;
 
-    // Rows differ in HOW the token fails to name a key of the schema, and in the sentence
-    // that failure earns: a key attribute carrying another TYPE than the schema declares is
-    // the defect AWS diagnoses after the colon, while an attribute the schema does not
-    // declare, an extra attribute beside the key, a declared key attribute left out and a
-    // map carrying no attribute at all
-    // each leave the token invalid and nothing more. Each is refused the same way whichever
-    // of the two paged reads carries it and whichever key schema the table declares.
+    // Rows differ in HOW the token fails to name a key of the schema: an attribute the
+    // schema does not declare, an extra attribute beside the key, a declared key attribute
+    // left out, a key attribute carrying another TYPE than the schema declares, and a map
+    // carrying no attribute at all each leave the token no key of that schema, so each earns
+    // the one invalid-token refusal over the schema's own mismatch as its reason. Each is
+    // refused the same way whichever of the two paged reads carries it and whichever key
+    // schema the table declares.
+    let invalid = start_key_invalid();
+    let start_key_invalid = invalid.as_str();
+    // A key element of another type is no key of that schema either, so it earns the same
+    // refusal.
+    let start_key_type_mismatch = start_key_invalid;
     let simple_tokens: Vec<(&str, Value, &str)> = vec![
         (
             "an attribute the schema does not declare",
             json!({"Nope": {"S": "x"}}),
-            START_KEY_INVALID,
+            start_key_invalid,
         ),
         (
             "an extra attribute beside the key",
             json!({"Part": {"S": "p0"}, "Spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            start_key_invalid,
         ),
         (
             "the key attribute as a number",
             json!({"Part": {"N": "1"}}),
-            START_KEY_TYPE_MISMATCH,
+            start_key_type_mismatch,
         ),
         (
             "the key attribute as a set",
             json!({"Part": {"SS": ["p0"]}}),
-            START_KEY_TYPE_MISMATCH,
+            start_key_type_mismatch,
         ),
-        ("no attribute at all", json!({}), START_KEY_INVALID),
+        ("no attribute at all", json!({}), start_key_invalid),
     ];
     let composite_tokens: Vec<(&str, Value, &str)> = vec![
         (
             "the sort key as a string",
             json!({"Part": {"S": "one"}, "Sort": {"S": "1"}}),
-            START_KEY_TYPE_MISMATCH,
+            start_key_type_mismatch,
         ),
         (
             "a third attribute beside both keys",
             json!({"Part": {"S": "one"}, "Sort": {"N": "1"}, "Spare": {"S": "x"}}),
-            START_KEY_INVALID,
+            start_key_invalid,
         ),
         (
             "only the partition key of a composite schema",
             json!({"Part": {"S": "one"}}),
-            START_KEY_INVALID,
+            start_key_invalid,
         ),
         (
             "only the sort key of a composite schema",
             json!({"Sort": {"N": "1"}}),
-            START_KEY_INVALID,
+            start_key_invalid,
         ),
     ];
 

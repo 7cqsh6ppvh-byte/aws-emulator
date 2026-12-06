@@ -14,8 +14,9 @@
 //!    SECONDARY INDEX key and names the index it validated the token against beside the
 //!    element — for every element of the token, the table's key attributes that index does
 //!    not declare included;
-//! 3. a resume token that is no key of the schema being paged earns ONE fixed sentence
-//!    with nothing appended, a key element of another type than the schema declares among
+//! 3. a resume token that is no key of the schema being paged earns ONE fixed refusal — the
+//!    invalid-token sentence over the mismatch that schema states as its reason — a key
+//!    element of another type than the schema declares among
 //!    the ways a token can fail to be that key;
 //! 4. a `LastEvaluatedKey` of a parallel scan belongs to the segment it came from, so a
 //!    `Scan` that presents it under another segment of the same scan is refused rather
@@ -291,8 +292,14 @@ fn empty_index_key(kind: &str, index: &str, attribute: &str) -> String {
     )
 }
 
-/// AWS's one sentence for a token that is no key of the schema being paged.
+/// AWS's invalid-token sentence, which every refusal of a resume token this service cannot
+/// resume from opens with, followed by the reason clause for the defect it found.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
+
+/// That refusal for a token that is no key of the schema being paged: the mismatch that
+/// schema states as the reason clause.
+const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid: The provided \
+                                        key element does not match the schema";
 
 /// Create the cursor table and store one item that carries every key attribute, so a
 /// refusal below is about the token and not about an empty table.
@@ -477,7 +484,7 @@ async fn an_empty_element_of_a_resume_token_is_worded_by_the_read_that_was_hande
 }
 
 #[tokio::test]
-async fn a_resume_token_that_is_no_key_of_the_schema_states_one_sentence_with_nothing_appended() {
+async fn a_resume_token_that_is_no_key_of_the_schema_states_the_schema_as_its_reason() {
     let router = emulator();
     cursor_table(&router).await;
 
@@ -536,8 +543,8 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_one_sentence_with_no
             )
             .await;
             assert_eq!(
-                stated, START_KEY_INVALID,
-                "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {stated:?}"
+                stated, START_KEY_NOT_THE_SCHEMA,
+                "case {case:?}: expected exactly {START_KEY_NOT_THE_SCHEMA:?}, got {stated:?}"
             );
         }
     }
@@ -595,10 +602,10 @@ async fn an_index_cursor_states_a_typed_mismatch_for_an_index_key_element() {
 
     for (case, index, token, detailed) in rows {
         // The table WALK details the element; a `Query` states the one invalid-token
-        // sentence for every token it cannot place in the schema it pages, that element
+        // refusal for every token it cannot place in the schema it pages, that element
         // included, so the same cursor earns the two sentences on the two reads.
         for (operation, expected) in [
-            ("Query", START_KEY_INVALID.to_string()),
+            ("Query", START_KEY_NOT_THE_SCHEMA.to_string()),
             ("Scan", detailed.clone()),
         ] {
             let case = format!("{case} on {operation}");

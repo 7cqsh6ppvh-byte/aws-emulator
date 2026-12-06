@@ -16,11 +16,11 @@
 //! [ … ]` sentence, stated at the map member.
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
-//! that refused it. What it DOES state of the collection follows the member: the batched
-//! WRITE's own request map is quoted back as the object rendering this service states a
-//! refused structure value in, built from the request itself, while the batched read's key
-//! list, the two transactional action lists and every EMPTY collection state the member and
-//! the bound alone.
+//! that refused it. What it DOES state of the collection follows the member: a collection of
+//! request OBJECTS — the batched WRITE's own request map and the two transactional action
+//! lists — is quoted back as the object rendering this service states a refused structure
+//! value in, built from the request itself ([`crate::coral_value_rendering`]), while the
+//! batched read's key list and every EMPTY collection state the member and the bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
 //!
@@ -52,6 +52,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{call, emulator, error_code, message};
 use crate::table_items::create_active_table;
 
@@ -148,9 +149,9 @@ fn key(index: usize) -> Value {
 }
 
 /// Nothing the emulator computed about the request may reach a caller through a
-/// constraint clause: an element or entry count, a byte total, the name of
-/// the operation that refused it, or the service's own frame for an action it decoded.
-const INTERNAL_DETAIL: [&str; 10] = [
+/// constraint clause: an element or entry count, a byte total, or the name of
+/// the operation that refused it.
+const INTERNAL_DETAIL: [&str; 8] = [
     "101 items",
     "150 items",
     "26 items",
@@ -159,8 +160,6 @@ const INTERNAL_DETAIL: [&str; 10] = [
     "emulator",
     "TransactGetItems",
     "BatchWriteItem",
-    "TransactGetItem(",
-    "TransactWriteItem(",
 ];
 
 #[tokio::test]
@@ -175,13 +174,21 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            report("TransactItems", &at_most(100)),
+            quoting_report(
+                "transactItems",
+                &transact_get_items(&transact_gets(101)),
+                &at_most(100),
+            ),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            report("TransactItems", &at_most(100)),
+            quoting_report(
+                "transactItems",
+                &transact_write_items(&transact_puts(101)),
+                &at_most(100),
+            ),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

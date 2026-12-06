@@ -443,7 +443,7 @@ impl ParsedUpdate {
             match action {
                 "PUT" => actions.push(UpdateAction::Set(
                     path,
-                    SetValue::Single(SetOperand::Value(required_update_value(name, update)?)),
+                    SetValue::Single(SetOperand::Value(required_update_value(update)?)),
                 )),
                 // "DELETE - If no value is specified, the attribute and its value are
                 // removed from the item", and with a set value those members are
@@ -453,7 +453,7 @@ impl ParsedUpdate {
                     Some(value) => UpdateAction::Delete(path, value.clone()),
                 }),
                 "ADD" => {
-                    actions.push(UpdateAction::Add(path, required_update_value(name, update)?));
+                    actions.push(UpdateAction::Add(path, required_update_value(update)?));
                 }
                 other => {
                     return Err(RequestError::Validation(format!(
@@ -666,14 +666,18 @@ impl UpdateOutcome {
 }
 
 /// The value of an `AttributeValueUpdate` that needs one.
+///
+/// AWS's fixed sentence for that defect, inside the validation envelope every clause about
+/// a parameter value of this member is counted in: the sentence states the rule and names
+/// NO attribute — which entry carried the action is not part of it — so the whole refusal
+/// is fixed text whatever the request sent.
 pub(super) fn required_update_value(
-    name: &str,
     update: &AttributeValueUpdate,
 ) -> Result<AttributeValue, RequestError> {
     update.value.clone().ok_or_else(|| {
-        RequestError::Validation(format!(
-            "One or more parameter values were invalid: Only DELETE action is allowed when no \
-             attribute value is specified: {name}"
+        refused(format!(
+            "{INVALID_PARAMETER_CLAUSE}: Only DELETE action is allowed when no attribute value \
+             is specified"
         ))
     })
 }
@@ -717,7 +721,7 @@ pub(super) fn apply_add(
                 members.extend(appended.iter().cloned());
                 Ok(AttributeValue::L(members))
             }
-            Some(_held) => Err(incorrect_update_operand_type()),
+            Some(_held) => Err(incorrect_update_operand_type(member)),
         };
     }
     // The operand's own type is a fact of the REQUEST, so an operand outside what `ADD`
@@ -727,16 +731,16 @@ pub(super) fn apply_add(
         None => match value {
             AttributeValue::N(_) | AttributeValue::Ns(_) | AttributeValue::Ss(_)
             | AttributeValue::Bs(_) => Ok(value.clone()),
-            _other => Err(incorrect_update_operand_type()),
+            _other => Err(incorrect_update_operand_type(member)),
         },
         Some(AttributeValue::N(held)) => match value {
             AttributeValue::N(increment) => Ok(AttributeValue::N(number_arithmetic(
                 held, increment, false,
             )?)),
-            _other => Err(incorrect_update_operand_type()),
+            _other => Err(incorrect_update_operand_type(member)),
         },
-        Some(held) if set_members(held).is_some() => set_union(held, value),
-        Some(_held) => Err(incorrect_update_operand_type()),
+        Some(held) if set_members(held).is_some() => set_union(member, held, value),
+        Some(_held) => Err(incorrect_update_operand_type(member)),
     }
 }
 
@@ -763,7 +767,7 @@ pub(super) fn apply_delete(
     let Some(held) = path.get(before) else {
         return Ok(false);
     };
-    match set_difference(held, value)? {
+    match set_difference(member, held, value)? {
         Some(remaining) => path.set(item, remaining)?,
         None => {
             path.remove(item);
@@ -821,7 +825,7 @@ pub(super) fn mismatched_update_operand(
             attribute_value_type(&operand.value),
         );
     }
-    incorrect_update_operand_type()
+    incorrect_update_operand_type(member)
 }
 
 /// The value one `SET` writes, evaluated against the item as it stood before the

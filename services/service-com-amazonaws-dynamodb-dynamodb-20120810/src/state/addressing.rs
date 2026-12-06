@@ -229,12 +229,20 @@ fn resolve_table_name_framed(
         }
         None => table_name,
     };
-    // A BARE name is refused by the clauses for the bounds it broke, naming the member
-    // and echoing the name itself: there is no ARN to blame. EVERY rule the name breaks is
-    // stated, each as its own clause of the one envelope — one submitted value can break
-    // two of them at once (a name both too short and outside the pattern), and a refusal
-    // that stated one would send the caller back for the other.
-    match validation_message(table_name_form_clauses(member, name)) {
+    // A BARE name is refused by the rules of the form it broke, naming the member and
+    // echoing the name itself: there is no ARN to blame. One submitted value can break two of
+    // those rules at once (a name both too short and outside the pattern), and WHICH of them
+    // the refusal states follows the plane the request is on, exactly as an ARN-field refusal
+    // does ([`ArnRefusalForm`]): a DATA-plane request addresses the items of the table its
+    // name selects, so what it is told is why the value selects no table — the first rule it
+    // broke — while a request that NAMES the table it creates or describes is told every rule
+    // the name it chose breaks, so one round trip states the whole form.
+    let stated = table_name_form_clauses(member, name);
+    let stated: Vec<String> = match form {
+        ArnRefusalForm::MemberClause => stated.into_iter().take(1).collect(),
+        ArnRefusalForm::Sentence => stated,
+    };
+    match validation_message(stated) {
         Some(refusal) => Err(RequestError::Validation(refusal)),
         None => Ok(name.to_string()),
     }

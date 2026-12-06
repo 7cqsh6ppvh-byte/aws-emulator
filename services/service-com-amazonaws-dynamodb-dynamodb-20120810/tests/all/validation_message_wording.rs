@@ -283,8 +283,8 @@ async fn a_constraint_violation_is_stated_in_the_validation_envelope() {
             json!({"TableName": "Music", "IndexName": "bad name!",
                    "KeyConditionExpression": "Artist = :a",
                    "ExpressionAttributeValues": {":a": {"S": "Acme"}}}),
-            "1 validation error detected: Value at 'IndexName' failed to satisfy constraint: \
-             Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
+            "1 validation error detected: Value 'bad name!' at 'indexName' failed to satisfy \
+             constraint: Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+"
                 .to_string(),
         ),
         (

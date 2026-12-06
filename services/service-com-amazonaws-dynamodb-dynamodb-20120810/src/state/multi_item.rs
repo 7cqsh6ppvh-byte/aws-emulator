@@ -15,7 +15,9 @@ use super::*;
 // The shape of one `BatchGetItem` `RequestItems` entry, which the rendering of that
 // member walks ([`rendered_batch_get_request_items`]); `super` reaches only the shapes it
 // names itself.
-use crate::ops::types::{KeysAndAttributes, ParameterizedStatement, WriteRequest};
+use crate::ops::types::{
+    KeysAndAttributes, ParameterizedStatement, TransactGetItem, TransactWriteItem, WriteRequest,
+};
 
 /// How many put-or-delete operations one `BatchWriteItem` may carry: "up to 25 item
 /// put or delete operations" (the `BatchWriteItem` doc), which is also the length the
@@ -336,10 +338,12 @@ pub fn rendered_batch_write_request_items(
 /// attributes and the nesting inside them are all the caller's, and the rendering writes a
 /// field frame per attribute value in it, so a message carrying all of a very large one
 /// would grow faster than the request that asked for it. It is far above what the refusals
-/// of these members earn in practice — a batch at the documented 25 operations of a few
-/// attributes each renders a few kilobytes — so what it bounds is the amplification and not
-/// the clause.
-const MAX_RENDERED_VALUE_BYTES: usize = 64 * 1024;
+/// of these members earn it in practice — a batch at the documented 25 operations of a few
+/// attributes each renders a few kilobytes, and a transaction one action past its own cap a
+/// few tens of them — so what it bounds is the amplification and not the clause. A rendering
+/// that does reach it is quoted as far as it goes, which is why the suites that assert a
+/// quoted collection read the ceiling from here.
+pub const MAX_RENDERED_VALUE_BYTES: usize = 64 * 1024;
 
 /// The bytes one rendering is written into, holding at most
 /// [`MAX_RENDERED_VALUE_BYTES`] of them.
@@ -772,6 +776,207 @@ fn push_rendered_text(out: &mut BoundedText, field: &str, value: Option<&str>) {
     }
 }
 
+/// One field carrying a MAP of attribute values: the braced form a map takes, each value in
+/// the attribute-value frame under the name the request keyed it by, and the unset field for
+/// a member the request left out.
+fn push_rendered_value_map(out: &mut BoundedText, field: &str, values: Option<&Item>) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    match values {
+        Some(values) => push_coral_item(out, values),
+        None => out.push(NULL_FIELD),
+    }
+}
+
+/// One field carrying a map of NAMES: `{<token>=<the name it stands for>}`, the entries in
+/// name order for the reason the tables of a rendered request map are, and the unset field
+/// for a member the request left out.
+fn push_rendered_name_map(
+    out: &mut BoundedText,
+    field: &str,
+    names: Option<&HashMap<String, String>>,
+) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    let Some(names) = names else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("{");
+    for (at, (token, name)) in names.iter().collect::<BTreeMap<_, _>>().into_iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push(token);
+        out.push("=");
+        out.push(name);
+    }
+    out.push("}");
+}
+
+/// A `TransactWriteItems`' `TransactItems` list as the refusal of that member quotes it.
+///
+/// The same OBJECT rendering [`rendered_batch_write_request_items`] states a refused
+/// structure value in, over the actions this operation carries —
+/// `[TransactWriteItem(conditionCheck=null, put=Put(item={<attribute>=AttributeValue(…)},
+/// tableName=<the table the action named>, …), delete=null, update=null), …]`. Every value in
+/// it comes from the request; the field names and their order are the model's own
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactWriteItem")` gives
+/// `ConditionCheck Put Delete Update`, and `…#ConditionCheck`, `…#Put`, `…#Delete` and
+/// `…#Update` give each action's own members in the order written below), with the
+/// workload-profile field the service's own request objects carry beside them
+/// ([`TRAILING_REQUEST_FIELDS`]) and every member the request left out rendered as the unset
+/// field it is.
+///
+/// Bounded exactly as the other renderings of a refused structure value are: every byte goes
+/// through one [`BoundedText`], so what the clause quotes is clamped before it is produced
+/// rather than clipped afterwards.
+pub fn rendered_transact_write_items(items: &[TransactWriteItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactWriteItem(conditionCheck=");
+        match item.condition_check.as_ref() {
+            Some(check) => {
+                out.push("ConditionCheck(key=");
+                push_coral_item(&mut out, &check.key);
+                push_rendered_text(&mut out, "tableName", Some(&check.table_name));
+                push_action_tail(
+                    &mut out,
+                    Some(&check.condition_expression),
+                    check.expression_attribute_names.as_ref(),
+                    check.expression_attribute_values.as_ref(),
+                    check.return_values_on_condition_check_failure.as_deref(),
+                );
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", put=");
+        match item.put.as_ref() {
+            Some(put) => {
+                out.push("Put(item=");
+                push_coral_item(&mut out, &put.item);
+                push_rendered_text(&mut out, "tableName", Some(&put.table_name));
+                push_action_tail(
+                    &mut out,
+                    put.condition_expression.as_deref(),
+                    put.expression_attribute_names.as_ref(),
+                    put.expression_attribute_values.as_ref(),
+                    put.return_values_on_condition_check_failure.as_deref(),
+                );
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", delete=");
+        match item.delete.as_ref() {
+            Some(delete) => {
+                out.push("Delete(key=");
+                push_coral_item(&mut out, &delete.key);
+                push_rendered_text(&mut out, "tableName", Some(&delete.table_name));
+                push_action_tail(
+                    &mut out,
+                    delete.condition_expression.as_deref(),
+                    delete.expression_attribute_names.as_ref(),
+                    delete.expression_attribute_values.as_ref(),
+                    delete.return_values_on_condition_check_failure.as_deref(),
+                );
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", update=");
+        match item.update.as_ref() {
+            Some(update) => {
+                out.push("Update(key=");
+                push_coral_item(&mut out, &update.key);
+                push_rendered_text(&mut out, "updateExpression", Some(&update.update_expression));
+                push_rendered_text(&mut out, "tableName", Some(&update.table_name));
+                push_action_tail(
+                    &mut out,
+                    update.condition_expression.as_deref(),
+                    update.expression_attribute_names.as_ref(),
+                    update.expression_attribute_values.as_ref(),
+                    update.return_values_on_condition_check_failure.as_deref(),
+                );
+            }
+            None => out.push(NULL_FIELD),
+        }
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// The members every action of a transactional WRITE carries after the item or key it
+/// addresses and the table it named, closing that action's frame: the condition, the two
+/// substitution tables, the condition-failure option and the workload-profile field, in the
+/// order the model declares them.
+fn push_action_tail(
+    out: &mut BoundedText,
+    condition_expression: Option<&str>,
+    names: Option<&HashMap<String, String>>,
+    values: Option<&Item>,
+    return_values: Option<&str>,
+) {
+    push_rendered_text(out, "conditionExpression", condition_expression);
+    push_rendered_name_map(out, "expressionAttributeNames", names);
+    push_rendered_value_map(out, "expressionAttributeValues", values);
+    push_rendered_text(out, "returnValuesOnConditionCheckFailure", return_values);
+    out.push(", ");
+    out.push(TRAILING_REQUEST_FIELDS);
+    out.push(")");
+}
+
+/// A `TransactGetItems`' `TransactItems` list as the refusal of that member quotes it: the
+/// same rendering its WRITE twin above states, over the one action a read's element carries
+/// — `[TransactGetItem(get=Get(key={<attribute>=AttributeValue(…)}, tableName=<the table the
+/// action named>, projectionExpression=…, expressionAttributeNames=…, workloadProfileName=…))]`.
+///
+/// The field names and their order are the model's own
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItem")` gives
+/// `Get`, and `…#Get` gives `Key TableName ProjectionExpression ExpressionAttributeNames`),
+/// with the same workload-profile field beside them, and it is bounded the same way.
+pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, item) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactGetItem(get=Get(key=");
+        push_coral_item(&mut out, &item.get.key);
+        push_rendered_text(&mut out, "tableName", Some(&item.get.table_name));
+        push_rendered_text(
+            &mut out,
+            "projectionExpression",
+            item.get.projection_expression.as_deref(),
+        );
+        push_rendered_name_map(
+            &mut out,
+            "expressionAttributeNames",
+            item.get.expression_attribute_names.as_ref(),
+        );
+        out.push(", ");
+        out.push(TRAILING_REQUEST_FIELDS);
+        out.push("))");
+    }
+    out.push("]");
+    out.into_text()
+}
+
 /// A `BatchGetItem`'s `RequestItems` map as the request carried it: the JSON rendering of
 /// that member, which is the value a refusal of one of its KEYS quotes
 /// ([`batch_table_key`]).
@@ -866,8 +1071,7 @@ pub const BATCH_WRITE_CALL: &str = "BatchWriteItem";
 pub const BATCH_GET_CALL: &str = "BatchGetItem";
 
 /// How a member that must carry exactly one of a set of operations — a `WriteRequest`
-/// (`PutRequest` or `DeleteRequest`) or a `TransactWriteItem` (`ConditionCheck`,
-/// `Put`, `Delete` or `Update`) — is refused when it carries none of them, or more
+/// (`PutRequest` or `DeleteRequest`) — is refused when it carries none of them, or more
 /// than one: "You can only request one of these operations, not both, in a single
 /// WriteRequest" (the `WriteRequest` doc).
 pub fn exactly_one_operation(member: &str, choices: &str) -> RequestError {
@@ -875,6 +1079,25 @@ pub fn exactly_one_operation(member: &str, choices: &str) -> RequestError {
         "Value at '{member}' failed to satisfy constraint: Member must contain exactly one of \
          {choices}"
     ))
+}
+
+/// How an element of a transactional write that states MORE THAN ONE of the four actions is
+/// refused: AWS's fixed sentence for that element, naming the member the actions arrive in as
+/// the API spells it and the four an element may state — the check action by the short name
+/// that sentence calls it — with nothing of the element echoed.
+///
+/// It is a refusal about ONE ELEMENT of the list rather than about the request's own members,
+/// so it is stated bare, the way every other refusal about an element is
+/// ([`DUPLICATE_TRANSACT_ITEM_MESSAGE`], [`too_many_batch_items`]) — unlike the element that
+/// states NO action at all, which breaks the constraint the list member itself is held to and
+/// is counted as a clause of the request's envelope
+/// ([`transact_item_states_no_action_clause`]).
+pub const SEVERAL_TRANSACT_ACTIONS_MESSAGE: &str =
+    "TransactItems can only contain one of Check, Put, Update or Delete";
+
+/// That refusal, for the element that states several of them.
+pub fn several_transact_actions() -> RequestError {
+    RequestError::Validation(SEVERAL_TRANSACT_ACTIONS_MESSAGE.to_string())
 }
 
 /// The member a transaction's actions arrive in, as the request validator spells a member

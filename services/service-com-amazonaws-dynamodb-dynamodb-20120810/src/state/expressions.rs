@@ -543,26 +543,76 @@ fn next_run_end(characters: &[char], run_end: usize) -> usize {
         .map_or(characters.len(), |(index, _)| index)
 }
 
-/// The refusal for a BRACKETED LIST INDEX the lexer cannot read: the character where the
-/// index stops being one is the token, and the text around it is that character with the
-/// one before and the one after it.
+/// The refusal for a BRACKETED LIST INDEX the lexer cannot read: the token where the index
+/// stops being one, and the text around it — that token with the one before and the one
+/// after it.
 ///
-/// An index is spelled in single characters — the `[`, the digits, the `]` — so the window
+/// An index is spelled as `[`, the digits and `]`, each a token of its own, so the window
 /// the parser's refusals state over the TOKENS around the offending one ([`token_window`])
-/// is stated here over the characters around the offending one: a negative index is refused
-/// at the sign that cannot start one, quoting the bracket, the sign and the digit after it.
-/// Reporting the `[` instead would point at a bracket an index may legitimately open.
+/// is stated here over the tokens around the character the index stopped at: a negative index
+/// is refused at the sign that cannot start one, quoting the bracket, the sign and the digit
+/// after it. Reporting the `[` instead would point at a bracket an index may legitimately
+/// open.
+///
+/// A RUN of word characters is ONE token, so an index spelled as a word is reported by that
+/// whole word rather than by its first character — the token a caller has to replace is the
+/// word it wrote. Every other character stands for a token of its own, and the window runs to
+/// the end of the next token however much whitespace stands between them, because the window
+/// is quoted from the expression's OWN TEXT.
 fn malformed_index(member: &str, characters: &[char], at: usize) -> RequestError {
-    let token = characters
-        .get(at)
-        .map_or_else(|| END_OF_EXPRESSION_TOKEN.to_string(), char::to_string);
-    let start = at.saturating_sub(1);
-    let end = (at + 2).min(characters.len()).max(start);
+    let token_ends = token_end_at(characters, at);
+    let token = match characters.get(at..token_ends) {
+        Some(run) if !run.is_empty() => run.iter().collect(),
+        _ => END_OF_EXPRESSION_TOKEN.to_string(),
+    };
+    let start = previous_token_start(characters, at);
+    let end = next_token_end(characters, token_ends).max(start);
     let near: String = characters
         .get(start..end)
         .map(|window| window.iter().collect())
         .unwrap_or_default();
     expression_syntax_error_at(member, &token, &near)
+}
+
+/// Where the token standing at `at` ends: a run of word characters is one token
+/// ([`is_expression_word_char`]), and any other character stands for a token of its own.
+fn token_end_at(characters: &[char], at: usize) -> usize {
+    match characters.get(at) {
+        Some(c) if is_expression_word_char(*c) => characters[at..]
+            .iter()
+            .position(|held| !is_expression_word_char(*held))
+            .map_or(characters.len(), |offset| at + offset),
+        Some(_) => at + 1,
+        None => at.min(characters.len()),
+    }
+}
+
+/// Where the token BEFORE the one at `at` begins, past the whitespace between them — `at`
+/// itself when nothing but whitespace precedes it.
+fn previous_token_start(characters: &[char], at: usize) -> usize {
+    let Some(last) = characters[..at].iter().rposition(|c| !c.is_whitespace()) else {
+        return at;
+    };
+    if is_expression_word_char(characters[last]) {
+        return characters[..=last]
+            .iter()
+            .rposition(|c| !is_expression_word_char(*c))
+            .map_or(0, |index| index + 1);
+    }
+    last
+}
+
+/// Where the token AFTER the one ending at `from` ends, past the whitespace between them —
+/// `from` itself when nothing but whitespace follows it.
+fn next_token_end(characters: &[char], from: usize) -> usize {
+    let Some(first) = characters[from.min(characters.len())..]
+        .iter()
+        .position(|c| !c.is_whitespace())
+        .map(|offset| from + offset)
+    else {
+        return from;
+    };
+    token_end_at(characters, first)
 }
 
 /// The refusal for a DynamoDB RESERVED WORD written out as an attribute name.
@@ -2083,10 +2133,34 @@ pub const INVALID_DOCUMENT_PATH_MESSAGE: &str =
 pub const INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE: &str =
     "An operand in the update expression has an incorrect data type";
 
-/// The refusal [`INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE`] states, which every update
-/// action raises for an operand whose type it cannot be applied to.
-fn incorrect_update_operand_type() -> RequestError {
-    RequestError::Validation(INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE.to_string())
+/// The same fact as the LEGACY per-attribute map states it: that member writes no expression
+/// at all — it names an action per ATTRIBUTE — so AWS states the mismatch as the attribute's
+/// rather than as an operand of a text the request did not write, exactly as that member
+/// states a value outside its action's domain in its own words
+/// ([`unsupported_action_type`]). Fixed text either way: neither sentence names the
+/// attribute, the action or either type.
+pub const ATTRIBUTE_TO_UPDATE_TYPE_MISMATCH_MESSAGE: &str = "Type mismatch for attribute to \
+                                                             update";
+
+/// The refusal those two sentences state, over the member the update was stated through
+/// ([`states_an_action_per_attribute`] is which of them is which).
+fn incorrect_update_operand_type(member: &str) -> RequestError {
+    RequestError::Validation(if states_an_action_per_attribute(member) {
+        ATTRIBUTE_TO_UPDATE_TYPE_MISMATCH_MESSAGE.to_string()
+    } else {
+        INCORRECT_UPDATE_OPERAND_TYPE_MESSAGE.to_string()
+    })
+}
+
+/// Whether an update stated through `member` names an ACTION PER ATTRIBUTE rather than
+/// writing its actions as expression text.
+///
+/// Only the legacy per-attribute map does: the `UpdateExpression` member carries the text a
+/// caller wrote, and a PartiQL statement's `SET`/`REMOVE` clauses are read as that same text
+/// (`crate::state::parsed_update`), so a refusal about either names an operand of an
+/// expression. The legacy map writes none, so a mismatch is the ATTRIBUTE's.
+fn states_an_action_per_attribute(member: &str) -> bool {
+    member == ATTRIBUTE_UPDATES_MEMBER
 }
 
 /// The member an update written as an EXPRESSION travels in, which is the member whose
@@ -2280,10 +2354,21 @@ fn incorrect_update_operand_type_for(
 /// whether it holds anything at all. The type is spelled with the tag the
 /// `AttributeValue` union names that member with ([`attribute_value_type`]), which is
 /// the vocabulary this family of clauses spells a type with.
+///
+/// The ASK the sentence names is the action as this member defines it. `DELETE` is defined
+/// by whether the entry carries a value at all — "if no value is specified, the attribute
+/// and its value are removed from the item" (`AttributeValueUpdate$Action`), which every
+/// type admits — so the ask a value outside its domain breaks is a DELETE WITH A VALUE, and
+/// AWS's sentence names it as such. Every other action always carries one, so its sentence
+/// names the action alone.
 fn unsupported_action_type(action: &str, value: &AttributeValue) -> RequestError {
+    let asked = if action == DELETE_OPERAND.operator {
+        format!("{action} action with value")
+    } else {
+        format!("{action} action")
+    };
     refused(format!(
-        "One or more parameter values were invalid: {action} action is not supported for the \
-         type {}",
+        "One or more parameter values were invalid: {asked} is not supported for the type {}",
         attribute_value_type(value)
     ))
 }

@@ -4,16 +4,17 @@
 //! schema it is being read through.
 //!
 //! RULE: a resume token that does not carry every key attribute of the schema being paged
-//! carries no key of that schema, so the read refuses it with `ValidationException` and the
-//! one fixed invalid-token sentence — "The provided starting key is invalid" — with nothing
-//! appended to it; a token that carries exactly those key attributes while stating one
-//! of the TABLE's in another TYPE than the schema declares is no key of it either and earns
-//! that same sentence. The sentence is fixed text: it names neither the missing
-//! attribute nor the schema, and echoes nothing the request sent. An INDEX key attribute of
-//! an index cursor stated in another type is the one element told further, by the read that
-//! DETAILS it: the table walk names the index key it is, so it earns the typed
+//! carries no key of that schema, so the read refuses it with `ValidationException` whose
+//! message is the fixed invalid-token sentence — "The provided starting key is invalid" —
+//! over the reason clause for that defect, the mismatch the schema states ("The provided key
+//! element does not match the schema"); a token that carries exactly those key attributes
+//! while stating one of the TABLE's in another TYPE than the schema declares is no key of it
+//! either and earns that same refusal. Both halves are fixed text: they name neither the
+//! missing attribute nor the schema, and echo nothing the request sent. An INDEX key
+//! attribute of an index cursor stated in another type is the one element told further, by
+//! the read that DETAILS it: the table walk names the index key it is, so it earns the typed
 //! parameter-value sentence ([`index_key_type_mismatch`]), while a `Query` states the fixed
-//! invalid-token sentence for that element too ([`Row::stated_by`]).
+//! invalid-token refusal for that element too ([`Row::stated_by`]).
 //!
 //! The rows span what the rule generalises over: WHICH schema is being paged (a composite
 //! base table, a global secondary index whose own key is composite, and a local one), WHICH
@@ -33,12 +34,13 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
-/// The sentence a token that is no key of the schema being paged earns, written out here as
-/// a literal rather than read off the crate under test, so the WORDING is what these rows
-/// are held to.
-const START_KEY_INVALID: &str = "The provided starting key is invalid";
+/// The whole refusal a token that is no key of the schema being paged earns, written out here
+/// as a literal rather than read off the crate under test, so the WORDING is what these rows
+/// are held to: the invalid-token sentence over the reason clause for that defect.
+const START_KEY_INVALID: &str = "The provided starting key is invalid: The provided key \
+                                 element does not match the schema";
 
-/// The sentence a token that carries those key attributes with one of the TABLE's typed
+/// The refusal a token that carries those key attributes with one of the TABLE's typed
 /// against the schema earns: the same statement, since such a token is no key of that schema
 /// either.
 const START_KEY_TYPE_MISMATCH: &str = START_KEY_INVALID;

@@ -313,106 +313,127 @@ async fn a_number_outside_the_documented_rules_is_stated_inside_the_envelope() {
 // 3. An update operand whose type the STORED attribute cannot be combined with
 // ===========================================================================
 
-/// AWS's fixed text for that class, which names neither operand.
+/// AWS's fixed text for that class as the EXPRESSION member states it, which names neither
+/// operand.
 const OPERAND_TYPE: &str = "An operand in the update expression has an incorrect data type";
+
+/// The same class as the LEGACY per-attribute map states it: that member writes no expression
+/// at all — it names an action per attribute — so the mismatch is the ATTRIBUTE's, and this
+/// sentence names neither the attribute nor either type either.
+const ATTRIBUTE_TYPE_MISMATCH: &str = "Type mismatch for attribute to update";
 
 #[tokio::test]
 async fn an_update_operand_of_the_wrong_type_states_the_fixed_text() {
     let router = seeded().await;
 
-    // Each row: the case and the UpdateItem request. The rows span the action
+    // Each row: the case, the UpdateItem request, and the sentence the member it was
+    // written on states. The rows span the action
     // (`ADD`, `DELETE`), the stored type the action was applied to (a set of each
     // kind, a number, a string, a list and a map), the operand's own type, and the
     // SURFACE the update was written on (the expression and the legacy
-    // `AttributeUpdates` map).
+    // `AttributeUpdates` map, which word the same class its own way).
     //
     // Every operand here is one its OPERATOR takes — a number or a set for `ADD`, a set
     // for `DELETE` — and what refuses it is the type the item holds at that path. An
     // operand outside the operator's own domain is refused naming the operator and its
     // type set instead, which `tests/all/update_operand_type_sets.rs` states.
-    let rows: Vec<(&str, Value)> = vec![
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "an ADD of a number set onto a string set",
             json!({"UpdateExpression": "ADD ss :v",
                    "ExpressionAttributeValues": {":v": {"NS": ["3"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a string set onto a number set",
             json!({"UpdateExpression": "ADD ns :v",
                    "ExpressionAttributeValues": {":v": {"SS": ["c"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a binary set onto a string set",
             json!({"UpdateExpression": "ADD ss :v",
                    "ExpressionAttributeValues": {":v": {"BS": ["AQI="]}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a string set onto a binary set",
             json!({"UpdateExpression": "ADD bs :v",
                    "ExpressionAttributeValues": {":v": {"SS": ["c"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a set onto a number",
             json!({"UpdateExpression": "ADD n :v",
                    "ExpressionAttributeValues": {":v": {"SS": ["c"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a number onto a string",
             json!({"UpdateExpression": "ADD s :v",
                    "ExpressionAttributeValues": {":v": {"N": "1"}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a number onto a list",
             json!({"UpdateExpression": "ADD l :v",
                    "ExpressionAttributeValues": {":v": {"N": "1"}}}),
+            OPERAND_TYPE,
         ),
         (
             "an ADD of a number onto a map",
             json!({"UpdateExpression": "ADD m :v",
                    "ExpressionAttributeValues": {":v": {"N": "1"}}}),
+            OPERAND_TYPE,
         ),
         (
             "a DELETE of a number set from a string set",
             json!({"UpdateExpression": "DELETE ss :v",
                    "ExpressionAttributeValues": {":v": {"NS": ["1"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "a DELETE of a string set from a binary set",
             json!({"UpdateExpression": "DELETE bs :v",
                    "ExpressionAttributeValues": {":v": {"SS": ["a"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "a DELETE of a set from a number",
             json!({"UpdateExpression": "DELETE n :v",
                    "ExpressionAttributeValues": {":v": {"SS": ["a"]}}}),
+            OPERAND_TYPE,
         ),
         (
             "the legacy map's ADD of a number onto a string",
             json!({"AttributeUpdates": {"s": {"Action": "ADD", "Value": {"N": "1"}}}}),
+            ATTRIBUTE_TYPE_MISMATCH,
         ),
         (
             "the legacy map's ADD of a number set onto a string set",
             json!({"AttributeUpdates": {"ss": {"Action": "ADD", "Value": {"NS": ["3"]}}}}),
+            ATTRIBUTE_TYPE_MISMATCH,
         ),
         (
             "the legacy map's DELETE of a number set from a string set",
             json!({"AttributeUpdates": {"ss": {"Action": "DELETE", "Value": {"NS": ["3"]}}}}),
+            ATTRIBUTE_TYPE_MISMATCH,
         ),
     ];
 
-    for (case, update) in rows {
+    for (case, update, expected) in rows {
         let mut request = json!({"TableName": TABLE, "Key": key()});
         for (member, value) in update.as_object().expect("an object") {
             request[member] = value.clone();
         }
         let stated = refusal(&router, case, "UpdateItem", request).await;
         assert_eq!(
-            stated, OPERAND_TYPE,
-            "case {case:?}: expected the operand-type text, got {stated:?}"
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
-        // The sentence is fixed: no `AttributeValue` type tag the request carried,
+        // Each sentence is fixed: no `AttributeValue` type tag the request carried,
         // and no attribute name of it, is interpolated into the message.
-        for leaked in ["SS", "NS", "BS", "BOOL", "Type mismatch"] {
+        for leaked in ["SS", "NS", "BS", "BOOL"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?}: expected nothing of the request in the message, got \

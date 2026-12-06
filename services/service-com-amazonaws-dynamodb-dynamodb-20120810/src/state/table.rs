@@ -575,13 +575,13 @@ impl Table {
     /// TOKEN it is when it is no key of that schema — an attribute the schema declares no
     /// key for, a spare attribute beside the key, a declared key attribute the token
     /// leaves out, or a declared key attribute stated in another TYPE than the schema
-    /// declares ([`START_KEY_INVALID_MESSAGE`]), with nothing appended to it in any of
-    /// those cases.
+    /// declares — the invalid-token sentence over that schema's own mismatch as its reason
+    /// ([`start_key_invalid_message`]) in every one of those cases.
     ///
     /// A cursor read through a secondary INDEX tells that last case further, on the read that
     /// details it ([`Self::index_key_of_start_key`]): the element is a key of the order that
     /// index holds its entries in, and the sentence names that index. The table's own order
-    /// has no index to name, so a cursor of it keeps the one sentence.
+    /// has no index to name, so a cursor of it keeps the invalid-token refusal.
     ///
     /// A clause about a VALUE the token carried is stated BARE, out of the
     /// `<N> validation error(s) detected: ` envelope: a resume token is a member only a
@@ -1136,7 +1136,7 @@ impl Table {
     ///
     /// A resume token is read back through the two schemas the read reported it from, so
     /// a map that names an attribute neither declares, or leaves one of them out, is the
-    /// INVALID RESUME TOKEN it is ([`START_KEY_INVALID_MESSAGE`]) — as a base-table token
+    /// INVALID RESUME TOKEN it is ([`start_key_invalid_message`]) — as a base-table token
     /// is ([`Self::key_of_start_key`]). An index cursor carries both schemas' key
     /// attributes, so one it does not carry in full is not that cursor at all.
     ///

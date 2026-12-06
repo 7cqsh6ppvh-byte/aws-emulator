@@ -50,6 +50,12 @@ const ITEM_TOO_BIG: &str = "Item size has exceeded the maximum allowed size";
 const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes in the item \
                        have nested levels beyond supported limit";
 
+/// AWS's refusal of a resume token this service cannot place in the schema being paged: the
+/// invalid-token sentence over the reason clause for the defect — here, that the token is no
+/// key of that schema.
+const START_KEY_NOT_THE_SCHEMA: &str = "The provided starting key is invalid: The provided \
+                                        key element does not match the schema";
+
 /// The documented ceilings this suite drives, each read from the Developer Guide's
 /// "Service, Account, and Table Quotas" and held by `state` under the same name.
 const MAX_ITEM_BYTES: usize = 400 * 1024;
@@ -774,7 +780,7 @@ async fn a_read_request_outside_its_documented_bounds_is_refused() {
                 "ExpressionAttributeValues": {":p": {"S": "p"}},
                 "ExclusiveStartKey": {"pk": {"S": "p"}},
             }),
-            "The provided starting key is invalid".to_string(),
+            START_KEY_NOT_THE_SCHEMA.to_string(),
         ),
         (
             "a resume token carrying an attribute the schema declares no key for",
@@ -785,7 +791,7 @@ async fn a_read_request_outside_its_documented_bounds_is_refused() {
                 "ExpressionAttributeValues": {":p": {"S": "p"}},
                 "ExclusiveStartKey": {"pk": {"S": "p"}, "sk": {"S": "s1"}, "note": {"S": "s1"}},
             }),
-            "The provided starting key is invalid".to_string(),
+            START_KEY_NOT_THE_SCHEMA.to_string(),
         ),
         (
             "a resume token outside the range the key condition selects",

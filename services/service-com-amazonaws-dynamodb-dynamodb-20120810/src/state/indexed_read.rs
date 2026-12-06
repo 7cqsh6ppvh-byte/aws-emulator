@@ -631,12 +631,12 @@ pub enum EmptyStartKeyElement<'i> {
 /// Like the empty element above, this is one rule stated in two wordings, and which of them
 /// a token earns follows the READ it was handed to rather than the token: a table WALK
 /// DETAILS what it found — the index being walked beside the attribute and the two types —
-/// while a QUERY states the one fixed invalid-token sentence for every token it cannot place
+/// while a QUERY states the one fixed invalid-token refusal for every token it cannot place
 /// in the schema it pages, that element included. So each reader names its own
 /// ([`resume_from`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MistypedStartKeyElement {
-    /// The fixed invalid-token sentence ([`crate::state::START_KEY_INVALID_MESSAGE`]): what
+    /// The fixed invalid-token refusal ([`crate::state::start_key_invalid_message`]): what
     /// `Query` states, whichever schema it pages.
     InvalidToken,
     /// The sentence that details the element: what `Scan` states.

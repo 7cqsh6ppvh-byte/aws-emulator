@@ -106,7 +106,7 @@ impl<'a> ReadFilter<'a> {
                             .map(move |value| (name.as_str(), value))
                     }),
                 )?;
-                check_legacy_conditions(conditions, conditional_operator)?;
+                check_legacy_conditions(legacy_member, conditions, conditional_operator)?;
                 // Each entry's operand LIST is held to the rules that bind it as a whole
                 // — one `AttributeValue` type across its members, and a `BETWEEN` range
                 // the way round the comparator reads it — which are facts of the request
@@ -148,11 +148,17 @@ impl<'a> ReadFilter<'a> {
             Self::Unfiltered => Ok(true),
             Self::Expression(condition) => condition.evaluate(Some(seen)),
             Self::Legacy {
+                member,
                 conditions,
                 conditional_operator,
                 membership,
-                ..
-            } => legacy_conditions_match(conditions, *conditional_operator, membership, seen),
+            } => legacy_conditions_match(
+                member,
+                conditions,
+                *conditional_operator,
+                membership,
+                seen,
+            ),
         }
     }
 

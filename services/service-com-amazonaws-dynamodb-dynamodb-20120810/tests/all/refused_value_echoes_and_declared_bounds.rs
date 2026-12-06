@@ -17,9 +17,10 @@
 //! both forms.
 //!
 //! RULE 2 — a COLLECTION member outside the `@length` bound the model declares for it is
-//! reported by the member and the bound with NO value echoed: AWS omits the value for a
-//! collection, so neither the elements the request sent nor anything of the items they
-//! carried is quoted back. The bound comes from the model
+//! reported by the member and the bound, with the rejected list QUOTED where its elements are
+//! request OBJECTS: the clause states the object rendering this service renders a refused
+//! structure value in, built from the request itself ([`crate::coral_value_rendering`]), so a
+//! caller sees WHICH actions it sent. The bound comes from the model
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are `@length{min:1,max:100}`). The rows span both transactional
 //! surfaces, the action their elements state, how far past the cap the list went, and both
@@ -43,6 +44,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{
     absent_clause, call, emulator, error_code, message, ok, validation_envelope,
 };
@@ -207,7 +209,7 @@ async fn a_number_the_domain_holds_is_stored_and_read_back() {
 }
 
 // ===========================================================================
-// RULE 2. A capped collection is reported with no value echoed
+// RULE 2. A capped collection of request objects quotes the rejected list
 // ===========================================================================
 
 /// One `Get` of element `index`.
@@ -216,8 +218,8 @@ fn get(index: usize) -> Value {
                                                "sk": {"N": index.to_string()}}}})
 }
 
-/// One `Put` of element `index`, carrying attributes of several datatypes so nothing of
-/// what the items hold can reach the message unnoticed.
+/// One `Put` of element `index`, carrying attributes of several datatypes so every one of
+/// them is rendered in the clause the way the service renders it.
 fn put(index: usize) -> Value {
     json!({"Put": {"TableName": TABLE,
                    "Item": {"pk": {"S": format!("k{index}")},
@@ -242,7 +244,7 @@ struct CappedList {
 }
 
 #[tokio::test]
-async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
+async fn a_capped_action_list_is_reported_by_the_member_the_bound_and_the_rejected_list() {
     let router = seeded().await;
 
     // The rows: both surfaces, the action their elements state, and how far past the cap the
@@ -282,25 +284,29 @@ async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let stated = refusal(&router, case, operation, json!({"TransactItems": actions})).await;
+        let stated = refusal(
+            &router,
+            case,
+            operation,
+            json!({"TransactItems": Value::Array(actions.clone())}),
+        )
+        .await;
+        let rendered = if operation == "TransactGetItems" {
+            transact_get_items(&actions)
+        } else {
+            transact_write_items(&actions)
+        };
         let expected = validation_envelope(&[format!(
-            "Value at 'TransactItems' failed to satisfy constraint: Member must have length \
-             less than or equal to {CAP}"
+            "Value '{rendered}' at 'transactItems' failed to satisfy constraint: Member must \
+             have length less than or equal to {CAP}"
         )]);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
-        // Nothing of the rejected list reaches the caller: no element frame, no table it
-        // named, no value of an item it carried, and nothing this emulator counted.
-        for leaked in [
-            "TransactGetItem",
-            "TransactWriteItem",
-            "AttributeValue",
-            TABLE,
-            "leaked",
-            "items",
-        ] {
+        // What the clause states of the request is the request's own objects: nothing this
+        // emulator COUNTED about them reaches the caller.
+        for leaked in ["101 items", "150 items", " bytes", "emulator"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"

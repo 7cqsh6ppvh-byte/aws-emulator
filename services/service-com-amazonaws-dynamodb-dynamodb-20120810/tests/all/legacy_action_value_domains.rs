@@ -8,11 +8,17 @@
 //! specified, then those values are subtracted from the old set"
 //! (`AttributeValueUpdate$Action`) — and an entry whose `Value` is of a type its action is
 //! not defined over at all is refused 400 `ValidationException` with AWS's
-//! parameter-value clause, naming the ACTION the entry asked for and the `AttributeValue`
+//! parameter-value clause, naming the ASK the entry made and the `AttributeValue`
 //! member tag of the value it carried:
 //!
-//!   `1 validation error detected: One or more parameter values were invalid: <ACTION>
-//!    action is not supported for the type <TAG>`
+//!   `1 validation error detected: One or more parameter values were invalid: <ASK>
+//!    is not supported for the type <TAG>`
+//!
+//! The ask is the action as this member defines it: `DELETE` is defined by whether the entry
+//! carries a value at all — "if no value is specified, the attribute and its value are
+//! removed from the item", which every type admits — so what a value outside its domain
+//! breaks is a `DELETE action with value`, while `ADD` always carries one and is named by the
+//! action alone.
 //!
 //! Both variable parts are read off the REQUEST, so the refusal is the same whatever the
 //! addressed attribute holds and whether the key holds an item at all. A value the action
@@ -73,11 +79,22 @@ fn domain(action: &str) -> &'static [&'static str] {
     }
 }
 
+/// The ASK a refusal names for each action: the action alone, except that a `DELETE`
+/// carrying a value is the ask a type outside its domain breaks (the module doc states the
+/// rule).
+fn asked(action: &str) -> String {
+    match action {
+        "DELETE" => format!("{action} action with value"),
+        _ => format!("{action} action"),
+    }
+}
+
 /// The whole message an out-of-domain value earns.
 fn unsupported(action: &str, tag: &str) -> String {
     format!(
-        "1 validation error detected: One or more parameter values were invalid: {action} \
-         action is not supported for the type {tag}"
+        "1 validation error detected: One or more parameter values were invalid: {} is not \
+         supported for the type {tag}",
+        asked(action)
     )
 }
 

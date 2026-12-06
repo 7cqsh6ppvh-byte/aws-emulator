@@ -828,7 +828,8 @@ impl<'a> Requested<'a> {
     /// ([`crate::state::transact_item_states_no_action`]), which is a clause the request's
     /// own constraint refusal counts beside every violation the model's traits find
     /// (`crate::service` collects it off the request), while an entry naming SEVERAL
-    /// states no single action.
+    /// states no single action, which is the element's own defect and stated as such
+    /// ([`crate::state::several_transact_actions`]).
     fn of(entry: &'a TransactWriteItem) -> Result<Self, crate::state::RequestError> {
         let stated = [
             entry.condition_check.as_ref().map(Self::Check),
@@ -840,10 +841,7 @@ impl<'a> Requested<'a> {
         match (stated.next(), stated.next()) {
             (Some(one), None) => Ok(one),
             (None, _) => Err(crate::state::transact_item_states_no_action()),
-            _ => Err(crate::state::exactly_one_operation(
-                "transactItems",
-                "ConditionCheck, Put, Delete or Update",
-            )),
+            _ => Err(crate::state::several_transact_actions()),
         }
     }
 

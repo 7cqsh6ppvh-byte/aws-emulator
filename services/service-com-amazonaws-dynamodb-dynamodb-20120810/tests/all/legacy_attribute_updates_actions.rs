@@ -11,10 +11,11 @@
 //! If the attribute does exist, then the behavior of ADD depends on the data type of the
 //! attribute" (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#AttributeValueUpdate",
 //! member="Action")`). The map states no expression, so no refusal about an update expression
-//! is reachable through it, and the data types `ADD` combines are the attribute's own: a
+//! is reachable through it — a type `ADD` cannot combine with what is held is the ATTRIBUTE's
+//! mismatch and worded as such — and the data types `ADD` combines are the attribute's own: a
 //! number is summed, a set of the same primitive type is unioned, and a LIST is concatenated
 //! (recorded behaviour, which the member's own doc leaves to "the data type of the
-//! attribute"), while a type `ADD` cannot combine with what is held is refused.
+//! attribute").
 //!
 //! The rows span what the rule generalises over: the three actions, the stored types each
 //! applies to (number, the three set types, a list, a map), whether the entry carries a value
@@ -30,8 +31,10 @@ use crate::table_items::create_active_table;
 const TABLE: &str = "LegacyAttributeUpdates";
 
 /// AWS's fixed sentence for an update operand of a type the stored attribute cannot be
-/// combined with.
-const OPERAND_TYPE: &str = "An operand in the update expression has an incorrect data type";
+/// combined with, as the LEGACY map states it: that member writes no expression at all — it
+/// names an action per attribute — so the mismatch is the ATTRIBUTE's, and the sentence names
+/// neither the attribute nor either type.
+const ATTRIBUTE_TYPE_MISMATCH: &str = "Type mismatch for attribute to update";
 
 /// The key of the item a row works on, one per row so no two rows read what the other wrote.
 fn key(of: &str) -> Value {
@@ -308,8 +311,9 @@ async fn an_add_the_stored_type_cannot_combine_with_is_refused() {
         .await;
         assert_eq!(
             (status, error_code(&body).as_str(), message(&body).as_str()),
-            (400, "ValidationException", OPERAND_TYPE),
-            "case {case:?}: expected the operand-type refusal, got {status} with {body}"
+            (400, "ValidationException", ATTRIBUTE_TYPE_MISMATCH),
+            "case {case:?}: expected the attribute type-mismatch refusal, got {status} with \
+             {body}"
         );
         // The refused update wrote nothing: the seeded item is as it was.
         let item = stored(&router, "mismatched").await;

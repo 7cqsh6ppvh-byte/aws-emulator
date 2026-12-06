@@ -19,8 +19,10 @@
 //!    operations that answer an unusable selector themselves report by that bound;
 //! 3. a transactional action list past the `@length` maximum the model declares for it
 //!    (`TransactGetItemList` and `TransactWriteItemList`, both `@length{min:1,max:100}`) is
-//!    refused with the member named as the API spells it and NOTHING of the rejected list
-//!    echoed, which is also what the same member's EMPTY case states;
+//!    refused with the member named by the path the request validator builds and the
+//!    rejected list QUOTED in the object rendering this service states a refused structure
+//!    value in, while the same member's EMPTY case names the member as the API spells it and
+//!    quotes nothing;
 //! 4. the collection a duplicate-set-member refusal names is rendered by the SURFACE that
 //!    carried the set — the members plain where the set is an attribute of an item a request
 //!    WRITES, and each member quoted where the request only reads or compares with it — over
@@ -38,6 +40,7 @@
 
 use serde_json::{json, Value};
 
+use crate::coral_value_rendering::{transact_get_items, transact_write_items};
 use crate::emulator::{call, emulator, error_code, message, ok, validation_envelope};
 use crate::table_items::create_active_table;
 
@@ -163,7 +166,9 @@ async fn an_empty_projected_name_list_is_named_by_its_api_cased_member_alone() {
 /// RULE 2: wherever a clause about the table-naming member stands beside another member's,
 /// it states the form a table NAME takes — one clause per rule the submitted name breaks,
 /// with the name echoed — and not the wider bound the member declares, for every name that
-/// bound admits.
+/// bound admits; on the operations that answer an unusable selector themselves the form states
+/// the first rule alone where the name is the whole refusal, and on the operations recorded to
+/// state an absent member alone nothing of the form stands beside that absence.
 #[tokio::test]
 async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
     let router = seeded().await;
@@ -184,47 +189,63 @@ async fn a_table_name_beside_another_member_is_held_to_the_name_form() {
     let absent = |member: &str| {
         format!("Value null at '{member}' failed to satisfy constraint: Member must not be null")
     };
+    // The capacity figures a control-plane update states beside the name, so its rows report
+    // the name's own clauses and not a member the request left out.
+    let capacity = json!({"ReadCapacityUnits": 1, "WriteCapacityUnits": 1});
 
     // (case, operation, request, the clauses the refusal must state, in order).
     let rows: Vec<(&str, &str, Value, Vec<String>)> = vec![
         (
-            "a single-item write with no item, beside a name outside the pattern",
-            "PutItem",
-            json!({"TableName": "bad name!"}),
-            vec![outside_the_pattern("bad name!"), absent("item")],
-        ),
-        (
-            "a single-item write with no item, beside a name below the form's minimum",
-            "PutItem",
-            json!({"TableName": "ab"}),
-            vec![too_short("ab"), absent("item")],
-        ),
-        (
             // An empty name breaks BOTH rules on an operation whose refusal of that member is
             // the validator's own: it is shorter than the form's minimum and no expression
             // admitting a character is satisfied by it.
-            "a control-plane update with no capacity figures, beside an empty name",
+            "a control-plane update beside an empty name",
             "UpdateTable",
-            json!({"TableName": "", "ProvisionedThroughput": {}}),
-            vec![
-                too_short(""),
-                outside_the_pattern(""),
-                absent("provisionedThroughput.writeCapacityUnits"),
-                absent("provisionedThroughput.readCapacityUnits"),
-            ],
+            json!({"TableName": "", "ProvisionedThroughput": capacity.clone()}),
+            vec![too_short(""), outside_the_pattern("")],
         ),
         (
             // A one-character name is INSIDE the bound the member declares (`@length` min 1)
             // and below the form's own minimum, so the form answers for it and the pattern it
             // satisfies states nothing.
-            "a control-plane update with no capacity figures, beside a one-character name",
+            "a control-plane update beside a one-character name",
             "UpdateTable",
-            json!({"TableName": "a", "ProvisionedThroughput": {}}),
-            vec![
-                too_short("a"),
-                absent("provisionedThroughput.writeCapacityUnits"),
-                absent("provisionedThroughput.readCapacityUnits"),
-            ],
+            json!({"TableName": "a", "ProvisionedThroughput": capacity.clone()}),
+            vec![too_short("a")],
+        ),
+        (
+            "a control-plane update beside a name outside the pattern",
+            "UpdateTable",
+            json!({"TableName": "bad name!", "ProvisionedThroughput": capacity}),
+            vec![outside_the_pattern("bad name!")],
+        ),
+        (
+            // The same names beside a member the request states NO VALUE for: the keyed READ
+            // counts the form's clauses about the name beside that absence, while the keyed
+            // UPDATE and the single-item WRITE state the absence alone (`src/service.rs`'s
+            // masked-form list).
+            "a keyed read with no key, beside a name outside the pattern",
+            "GetItem",
+            json!({"TableName": "bad name!"}),
+            vec![outside_the_pattern("bad name!"), absent("key")],
+        ),
+        (
+            "a keyed update with no key, beside a name outside the pattern",
+            "UpdateItem",
+            json!({"TableName": "bad name!"}),
+            vec![absent("key")],
+        ),
+        (
+            "a single-item write with no item, beside a name outside the pattern",
+            "PutItem",
+            json!({"TableName": "bad name!"}),
+            vec![absent("item")],
+        ),
+        (
+            "a single-item write with no item, beside a name below the form's minimum",
+            "PutItem",
+            json!({"TableName": "ab"}),
+            vec![absent("item")],
         ),
     ];
 
@@ -317,11 +338,11 @@ async fn two_operations_state_the_same_three_members_in_their_own_orders() {
     }
 }
 
-/// RULE 3: a transactional action list past its cap is refused with the member named as the
-/// API spells it and nothing of the rejected list echoed, which is what the same member's
-/// empty case states too.
+/// RULE 3: a transactional action list past its cap is refused with the rejected list quoted
+/// beside the member path the request validator reports it under, while the same member's
+/// empty case quotes nothing.
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
+async fn a_transactional_action_list_past_its_cap_quotes_the_rejected_list() {
     let router = seeded().await;
 
     // (case, operation, how many actions, the element the row builds). One row of the table
@@ -368,24 +389,29 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let stated = refusal(&router, case, operation, json!({"TransactItems": actions})).await;
+        let stated = refusal(
+            &router,
+            case,
+            operation,
+            json!({"TransactItems": Value::Array(actions.clone())}),
+        )
+        .await;
+        let rendered = if operation == "TransactGetItems" {
+            transact_get_items(&actions)
+        } else {
+            transact_write_items(&actions)
+        };
         let expected = validation_envelope(&[format!(
-            "Value at 'TransactItems' failed to satisfy constraint: Member must have length \
-             less than or equal to {CAP}"
+            "Value '{rendered}' at 'transactItems' failed to satisfy constraint: Member must \
+             have length less than or equal to {CAP}"
         )]);
         assert_eq!(
             stated, expected,
-            "case {case:?} ({operation}): expected the member and the bound alone, got {stated:?}"
+            "case {case:?} ({operation}): expected the rejected list quoted, got {stated:?}"
         );
-        // Nothing of the rejected list: neither an action's frame, nor the table its actions
-        // named, nor a value of any item they carried.
-        for leaked in [
-            "TransactGetItem(",
-            "TransactWriteItem(",
-            "AttributeValue(",
-            TABLE,
-            "k0",
-        ] {
+        // Nothing the emulator COUNTED about the request reaches the clause: the rendering is
+        // the request's own objects and not a summary of them.
+        for leaked in ["101 items", "150 items", " bytes", "emulator"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
@@ -393,8 +419,8 @@ async fn a_transactional_action_list_past_its_cap_echoes_nothing_of_it() {
         }
     }
 
-    // The EMPTY list is the other end of the same bound, and states the member and the bound
-    // the same way.
+    // The EMPTY list is the other end of the same bound, and names the member as the API
+    // spells it with nothing quoted — there is no element to render.
     for (case, operation) in [
         ("an empty transactional read", "TransactGetItems"),
         ("an empty transactional write", "TransactWriteItems"),
