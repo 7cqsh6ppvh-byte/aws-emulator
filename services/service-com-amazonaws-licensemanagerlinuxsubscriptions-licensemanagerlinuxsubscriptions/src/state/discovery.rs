@@ -40,6 +40,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::SystemTime;
 
+use super::callback_client::callback_client;
 use crate::state::DiscoveredInstanceRecord;
 
 /// The `Subscription$Type` of a subscription whose licensing comes WITH Amazon EC2.
@@ -155,26 +156,16 @@ const INVENTORY_PAGE_SIZE_MAX: usize = 1_000;
 ///
 /// `region` is the source Region being discovered, so the question is asked in the Region
 /// whose data the settings named. The client is given the callback's own HTTP client, so
-/// the endpoint URL below is only the address that transport routes on IN PROCESS: no
-/// socket is opened, no name is resolved and nothing leaves this process. The credentials
-/// are the callback's, which sign this in-process hop and never appear in a response.
+/// the endpoint URL is only the address that transport routes on IN PROCESS: no socket is
+/// opened, no name is resolved and nothing leaves this process. The credentials are the
+/// callback's, which sign this in-process hop and never appear in a response.
+///
+/// HOW that client is configured is [`super::callback_client`], the one construction every
+/// hop of this crate is built by — the registration's read of its provider access token
+/// from Secrets Manager included — so a setting of this in-process transport cannot be
+/// stated one way for one hop and another way for the other.
 fn ec2(ctx: &smithy_server_runtime::OperationContext<'_>, region: &str) -> ::aws_sdk_ec2::Client {
-    let config = ::aws_sdk_ec2::Config::builder()
-        .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .region(::aws_sdk_ec2::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://ec2.{region}.amazonaws.com"))
-        // The transport is in-process: there is nothing to retry, time out or watch for a
-        // stalled stream, and each of those would need a sleep implementation this client
-        // is not given. The same goes for caching the identity: the credentials the
-        // callback hands over are used directly.
-        .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_ec2::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_ec2::config::IdentityCache::no_cache())
-        .stalled_stream_protection(::aws_sdk_ec2::config::StalledStreamProtectionConfig::disabled())
-        .build();
-    ::aws_sdk_ec2::Client::from_conf(config)
+    callback_client!(aws_sdk_ec2, ctx.callback(), "ec2", region)
 }
 
 /// Materialize, for ONE report of discovered data, the discovery pass the account's

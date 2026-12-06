@@ -16,6 +16,11 @@
 /// inventory, through the service that owns instances and AMIs.
 pub mod discovery;
 
+/// The one construction of an AWS SDK client this service reaches another emulated service
+/// through, which both of this crate's hops — the registration's credential read and the
+/// discovery pass's inventory read — are built by.
+pub mod callback_client;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime};
 

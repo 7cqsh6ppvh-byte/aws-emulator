@@ -125,6 +125,8 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::callback_client::callback_client;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -317,30 +319,16 @@ enum CredentialLookup {
 /// it routes in process, so no network client is configured here and this service names no
 /// other service's crate. `region` is where the secret lives, so the lookup is addressed
 /// where the `SecretArn` says the credential is stored.
+///
+/// HOW that client is configured is [`crate::state::callback_client`], the one construction
+/// every hop of this crate is built by — the discovery pass's read of the account's EC2
+/// inventory included — so a setting of this in-process transport cannot be stated one way
+/// for one hop and another way for the other.
 fn secrets_manager_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_secretsmanager::Client {
-    let config = ::aws_sdk_secretsmanager::Config::builder()
-        .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
-        .region(::aws_sdk_secretsmanager::config::Region::new(
-            region.to_string(),
-        ))
-        .endpoint_url(format!("https://secretsmanager.{region}.amazonaws.com"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: there is nothing to retry, time out or watch for a
-        // stalled stream, and each of those would need a sleep implementation this client
-        // is not given. The same goes for caching the identity: the credentials the
-        // callback hands over are used directly.
-        .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_secretsmanager::Client::from_conf(config)
+    callback_client!(aws_sdk_secretsmanager, ctx.callback(), "secretsmanager", region)
 }
 
 /// Secrets Manager's ARN namespace, which the modelled `SecretArn` fixes as the vendor
