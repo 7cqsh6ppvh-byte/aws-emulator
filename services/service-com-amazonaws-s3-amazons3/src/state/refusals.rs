@@ -33,10 +33,76 @@ pub const DIRECTORY_BUCKET_NO_SUCH_BUCKET_MESSAGE: &str = "The specified bucket 
 /// `s3express-control` endpoint at all. The ONE place that choice is made, so every operation
 /// that answers this code about a name nothing holds words it the same way.
 pub fn no_such_bucket_message(bucket: &str) -> &'static str {
-    match directory_bucket_zone(bucket).is_some() {
-        true => DIRECTORY_BUCKET_NO_SUCH_BUCKET_MESSAGE,
-        false => NO_SUCH_BUCKET_MESSAGE,
-    }
+    surface_worded_message(NO_SUCH_BUCKET_CODE, Some(bucket)).unwrap_or(NO_SUCH_BUCKET_MESSAGE)
+}
+
+/// The code every multipart operation — `AbortMultipartUpload`, `UploadPart`,
+/// `UploadPartCopy`, `ListParts`, `CompleteMultipartUpload` — answers an upload id that is
+/// not an upload in progress with, at HTTP 404
+/// (`smithy_query(query="shape",shape="NoSuchUpload")` reports `errorKind client,
+/// httpError 404, members {}`).
+pub const NO_SUCH_UPLOAD_CODE: &str = "NoSuchUpload";
+
+/// The `<Message>` the GENERAL PURPOSE surface sends with [`NO_SUCH_UPLOAD_CODE`].
+///
+/// Fixed text in full: no part of it is taken from the request or from this emulator's state,
+/// so neither the bucket, the key nor the upload id is interpolated. Read through
+/// [`no_such_upload_message`].
+pub const NO_SUCH_UPLOAD_MESSAGE: &str = "The specified upload does not exist. The upload ID \
+                                          may be invalid, or the upload may have been aborted \
+                                          or completed.";
+
+/// [`NO_SUCH_UPLOAD_MESSAGE`] as the DIRECTORY bucket surface words it: the same condition,
+/// stated about the "multipart upload" and with "might" where the general purpose sentence
+/// says "may".
+///
+/// This is also the sentence the error shape states for itself
+/// (`smithy_query(query="shape",shape="NoSuchUpload")`), the API reference being written for
+/// the Zonal surface here; the general purpose endpoint's own document carries the shorter
+/// wording above. Read through [`no_such_upload_message`], so the two surfaces cannot be
+/// worded differently in two places.
+pub const DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE: &str =
+    "The specified multipart upload does not exist. The upload ID might be invalid, or the \
+     multipart upload might have been aborted or completed.";
+
+/// The sentence a multipart call addressed at an upload id that names no upload in progress
+/// of `bucket` is refused with: the one the SURFACE that name belongs to words.
+pub fn no_such_upload_message(bucket: &str) -> &'static str {
+    surface_worded_message(NO_SUCH_UPLOAD_CODE, Some(bucket)).unwrap_or(NO_SUCH_UPLOAD_MESSAGE)
+}
+
+/// The wire codes whose sentence the DIRECTORY bucket surface words differently from the
+/// general purpose one, each paired with the directory-bucket wording. The general purpose
+/// wording is the one documented for the code
+/// (`crate::scaffolded::DOCUMENTED_ERROR_MESSAGES`), so it is not repeated here.
+///
+/// The Zonal and `s3express-control` endpoints answer their own error documents, and for
+/// these two conditions the sentence they carry differs from the general purpose endpoint's
+/// (recorded behaviour; the model states only the code and the status, every S3 error shape
+/// declaring no members at all). Every other code this service answers is worded the same way
+/// on both surfaces, and so has no row.
+const DIRECTORY_BUCKET_WORDINGS: &[(&str, &str)] = &[
+    (NO_SUCH_BUCKET_CODE, DIRECTORY_BUCKET_NO_SUCH_BUCKET_MESSAGE),
+    (NO_SUCH_UPLOAD_CODE, DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE),
+];
+
+/// The sentence `code` is worded with on the surface the bucket name `bucket` belongs to, or
+/// `None` when the code is worded the same way on both surfaces (or the request addressed no
+/// bucket at all), in which case the caller words it with the code's documented sentence.
+///
+/// WHICH surface a name belongs to is read off the name itself, which is also what every SDK
+/// resolves the endpoint from: a name shaped `<base>--<zone-id>--x-s3` names a directory
+/// bucket ([`directory_bucket_zone`]) and no other name can be served by a Zonal or
+/// `s3express-control` endpoint at all. The ONE place that choice is made, so a refusal
+/// reaches the wire worded by the surface the request addressed whichever channel it travels
+/// on — the catalogued sentence of a modelled shape included
+/// (`crate::scaffolded::Scaffolded`'s serializer consults this).
+pub fn surface_worded_message(code: &str, bucket: Option<&str>) -> Option<&'static str> {
+    directory_bucket_zone(bucket?)?;
+    DIRECTORY_BUCKET_WORDINGS
+        .iter()
+        .find(|(candidate, _)| *candidate == code)
+        .map(|(_, message)| *message)
 }
 /// "The specified key does not exist." — what a read of an object no bucket holds
 /// answers with.

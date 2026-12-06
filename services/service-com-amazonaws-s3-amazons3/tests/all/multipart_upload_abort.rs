@@ -48,11 +48,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::bucket_lifecycle::{router, send, Answer};
 use super::object_and_tagging_roundtrip::{bucket, text};
 
-/// The sentence S3 sends for the `NoSuchUpload` error class, in full. Fixed text: nothing
-/// from the request or the store is substituted into it, which is rule 5 above.
-const NO_SUCH_UPLOAD_MESSAGE: &str = "The specified multipart upload does not exist. The \
-                                      upload ID might be invalid, or the multipart upload \
-                                      might have been aborted or completed.";
+/// The sentence S3's GENERAL PURPOSE surface sends for the `NoSuchUpload` error class, in
+/// full. Fixed text: nothing from the request or the store is substituted into it, which is
+/// rule 5 above. The Zonal (directory-bucket) surface words the same condition differently —
+/// `tests/all/no_such_upload_surface_wording.rs` holds both surfaces to their own sentence.
+const NO_SUCH_UPLOAD_MESSAGE: &str = "The specified upload does not exist. The upload ID may \
+                                      be invalid, or the upload may have been aborted or \
+                                      completed.";
 
 /// The bytes a REQUEST path leaves literal: RFC 3986's unreserved set plus `/`, the segment
 /// separator. A key reaches the URI through this (a raw space is not a legal URI

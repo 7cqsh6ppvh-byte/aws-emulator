@@ -495,13 +495,15 @@ pub const DOCUMENTED_ERROR_MESSAGES: &[(&str, &str)] = &[
         "The specified multipart upload part does not exist. Either the part has not been \
          uploaded, or the part number exceeds the number of parts in the completed object.",
     ),
-    // [ErrorCodeList], and the same sentence the shape states for itself
-    // (`smithy_query(query="shape",shape="NoSuchUpload")`), which declares no message member
-    // of its own: the two ways an upload id can fail to reach an upload in progress.
+    // [ErrorCodeList], and the sentence the GENERAL PURPOSE surface words this condition
+    // with — the two ways an upload id can fail to reach an upload in progress. The
+    // DIRECTORY bucket surface words the same condition differently
+    // (`crate::state::DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE`, which is also the sentence
+    // the shape states for itself): the serializer picks between them by the surface the
+    // request addressed (`crate::state::surface_worded_message`).
     (
-        "NoSuchUpload",
-        "The specified multipart upload does not exist. The upload ID might be invalid, or \
-         the multipart upload might have been aborted or completed.",
+        crate::state::NO_SUCH_UPLOAD_CODE,
+        crate::state::NO_SUCH_UPLOAD_MESSAGE,
     ),
     ("NotFound", "The specified content does not exist."),
     (
@@ -2385,7 +2387,10 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
 /// The three synthetic channels serialize their own message member unchanged. A MODELED
 /// error gets the documented message for its wire code written first — `<Code>` then
 /// `<Message>`, the order S3's document uses — followed by whatever members its own shape
-/// declares (`InvalidObjectState`'s `StorageClass`, say).
+/// declares (`InvalidObjectState`'s `StorageClass`, say). Where the two bucket SURFACES word
+/// one condition differently, the sentence is the one the surface the request addressed words
+/// it with ([`crate::state::surface_worded_message`]), which is the same choice the handlers
+/// that answer such a code through the unmodelled channel make.
 ///
 /// A refusal that NAMES a resource is serialized as the refusal it wraps and then the
 /// member naming that resource, which is the order S3's error document carries them in
@@ -2425,7 +2430,16 @@ impl<E: OperationError> SerializableStruct for Scaffolded<E> {
             Self::Unmodeled(e) => e.serialize_members(s)?,
             Self::Modeled(e) => {
                 if !models_its_own_message(e.variant_schema()) {
-                    if let Some(message) = documented_error_message(e.shape_name()) {
+                    // The sentence the SURFACE the request addressed words this code with:
+                    // a directory-bucket name is served by the Zonal endpoints, whose error
+                    // document words a few conditions differently from the general purpose
+                    // one ([`crate::state::surface_worded_message`]). Every other code is
+                    // worded the same way on both, and falls through to the one documented
+                    // sentence.
+                    let code = e.shape_name();
+                    let worded = crate::state::surface_worded_message(code, addressed.as_deref())
+                        .or_else(|| documented_error_message(code));
+                    if let Some(message) = worded {
                         s.write_string(&DOCUMENTED_MESSAGE, message)?;
                     }
                 }

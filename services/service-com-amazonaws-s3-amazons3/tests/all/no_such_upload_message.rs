@@ -12,11 +12,12 @@
 //! behaviour — status, error code and message.
 //!
 //! The rule under test: an error shape of this service that declares no `message` member of
-//! its own is answered with the sentence this service documents for that error class,
-//! verbatim and with nothing of the request spliced into it — the value the request named
-//! travels in the document's own member (`<UploadId>`) instead. The expected sentence is read
-//! out of the service's own Smithy model ([`documented_sentence`]) rather than spelled a
-//! second time here, so a row cannot pin a reworded sentence.
+//! its own is answered with the sentence the SURFACE the request addressed words that error
+//! class with, verbatim and with nothing of the request spliced into it — the value the
+//! request named travels in the document's own member (`<UploadId>`) instead. The two bucket
+//! surfaces word `NoSuchUpload` differently: the Zonal (directory-bucket) endpoints send the
+//! sentence the model documents ([`documented_sentence`]), and the general purpose endpoint
+//! the shorter one ([`GENERAL_PURPOSE_NO_SUCH_UPLOAD`]).
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -25,8 +26,10 @@
 //! * WHY the id reaches no upload — nothing ever minted it, it was minted for another key,
 //!   it was minted in another bucket, a completion took its upload away, an abort did
 //!   ([`Address::missing`]);
-//! * the KIND of bucket the upload was initiated in — a general purpose bucket and a
-//!   directory bucket; and
+//! * the SURFACE the bucket the upload was initiated in belongs to — a general purpose
+//!   bucket, a directory bucket, and a general purpose bucket whose name MENTIONS a zone and
+//!   `x-s3` without being shaped as a directory bucket's name, since which surface serves a
+//!   name is read off that name's shape and not off a substring of it; and
 //! * the FORM of the key the upload is addressed by (a single character, a nested path, a
 //!   name carrying a space).
 //!
@@ -34,6 +37,9 @@
 //! id: what each row asserts is what the id the initiation answered stops addressing.
 
 use service_com_amazonaws_s3_amazons3::scaffolded::documented_error_message;
+use service_com_amazonaws_s3_amazons3::state::{
+    surface_worded_message, DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{router, send, Answer};
@@ -54,6 +60,18 @@ fn documented_sentence(name: &str) -> String {
         .collect::<Vec<&str>>()
         .join(" ")
 }
+
+/// The sentence the GENERAL PURPOSE surface words `NoSuchUpload` with, in full.
+///
+/// Recorded behaviour of that endpoint: the model states only the code and the status
+/// (`smithy_query(query="shape",shape="NoSuchUpload")` reports `errorKind client,
+/// httpError 404, members {}`), and the `@documentation` it carries beside them is the
+/// sentence the ZONAL endpoints send ([`documented_sentence`]), which is what the
+/// directory-bucket rows below are asserted against. Fixed text in full: no bucket, key or
+/// upload id is interpolated into it, so no value of any one run belongs in it.
+const GENERAL_PURPOSE_NO_SUCH_UPLOAD: &str = "The specified upload does not exist. The upload \
+                                              ID may be invalid, or the upload may have been \
+                                              aborted or completed.";
 
 /// `POST /<bucket>/<key>?uploads` — `CreateMultipartUpload`, answering the upload id the
 /// service minted.
@@ -360,27 +378,38 @@ impl Address {
 #[tokio::test]
 async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sentence() {
     let router = router();
-    let expected = documented_sentence("NoSuchUpload");
 
-    // The two kinds of bucket a multipart upload lives in, each with a sibling to mint an id
-    // that belongs to another bucket and a source object for a part copy. A directory bucket
-    // is one created in a zone ("the location type is Availability Zone or Local Zone",
-    // `LocationInfo`), which its name states (`<base>--<zone-id>--x-s3`).
+    // The surfaces a multipart upload lives on, each with a sibling to mint an id that belongs
+    // to another bucket and a source object for a part copy. A directory bucket is one created
+    // in a zone ("the location type is Availability Zone or Local Zone", `LocationInfo`),
+    // which its name states (`<base>--<zone-id>--x-s3`); the third pair is served by the
+    // general purpose endpoint even though its name mentions a zone and `x-s3`, because that
+    // name is not shaped as a directory bucket's.
     let general_purpose = "nosuchupload-general-purpose";
     let general_purpose_sibling = "nosuchupload-sibling";
     let zonal = "nosuchupload--use1-az4--x-s3";
     let zonal_sibling = "nosuchuploadsibling--use1-az4--x-s3";
+    let lookalike = "nosuchupload-use1-az4-x-s3";
+    let lookalike_sibling = "nosuchuploadsibling-use1-az4-x-s3";
     bucket(&router, general_purpose).await;
     bucket(&router, general_purpose_sibling).await;
     directory_bucket(&router, zonal, "use1-az4").await;
     directory_bucket(&router, zonal_sibling, "use1-az4").await;
+    bucket(&router, lookalike).await;
+    bucket(&router, lookalike_sibling).await;
 
     // (the bucket, its sibling, whether it is a directory bucket)
-    let kinds: [(&str, &str, bool); 2] = [
+    let kinds: [(&str, &str, bool); 3] = [
         (general_purpose, general_purpose_sibling, false),
         (zonal, zonal_sibling, true),
+        (lookalike, lookalike_sibling, false),
     ];
     for (name, sibling, directory) in kinds {
+        // The sentence the surface this bucket's name belongs to words the class with.
+        let expected = match directory {
+            true => documented_sentence("NoSuchUpload"),
+            false => GENERAL_PURPOSE_NO_SUCH_UPLOAD.to_string(),
+        };
         let source_key = "copy-source.bin";
         let written = put_object(&router, name, source_key, b"the source bytes", &[]).await;
         assert_eq!(
@@ -393,10 +422,10 @@ async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sent
         let copy_source = format!("/{name}/{source_key}");
 
         let prefix = match directory {
-            true => "a directory bucket",
-            false => "a general purpose bucket",
+            true => format!("the directory bucket {name}"),
+            false => format!("the general purpose bucket {name}"),
         };
-        for address in Address::missing(&router, name, sibling, prefix).await {
+        for address in Address::missing(&router, name, sibling, &prefix).await {
             for operation in Operation::ALL {
                 if !address.refuses(operation, directory) {
                     continue;
@@ -427,7 +456,8 @@ async fn an_upload_id_that_reaches_no_upload_is_refused_with_the_documented_sent
                 assert_eq!(
                     answer.error_message(),
                     expected,
-                    "case {case:?}/{operation:?}: expected the documented sentence, got {:?}",
+                    "case {case:?}/{operation:?}: expected the sentence this surface words \
+                     the class with, {expected:?}, got {:?}",
                     answer.error_message()
                 );
                 // The id the request named is the document's own member, which is why the
@@ -517,17 +547,90 @@ async fn a_part_number_that_reaches_no_part_is_refused_with_its_own_documented_s
 }
 
 #[test]
-fn the_catalog_carries_the_documented_sentence_of_each_multipart_not_found_code() {
-    // The catalog the error document's `<Message>` is written from must hold the sentence the
-    // model documents for the shape, verbatim: these two shapes declare no `message` member
-    // of their own, so the documented sentence is the whole contract a client reads.
-    for name in ["NoSuchUpload", "NoSuchPart"] {
-        let documented = documented_error_message(name)
-            .unwrap_or_else(|| panic!("case {name:?}: the catalog must document a message"));
+fn each_multipart_not_found_code_carries_one_sentence_per_surface() {
+    // The catalog the error document's `<Message>` is written from holds the sentence the
+    // GENERAL PURPOSE endpoint sends, which is the one a request addressing a name no Zonal
+    // endpoint can serve is answered with: these shapes declare no `message` member of their
+    // own, so the sentence is the whole contract a client reads.
+    assert_eq!(
+        documented_error_message("NoSuchUpload"),
+        Some(GENERAL_PURPOSE_NO_SUCH_UPLOAD),
+        "case \"NoSuchUpload\": expected the general purpose sentence in the catalog, got {:?}",
+        documented_error_message("NoSuchUpload")
+    );
+    // And the DIRECTORY-bucket wording is the sentence the model documents for the shape,
+    // verbatim — the API reference states the Zonal surface's text here.
+    assert_eq!(
+        DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE,
+        documented_sentence("NoSuchUpload"),
+        "case \"NoSuchUpload\": expected the sentence the model documents as the \
+         directory-bucket wording, got {DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE:?}"
+    );
+    // The two sentences are DIFFERENT text: one wording for both surfaces is the defect this
+    // suite guards against, in either direction.
+    assert_ne!(
+        DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE, GENERAL_PURPOSE_NO_SUCH_UPLOAD,
+        "the two surfaces word the class differently, got {GENERAL_PURPOSE_NO_SUCH_UPLOAD:?} \
+         for both"
+    );
+    // `NoSuchPart` is worded the same way on both surfaces, so its one documented sentence is
+    // the model's.
+    let part = documented_error_message("NoSuchPart")
+        .unwrap_or_else(|| panic!("case \"NoSuchPart\": the catalog must document a message"));
+    assert_eq!(
+        part,
+        documented_sentence("NoSuchPart"),
+        "case \"NoSuchPart\": expected the sentence the model documents, got {part:?}"
+    );
+}
+
+/// The ONE place a code's per-surface wording is chosen
+/// (`crate::state::surface_worded_message`), asserted over the name forms it reads: a
+/// directory bucket's name in two zones, a general purpose name, a name that merely mentions a
+/// zone, and no bucket at all.
+#[test]
+fn the_surface_wording_seam_reads_the_bucket_name_shape() {
+    // (case, the addressed bucket, the sentence the surface that name belongs to words
+    // `NoSuchUpload` with)
+    let rows: [(&str, Option<&str>, &str); 6] = [
+        (
+            "a directory bucket in an Availability Zone",
+            Some("wording--use1-az4--x-s3"),
+            DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE,
+        ),
+        (
+            "a directory bucket in another zone",
+            Some("wording--usw2-az1--x-s3"),
+            DIRECTORY_BUCKET_NO_SUCH_UPLOAD_MESSAGE,
+        ),
+        (
+            "a general purpose bucket",
+            Some("wording-general-purpose"),
+            GENERAL_PURPOSE_NO_SUCH_UPLOAD,
+        ),
+        (
+            "a name that mentions a zone and x-s3 without being shaped as a directory one",
+            Some("wording-use1-az4-x-s3"),
+            GENERAL_PURPOSE_NO_SUCH_UPLOAD,
+        ),
+        (
+            "a name carrying the directory suffix with no zone label",
+            Some("wording--x-s3"),
+            GENERAL_PURPOSE_NO_SUCH_UPLOAD,
+        ),
+        (
+            "a request that addresses no bucket at all",
+            None,
+            GENERAL_PURPOSE_NO_SUCH_UPLOAD,
+        ),
+    ];
+    for (case, addressed, expected) in rows {
+        let worded = surface_worded_message("NoSuchUpload", addressed)
+            .or_else(|| documented_error_message("NoSuchUpload"));
         assert_eq!(
-            documented,
-            documented_sentence(name),
-            "case {name:?}: expected the sentence the model documents, got {documented:?}"
+            worded,
+            Some(expected),
+            "case {case:?}: expected {expected:?}, got {worded:?}"
         );
     }
 }
