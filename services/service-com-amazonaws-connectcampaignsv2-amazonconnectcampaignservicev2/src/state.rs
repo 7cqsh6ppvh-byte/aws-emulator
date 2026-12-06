@@ -2228,6 +2228,13 @@ pub fn campaign_absent_message(id: &str) -> String {
 /// nothing to remove for such an instance (at HTTP 404 under the modelled
 /// `ResourceNotFoundException`).
 ///
+/// Both resolve the instance through BOTH halves of being usable by Campaigns — the
+/// account's Amazon Connect registry ([`connect_instance_registry_refusal`]) and this
+/// service's own onboarding store
+/// ([`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::is_onboarded`])
+/// — and state this one sentence on either arm, so neither answers a request the other
+/// refuses and a caller cannot tell the halves apart.
+///
 /// A FIXED service string: it names no instance and carries nothing from the request,
 /// so every refusal of this kind reads the same.
 pub const INSTANCE_NOT_ONBOARDED_MESSAGE: &str = "Instance is not onboarded";

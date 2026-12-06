@@ -24,6 +24,11 @@
 //! * an instance with no configuration at the instant of the call — never onboarded,
 //!   onboarding not finished, or configuration already deleted — is HTTP 404 and
 //!   nothing is removed;
+//! * an instance the account's Amazon Connect registry does not hold is the same HTTP
+//!   404 carrying the same sentence, whatever this service's own onboarding store
+//!   still holds for it, and removes nothing — so the two halves of being usable by
+//!   Campaigns are one answer, and the campaign listing, which states that same
+//!   sentence, cannot answer a request this delete serves;
 //! * a `campaignDeletionPolicy` outside the model's catalog is HTTP 400
 //!   `ValidationException` and removes nothing;
 //! * onboarding the instance again gives it a fresh configuration: it holds no
@@ -31,10 +36,12 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::CAMPAIGN_DELETION_POLICY_VALUES;
-use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::INSTANCE_HAS_CAMPAIGNS_MESSAGE;
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
+    INSTANCE_HAS_CAMPAIGNS_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::common::{call, error_code, onboard_instance, router, Harness};
+use super::common::{call, error_code, error_message, onboard_instance, router, Harness};
 
 /// The region every case here signs for; nothing in an instance configuration is
 /// region-dependent — the ARNs it holds are the caller's — so one is enough.
@@ -135,7 +142,13 @@ async fn describe_campaign(router: &MultiServiceRouter, id: &str) -> (u16, Value
 /// Configure `instance` the way a caller does before deleting it: one Lambda
 /// integration and one instance-wide communication-limits config, both of which live
 /// on the instance's configuration.
+///
+/// The function the integration names is named after the instance, so each instance's
+/// integration is its own; a Lambda function ARN admits no dot and is bounded well
+/// below what an `InstanceId` may be, so the dots of an id are spelled as dashes in it
+/// and only the leading characters of a long id go into it.
 async fn configure(router: &MultiServiceRouter, instance: &str, case: &str) {
+    let function: String = instance.replace('.', "-").chars().take(64).collect();
     let (status, body) = call(
         router,
         REGION,
@@ -143,7 +156,7 @@ async fn configure(router: &MultiServiceRouter, instance: &str, case: &str) {
         &format!("/v2/connect-instance/{instance}/integrations"),
         &json!({"integrationConfig": {"lambda": {
             "functionArn":
-                format!("arn:aws:lambda:us-east-1:000000000000:function:{instance}-handler"),
+                format!("arn:aws:lambda:us-east-1:000000000000:function:{function}-handler"),
         }}}),
     )
     .await;
@@ -518,6 +531,320 @@ async fn an_instance_with_no_configuration_has_none_to_delete() {
             .and_then(Value::as_str),
         Some(in_progress),
         "case \"onboarding in progress\": expected the onboarding record to survive, got {body}"
+    );
+}
+
+/// One row of the registry-half table: what the row is about, the id the account holds
+/// the instance under, how many campaigns the instance owns, the policy the refused
+/// request carries, and the status the IDENTICAL call answers once the account holds
+/// the instance again.
+struct RegistryRow {
+    case: &'static str,
+    instance: String,
+    campaigns: usize,
+    policy: Option<&'static str>,
+    /// HTTP 200 for a request that has decided what is to become of the instance's
+    /// campaigns, or has none to decide; the dependency conflict for one that named no
+    /// policy while the instance still owns any.
+    once_held_again: u16,
+}
+
+/// The rows the registry half is driven over. They differ along what the rule
+/// generalises over: the policy the request carries (both values the model's
+/// `CampaignDeletionPolicy` catalog declares and the absent member), whether the
+/// instance owns campaigns the delete would cascade into, and the form of the
+/// `InstanceId` (len 1..256, pattern `^[-_.a-zA-Z0-9]+$`, from
+/// `smithy_query(query="operation", operation="DeleteConnectInstanceConfig")`) — the
+/// shortest admissible id, a uuid-form id, every punctuation character the pattern
+/// admits and the longest admissible id.
+fn registry_rows() -> Vec<RegistryRow> {
+    vec![
+        RegistryRow {
+            case: "DELETE_ALL, the cascading delete, on an instance owning campaigns",
+            instance: "11111111-2222-3333-4444-555555555555".to_string(),
+            campaigns: 2,
+            policy: Some("DELETE_ALL"),
+            once_held_again: 200,
+        },
+        RegistryRow {
+            case: "RETAIN_ALL on an instance owning a campaign",
+            instance: "A-z_0.9".to_string(),
+            campaigns: 1,
+            policy: Some("RETAIN_ALL"),
+            once_held_again: 200,
+        },
+        RegistryRow {
+            case: "no policy at all on an instance owning a campaign",
+            instance: "a".to_string(),
+            campaigns: 1,
+            policy: None,
+            once_held_again: 409,
+        },
+        RegistryRow {
+            case: "no policy at all on an instance owning none",
+            instance: "i".repeat(256),
+            campaigns: 0,
+            policy: None,
+            once_held_again: 200,
+        },
+        RegistryRow {
+            case: "DELETE_ALL on an instance owning none",
+            instance: "registry-dropped-instance".to_string(),
+            campaigns: 0,
+            policy: Some("DELETE_ALL"),
+            once_held_again: 200,
+        },
+    ]
+}
+
+/// One refusal as a comparable triple: the status, the error code and the message.
+type Answer = (u16, String, String);
+
+/// What one half of the usability refusal answered for one policy form: which half was
+/// driven, the policy the request carried, and the answer it got.
+type HalfAnswer = (&'static str, Option<&'static str>, Answer);
+
+/// An instance the account's Amazon Connect registry does not hold has no configuration
+/// of this service's to remove: the delete is HTTP 404 `ResourceNotFoundException`
+/// carrying the not-onboarded sentence and removes nothing — not the onboarding record,
+/// not the instance's communication limits, not its integrations and not its campaigns —
+/// whatever this service's own onboarding store still holds for the id.
+///
+/// Every read of the instance is refused at that same gate while the account does not
+/// hold it, so each row gives the account the instance back and then reads the records
+/// through the operations that serve them: what survived a refusal is what a later
+/// caller can still see. The identical call is then driven again, which is what shows
+/// the refusal was about the registry and nothing else.
+#[tokio::test]
+async fn an_instance_the_account_no_longer_holds_has_no_configuration_to_delete() {
+    for row in registry_rows() {
+        let RegistryRow {
+            case,
+            instance,
+            campaigns,
+            policy,
+            once_held_again,
+        } = row;
+        let router = router();
+        onboard_all(&router, &[instance.as_str()]).await;
+        configure(&router, &instance, case).await;
+        let mut owned = Vec::new();
+        for index in 0..campaigns {
+            owned.push(create_campaign(&router, &instance, &format!("wave-{index}"), case).await);
+        }
+
+        // The instance holds a configuration this call would remove, so what the
+        // refusal below answers is about the registry and not about an empty store.
+        let (status, body) = get_config(&router, &instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the fixture to leave a configuration in place, \
+             got {status} {body}"
+        );
+
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the fixture registered the instance, so removing it \
+             removes a record"
+        );
+
+        let (status, body) = delete_config(&router, &instance, policy).await;
+        assert_not_found(case, "the delete", status, &body);
+        assert_eq!(
+            error_message(&body),
+            INSTANCE_NOT_ONBOARDED_MESSAGE,
+            "case {case:?}: expected the not-onboarded sentence, got {body}"
+        );
+
+        // Nothing was written: the account is given the instance back and every record
+        // the delete would have removed is read back through its own operation.
+        router.register_connect_instance(REGION, &instance);
+        let (status, body) = get_config(&router, &instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the refused delete to leave the configuration, \
+             got {status} {body}"
+        );
+        let (status, body) = get_onboarding(&router, &instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the refused delete to leave the onboarding record, \
+             got {status} {body}"
+        );
+        assert_eq!(
+            body.pointer("/connectInstanceOnboardingJobStatus/status")
+                .and_then(Value::as_str),
+            Some("SUCCEEDED"),
+            "case {case:?}: expected the onboarding record to read as it did, got {body}"
+        );
+        let (status, body) = get_limits(&router, &instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the refused delete to leave the communication limits, \
+             got {status} {body}"
+        );
+        let held = body
+            .pointer("/communicationLimitsConfig/allChannelSubtypes/communicationLimitsList")
+            .and_then(Value::as_array)
+            .map(Vec::len);
+        assert_eq!(
+            held,
+            Some(1),
+            "case {case:?}: expected the one communication limit the fixture wrote, got {body}"
+        );
+        let (status, body) = list_integrations(&router, &instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the refused delete to leave the integrations, \
+             got {status} {body}"
+        );
+        let integrations = body
+            .get("integrationSummaryList")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or_default();
+        assert_eq!(
+            integrations, 1,
+            "case {case:?}: expected the one integration the fixture wrote, got {integrations}"
+        );
+        for id in &owned {
+            let (status, body) = describe_campaign(&router, id).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected campaign {id} to survive the refusal, \
+                 got {status} {body}"
+            );
+        }
+
+        // The identical call, now that the account holds the instance again: the
+        // request was never the problem.
+        let (status, body) = delete_config(&router, &instance, policy).await;
+        assert_eq!(
+            status, once_held_again,
+            "case {case:?}: expected HTTP {once_held_again} once the account holds the \
+             instance again, got {status} {body}"
+        );
+        let (status, body) = get_config(&router, &instance).await;
+        if once_held_again == 200 {
+            assert_not_found(
+                case,
+                "GetConnectInstanceConfig after the accepted delete",
+                status,
+                &body,
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the conflict to leave the configuration, \
+                 got {status} {body}"
+            );
+        }
+    }
+}
+
+/// The two halves of being usable by Campaigns are ONE answer from this operation: an
+/// instance the account's registry no longer holds and one the account holds that was
+/// never onboarded are refused with the same status, the same modelled error and the
+/// same sentence, whichever policy the request carries — and the campaign listing,
+/// which states that very sentence, states it on its own registry arm too, at the
+/// status and the modelled error ITS wire states.
+#[tokio::test]
+async fn the_two_halves_of_the_not_onboarded_refusal_are_one_answer() {
+    let router = router();
+
+    // The registry half: onboarded and configured here, and dropped from Amazon
+    // Connect's own registry since — so this service's onboarding store still holds a
+    // configuration for the id.
+    let dropped = "dropped-from-the-registry";
+    onboard_all(&router, &[dropped]).await;
+    configure(&router, dropped, "the registry half").await;
+    let campaign =
+        create_campaign(&router, dropped, "registry-half-wave", "the registry half").await;
+    assert!(
+        router.deregister_connect_instance(dropped),
+        "the fixture registered the instance, so removing it removes a record"
+    );
+
+    // The onboarding half: an instance the account holds that Campaigns was never asked
+    // to onboard, so there is no configuration either way.
+    let never_onboarded = "never-onboarded-here";
+    router.register_connect_instance(REGION, never_onboarded);
+
+    let mut answers: Vec<HalfAnswer> = Vec::new();
+    for (half, instance) in [
+        ("the registry half", dropped),
+        ("the onboarding half", never_onboarded),
+    ] {
+        for (_, policy, _) in policy_cases() {
+            let (status, body) = delete_config(&router, instance, policy).await;
+            assert_not_found(half, "the delete", status, &body);
+            answers.push((
+                half,
+                policy,
+                (
+                    status,
+                    error_code(&body).to_string(),
+                    error_message(&body).to_string(),
+                ),
+            ));
+        }
+    }
+    let (first_half, first_policy, first) = answers
+        .first()
+        .cloned()
+        .expect("both halves answered every policy form");
+    assert_eq!(
+        first.2, INSTANCE_NOT_ONBOARDED_MESSAGE,
+        "case {first_half:?}: expected the not-onboarded sentence, got {:?}",
+        first.2
+    );
+    for (half, policy, answered) in &answers {
+        assert_eq!(
+            answered, &first,
+            "case {half:?} with policy {policy:?}: expected the answer {first_half:?} with \
+             policy {first_policy:?} gives ({first:?}), got {answered:?}"
+        );
+    }
+
+    // The campaign the dropped instance owns is still there, so the refusals above
+    // cascaded into nothing.
+    router.register_connect_instance(REGION, dropped);
+    let (status, body) = describe_campaign(&router, &campaign).await;
+    assert_eq!(
+        status, 200,
+        "case \"the registry half\": expected the instance's campaign to survive, \
+         got {status} {body}"
+    );
+    assert!(
+        router.deregister_connect_instance(dropped),
+        "the instance was registered again, so removing it removes a record"
+    );
+
+    // The co-sentence sibling: the campaign listing resolves the instance its filter
+    // names through the same two halves and states the same sentence, under the error
+    // its own model declares for a filter that names no campaign target.
+    let (status, body) = call(
+        &router,
+        REGION,
+        "POST",
+        "/v2/campaigns-summary",
+        &json!({"filters": {"instanceIdFilter": {"value": dropped, "operator": "Eq"}}}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"the listing's registry arm\": expected HTTP 400, got {status} {body}"
+    );
+    assert!(
+        error_code(&body).ends_with("ValidationException"),
+        "case \"the listing's registry arm\": expected ValidationException, got {}",
+        error_code(&body)
+    );
+    assert_eq!(
+        error_message(&body),
+        INSTANCE_NOT_ONBOARDED_MESSAGE,
+        "case \"the listing's registry arm\": expected the sentence the delete states \
+         for the same instance, got {body}"
     );
 }
 

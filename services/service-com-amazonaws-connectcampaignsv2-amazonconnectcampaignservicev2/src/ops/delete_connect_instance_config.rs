@@ -7,8 +7,13 @@
 //! instance-wide communication limits it carries and the instance's integrations — so
 //! the instance is no longer onboarded, `GetConnectInstanceConfig` reports no config
 //! for it and `CreateCampaign` no longer treats it as a campaign target. An instance
-//! with no configuration at the instant of the call (never onboarded, onboarding not
-//! finished, or configuration already deleted) is HTTP 404 and nothing is written.
+//! with no configuration at the instant of the call is HTTP 404 and nothing is written,
+//! which takes both halves of being usable by Campaigns: an id the account's Amazon
+//! Connect registry does not hold (`crate::state::connect_instance_registry_refusal`
+//! reads it) holds no configuration of this service's whatever its onboarding record
+//! says, and neither does an instance no finished onboarding job has configured in the
+//! request's region (never onboarded, onboarding not finished, or configuration already
+//! deleted).
 //!
 //! The request's `campaignDeletionPolicy` decides what the delete enacts on the
 //! campaigns of that instance, as the model documents the enum: `DELETE_ALL` removes
@@ -232,6 +237,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // Removing the configuration takes an instance that is USABLE by Campaigns, the
+        // same two halves every other instance-scoped call resolves. The registry half
+        // first, with no guard of this service's store held (the lock order that read
+        // requires): an id the account's Amazon Connect registry no longer holds has no
+        // configuration of this service's to remove, however this service's own
+        // onboarding store still reads — so the cascading delete is refused rather than
+        // carried out for an instance the account does not hold.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                crate::state::audit_onboarding_change(
+                    ctx.parts(),
+                    Self::NAME,
+                    &input.connect_instance_id,
+                    "ResourceNotFoundException",
+                );
+                return Err(
+                    DeleteConnectInstanceConfigErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            // The same sentence this operation's wire states on the
+                            // onboarding half below, so the two halves of one refusal
+                            // cannot be told apart by the caller.
+                            message: crate::state::INSTANCE_NOT_ONBOARDED_MESSAGE.to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    DeleteConnectInstanceConfigErrorModeled::InternalServerException(
+                        crate::state::instance_server_fault(
+                            ctx.parts(),
+                            Self::NAME,
+                            &input.connect_instance_id,
+                            crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
 
         // One guard spans the existence check and every removal, so a concurrent
         // delete of the same configuration cannot have both calls report success, and
