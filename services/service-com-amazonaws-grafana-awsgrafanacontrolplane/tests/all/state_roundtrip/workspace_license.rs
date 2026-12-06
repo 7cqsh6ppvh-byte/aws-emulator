@@ -336,7 +336,8 @@ fn rows() -> Vec<Row> {
             held: Some(ENTERPRISE_FREE_TRIAL),
             requested: ENTERPRISE_FREE_TRIAL,
             license_after: None,
-            // A free trial that has been used up stays used up.
+            // The trial the workspace was in is given up here, and a trial given up
+            // is not handed back.
             free_trial_consumed_after: true,
         },
         Row {
@@ -351,7 +352,9 @@ fn rows() -> Vec<Row> {
             held: Some(ENTERPRISE_FREE_TRIAL),
             requested: ENTERPRISE,
             license_after: Some(ENTERPRISE_FREE_TRIAL),
-            free_trial_consumed_after: true,
+            // Nothing was removed, so the workspace is still IN its trial: a trial
+            // being used is not a trial used up.
+            free_trial_consumed_after: false,
         },
         Row {
             case: "an enterprise licence off a workspace holding none",
@@ -776,7 +779,8 @@ fn association_rows() -> Vec<AssociationRow> {
             license_after: ENTERPRISE_FREE_TRIAL,
             token_after: None,
             in_free_trial_after: true,
-            free_trial_consumed_after: true,
+            // The trial has just STARTED: it is running, not fully used.
+            free_trial_consumed_after: false,
             writes: true,
         },
         AssociationRow {
@@ -787,7 +791,7 @@ fn association_rows() -> Vec<AssociationRow> {
             license_after: ENTERPRISE_FREE_TRIAL,
             token_after: Some(FIRST_GRAFANA_TOKEN),
             in_free_trial_after: true,
-            free_trial_consumed_after: true,
+            free_trial_consumed_after: false,
             writes: true,
         },
         AssociationRow {
@@ -798,7 +802,7 @@ fn association_rows() -> Vec<AssociationRow> {
             license_after: ENTERPRISE,
             token_after: Some(FIRST_GRAFANA_TOKEN),
             // The trial is over once the licence that was the trial is replaced, and the
-            // trial it used stays used.
+            // trial it gave up stays given up.
             in_free_trial_after: false,
             free_trial_consumed_after: true,
             writes: true,
@@ -811,7 +815,8 @@ fn association_rows() -> Vec<AssociationRow> {
             license_after: ENTERPRISE_FREE_TRIAL,
             token_after: None,
             in_free_trial_after: true,
-            free_trial_consumed_after: true,
+            // The trial this association starts is running, not fully used.
+            free_trial_consumed_after: false,
             writes: true,
         },
         AssociationRow {
@@ -844,7 +849,8 @@ fn association_rows() -> Vec<AssociationRow> {
             license_after: ENTERPRISE_FREE_TRIAL,
             token_after: None,
             in_free_trial_after: true,
-            free_trial_consumed_after: true,
+            // The trial the first association started is still running.
+            free_trial_consumed_after: false,
             writes: false,
         },
     ]
@@ -1392,7 +1398,7 @@ async fn naming_the_free_trial_a_workspace_is_in_never_restarts_its_span() {
             (
                 Some(ENTERPRISE_FREE_TRIAL),
                 row.repeat_token,
-                Some(true)
+                Some(false)
             ),
             "case {:?}: expected the workspace to hold the free trial tied to the token \
              the repeat names, got {:?}",
@@ -1431,7 +1437,7 @@ async fn naming_the_free_trial_a_workspace_is_in_never_restarts_its_span() {
             (
                 Some(ENTERPRISE_FREE_TRIAL),
                 row.repeat_token,
-                Some(true),
+                Some(false),
                 before.free_trial_expiration(),
             ),
             "case {:?}: expected DescribeWorkspace to report the trial the first \
