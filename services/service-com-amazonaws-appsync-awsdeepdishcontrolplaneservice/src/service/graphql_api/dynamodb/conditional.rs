@@ -26,14 +26,15 @@
 //! too ([`versioned::system_attribute`]): they are not values the caller wrote, so what either
 //! row carries for them says nothing about whether the caller's write is already done.
 //!
-//! Only a write that CARRIES the row it would have left can be compared at all. A DELETE names
-//! no such row — it asks for whatever the key holds to be gone — so the state of that key says
-//! nothing about whether this caller's delete is the one that emptied it, and the refusal its own
-//! service answered stands.
+//! What the comparison is made against is the result the write ASKED FOR. A put carries the whole
+//! row it would have left, so that row is what the key is compared with. A DELETE carries no row
+//! because the result it asks for is that the key hold NO item at all: a read answering nothing is
+//! that result, so the refusal of a delete of an item that is already gone is absorbed the same
+//! way a put's is, and the field answers what a delete that removed nothing answers.
 //!
 //! An UPDATE states its row as an expression in DynamoDB's own update language rather than
-//! carrying it, so there is nothing to compare for it either, and its refusal stands the same
-//! way.
+//! carrying it, and names no result of its own either, so there is nothing to compare for it and
+//! the refusal its own service answered stands.
 //!
 //! A difference the comparison does find is still not the field's answer where the write names a
 //! handler for exactly this failure: a function the caller supplies decides what becomes of such
@@ -132,8 +133,8 @@ pub(super) fn condition_failed(refusal: &Refused) -> bool {
     refusal.error_type == answered_error_type(CONDITION_FAILED)
 }
 
-/// What the write `write` came to after its condition did not hold: the row the key holds, where
-/// that row is the one the write would have left, and `refusal` itself where it is not.
+/// What the write `write` came to after its condition did not hold: the result the key already
+/// holds, where that result is the one the write asked for, and `refusal` itself where it is not.
 ///
 /// `requested` is the resolver's own request object — the key the write addresses and the
 /// `condition` it stated are read off it — and `body` is the call built from it, which carries
@@ -150,10 +151,10 @@ pub(super) async fn absorbed(
     if !condition_failed(&refusal) {
         return Err(refusal);
     }
-    // Only a write CARRYING the row it would have left has anything to compare: a delete names
-    // no row, and an update describes its row as an expression, so for both the refusal the
+    // An UPDATE describes its row as an expression rather than stating the result it asks for,
+    // so there is nothing the row the key holds can be compared against and the refusal the
     // table answered is what the field reports.
-    if write != versioned::Write::Put {
+    if write == versioned::Write::Update {
         return Err(refusal);
     }
     let Ok(addressed) = object(requested, KEY_MEMBER) else {
@@ -181,7 +182,18 @@ pub(super) async fn absorbed(
                 Err(refusal)
             }
         }
-        versioned::Write::Delete | versioned::Write::Update => Err(refusal),
+        // A delete asks for the key to hold no item, so a key holding none is the result it
+        // asked for however it came to be empty, and the refusal is absorbed. What the field
+        // answers is what a delete that removed nothing answers: the values it replaced, of
+        // which there are none.
+        versioned::Write::Delete => {
+            if absent {
+                Ok(Json::Null)
+            } else {
+                Err(refusal)
+            }
+        }
+        versioned::Write::Update => Err(refusal),
     }
 }
 

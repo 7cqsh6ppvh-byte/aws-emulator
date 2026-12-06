@@ -6,11 +6,11 @@
 //!
 //! Three rules are asserted here, each over a set of inputs rather than over one request:
 //!
-//! 1. a single-item write whose CONDITION did not hold reads as a SUCCESS exactly when the write
-//!    CARRIES the row it would have left and that row is the one the key already holds — modulo
-//!    the attributes the condition leaves out of the comparison — and is reported as the refusal
-//!    the table answered otherwise, a delete and an update among them, since neither carries such
-//!    a row (`src/service/graphql_api/dynamodb/conditional.rs`);
+//! 1. a single-item write whose CONDITION did not hold reads as a SUCCESS exactly when what the
+//!    key holds is the result the write asked for — the row a put carries, modulo the attributes
+//!    the condition leaves out of the comparison, and no item at all for a delete — and is
+//!    reported as the refusal the table answered otherwise
+//!    (`src/service/graphql_api/dynamodb/conditional.rs`);
 //! 2. the row a versioned delete leaves in the base table is kept for the retention window the
 //!    data source states, and a window of NO minutes keeps it for no time at all, so the row is
 //!    removed outright and the change is observable only through the log
@@ -103,8 +103,8 @@ const SCHEMA: &str = "schema { query: Query mutation: Mutation }\n\
 /// and the class of the exception its client raised.
 const CONDITION_REFUSED: &str = "DynamoDB:ConditionalCheckFailedException";
 
-/// RULE: a write whose condition did not hold reads as a success exactly when the stored row is
-/// the row the write would have left.
+/// RULE: a write whose condition did not hold reads as a success exactly when what the key holds
+/// is the result the write asked for.
 #[tokio::test]
 async fn a_failed_condition_reads_as_success_only_when_the_stored_row_is_the_one_asked_for() {
     let suite = setup("absorbed").await;
@@ -178,7 +178,7 @@ async fn a_failed_condition_reads_as_success_only_when_the_stored_row_is_the_one
             case: "the conditional delete of a key holding nothing",
             field: "release",
             variables: json!({"id": absent, "title": "gold"}),
-            refused: true,
+            refused: false,
             held_title: None,
         },
         Case {
