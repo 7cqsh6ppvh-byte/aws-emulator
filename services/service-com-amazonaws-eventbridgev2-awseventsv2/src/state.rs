@@ -13,7 +13,9 @@
 //! EventSource registry and [`subscribers`] the subscriber registry, whose
 //! deliveries are made by [`subscriber_delivery`], and [`resource_policies`]
 //! holds the named policies attached to a bus. [`publishing`] is what the two
-//! publish operations share about an entry they are about to store.
+//! publish operations share about an entry they are about to store, and
+//! [`bus_states`] which lifecycle states of a bus each operation is served in,
+//! with the refusal every other one takes.
 //! [`pagination`] is the one reading of the page size and the page token every
 //! List operation shares, and the `tags` module resolves one taggable ARN
 //! against all three registries, because tagging spans them.
@@ -26,6 +28,7 @@
 //! AWS Secrets Manager secret such a source's credential lives in — the one
 //! resource of this service's own that belongs to another service's store.
 
+mod bus_states;
 mod event_expressions;
 mod event_sources;
 mod forwarding;
@@ -41,6 +44,7 @@ mod universal_target_apis;
 pub mod webhook_event_sources;
 pub mod webhook_secret;
 
+pub use bus_states::*;
 pub use event_expressions::*;
 pub use event_sources::*;
 pub use forwarding::*;
@@ -688,11 +692,12 @@ impl EventBus {
         }
     }
 
-    /// Whether this bus can accept events right now. Only `ACTIVE` can: the
-    /// `InvalidStateException` doc names "an event bus that is still being
-    /// created cannot accept events".
+    /// Whether this bus can accept events right now: whether the state it is in
+    /// is one of the states a publish is served in
+    /// ([`PUBLISHABLE_BUS_STATES`]), which is the same set the refusal of a
+    /// publish onto any other enumerates.
     pub fn accepts_events(&self) -> bool {
-        self.state == BusLifecycleState::Active
+        PUBLISHABLE_BUS_STATES.contains(&self.state.wire_value())
     }
 }
 

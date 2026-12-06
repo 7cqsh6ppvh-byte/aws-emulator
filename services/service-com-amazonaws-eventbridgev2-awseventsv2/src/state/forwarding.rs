@@ -120,10 +120,14 @@ impl ComAmazonawsEventbridgev2Awseventsv2State {
             )));
         };
         if !bus.accepts_events() {
-            return Err(ForwardFault::NotAccepting(format!(
-                "event bus {event_bus_arn} is in state {} and cannot accept events",
-                bus.state.wire_value()
-            )));
+            // What the downstream bus ANSWERS about its own state, which is the
+            // refusal a publish onto it carries, so the record of the forward
+            // that did not happen says what the publish would have said.
+            return Err(ForwardFault::NotAccepting(
+                super::bus_not_publishable()
+                    .message
+                    .unwrap_or_default(),
+            ));
         }
         // One identifier seed per forwarded event, reserved from the STORE's own
         // counter, so a forwarded event's `EventId` is unique across every bus

@@ -232,16 +232,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A bus that has not finished being provisioned, or is on its way out, is
         // not in a state that allows a change to it, whatever the request carries:
-        // only an operational bus can take one.
+        // only an operational bus can take one. The refusal is the one sentence
+        // that error class is worded as, naming this operation and the state it
+        // is served in.
         if bus.state != crate::state::BusLifecycleState::Active {
             return Err(UpdateEventBusErrorModeled::InvalidStateException(
-                InvalidStateException {
-                    message: Some(format!(
-                        "event bus {} is in state {} and cannot be updated",
-                        bus.arn,
-                        bus.state.wire_value()
-                    )),
-                },
+                crate::state::bus_not_active(Self::NAME),
             )
             .into());
         }

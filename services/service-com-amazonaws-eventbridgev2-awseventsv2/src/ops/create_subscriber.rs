@@ -180,6 +180,9 @@ impl From<CreateSubscriberErrorModeled> for CreateSubscriberError {
     }
 }
 
+/// This operation's own name, as the one group its bus-state guard covers.
+const OPERATION_NAME: &str = "CreateSubscriber";
+
 /// The `CreateSubscriber` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -206,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Output = CreateSubscriberOutput;
     type Error = CreateSubscriberError;
 
-    const NAME: &'static str = "CreateSubscriber";
+    const NAME: &'static str = OPERATION_NAME;
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SUBSCRIBER_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SUBSCRIBER_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
@@ -338,14 +341,10 @@ fn create(
         .into());
     };
     if bus.state != crate::state::BusLifecycleState::Active {
+        // The one sentence that error class is worded as: this operation, and
+        // the state it is served in. Nothing of the request or of the bus.
         return Err(CreateSubscriberErrorModeled::InvalidStateException(
-            InvalidStateException {
-                message: Some(format!(
-                    "event bus {} is in state {} and cannot accept a subscriber",
-                    bus.arn,
-                    bus.state.wire_value()
-                )),
-            },
+            crate::state::bus_not_active(OPERATION_NAME),
         )
         .into());
     }

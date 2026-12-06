@@ -237,14 +237,12 @@ fn publish(
         )
         .into());
     };
+    // A bus outside the states a publish is served in takes no event — the same
+    // guard, and so the same sentence, as the structured publish's.
     if !bus.accepts_events() {
-        return Err(PutRawEventsErrorModeled::InvalidStateException(InvalidStateException {
-            message: Some(format!(
-                "event bus {} is in state {} and cannot accept events",
-                bus.arn,
-                bus.state.wire_value()
-            )),
-        })
+        return Err(PutRawEventsErrorModeled::InvalidStateException(
+            crate::state::bus_not_publishable(),
+        )
         .into());
     }
 

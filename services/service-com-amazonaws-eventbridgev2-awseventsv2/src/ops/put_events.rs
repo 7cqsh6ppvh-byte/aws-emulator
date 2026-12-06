@@ -222,14 +222,14 @@ fn publish(
         )
         .into());
     };
+    // A bus outside the states a publish is served in takes no event. The
+    // refusal is the one sentence that error class is worded as, naming the
+    // publish group and the states it is served in and nothing of this request
+    // or of the bus it addressed.
     if !bus.accepts_events() {
-        return Err(PutEventsErrorModeled::InvalidStateException(InvalidStateException {
-            message: Some(format!(
-                "event bus {} is in state {} and cannot accept events",
-                bus.arn,
-                bus.state.wire_value()
-            )),
-        })
+        return Err(PutEventsErrorModeled::InvalidStateException(
+            crate::state::bus_not_publishable(),
+        )
         .into());
     }
 

@@ -163,6 +163,9 @@ impl From<CreateEventSourceErrorModeled> for CreateEventSourceError {
     }
 }
 
+/// This operation's own name, as the one group its bus-state guard covers.
+const OPERATION_NAME: &str = "CreateEventSource";
+
 /// The `CreateEventSource` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -189,7 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     type Output = CreateEventSourceOutput;
     type Error = CreateEventSourceError;
 
-    const NAME: &'static str = "CreateEventSource";
+    const NAME: &'static str = OPERATION_NAME;
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_EVENT_SOURCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_EVENT_SOURCE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
@@ -437,14 +440,10 @@ fn reserve(
         ));
     };
     if bus.state != crate::state::BusLifecycleState::Active {
+        // The one sentence that error class is worded as: this operation, and
+        // the state it is served in. Nothing of the request or of the bus.
         return Err(CreateEventSourceErrorModeled::InvalidStateException(
-            InvalidStateException {
-                message: Some(format!(
-                    "event bus {} is in state {} and cannot accept an event source",
-                    bus.arn,
-                    bus.state.wire_value()
-                )),
-            },
+            crate::state::bus_not_active(OPERATION_NAME),
         ));
     }
     let bus_arn = bus.arn.clone();
