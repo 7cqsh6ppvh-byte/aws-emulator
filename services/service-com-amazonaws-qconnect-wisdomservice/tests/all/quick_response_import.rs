@@ -1039,7 +1039,7 @@ async fn a_start_this_endpoint_cannot_serve_is_refused() {
             other_upload_id,
             400,
             "ValidationException",
-            "Invalid Upload Id".to_string(),
+            "Invalid uploadId".to_string(),
         ),
         (
             "an upload whose URL has expired",
@@ -1194,13 +1194,13 @@ async fn a_read_of_an_import_job_another_knowledge_base_holds_is_not_found() {
             "a job id nothing was ever started under",
             knowledge_base.clone(),
             ABSENT_UUID.to_string(),
-            "ImportJob does not exist.",
+            "Import job does not exist",
         ),
         (
             "another knowledge base's job",
             other.clone(),
             import_job_id.clone(),
-            "ImportJob does not exist.",
+            "Import job does not exist",
         ),
         (
             "a knowledge base this account does not hold",

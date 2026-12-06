@@ -4,14 +4,13 @@
 //! `CreateContent` and `UpdateContent` with, driven over HTTP through the same router the
 //! production emulator mounts.
 //!
-//! The rule under test: an `uploadId` the endpoint holds NO live upload for — one no
-//! `StartContentUpload` ever issued, whatever its spelling, and one whose URL has expired
-//! or whose knowledge base is gone — is refused `ValidationException` (HTTP 400) with the
-//! endpoint's fixed sentence for that class, which names the member the way the model
-//! spells it; an `uploadId` that IS a live upload of this endpoint, but of ANOTHER
-//! knowledge base than the route addresses, is refused with that condition's own fixed
-//! sentence; and a live upload of the addressed knowledge base is accepted. Every refusal
-//! leaves the addressed content exactly as it was — same revision, same served asset.
+//! The rule under test: an `uploadId` that is NOT a live upload of the knowledge base the
+//! route addresses — one no `StartContentUpload` ever issued, whatever its spelling, one
+//! whose URL has expired, one whose knowledge base is gone, and one issued under ANOTHER
+//! knowledge base — is refused `ValidationException` (HTTP 400) with the endpoint's ONE
+//! fixed sentence for that class, which names the member the way the model spells it; and a
+//! live upload of the addressed knowledge base is accepted. Every refusal leaves the
+//! addressed content exactly as it was — same revision, same served asset.
 //!
 //! Each assertion is made over a TABLE whose rows differ in HOW the pointer misses and in
 //! the FORM of the id, and over both operations that read a pointer, rather than over one
@@ -52,10 +51,9 @@ const TYPE_TEXT: &str = "text/plain";
 /// well as the short spellings.
 const UPLOAD_ID_MAX_LENGTH: usize = 1200;
 
-/// The two fixed sentences this endpoint words the upload-pointer refusal with, written out
+/// The one fixed sentence this endpoint words the upload-pointer refusal with, written out
 /// here rather than imported from the implementation so the assertions pin the wire text.
 const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
-const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -367,7 +365,7 @@ async fn an_upload_pointer_that_is_not_live_for_this_knowledge_base_is_refused_w
         Row {
             case: "a live pointer of another knowledge base",
             upload_id: foreign_upload,
-            message: MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE,
+            message: MESSAGE_INVALID_UPLOAD_ID,
         },
     ];
 

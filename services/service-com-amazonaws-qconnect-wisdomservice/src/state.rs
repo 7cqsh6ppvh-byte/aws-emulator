@@ -1341,9 +1341,13 @@ pub const MESSAGE_RECOMMENDATION_NOT_PROCESSED: &str = "Could not process recomm
 
 /// The fixed text of the modelled `ValidationException` a `CreateContent`, an
 /// `UpdateContent` or a `StartImportJob` naming an `uploadId` that is NOT a live upload
-/// pointer of this endpoint — one no `StartContentUpload` ever issued, or one whose URL
-/// has expired — is refused with: the sentence the recorded answer of this endpoint
-/// carries for that class.
+/// pointer of the knowledge base the route addresses — one no `StartContentUpload` ever
+/// issued, one whose URL has expired, or one issued under ANOTHER knowledge base — is
+/// refused with: the sentence the recorded answer of this endpoint carries for that class.
+///
+/// ONE sentence for the whole class: the recorded answers show this endpoint wording every
+/// `uploadId` it cannot work from the same way, so the condition that held is not read back
+/// out of the text and no call site words it differently.
 ///
 /// Entirely FIXED text: it carries nothing from the request and nothing from the store,
 /// and it names the member exactly as the model spells it (`uploadId`, lowerCamelCase)
@@ -1352,17 +1356,6 @@ pub const MESSAGE_RECOMMENDATION_NOT_PROCESSED: &str = "Could not process recomm
 /// (`services/service-com-amazonaws-wisdom-wisdomservice/src/state.rs`), so a client cannot
 /// read a different sentence depending on which model it addressed.
 pub const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
-
-/// The fixed text of the modelled `ValidationException` one of those calls is refused with
-/// when the `uploadId` IS a live upload pointer of this endpoint, but one started under a
-/// knowledge base OTHER than the one the route addresses.
-///
-/// A pointer that resolves to another knowledge base is a different condition from one
-/// that resolves to no live upload at all — the first is a receipt this endpoint issued
-/// and can read, the second is not — and the recorded answers word the two with different
-/// sentences, so they are kept apart here rather than collapsed into one text. Entirely
-/// FIXED text as well, and worded identically by the Wisdom view of this endpoint.
-pub const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The fixed text the recorded answers of this service's TAGGING endpoints carry for a
 /// `resourceArn` that names no resource of this account — the one sentence the whole
@@ -3706,28 +3699,22 @@ impl ComAmazonawsQconnectWisdomserviceState {
     /// The live upload an `uploadId` names for the knowledge base a content-plane call
     /// addressed, or the fixed sentence that call is refused with.
     ///
-    /// THREE outcomes, not two: a pointer this store holds under the addressed knowledge
-    /// base whose URL has not expired is the asset the call works from; a pointer that
-    /// resolves to a live upload of ANOTHER knowledge base is refused with
-    /// [`MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE`]; and an id that resolves to no
-    /// live upload at all — one never issued, or one whose URL has expired, whether or
-    /// not the slot has been reclaimed yet — is refused with
-    /// [`MESSAGE_INVALID_UPLOAD_ID`]. Every call that takes an `uploadId` judges it here,
-    /// so the whole surface words the two conditions alike.
+    /// A pointer this store holds under the addressed knowledge base whose URL has not
+    /// expired is the asset the call works from; every other `uploadId` — one never issued,
+    /// one whose URL has expired whether or not the slot has been reclaimed yet, and one
+    /// issued under another knowledge base — is refused with the one sentence this endpoint
+    /// words the class with ([`MESSAGE_INVALID_UPLOAD_ID`]). Every call that takes an
+    /// `uploadId` judges it here, so the whole surface words the class alike.
     pub fn live_content_upload(
         &self,
         upload_id: &str,
         knowledge_base_id: &str,
         now: SystemTime,
     ) -> Result<&ContentUpload, &'static str> {
-        match self
-            .content_upload(upload_id)
+        self.content_upload(upload_id)
             .filter(|upload| !upload.has_expired(now))
-        {
-            Some(upload) if upload.knowledge_base_id == knowledge_base_id => Ok(upload),
-            Some(_) => Err(MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE),
-            None => Err(MESSAGE_INVALID_UPLOAD_ID),
-        }
+            .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
+            .ok_or(MESSAGE_INVALID_UPLOAD_ID)
     }
 
     /// The upload an `uploadId` names, for the plane that writes its bytes.

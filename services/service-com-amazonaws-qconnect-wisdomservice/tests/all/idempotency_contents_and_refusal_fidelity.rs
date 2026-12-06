@@ -729,8 +729,8 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
     emulator.expire_upload(&expired_upload);
 
     // Each row: the case, the `uploadId` it names, and the fixed sentence this endpoint
-    // words that condition with — a pointer it holds no live upload for at all is worded
-    // differently from one it holds under ANOTHER knowledge base.
+    // words that condition with — ONE sentence for the whole class, however the pointer
+    // misses: never issued, another knowledge base's, or expired.
     let table = [
         (
             "an uploadId this service never issued",
@@ -740,7 +740,7 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
         (
             "an uploadId of another knowledge base",
             foreign_upload,
-            "Invalid Upload Id",
+            "Invalid uploadId",
         ),
         (
             "an uploadId whose URL has expired",

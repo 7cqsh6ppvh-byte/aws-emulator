@@ -117,11 +117,18 @@ pub fn message_missing_import_headers(received: &[String]) -> String {
 }
 
 /// The fixed text a request that names an import job this knowledge base does not hold is
-/// refused with (HTTP 404 `ResourceNotFoundException`), worded as this endpoint words the
-/// other not-found resources of this service ([`MESSAGE_QUICK_RESPONSE_NOT_FOUND`],
-/// [`MESSAGE_CONTENT_NOT_FOUND`]), with the resource token spelled as the API names the
-/// resource.
-pub const MESSAGE_IMPORT_JOB_NOT_FOUND: &str = "ImportJob does not exist.";
+/// refused with (HTTP 404 `ResourceNotFoundException`): the sentence the recorded answer of
+/// this endpoint carries for that class, as that answer words it.
+///
+/// Read rather than derived: each not-found class of this endpoint carries its OWN recorded
+/// sentence ([`MESSAGE_KNOWLEDGE_BASE_NOT_FOUND`], [`MESSAGE_CONTENT_NOT_FOUND`]), so this
+/// one is taken from the recorded answer for the import job rather than built from another
+/// class's sentence by dropping the model's shape name into it — the resource is named in
+/// prose ("Import job"), and the recorded sentence ends without a full stop.
+///
+/// Entirely FIXED text: it carries neither the requested `importJobId` nor the knowledge
+/// base's label, which travel in `ResourceNotFoundException`'s own `resourceName` member.
+pub const MESSAGE_IMPORT_JOB_NOT_FOUND: &str = "Import job does not exist";
 
 /// The most import jobs one knowledge base holds at a time; a start past it is refused with
 /// the modelled `ServiceQuotaExceededException` (HTTP 402), which `StartImportJob`

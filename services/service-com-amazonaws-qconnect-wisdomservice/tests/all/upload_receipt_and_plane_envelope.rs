@@ -96,12 +96,10 @@ const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated do
 const ACCESS_DENIED_CODE: &str = "AccessDenied";
 const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
-/// The two sentences the modelled refusal of an `uploadId` that is no live upload of the
-/// addressed knowledge base carries: fixed texts that name neither the id nor the knowledge
-/// base. A pointer this endpoint holds no live upload for at all is worded differently from
-/// one it holds under ANOTHER knowledge base.
+/// The one sentence the modelled refusal of an `uploadId` that is no live upload of the
+/// addressed knowledge base carries: fixed text that names neither the id nor the knowledge
+/// base, and is the same however the pointer misses.
 const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
-const MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE: &str = "Invalid Upload Id";
 
 /// The sentence the object store answers a request presented after its own window has passed
 /// with — the class the plane words the same way for a write past the upload's `urlExpiry`.
@@ -527,7 +525,7 @@ async fn one_uploaded_asset_backs_every_content_created_from_it() {
         (
             "an uploadId of another knowledge base",
             foreign_upload,
-            MESSAGE_UPLOAD_ID_OF_ANOTHER_KNOWLEDGE_BASE,
+            MESSAGE_INVALID_UPLOAD_ID,
         ),
     ];
     for (case, named, message) in rows {
