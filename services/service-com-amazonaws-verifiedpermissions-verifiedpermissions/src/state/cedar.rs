@@ -1357,7 +1357,148 @@ fn check_len(len: usize, path: &str) -> Result<(), InvalidInput> {
     Ok(())
 }
 
-/// One `AttributeValue` as Cedar's JSON value form.
+/// What a submitted Cedar VALUE denotes, BORROWED out of whichever generated
+/// union carried it.
+///
+/// An entity's `attributes` arrive as an `AttributeValue` and its Cedar `tags` as
+/// a `CedarTagValue` — two generated unions with the same members describing the
+/// same Cedar value grammar — so without a common description each would carry
+/// its own conversion and a rule added to one of them (a new arm, a different
+/// bound, a different escape) would not apply to the other, and the same
+/// submitted value would be graded differently depending on which member carried
+/// it. Both unions borrow into this one shape through [`DescribesCedarValue`],
+/// and [`value_to_cedar_json`] is the ONE place that decides what either becomes
+/// — the same seam [`crate::ops::IdentityProviderDescription`] is for the two
+/// unions that describe an identity provider.
+///
+/// `V` is the union the value came from, which is also the union its set elements
+/// and record members come from: the grammar is self-recursive, so one
+/// description type covers a value and everything nested inside it.
+#[derive(Debug)]
+pub enum CedarValueDescription<'a, V> {
+    /// `boolean`.
+    Boolean(bool),
+    /// `long`.
+    Long(i64),
+    /// `string`.
+    String(&'a str),
+    /// `set`: values of the same grammar, one level deeper.
+    Set(&'a [V]),
+    /// `record`: named values of the same grammar, one level deeper.
+    Record(&'a HashMap<String, V>),
+    /// `entityIdentifier`: a reference to another entity.
+    Entity(&'a EntityIdentifier),
+    /// One of the extension-valued arms, with the argument the request wrote.
+    Extension {
+        /// Which extension value this is.
+        extension: CedarExtension,
+        /// Its argument, still as submitted — Cedar parses it.
+        argument: &'a str,
+    },
+}
+
+/// One Cedar EXTENSION value a submitted value can denote.
+///
+/// The arms are the extension-valued members both value unions declare
+/// (`smithy_query(query="shape", shape="AttributeValue,CedarTagValue")`) and are
+/// named after those members; which Cedar function constructs each one is decided
+/// in [`CedarExtension::cedar_function`], once for both unions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CedarExtension {
+    /// `ipaddr`.
+    IpAddr,
+    /// `decimal`.
+    Decimal,
+    /// `datetime`.
+    Datetime,
+    /// `duration`.
+    Duration,
+}
+
+impl CedarExtension {
+    /// The Cedar extension function that constructs this value, which is the name
+    /// the `__extn` escape carries.
+    fn cedar_function(self) -> &'static str {
+        match self {
+            Self::IpAddr => "ip",
+            Self::Decimal => "decimal",
+            Self::Datetime => "datetime",
+            Self::Duration => "duration",
+        }
+    }
+}
+
+/// A generated union that describes one Cedar value.
+///
+/// The two impls below are the only per-union code there is: each one BORROWS its
+/// own union's arms into [`CedarValueDescription`] and decides nothing — no
+/// bound, no escape, no refusal — so the rules all live in
+/// [`value_to_cedar_json`].
+pub trait DescribesCedarValue: Sized {
+    /// This union's value, as the shared conversion reads it.
+    fn value_description(&self) -> CedarValueDescription<'_, Self>;
+}
+
+impl DescribesCedarValue for AttributeValue {
+    fn value_description(&self) -> CedarValueDescription<'_, Self> {
+        match self {
+            Self::Boolean(b) => CedarValueDescription::Boolean(*b),
+            Self::Long(n) => CedarValueDescription::Long(*n),
+            Self::String(s) => CedarValueDescription::String(s),
+            Self::Set(items) => CedarValueDescription::Set(items),
+            Self::Record(members) => CedarValueDescription::Record(members),
+            Self::entityIdentifier(entity) => CedarValueDescription::Entity(entity),
+            Self::Ipaddr(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::IpAddr,
+                argument: v,
+            },
+            Self::Decimal(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Decimal,
+                argument: v,
+            },
+            Self::Datetime(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Datetime,
+                argument: v,
+            },
+            Self::Duration(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Duration,
+                argument: v,
+            },
+        }
+    }
+}
+
+impl DescribesCedarValue for CedarTagValue {
+    fn value_description(&self) -> CedarValueDescription<'_, Self> {
+        match self {
+            Self::Boolean(b) => CedarValueDescription::Boolean(*b),
+            Self::Long(n) => CedarValueDescription::Long(*n),
+            Self::String(s) => CedarValueDescription::String(s),
+            Self::Set(items) => CedarValueDescription::Set(items),
+            Self::Record(members) => CedarValueDescription::Record(members),
+            Self::entityIdentifier(entity) => CedarValueDescription::Entity(entity),
+            Self::Ipaddr(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::IpAddr,
+                argument: v,
+            },
+            Self::Decimal(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Decimal,
+                argument: v,
+            },
+            Self::Datetime(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Datetime,
+                argument: v,
+            },
+            Self::Duration(v) => CedarValueDescription::Extension {
+                extension: CedarExtension::Duration,
+                argument: v,
+            },
+        }
+    }
+}
+
+/// One submitted Cedar value as Cedar's JSON value form, whichever union carried
+/// it ([`DescribesCedarValue`]).
 ///
 /// The scalar arms map straight onto JSON; an entity reference and each extension
 /// value (`ipaddr`, `decimal`, `datetime`, `duration`) use Cedar's `__entity` /
@@ -1366,77 +1507,39 @@ fn check_len(len: usize, path: &str) -> Result<(), InvalidInput> {
 ///
 /// `depth` is this value's nesting level and `path` is the JSON pointer of the
 /// member that carries it, which a refusal names; a set or record recurses one
-/// level deeper and is refused at [`MAX_VALUE_DEPTH`].
-pub fn attribute_value_to_cedar_json(
-    value: &AttributeValue,
+/// level deeper and is refused at [`MAX_VALUE_DEPTH`], and its length is bounded
+/// by [`MAX_COLLECTION_LEN`].
+pub fn value_to_cedar_json<V: DescribesCedarValue>(
+    value: &V,
     depth: usize,
     path: &str,
 ) -> Result<serde_json::Value, InvalidInput> {
     check_depth(depth, path)?;
-    Ok(match value {
-        AttributeValue::Boolean(b) => serde_json::Value::Bool(*b),
-        AttributeValue::Long(n) => serde_json::Value::from(*n),
-        AttributeValue::String(s) => serde_json::Value::String(s.clone()),
-        AttributeValue::Set(items) => {
+    Ok(match value.value_description() {
+        CedarValueDescription::Boolean(b) => serde_json::Value::Bool(b),
+        CedarValueDescription::Long(n) => serde_json::Value::from(n),
+        CedarValueDescription::String(s) => serde_json::Value::String(s.to_string()),
+        CedarValueDescription::Set(items) => {
             check_len(items.len(), path)?;
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                out.push(attribute_value_to_cedar_json(item, depth + 1, path)?);
+                out.push(value_to_cedar_json(item, depth + 1, path)?);
             }
             serde_json::Value::Array(out)
         }
-        AttributeValue::Record(members) => {
+        CedarValueDescription::Record(members) => {
             check_len(members.len(), path)?;
             let mut out = serde_json::Map::new();
-            for (key, value) in members {
-                out.insert(
-                    key.clone(),
-                    attribute_value_to_cedar_json(value, depth + 1, path)?,
-                );
+            for (key, member) in members {
+                out.insert(key.clone(), value_to_cedar_json(member, depth + 1, path)?);
             }
             serde_json::Value::Object(out)
         }
-        AttributeValue::entityIdentifier(entity) => entity_ref_json(entity),
-        AttributeValue::Ipaddr(v) => extn_json("ip", v),
-        AttributeValue::Decimal(v) => extn_json("decimal", v),
-        AttributeValue::Datetime(v) => extn_json("datetime", v),
-        AttributeValue::Duration(v) => extn_json("duration", v),
-    })
-}
-
-/// One `CedarTagValue` as Cedar's JSON value form. Same value grammar, and the
-/// same depth and length bounds, as [`attribute_value_to_cedar_json`].
-pub fn tag_value_to_cedar_json(
-    value: &CedarTagValue,
-    depth: usize,
-    path: &str,
-) -> Result<serde_json::Value, InvalidInput> {
-    check_depth(depth, path)?;
-    Ok(match value {
-        CedarTagValue::Boolean(b) => serde_json::Value::Bool(*b),
-        CedarTagValue::Long(n) => serde_json::Value::from(*n),
-        CedarTagValue::String(s) => serde_json::Value::String(s.clone()),
-        CedarTagValue::Set(items) => {
-            check_len(items.len(), path)?;
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(tag_value_to_cedar_json(item, depth + 1, path)?);
-            }
-            serde_json::Value::Array(out)
-        }
-        CedarTagValue::Record(members) => {
-            check_len(members.len(), path)?;
-            let mut out = serde_json::Map::new();
-            for (key, value) in members {
-                out.insert(key.clone(), tag_value_to_cedar_json(value, depth + 1, path)?);
-            }
-            serde_json::Value::Object(out)
-        }
-        CedarTagValue::entityIdentifier(entity) => entity_ref_json(entity),
-        CedarTagValue::Ipaddr(v) => extn_json("ip", v),
-        CedarTagValue::Decimal(v) => extn_json("decimal", v),
-        CedarTagValue::Datetime(v) => extn_json("datetime", v),
-        CedarTagValue::Duration(v) => extn_json("duration", v),
+        CedarValueDescription::Entity(entity) => entity_ref_json(entity),
+        CedarValueDescription::Extension {
+            extension,
+            argument,
+        } => extn_json(extension.cedar_function(), argument),
     })
 }
 
@@ -1508,7 +1611,7 @@ pub fn context_to_cedar_json(
             check_len(map.len(), path)?;
             let mut out = serde_json::Map::new();
             for (key, value) in map {
-                out.insert(key.clone(), attribute_value_to_cedar_json(value, 1, path)?);
+                out.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
             }
             Ok(serde_json::Value::Object(out))
         }
@@ -1730,7 +1833,7 @@ fn entity_item_members_to_cedar_json(
         let path = paths::ENTITY_ITEM_ATTRIBUTES;
         check_len(given.len(), path)?;
         for (key, value) in given {
-            attrs.insert(key.clone(), attribute_value_to_cedar_json(value, 1, path)?);
+            attrs.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
         }
     }
     entity.insert("attrs".to_string(), serde_json::Value::Object(attrs));
@@ -1752,7 +1855,7 @@ fn entity_item_members_to_cedar_json(
         check_len(given.len(), path)?;
         let mut tags = serde_json::Map::new();
         for (key, value) in given {
-            tags.insert(key.clone(), tag_value_to_cedar_json(value, 1, path)?);
+            tags.insert(key.clone(), value_to_cedar_json(value, 1, path)?);
         }
         entity.insert("tags".to_string(), serde_json::Value::Object(tags));
     }
