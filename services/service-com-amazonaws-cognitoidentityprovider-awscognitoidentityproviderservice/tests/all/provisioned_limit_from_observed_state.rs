@@ -7,15 +7,14 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so a
-//! rate inside the account's range for the limit is an accepted write — the rate
-//! the limit is ALREADY ENFORCED at included, the current provisioned rate a
-//! read of it reports: writing that same rate back is accepted and leaves the
-//! limit exactly where the read found it, with the answer carrying the `Limit`
-//! structure at that rate. That holds in both states a rate in
-//! force can come from — a rate a provisioning stored, and the rate the category
-//! includes, which Amazon Cognito enforces until the account provisions more —
-//! so a reconciliation loop that writes back what it just read converges rather
-//! than failing. The rate beside it is an adjustment and is stored as well. The
+//! rate inside the account's range for the limit is an accepted write unless the
+//! account has ALREADY provisioned it: the rate a read reports is the rate the
+//! limit is enforced at, which the account itself asked for only once an
+//! adjustment stored it — so writing that value back provisions it where the
+//! category merely includes it, and adjusts nothing, and is refused
+//! `InvalidParameterException`, where the account's own provisioning put it
+//! there. Either way the limit stands exactly where the read found it. The rate
+//! beside it is an adjustment and is stored. The
 //! refusals are the rates outside the range, among them a rate past
 //! the account's Service Quotas ceiling, a quota excess; a refusal stores
 //! nothing.
@@ -33,18 +32,18 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_reapplied, assert_stored, granted_increase, provision, rate_in_force, read_back,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
     router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 use super::provisioned_limits::above_ceiling_message;
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_written_back_and_accepted() {
+async fn the_rate_a_read_reports_is_written_back_and_decided_on_who_put_it_in_force() {
     // The apply configuration tooling, retries and reconciliation loops
     // perform: read the limit, then write back exactly the rate the read
-    // reported. That rate is inside the account's range whichever state it
-    // came from, so the write is accepted and the limit stands
-    // where it stood. The rows vary the limit and
+    // reported. Where the account provisioned that rate the write adjusts
+    // nothing and is refused; where the limit merely includes it the write is
+    // what provisions it and is stored. The rows vary the limit and
     // the state the rate in force comes from, so the reported rate is the
     // category's included rate in half of them and a rate the account
     // provisioned in the others.
@@ -91,8 +90,12 @@ async fn the_rate_a_read_reports_is_written_back_and_accepted() {
             }
 
             // The write the issue is about: the rate the read reported goes back
-            // in, and is accepted.
-            assert_reapplied(&router, &case, category, observed, &reported).await;
+            // in, decided on whether the ACCOUNT had provisioned it.
+            if provisioned_first {
+                assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
+            } else {
+                assert_stored(&router, &case, category, observed).await;
+            }
 
             // The control: the rate beside it is an adjustment, and comes back
             // in the required `Limit` structure and out of the next read.

@@ -8,17 +8,18 @@
 //! a specific API category. The value must be between the default limit and your
 //! account-level maximum limit in Service Quotas" (this service's model), so
 //! every rate inside the account's range for the identified limit is stored and
-//! answered as the limit's `ProvisionedLimitValue` — the rate the limit is
-//! already enforced at included, whether an adjustment put it there or the
-//! category includes it — and a rate above the account's Service Quotas ceiling
-//! is the quota refusal, which stores nothing.
+//! answered as the limit's `ProvisionedLimitValue` once — a repeat of the rate
+//! the account has already provisioned adjusts nothing and is refused
+//! `InvalidParameterException`, leaving the limit where it stands — and a rate
+//! above the account's Service Quotas ceiling is the quota refusal, which stores
+//! nothing.
 //!
 //! What this suite adds to the ones beside it is the SEQUENCE a client runs: it
 //! reads the limit, writes back exactly the rate the read reported (the apply
 //! every reconciler, IaC provider and console apply makes, whether or not the
 //! value differs), and only then asks for a rate past the account's ceiling —
-//! so the quota refusal is asserted on an account whose rate in force a
-//! convergent write just confirmed, and the limit is read again afterwards to
+//! so the quota refusal is asserted on an account whose rate in force an apply
+//! just put there, and the limit is read again afterwards to
 //! show that refusal moved nothing.
 //!
 //! The rows span what the rule generalises over: the limit (every API category
@@ -42,14 +43,14 @@ use super::provisioned_limit_reapply::{
     granted_increase, provision, rate_in_force, read_back, rendered, router_and_engine,
     FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
-use super::provisioned_limits::above_ceiling_message;
+use super::provisioned_limits::{above_ceiling_message, SAME_AS_PROVISIONED_MESSAGE};
 
 /// How many times the apply is repeated: more than twice, so the answer is
 /// asserted beyond the first repeat.
 const APPLIES: usize = 3;
 
 #[tokio::test]
-async fn an_apply_of_the_rate_a_read_reported_converges_and_the_quota_refusal_is_reachable_after_it()
+async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_is_reachable_after_it()
 {
     for increase in [0, GRANTED_INCREASE] {
         for category in cognito_idp::state::API_CATEGORIES {
@@ -91,19 +92,37 @@ async fn an_apply_of_the_rate_a_read_reported_converges_and_the_quota_refusal_is
                     "case {case:?}: the read must render the limit at that rate, got {baseline}"
                 );
 
-                // The apply itself, repeated: a rate inside the range is stored
-                // and echoed every time, so the second apply of a configuration
-                // answers what the first one did.
+                // The apply itself, repeated: the first one stores the rate it
+                // asks for, and every apply after it repeats the rate the
+                // account now holds and is refused, so a second apply of the
+                // same configuration reports that there was nothing to do.
                 let requested = target.unwrap_or(reported);
                 for apply in 1..=APPLIES {
                     let case = format!("{case} (apply {apply} of {APPLIES}, rate {requested})");
                     let (status, answered) = provision(&router, category.name, requested).await;
-                    assert_eq!(
-                        (status, answered.get("Limit")),
-                        (200, Some(&rendered(category, requested))),
-                        "case {case:?}: an apply of a rate inside the account's range must \
-                         answer the limit at that rate, got {status} with {answered}"
-                    );
+                    if apply == 1 {
+                        assert_eq!(
+                            (status, answered.get("Limit")),
+                            (200, Some(&rendered(category, requested))),
+                            "case {case:?}: the first apply of a rate inside the account's range \
+                             must answer the limit at that rate, got {status} with {answered}"
+                        );
+                    } else {
+                        assert_eq!(
+                            (
+                                status,
+                                error_code(&answered),
+                                error_message(&answered).to_string()
+                            ),
+                            (
+                                400,
+                                "InvalidParameterException",
+                                SAME_AS_PROVISIONED_MESSAGE.to_string()
+                            ),
+                            "case {case:?}: an apply of the rate the account provisioned adjusts \
+                             nothing, got {status} with {answered}"
+                        );
+                    }
                     let after = read_back(&router, &case, category.name).await;
                     assert_eq!(
                         after,

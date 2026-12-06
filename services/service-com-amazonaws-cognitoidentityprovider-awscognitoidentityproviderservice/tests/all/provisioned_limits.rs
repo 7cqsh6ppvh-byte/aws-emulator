@@ -11,13 +11,13 @@
 //! additional cost beside the rate Amazon Cognito currently ENFORCES for the
 //! account — the rate an adjustment provisioned, or the included rate itself
 //! while the account has provisioned nothing — and changes nothing.
-//! `UpdateProvisionedLimit` stores EVERY rate in the account's range, the
+//! `UpdateProvisionedLimit` stores a rate in the account's range, the
 //! range running from the limit's included rate up to the account's Service
-//! Quotas ceiling for that limit — the rate the limit is already enforced at
-//! included, so writing back the rate a read just reported leaves the limit at
-//! that rate. Only a rate OUTSIDE the
-//! range is refused: below the included rate it is a malformed parameter, above
-//! the ceiling a quota excess naming the rate asked for and the ceiling it
+//! Quotas ceiling for that limit, UNLESS the account has already provisioned
+//! exactly that rate, which is refused as a request that adjusts nothing. A
+//! rate OUTSIDE the
+//! range is refused too: below the included rate it is a malformed parameter,
+//! above the ceiling a quota excess naming the rate asked for and the ceiling it
 //! passed. A refused request stores nothing.
 //!
 //! Stated plainly, because it decides how the tests below reach a provisioned
@@ -605,15 +605,23 @@ async fn an_account_with_no_increase_has_the_included_rate_as_its_ceiling() {
             "case {case:?}: the read must render the stored limit, got {reported}"
         );
 
-        // And now that the limit reports that rate in force, asking for it again
-        // is accepted and leaves it there.
+        // And now that the ACCOUNT has provisioned that rate, asking for it
+        // again adjusts nothing and is refused, leaving the limit there.
         let case = format!("{} asked for that rate again", limit.category);
-        let (status, answered) = provision(&router, limit.category, ceiling).await;
+        let (status, payload) = provision(&router, limit.category, ceiling).await;
         assert_eq!(
-            (status, answered.get("Limit")),
-            (200, Some(&rendered(limit, ceiling))),
-            "case {case:?}: repeating the rate in force is an accepted write, got \
-             {status} with {answered}"
+            (
+                status,
+                error_code(&payload),
+                error_message(&payload).to_string()
+            ),
+            (
+                400,
+                "InvalidParameterException",
+                SAME_AS_PROVISIONED_MESSAGE.to_string()
+            ),
+            "case {case:?}: repeating the rate the account provisioned adjusts nothing, got \
+             {status} with {payload}"
         );
         let reported = read_back(&router, &case, limit.category).await;
         assert_eq!(
@@ -625,13 +633,14 @@ async fn an_account_with_no_increase_has_the_included_rate_as_its_ceiling() {
 }
 
 #[tokio::test]
-async fn the_rate_a_read_reports_is_written_back_unchanged() {
+async fn the_rate_a_read_reports_is_written_back_once() {
     // The two states a limit reports from, which is what the rows vary: one
     // nothing has provisioned, where the rate the limit reports in force is the
-    // rate the category includes, and one a provisioning stored a rate on, where
-    // it is the account's own rate. Either way the value a read REPORTS is a rate
-    // inside the account's range, so writing it back is accepted and answers the
-    // limit at that same rate, and the neighbouring rate inside the range is the
+    // rate the category includes and no account has set it, and one a
+    // provisioning stored a rate on, where it is the account's OWN rate. Writing
+    // the reported rate back provisions it in the first state and adjusts
+    // nothing in the second, so the first write is stored and the second refused;
+    // the neighbouring rate inside the range is the
     // control: it moves the limit and is stored too. Every limit this
     // account holds is driven through both states, so the rule is asserted over
     // categories with different included rates rather than over one.
@@ -675,17 +684,36 @@ async fn the_rate_a_read_reports_is_written_back_unchanged() {
                 );
             }
 
-            // The rate the read reports goes back in, and is accepted whichever
-            // state it came from.
+            // The rate the read reports goes back in. Where the account had
+            // provisioned it, the write adjusts nothing and is refused; where
+            // the limit merely INCLUDES it, this write is what provisions it and
+            // is stored.
             let (status, answered) = provision(&router, limit.category, in_force).await;
-            assert_eq!(
-                (status, answered.get("Limit")),
-                (200, Some(&rendered(limit, in_force))),
-                "case {case:?}: writing back the rate in force {in_force} must answer the \
-                 limit at that rate, got {status} with {answered}"
-            );
+            if provisioned_first {
+                assert_eq!(
+                    (
+                        status,
+                        error_code(&answered),
+                        error_message(&answered).to_string()
+                    ),
+                    (
+                        400,
+                        "InvalidParameterException",
+                        SAME_AS_PROVISIONED_MESSAGE.to_string()
+                    ),
+                    "case {case:?}: writing back the rate the account provisioned ({in_force}) \
+                     adjusts nothing, got {status} with {answered}"
+                );
+            } else {
+                assert_eq!(
+                    (status, answered.get("Limit")),
+                    (200, Some(&rendered(limit, in_force))),
+                    "case {case:?}: the first write of the included rate {in_force} must answer \
+                     the limit at that rate, got {status} with {answered}"
+                );
+            }
 
-            // The accepted write left the limit exactly where the read found it.
+            // Either way the limit stands exactly where the read found it.
             let after = read_back(&router, &case, limit.category).await;
             assert_eq!(
                 after,
@@ -876,6 +904,16 @@ pub fn below_included_message(requested: i64, included: i64) -> String {
 pub fn above_ceiling_message(requested: i64, ceiling: i64) -> String {
     format!("Requested value {requested} exceeds Service Quota ceiling of {ceiling}")
 }
+
+/// The one sentence a request for the rate the account has ALREADY provisioned
+/// is refused with: it names no category, no rate and no bound, so it is the
+/// same sentence for every limit and every rate.
+///
+/// Shared with the sibling suites that drive the same refusal
+/// (`provisioned_limit_reapply.rs` and the suites that reach it through that
+/// harness), so the sentence has one home in this test crate.
+pub const SAME_AS_PROVISIONED_MESSAGE: &str =
+    "Requested value is the same as the current provisioned limit";
 
 /// What a refusal says for a category value the service publishes no limit of:
 /// the class the definition looked it up under and the value itself.

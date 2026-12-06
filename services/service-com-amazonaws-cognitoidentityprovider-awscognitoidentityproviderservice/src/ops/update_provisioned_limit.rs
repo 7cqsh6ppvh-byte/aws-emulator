@@ -5,13 +5,14 @@
 //! Sets the provisioned request rate this account holds for the API category a
 //! limit definition identifies, and reports the limit as it now stands.
 //!
-//! Every rate within the account's range for the limit — at least the rate the
+//! A rate within the account's range for the limit — at least the rate the
 //! category includes at no additional cost, at most the account's maximum — is
-//! stored and echoed back, including the rate the limit is already enforced at:
-//! asking for that one leaves the limit at that rate, so re-applying the rate a
-//! read just reported is an accepted write. Only a rate outside the range is
-//! refused, and a refused request stores nothing, so the limit a later read
-//! reports is the one that was already in force.
+//! stored and echoed back, unless the account has ALREADY provisioned exactly
+//! that rate: such a request adjusts nothing and is refused instead, so a
+//! caller can tell a limit that already stands where it asked from one this
+//! call moved. A rate outside the range is refused on the bound it missed, and
+//! every refused request stores nothing, so the limit a later read reports is
+//! the one that was already in force.
 //!
 //! ## Shape of an operation
 //!
@@ -206,18 +207,20 @@ fn invalid_definition(failure: crate::state::LimitLookupFailure) -> UpdateProvis
     .into()
 }
 
-/// How this operation renders a rate it cannot provision.
+/// How this operation renders a rate it does not provision.
 ///
 /// A rate above the account's Service Quotas ceiling for the limit needs a
 /// quota increase, which is what `ServiceQuotaExceededException` reports: "The
 /// request exceeded your account's service quota. To increase your limit, use
 /// or submit a Service Quotas increase request" (this service's model).
 ///
-/// The other is a malformed PARAMETER — `InvalidParameterException`,
+/// The other two are a malformed PARAMETER — `InvalidParameterException`,
 /// "thrown when the Amazon Cognito service encounters an invalid parameter"
 /// (this service's model) — and nothing about the account: a rate below the
 /// rate the limit includes is under the bottom of the range this operation
-/// accepts.
+/// accepts, and the rate the account has already provisioned asks this
+/// operation to set a limit to where the account itself already set it, so the
+/// value the request carried is the parameter the caller has to change.
 fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
     use crate::state::RateRefusal;
     let message = Some(refusal.message());
@@ -227,7 +230,7 @@ fn refused(refusal: crate::state::RateRefusal) -> UpdateProvisionedLimitError {
                 ServiceQuotaExceededException { message },
             )
         }
-        RateRefusal::BelowFreeRate { .. } => {
+        RateRefusal::BelowFreeRate { .. } | RateRefusal::SameAsProvisioned => {
             UpdateProvisionedLimitErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message,
