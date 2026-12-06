@@ -3466,6 +3466,11 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon CodeGuru Profiler",
             codeguru_profiler_quotas(),
         ),
+        service(
+            "codeguru-reviewer",
+            "Amazon CodeGuru Reviewer",
+            codeguru_reviewer_quotas(),
+        ),
         service("codepipeline", "AWS CodePipeline", codepipeline_quotas()),
         service(
             "cognito-identity",
@@ -3543,6 +3548,13 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon DocumentDB (with MongoDB compatibility)",
             docdb_quotas(),
         ),
+        service(
+            // The ELASTIC-CLUSTER plane of Amazon DocumentDB, a service code of its own
+            // beside `docdb` with a catalog of its own.
+            "docdb-elastic",
+            "Amazon DocumentDB Elastic Clusters",
+            docdb_elastic_quotas(),
+        ),
         // The display name the integrated-service inventory reports for this code, which
         // is one unspaced word rather than the console's product name (see
         // [`SEED_SERVICE_CATALOG`]).
@@ -3583,6 +3595,9 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon Elastic Kubernetes Service (Amazon EKS)",
             eks_quotas(),
         ),
+        // The Model Context Protocol plane of Amazon EKS, a service code of its own beside
+        // `eks` that publishes its own request-rate quotas.
+        service("eks-mcp", "Amazon EKS MCP", eks_mcp_quotas()),
         service("elasticache", "Amazon ElastiCache", elasticache_quotas()),
         service(
             "elasticbeanstalk",
@@ -3604,12 +3619,33 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon EMR",
             vec![quota("Active clusters", 100.0)],
         ),
+        service(
+            "elemental-inference",
+            "AWS Elemental Inference",
+            elemental_inference_quotas(),
+        ),
+        service(
+            "emr-containers",
+            "Amazon EMR on EKS",
+            emr_containers_quotas(),
+        ),
+        service(
+            "entityresolution",
+            "AWS Entity Resolution",
+            entityresolution_quotas(),
+        ),
         service("es", "Amazon OpenSearch Service", es_quotas()),
         service(
             "events",
             "Amazon EventBridge (CloudWatch Events)",
             events_quotas(),
         ),
+        service(
+            "evidently",
+            "Amazon CloudWatch Evidently",
+            evidently_quotas(),
+        ),
+        service("fargate", "AWS Fargate", fargate_quotas()),
         service(
             "firehose",
             // The display name AWS's own Service Quotas data reports for this code,
@@ -3623,8 +3659,20 @@ fn seed_quota_catalog() -> Vec<CatalogService> {
             "Amazon Forecast",
             vec![quota("Datasets per account", 100.0)],
         ),
+        service(
+            "frauddetector",
+            "Amazon Fraud Detector",
+            frauddetector_quotas(),
+        ),
         service("fsx", "Amazon FSx", fsx_quotas()),
         service("gamelift", "Amazon GameLift Servers", gamelift_quotas()),
+        service(
+            // The streaming plane of GameLift, a service code of its own beside `gamelift`
+            // with a catalog of its own.
+            "gameliftstreams",
+            "Amazon GameLift Streams",
+            gameliftstreams_quotas(),
+        ),
         service("glacier", "Amazon Glacier", glacier_quotas()),
         service(
             "globalaccelerator",

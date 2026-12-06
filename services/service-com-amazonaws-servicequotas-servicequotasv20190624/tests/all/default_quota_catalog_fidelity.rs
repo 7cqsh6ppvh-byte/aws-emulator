@@ -328,6 +328,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("elasticache", "ElastiCache"),
     ("elasticfilesystem", "EFS"),
     ("elasticloadbalancing", "Elastic Load Balancing"),
+    // `AWS/Usage` publishes Amazon EMR on EKS's API call counts under the service's two
+    // words without the `Amazon` prefix, which is the dimension value the recorded
+    // default-quota listing of `emr-containers` carries on its throttle rows.
+    ("emr-containers", "EMR Containers"),
     ("events", "EventBridge"),
     // `AWS/Usage` publishes Amazon Data Firehose's API call counts under the service's
     // current display name, which the recorded default-quota listing of `firehose`
@@ -338,6 +342,9 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("fms", "Firewall Manager"),
     ("fsx", "FSx"),
     ("gamelift", "GameLift"),
+    // The streaming plane of GameLift publishes its per-location GPU counts under the
+    // plane's own display name, which is NOT the one the `gamelift` code's metrics carry.
+    ("gameliftstreams", "GameLift Streams"),
     ("glacier", "Glacier"),
     ("glue", "Glue"),
     ("imagebuilder", "EC2 Image Builder"),
