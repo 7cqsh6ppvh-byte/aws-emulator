@@ -533,6 +533,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal.into());
         }
 
+        // The graph is ADMITTED, so the references inside it are resolved into what the job
+        // will be encoded with: an output that names a preset is stored carrying that
+        // preset's encoder settings, read off the preset record as it stands now
+        // (`crate::state::settings_with_presets_resolved`). Resolved HERE, under the guard
+        // the job is stored through, because the job's effective settings are what this
+        // submission decided: a later edit or delete of the preset cannot change what an
+        // already submitted job runs, and every reader of the job reports the one graph.
+        //
+        // What this costs the guard is bounded by the graph the walk above already held to
+        // `crate::state::MAX_OUTPUTS_PER_JOB` outputs, one clone of a stored preset's own
+        // settings each — the same order as the clone of the settings graph the store
+        // takes below, and paid once per submission, never per read.
+        let settings = crate::state::settings_with_presets_resolved(settings, &state.presets);
+
         // The id, the clock-owed exit from SUBMITTED and the idempotency entry are all
         // owned by `accept_job`, which also enforces the store's `MAX_JOBS` ceiling, so
         // caller-driven growth is bounded.

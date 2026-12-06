@@ -1447,13 +1447,12 @@ async fn list_jobs_filters_orders_and_pages_over_the_store() {
             ids_in(Some("Default"), true),
         ),
         (
-            // "Provide a queue name to get back only jobs from that queue": this reader's
-            // member offers the name form alone, so an ARN narrows to the queue literally
-            // named by that whole value, which no queue is here.
+            // A queue is referenced in either form the service hands one back in, so the
+            // queue's ARN narrows to the same jobs its name does.
             // `tests/all/list_jobs_queue_filter.rs` is the suite for that rule.
-            "queue given as an ARN, a form this member does not offer",
+            "queue given as that queue's ARN",
             format!("queue={}&order=ASCENDING", arn("queues/queue-a")),
-            Vec::new(),
+            ids_in(Some("queue-a"), false),
         ),
         (
             "status SUBMITTED matches every job",

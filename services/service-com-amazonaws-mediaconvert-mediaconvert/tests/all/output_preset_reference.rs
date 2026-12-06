@@ -293,7 +293,10 @@ fn rows(custom: &str, system: &str) -> Vec<Row> {
 
 /// The name of a preset the SERVICE publishes, read through `ListPresets` so no case here
 /// hard-codes the built-in catalogue.
-async fn a_published_preset(emulator: &Emulator) -> String {
+///
+/// `pub(crate)` because the suite about what an accepted `Preset` reference RESOLVES to
+/// drives the published catalogue too.
+pub(crate) async fn a_published_preset(emulator: &Emulator) -> String {
     let listed = emulator.list_presets("listBy=SYSTEM").await;
     assert_eq!(
         listed.status, 200,
@@ -349,22 +352,59 @@ async fn fixtures(emulator: &Emulator) -> String {
     a_published_preset(emulator).await
 }
 
-/// Assert the stored graph reports, output by output, what the row's graph stated: a
-/// reference the service accepted is the one a reader sees.
-fn assert_outputs_round_trip(case: &str, groups: &[Vec<Value>], stored: &Value, label: &str) {
+/// The `ContainerSettings` of the preset `name`, out of the settings that preset holds
+/// (read back through `GetPreset` by the suite that owns that reader), so an expectation
+/// about what a preset supplied is the preset record's own settings rather than a second
+/// hand-written copy of them.
+async fn preset_container_settings(emulator: &Emulator, name: &str) -> Value {
+    super::job_output_preset_resolution::preset_settings(emulator, name)
+        .await
+        .get("containerSettings")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Assert the stored graph reports, output by output, the EFFECTIVE settings the service
+/// resolved the row's graph to: the `Preset` the submission stated, as it was sent, and the
+/// container settings the output is written with — its own, or, for a reader of a JOB,
+/// whose outputs resolve their `Preset` against the preset store when the job is created,
+/// the named preset's.
+async fn assert_outputs_round_trip(
+    emulator: &Emulator,
+    case: &str,
+    groups: &[Vec<Value>],
+    stored: &Value,
+    label: &str,
+    resolves_presets: bool,
+) {
     for (group, outputs) in groups.iter().enumerate() {
         for (index, sent) in outputs.iter().enumerate() {
             let pointer = format!("/{group}/outputs/{index}");
             let read = stored.pointer(&pointer).unwrap_or(&Value::Null);
-            for member in ["preset", "containerSettings"] {
-                let expected = sent.get(member).unwrap_or(&Value::Null);
-                let actual = read.get(member).unwrap_or(&Value::Null);
-                assert_eq!(
-                    actual, expected,
-                    "case {case:?} via {label}: expected {member} {expected} at {pointer}, \
-                     got {actual}"
-                );
-            }
+            let named = sent.get("preset").and_then(Value::as_str);
+            let expected = sent.get("preset").unwrap_or(&Value::Null);
+            let actual = read.get("preset").unwrap_or(&Value::Null);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} via {label}: expected preset {expected} at {pointer}, \
+                 got {actual}"
+            );
+            let expected = match (resolves_presets, named) {
+                (true, Some(preset)) => preset_container_settings(emulator, preset).await,
+                _ => sent
+                    .get("containerSettings")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            };
+            let actual = read
+                .get("containerSettings")
+                .cloned()
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} via {label}: expected containerSettings {expected} at \
+                 {pointer}, got {actual}"
+            );
         }
     }
 }
@@ -434,18 +474,24 @@ async fn an_output_states_its_encoder_settings_once_and_its_preset_must_resolve(
                 fetched.status, fetched.body
             );
             assert_outputs_round_trip(
+                &emulator,
                 case,
                 groups,
                 fetched.at("/job/settings/outputGroups"),
                 "GetJob",
-            );
+                true,
+            )
+            .await;
             let stored_template = emulator.get_job_template(UPDATED_TEMPLATE).await;
             assert_outputs_round_trip(
+                &emulator,
                 case,
                 groups,
                 stored_template.at("/jobTemplate/settings/outputGroups"),
                 "GetJobTemplate",
-            );
+                false,
+            )
+            .await;
         } else {
             for (operation, reply) in [
                 ("CreateJob", &job),

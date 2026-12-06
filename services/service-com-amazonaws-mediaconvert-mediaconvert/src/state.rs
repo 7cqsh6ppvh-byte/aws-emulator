@@ -51,6 +51,14 @@
 //!   [`JobRecord::next_hop`]), so a job's hopping history cannot outgrow the list the one
 //!   request that created it carried; `pending_hops` holds at most one entry per stored
 //!   job, so it is bounded by `MAX_JOBS` exactly as `pending_shares` is.
+//! * One settings graph carries at most [`MAX_OUTPUTS_PER_JOB`] outputs, held to by the one
+//!   walk every door handed such a graph takes
+//!   ([`ComAmazonawsMediaconvertMediaconvertState::output_groups_problem`]) before any
+//!   output of it is read. So the graph a job or a template stores is bounded, and so is
+//!   the resolution the graph a job is stored from is put through
+//!   ([`settings_with_presets_resolved`], one clone of the named preset's own stored
+//!   settings per output that names a preset): neither grows with what one request asks
+//!   for.
 //! * Every lookup is an O(log n) `BTreeMap` probe; no handler clones the whole store.
 //! * [`ComAmazonawsMediaconvertMediaconvertState::settle`] — the only work a reporting
 //!   operation onto job state does — touches ONLY the records whose due instant has
@@ -123,6 +131,7 @@ mod job_settlement;
 mod job_warnings;
 mod owed_job_deliveries;
 mod paging;
+mod preset_expansion;
 mod request_parameters;
 mod resource_id_format;
 mod system_catalog;
@@ -135,6 +144,7 @@ pub use job_run::*;
 pub use job_warnings::*;
 pub use owed_job_deliveries::*;
 pub use paging::*;
+pub use preset_expansion::*;
 pub use request_parameters::*;
 pub use resource_id_format::*;
 use system_catalog::*;
@@ -457,6 +467,26 @@ pub const MAX_JOB_TEMPLATES: usize = 1_000;
 /// capacity bound, as [`MAX_QUEUES`] is, refused with the same modelled
 /// `ServiceQuotaExceededException`.
 pub const MAX_PRESETS: usize = 1_000;
+
+/// How many outputs — counted over every entry of `OutputGroups` — one settings graph may
+/// carry before the door handed it refuses the request.
+///
+/// A CHOSEN bound, not a documented AWS quota, as [`MAX_JOBS_QUERY_TERMS`] is: neither
+/// `__listOfOutputGroup` nor `__listOfOutput` carries a length constraint, and the stored
+/// graph is what an output's `Preset` is RESOLVED into
+/// ([`settings_with_presets_resolved`]), so without it ONE request could ask for an
+/// unbounded number of per-output resolutions and store an unbounded multiple of the
+/// settings one preset holds. A hundred and fifty is far above any real transcode, whose
+/// renditions are a handful per job. Past it the refusal is the modelled
+/// `BadRequestException` — "a problem in the request", which a caller fixes by sending
+/// fewer outputs or splitting the transcode across jobs.
+///
+/// With it the whole cost of the resolution is bounded: at most `MAX_OUTPUTS_PER_JOB`
+/// outputs per graph, each materialising one clone of the `PresetSettings` the preset it
+/// names holds — itself bounded by the single `CreatePreset` request that stored that
+/// preset — so neither what one job retains nor what one response carries grows with what
+/// a caller asks for.
+pub const MAX_OUTPUTS_PER_JOB: usize = 150;
 
 /// How many per-region account endpoints this store mints before `DescribeEndpoints`
 /// refuses to mint another.
@@ -1065,16 +1095,22 @@ const ENDPOINT_PREFIX: &str = "mediaconvert";
 
 /// The queue name a caller named, whether they gave the name or the queue's ARN.
 ///
-/// For the members that accept either form: the `Queue` a job or a template is created or
-/// updated with (read back as the referenced queue's ARN, [`queue_reference_view`]),
-/// `SearchJobs`' `queue` ("Provide a queue name, or a queue ARN, to return only jobs from
-/// that queue") and a jobs query's `queue` filter key ("Your Queue's name or ARN"). A
-/// member whose documentation offers the NAME form alone is NOT reduced here —
-/// `ListJobs`' `queue` ("Provide a queue name to get back only jobs from that queue") and
-/// `GetQueue`'s `Name` read the value as sent — because a queue's name is stored exactly
-/// as its creator wrote it, so reducing a form the member does not offer would select
-/// against a name no queue need hold. The resource id in a MediaConvert queue ARN is
-/// `queues/<name>`.
+/// Every member that REFERENCES a queue takes this one reduction: the `Queue` a job or a
+/// template is created or updated with (read back as the referenced queue's ARN,
+/// [`queue_reference_view`]), a hop destination's `Queue`, the `queue` filter of either
+/// paged jobs reader and a jobs query's `queue` filter key ("Your Queue's name or ARN").
+/// A queue is referenced in either form the service hands one back in — the queue's name,
+/// or the queue ARN `CreateQueue`, `GetQueue` and `ListQueues` report for it — so a door
+/// handed the ARN of a queue resolves the queue the one handed its name resolves, and no
+/// reader answers a reference to a queue it holds as though it held no such queue.
+///
+/// A queue's OWN `Name` path parameter (`GetQueue`, `UpdateQueue`, `DeleteQueue`) is not
+/// reduced here: there the value is the resource's identity in this store rather than a
+/// reference to it, and a queue's name is stored exactly as its creator wrote it.
+///
+/// A value that is not a MediaConvert queue ARN is the name itself, so a queue whose name
+/// merely carries an ARN's resource-id separator is still reached by the name it holds.
+/// The resource id in a MediaConvert queue ARN is `queues/<name>`.
 pub fn queue_name_from_reference(reference: &str) -> &str {
     resource_name_from_reference(RESOURCE_TYPE_QUEUES, reference)
 }
@@ -1367,6 +1403,13 @@ pub enum SettingsProblem {
         /// The output's index in that group's `Outputs`.
         output: usize,
     },
+    /// The graph carries more outputs than one job's settings may hold
+    /// ([`MAX_OUTPUTS_PER_JOB`]), with the number the request stated across every output
+    /// group.
+    TooManyOutputs {
+        /// How many outputs the request's `OutputGroups[].Outputs` carry in total.
+        count: usize,
+    },
 }
 
 /// The wire path of ONE output's `Preset`, as the request's own JSON spells it: the
@@ -1430,6 +1473,14 @@ impl SettingsProblem {
             Self::PresetNotFound { group, output } => {
                 not_found_message(&output_preset_path(group, output))
             }
+            // The ceiling's own sentence: the member at fault, the bound it broke and what
+            // the request carried — the count is the caller's own, which is what tells them
+            // how far past the bound they are.
+            Self::TooManyOutputs { count } => format!(
+                "Your settings must specify at most {MAX_OUTPUTS_PER_JOB} entries across \
+                 OutputGroups[].Outputs, and they specify {count}: split the transcode \
+                 across several jobs."
+            ),
         }
     }
 
@@ -1451,7 +1502,8 @@ impl SettingsProblem {
             | Self::NoOutputs { .. }
             | Self::NoContainer { .. }
             | Self::BothPresetAndContainer { .. }
-            | Self::BlankPreset { .. } => None,
+            | Self::BlankPreset { .. }
+            | Self::TooManyOutputs { .. } => None,
         }
     }
 }
@@ -1516,6 +1568,19 @@ impl ComAmazonawsMediaconvertMediaconvertState {
     pub fn output_groups_problem(&self, groups: &[OutputGroup]) -> Option<SettingsProblem> {
         if groups.is_empty() {
             return Some(SettingsProblem::NoOutputGroups);
+        }
+        // The graph's SIZE is decided before any of its outputs is walked or resolved, so
+        // the per-output work below — and the resolution the stored graph is put through
+        // ([`settings_with_presets_resolved`]) — is bounded by this ceiling rather than by
+        // what one request asked for.
+        let outputs_in_graph: usize = groups
+            .iter()
+            .map(|group| group.outputs.as_deref().unwrap_or_default().len())
+            .sum();
+        if outputs_in_graph > MAX_OUTPUTS_PER_JOB {
+            return Some(SettingsProblem::TooManyOutputs {
+                count: outputs_in_graph,
+            });
         }
         for (group, output_group) in groups.iter().enumerate() {
             let outputs = output_group.outputs.as_deref().unwrap_or_default();
@@ -1602,37 +1667,38 @@ fn stated_preset(output: &Output) -> Option<&str> {
 /// ([`ComAmazonawsMediaconvertMediaconvertState::output_problem`]): either inline, in its own
 /// `AudioDescriptions`/`VideoDescription`, or by naming a preset — whose `PresetSettings`
 /// carry the very same two members, because a preset IS the encoder settings its outputs are
-/// written with. So anything that reads what an output is encoded with follows that one
-/// reference, exactly as the validation walk over the same graph resolves it; reading only
-/// the inline members would see nothing at all for an output that names a preset, since such
-/// an output is forbidden from carrying them.
+/// written with. The output's OWN members are therefore what it is encoded from, and a
+/// submitted output that named a preset carries them because that reference was resolved
+/// when the job was stored ([`settings_with_presets_resolved`]); the preset is consulted
+/// here only for an output that states none of its own, so one reading serves a graph
+/// whether or not it has been through that resolution.
 ///
-/// A name the store does NOT hold supplies no description — a preset deleted after the job
-/// was submitted, which supplied none to the walk either — and so does an output that states
-/// nothing. The caller then reads no codec for that output rather than a fabricated one.
+/// An output that states nothing and names nothing the store holds supplies no description
+/// — the caller then reads no codec for that output rather than a fabricated one.
 fn output_descriptions<'a>(
     output: &'a Output,
     presets: &'a BTreeMap<String, PresetRecord>,
 ) -> (&'a [AudioDescription], Option<&'a VideoDescription>) {
-    match stated_preset(output) {
-        Some(name) => presets
-            .get(name)
-            .map(|preset| {
-                (
-                    preset
-                        .settings
-                        .audio_descriptions
-                        .as_deref()
-                        .unwrap_or_default(),
-                    preset.settings.video_description.as_ref(),
-                )
-            })
-            .unwrap_or_default(),
-        None => (
-            output.audio_descriptions.as_deref().unwrap_or_default(),
-            output.video_description.as_ref(),
-        ),
+    let own = (
+        output.audio_descriptions.as_deref().unwrap_or_default(),
+        output.video_description.as_ref(),
+    );
+    if !own.0.is_empty() || own.1.is_some() {
+        return own;
     }
+    stated_preset(output)
+        .and_then(|name| presets.get(name))
+        .map(|preset| {
+            (
+                preset
+                    .settings
+                    .audio_descriptions
+                    .as_deref()
+                    .unwrap_or_default(),
+                preset.settings.video_description.as_ref(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// The video description ONE output is encoded from — its own or its preset's, through the
@@ -1650,19 +1716,19 @@ pub fn output_video_description<'a>(
 /// The container settings ONE output is written with — its own, or those of the preset it
 /// names, resolved against `presets`.
 ///
-/// The same single reference every reader of an output follows ([`output_descriptions`]): an
-/// output states its container EXACTLY once, inline or through a preset, so reading only the
-/// inline member would see no container at all for an output that names one.
+/// The same single reading every reader of an output takes ([`output_descriptions`]): the
+/// output's own member, which a submitted output that named a preset carries because the
+/// reference was resolved when the job was stored, and the named preset's for an output
+/// that carries none.
 pub fn output_container_settings<'a>(
     output: &'a Output,
     presets: &'a BTreeMap<String, PresetRecord>,
 ) -> Option<&'a ContainerSettings> {
-    match stated_preset(output) {
-        Some(name) => presets
-            .get(name)
-            .and_then(|preset| preset.settings.container_settings.as_ref()),
-        None => output.container_settings.as_ref(),
-    }
+    output.container_settings.as_ref().or_else(|| {
+        stated_preset(output)
+            .and_then(|name| presets.get(name))
+            .and_then(|preset| preset.settings.container_settings.as_ref())
+    })
 }
 
 /// WHERE one output group's outputs are written: the `Destination` of whichever group
@@ -3208,11 +3274,10 @@ impl JobRecord {
     /// Every jobs reader that narrows on a queue takes this one test — `ListJobs`'s and
     /// `SearchJobs`'s `queue` members, through [`jobs_matching`], and the jobs query's
     /// `queue` filter key — so the comparison is against the queue NAME stored on the job,
-    /// exactly as its creator wrote it, and the three cannot drift apart. Which members
-    /// may arrive as an ARN instead is each member's own documentation, so reducing a
-    /// reference to a name stays with the reader that read it
-    /// ([`queue_name_from_reference`]) and is never done to a value a member offers only
-    /// the name form of.
+    /// exactly as its creator wrote it, and the three cannot drift apart. A caller-sent
+    /// queue REFERENCE is reduced to that name by the reader that read it
+    /// ([`queue_name_from_reference`]), so a reference in either form reaches the same
+    /// jobs here.
     pub fn matches_queue(&self, name: &str) -> bool {
         self.queue == name
     }

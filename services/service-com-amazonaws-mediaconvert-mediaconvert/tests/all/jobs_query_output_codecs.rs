@@ -4,18 +4,19 @@
 //!
 //! The one rule every case below is a row of: a jobs query's `audioCodec` and `videoCodec`
 //! filter keys match the codec an output is ENCODED with — the codec its effective encoder
-//! settings state, whether the output carries those settings inline or states them by
-//! naming a preset the account holds — so the same job matches the same value whichever of
-//! the two forms its outputs state it in, and an output whose named preset the account no
-//! longer holds states no codec at all.
+//! settings state, whether the submission carried those settings inline or named a preset
+//! holding them — so the same job matches the same value whichever of the two forms its
+//! outputs were submitted in, and a preset edited or deleted after the job was submitted
+//! does not change what that job matches.
 //!
 //! The key's documented meaning comes from the model: "audioCodec - Your output's audio
 //! codec" and "videoCodec - Your output's video codec"
 //! (`smithy_query(query="doc",shape="JobsQueryFilterKey",model_path="services/service-com-amazonaws-mediaconvert-mediaconvert/smithy-model/com-amazonaws-mediaconvert-mediaconvert.json")`),
 //! and `Output$Preset` is why an output has the two forms: "Provide the system or custom
-//! preset name. You can specify either Preset or Container settings, but not both" — so an
-//! output that names a preset carries no inline descriptions of its own, and the preset's
-//! `PresetSettings` carry the `AudioDescriptions`/`VideoDescription` it is written with.
+//! preset name. You can specify either Preset or Container settings, but not both" — so a
+//! submitted output states its settings by naming a preset, whose `PresetSettings` carry
+//! the `AudioDescriptions`/`VideoDescription` the output is written with and are resolved
+//! into it when the job is created (`tests/all/job_output_preset_resolution.rs`).
 //!
 //! Every case drives the real restJson1 wire path through the crate's one test harness, so
 //! what is asserted is the bytes a client would see, never an internal call. The rest of
@@ -233,10 +234,10 @@ async fn seed_jobs(emulator: &Emulator) -> Vec<FixtureJob> {
         video: vec![video],
     });
 
-    // A reference that resolved when the job was submitted and resolves no longer: it
-    // states no codec, so the job matches no value of either key. Its video codec is the
-    // one documented value no other fixture job uses, so the query on it is empty only
-    // because nothing supplies it.
+    // A preset the account held when the job was submitted and holds no longer: the job's
+    // effective settings were resolved then, so it goes on matching the codecs that preset
+    // stated. Its video codec is the one documented value no other fixture job uses, so the
+    // query on it reports this job alone.
     let gone_audio = AUDIO_CODECS[0];
     let gone_video = VIDEO_CODECS[VIDEO_CODECS.len() - 1];
     seed_preset(emulator, DELETED_PRESET, gone_audio, gone_video).await;
@@ -251,8 +252,8 @@ async fn seed_jobs(emulator: &Emulator) -> Vec<FixtureJob> {
     jobs.push(FixtureJob {
         label,
         id,
-        audio: Vec::new(),
-        video: Vec::new(),
+        audio: vec![gone_audio.to_string()],
+        video: vec![gone_video.to_string()],
     });
 
     // One job stating its settings BOTH ways, in two output groups: a job matches a value
@@ -371,12 +372,11 @@ async fn a_codec_filter_matches_inline_and_preset_backed_outputs_alike() {
     }
 }
 
-/// A job whose output names a preset keeps that reference: the stored job states the preset
-/// and no inline descriptions of its own, and the query still matches the preset's codecs —
-/// so the match FOLLOWS the reference rather than the job having been rewritten when it was
-/// submitted.
+/// A job whose output named a preset keeps that reference AND carries the settings it
+/// resolved to: the stored output states the preset it was created from and the
+/// descriptions that preset supplied, which is what the query matches on.
 #[tokio::test]
-async fn a_preset_backed_job_keeps_its_reference_and_still_matches() {
+async fn a_preset_backed_job_keeps_its_reference_and_its_resolved_settings() {
     let emulator = Emulator::new();
     pin_query_span(&emulator, SHORT_QUERY);
 
@@ -398,12 +398,20 @@ async fn a_preset_backed_job_keeps_its_reference_and_still_matches() {
         Some(preset.as_str()),
         "the stored output must still name the preset, got {output}"
     );
-    for member in ["audioDescriptions", "videoDescription"] {
-        assert!(
-            output.pointer(&format!("/{member}")).is_none(),
-            "the stored output must carry no inline {member}, got {output}"
-        );
-    }
+    assert_eq!(
+        output
+            .pointer("/audioDescriptions/0/codecSettings/codec")
+            .and_then(Value::as_str),
+        Some(audio),
+        "the stored output must carry the preset's audio description, got {output}"
+    );
+    assert_eq!(
+        output
+            .pointer("/videoDescription/codecSettings/codec")
+            .and_then(Value::as_str),
+        Some(video),
+        "the stored output must carry the preset's video description, got {output}"
+    );
 
     for (key, value) in [(KEY_AUDIO, audio), (KEY_VIDEO, video)] {
         let results = run_query(

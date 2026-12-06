@@ -196,17 +196,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // every other jobs reader that narrows on these details; only the FORM each of
             // this operation's own members offers is read here.
             //
-            // "Optional. Provide a queue name to get back only jobs from that queue": this
-            // member offers the NAME form only, so the value selects on the stored queue
-            // name byte for byte and no other form of reference is reduced out of it. The
-            // ARN form belongs to the members whose own documentation offers it —
-            // `SearchJobs`' `Queue` ("Provide a queue name, or a queue ARN") and the jobs
-            // query's `queue` filter key ("Your Queue's name or ARN") — and reducing it
-            // here would also make a queue whose own name is ARN-shaped unselectable,
+            // "Optional. Provide a queue name to get back only jobs from that queue": the
+            // value REFERENCES a queue resource, and a queue is referenced in either form
+            // the service hands one back in — the queue's name, or the queue ARN
+            // `CreateQueue`, `GetQueue` and `ListQueues` report for it — so the reference
+            // is reduced to the queue it names before the stored name is tested
+            // (`crate::state::queue_name_from_reference`, the one reduction every door
+            // that resolves a queue reference takes, shared with `SearchJobs`' `Queue`,
+            // the jobs query's `queue` filter key and the `Queue` a job is submitted
+            // with). A value that is no queue ARN at all is the whole name of a queue,
             // because a queue's name is stored exactly as its creator wrote it. `status`
             // is one `JobStatus`. This listing offers no input-file filter, so it narrows
             // on nothing there.
-            let queue = input.queue.clone();
+            let queue = input
+                .queue
+                .as_deref()
+                .map(crate::state::queue_name_from_reference)
+                .map(str::to_string);
             let status = input.status.clone();
 
             // The ordering, the cursor, the page size and the decode-or-refuse rule for a

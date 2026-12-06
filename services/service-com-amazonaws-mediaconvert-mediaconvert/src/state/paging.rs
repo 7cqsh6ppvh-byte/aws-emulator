@@ -96,9 +96,9 @@ pub fn page_of_records<'a, R: PagedRecord>(
 /// * every filter the request carries NARROWS the set, so a job is kept only when it
 ///   satisfies all of them, and a filter the request leaves out narrows nothing;
 /// * `queue` keeps the jobs sent to exactly that queue ([`JobRecord::matches_queue`]),
-///   compared by queue name — a member that also offers the ARN form is reduced to the name
-///   by the reader that read it ([`queue_name_from_reference`]), because only a member whose
-///   own documentation offers that form may be reduced;
+///   compared by queue name — a caller-sent queue reference is reduced to the name it
+///   names by the reader that read it ([`queue_name_from_reference`]), so either form of
+///   reference keeps the same jobs;
 /// * `status` keeps the jobs in exactly that status ([`JobRecord::matches_status`]);
 /// * `input_file` keeps the jobs one of whose inputs CONTAINS it
 ///   ([`JobRecord::matches_input_file`]), since such a member is "your input file URL or
