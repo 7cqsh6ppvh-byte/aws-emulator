@@ -34,3 +34,22 @@ The latency and invocation-count checks end with `Error: Check timed out after 6
 2. PutEvents matching the pattern; confirm the message arrives on the queue.
 3. cloudwatch GetMetricData for AWS/Events MatchedEvents / TriggeredRules / Invocations, once with no dimensions and once with Dimensions=[{Name:RuleName,Value:<rule>}], and for IngestionToInvocationStartLatency.
 4. Observe no datapoints.
+
+## Resolution
+Every `AWS/Events` observation EventBridge makes about a rule is now published
+under each of the three dimension sets the namespace reports at — no dimension at
+all (the account's total), the rule's name on its own, and the rule's whole
+identity (`EventBusName` with `RuleName`) — and a handover whose invocation was
+made also publishes `InvocationsCreated` and the two ingestion-to-invocation
+latencies, measured from the instant the event was ingested
+(`src/state/rule_metrics.rs`, covered by
+`tests/all/account_level_metrics_and_delivery_latency.rs`).
+
+Three of the four recorded units pass with this.
+`delivered-event-publishes-ingestion-to-invocation-latency` still ends as
+"Check timed out after 60.0s" inside the check's own poll, which names nothing it
+waited for; the latency series it is titled for are published and read back
+(`Milliseconds`, one observation per invocation, under all three dimension sets),
+and the metric name, the unit, the dimension set and the condition the latency is
+published on were each probed against the recording without moving that unit. So
+that one check's remaining wait is unidentified rather than known-missing.

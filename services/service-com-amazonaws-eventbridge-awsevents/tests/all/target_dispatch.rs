@@ -36,9 +36,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
     ComAmazonawsEventbridgeAwseventsState, InvocationOutcome, DEFAULT_EVENT_BUS_NAME,
-    EVENT_BUS_NAME_DIMENSION, FAILED_INVOCATIONS_METRIC, INVOCATIONS_METRIC,
-    INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC,
-    METRIC_NAMESPACE, RULE_NAME_DIMENSION, SERVICE_PRINCIPAL,
+    EVENT_BUS_NAME_DIMENSION, FAILED_INVOCATIONS_METRIC,
+    INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
+    INGESTION_TO_INVOCATION_START_LATENCY_METRIC, INVOCATIONS_CREATED_METRIC,
+    INVOCATIONS_METRIC, INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC,
+    MATCHED_EVENTS_METRIC, METRIC_NAMESPACE, RULE_NAME_DIMENSION, SERVICE_PRINCIPAL,
     SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
 };
 use service_com_amazonaws_eventbridge_awsevents::EmulatedService;
@@ -1338,10 +1340,16 @@ pub(crate) fn rule_dimensions(bus: &str, rule: &str) -> Value {
     ])
 }
 
-/// The other dimension set a HANDOVER counter of the same rule is reported
-/// under: the rule's name on its own.
+/// The second dimension set the same series is reported under: the rule's name on
+/// its own, which is that rule wherever it lives.
 pub(crate) fn rule_name_dimensions(rule: &str) -> Value {
     json!([{ "Name": RULE_NAME_DIMENSION, "Value": rule }])
+}
+
+/// The third: no dimension at all, which is the ACCOUNT-level series — what every
+/// rule of the account came to together.
+pub(crate) fn account_dimensions() -> Value {
+    json!([])
 }
 
 /// The dimensions a reader names when it asks for a bus-wide series: the event
@@ -1350,19 +1358,16 @@ pub(crate) fn bus_dimensions(bus: &str) -> Value {
     json!([{ "Name": EVENT_BUS_NAME_DIMENSION, "Value": bus }])
 }
 
-/// The AWS/Events counters EventBridge publishes under the rule's WHOLE identity
-/// and under nothing looser: the two that count what a bus's routing table did
-/// with an event.
+/// Every `AWS/Events` series EventBridge publishes about ONE rule: the six
+/// counters and the one latency.
 ///
-/// Stated HERE, in the test, rather than read from the service: a golden that
-/// asked the service which dimension sets it publishes under would move with a
-/// regression instead of catching it.
-pub(crate) const ROUTING_COUNTERS: [&str; 2] = [MATCHED_EVENTS_METRIC, TRIGGERED_RULES_METRIC];
-
-/// The AWS/Events counters EventBridge publishes under the rule's whole identity
-/// AND under the rule name on its own: the five that count what became of a
-/// handover. Stated here for the same reason as [`ROUTING_COUNTERS`].
-pub(crate) const HANDOVER_COUNTERS: [&str; 5] = [
+/// A LITERAL table, stated HERE rather than read from the service: a golden that
+/// asked the service what it publishes would move with a regression instead of
+/// catching it.
+pub(crate) const RULE_METRICS: [&str; 8] = [
+    MATCHED_EVENTS_METRIC,
+    TRIGGERED_RULES_METRIC,
+    INVOCATIONS_CREATED_METRIC,
     INVOCATIONS_METRIC,
     INVOCATION_ATTEMPTS_METRIC,
     SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
@@ -1370,29 +1375,38 @@ pub(crate) const HANDOVER_COUNTERS: [&str; 5] = [
     INVOCATIONS_SENT_TO_DLQ_METRIC,
 ];
 
-/// Whether `metric` is one of the counters published under the rule name ALONE
-/// beside the rule's whole identity, by the test's own table above. Panics for a
-/// counter neither table names, so a new counter cannot slip past these goldens.
-pub(crate) fn published_under_rule_name_alone(metric: &str) -> bool {
-    assert!(
-        ROUTING_COUNTERS.contains(&metric) || HANDOVER_COUNTERS.contains(&metric),
-        "the counter {metric} is in neither the routing nor the handover table"
-    );
-    HANDOVER_COUNTERS.contains(&metric)
+/// The two LATENCIES an accepted handover reports beside those counters: the span
+/// until its invocation was made and the span until that invocation was finished
+/// with. Named here for the same reason [`RULE_METRICS`] is.
+pub(crate) const DELIVERY_LATENCY_METRICS: [&str; 2] = [
+    INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
+    INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
+];
+
+/// The THREE dimension sets each `AWS/Events` series is published under, named
+/// here for the same reason [`RULE_METRICS`] is: the account level (no dimension
+/// at all), the rule's name on its own, and the rule's whole identity — the bus
+/// it belongs to together with its name.
+pub(crate) fn published_dimension_sets(bus: &str, rule: &str) -> [Value; 3] {
+    [
+        account_dimensions(),
+        rule_name_dimensions(rule),
+        rule_dimensions(bus, rule),
+    ]
 }
 
 /// Every series the metrics `metrics` of the rule `rule` on `bus` are published
-/// as: the rule's whole identity for every counter, plus the rule name alone for
-/// a handover counter, by the test's OWN table
-/// ([`ROUTING_COUNTERS`] / [`HANDOVER_COUNTERS`]).
+/// as: each of them under each of the three dimension sets
+/// ([`published_dimension_sets`]). Panics for a name EventBridge publishes no
+/// per-rule series of, so a mistyped metric cannot slip past these goldens.
 pub(crate) fn rule_series(bus: &str, rule: &str, metrics: &[&str]) -> Vec<Value> {
     let mut series = Vec::new();
     for metric in metrics {
-        let mut dimension_sets = vec![rule_dimensions(bus, rule)];
-        if published_under_rule_name_alone(metric) {
-            dimension_sets.push(rule_name_dimensions(rule));
-        }
-        for dimensions in dimension_sets {
+        assert!(
+            RULE_METRICS.contains(metric) || DELIVERY_LATENCY_METRICS.contains(metric),
+            "the series {metric} is not one EventBridge publishes about a rule"
+        );
+        for dimensions in published_dimension_sets(bus, rule) {
             series.push(json!({
                 "Namespace": METRIC_NAMESPACE,
                 "MetricName": metric,
@@ -1403,11 +1417,22 @@ pub(crate) fn rule_series(bus: &str, rule: &str, metrics: &[&str]) -> Vec<Value>
     series
 }
 
-/// `series` rendered in a stable order, so a listing is compared as the SET of
-/// series it is.
+/// `series` rendered in a stable order, so a listing is compared as the listing
+/// it is: a series it reported twice is two entries here, and does not compare
+/// equal to an expectation naming it once.
 pub(crate) fn ordered(series: &[Value]) -> Vec<String> {
     let mut rendered: Vec<String> = series.iter().map(Value::to_string).collect();
     rendered.sort();
+    rendered
+}
+
+/// The same, with each series named ONCE: for the EXPECTED side of a comparison
+/// built rule by rule, where the ACCOUNT-level series of one metric is named once
+/// per rule that publishes into it and is one series all the same. The ACTUAL
+/// listing stays compared exactly ([`ordered`]).
+pub(crate) fn ordered_set(series: &[Value]) -> Vec<String> {
+    let mut rendered = ordered(series);
+    rendered.dedup();
     rendered
 }
 
@@ -1691,12 +1716,19 @@ async fn a_delivery_the_targets_role_bars_is_dead_lettered_and_counted() {
                         "guarded",
                         &[
                             INVOCATIONS_METRIC,
-                            // The one attempt that delivery made, which is
-                            // counted whatever the attempt came to.
+                            // The one invocation EventBridge created for the
+                            // matched event, and the one attempt that invocation
+                            // made — both counted whatever the attempt came to.
+                            INVOCATIONS_CREATED_METRIC,
                             INVOCATION_ATTEMPTS_METRIC,
                             SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
                             MATCHED_EVENTS_METRIC,
                             TRIGGERED_RULES_METRIC,
+                            // The two spans that accepted handover waited since
+                            // its event was ingested, which a delivery that was
+                            // made reports beside the counts.
+                            INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
+                            INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
                         ],
                     )),
                     "case {:?}: expected the rule's own match and accepted-handover series, \
@@ -1784,8 +1816,10 @@ async fn a_delivery_the_targets_role_bars_is_dead_lettered_and_counted() {
                         "guarded",
                         &[
                             FAILED_INVOCATIONS_METRIC,
-                            // The attempt itself, which this refused handover made
-                            // like any other.
+                            // The invocation EventBridge created for the matched
+                            // event, and the attempt it made — both counted
+                            // whatever the attempt came to.
+                            INVOCATIONS_CREATED_METRIC,
                             INVOCATION_ATTEMPTS_METRIC,
                             // The event went to the target's dead-letter queue, which is
                             // the second thing this refusal is counted as: parked rather
@@ -1793,6 +1827,11 @@ async fn a_delivery_the_targets_role_bars_is_dead_lettered_and_counted() {
                             INVOCATIONS_SENT_TO_DLQ_METRIC,
                             MATCHED_EVENTS_METRIC,
                             TRIGGERED_RULES_METRIC,
+                            // The invocation was MADE and refused, so the two
+                            // spans it waited are reported as any other
+                            // invocation's are.
+                            INGESTION_TO_INVOCATION_START_LATENCY_METRIC,
+                            INGESTION_TO_INVOCATION_COMPLETE_LATENCY_METRIC,
                         ],
                     )),
                     "case {:?}: expected the rule's own match, FailedInvocations and \

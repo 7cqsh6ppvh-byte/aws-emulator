@@ -15,8 +15,9 @@
 //! with that unit specified. […] If you specify a unit that does not match the
 //! data collected, the results of the operation are null",
 //! `GetMetricStatisticsInput$Unit`); `ListMetrics` enumerates exactly the
-//! dimension sets datapoints were published under, narrowed to the series that
-//! carry a `DimensionFilter`'s dimension. Both are REPORTING operations: repeating
+//! dimension sets datapoints were published under — for an `AWS/Events` series,
+//! the account level, the rule's name and the rule's whole identity — narrowed to
+//! the series that carry a `DimensionFilter`'s dimension. Both are REPORTING operations: repeating
 //! either answers the same values, and a dimension set nothing was published under
 //! stays absent however often it is asked for ("If a specific combination of
 //! dimensions was not published, you can't retrieve statistics for it",
@@ -40,14 +41,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    EVENT_BUS_NAME_DIMENSION, INVOCATIONS_METRIC, INVOCATION_ATTEMPTS_METRIC,
-    MATCHED_EVENTS_METRIC, METRIC_NAMESPACE, METRIC_UNIT_COUNT, RULE_NAME_DIMENSION,
-    SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
+    EVENT_BUS_NAME_DIMENSION, INVOCATIONS_CREATED_METRIC, INVOCATIONS_METRIC,
+    INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC, METRIC_NAMESPACE, METRIC_UNIT_COUNT,
+    RULE_NAME_DIMENSION, SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
 };
 
 use crate::target_dispatch::{
-    bus_dimensions, cloudwatch, drain, emulator, events, given_queue, ordered, rule_dimensions,
-    rule_name_dimensions, rule_series, series_filtered_by, Emulator, DETAIL_TYPE, SOURCE,
+    bus_dimensions, cloudwatch, drain, emulator, events, given_queue, ordered,
+    published_dimension_sets, rule_dimensions, rule_series,
+    series_filtered_by, Emulator, DELIVERY_LATENCY_METRICS, DETAIL_TYPE, SOURCE,
 };
 
 /// The rule the published events match, and the one on the same bus they do not.
@@ -353,11 +355,24 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
             }
         }
 
+        // The OTHER sets the same counter is published under answer the same
+        // total: the rule's name on its own, and no dimension at all.
+        for dimensions in published_dimension_sets(row.bus, MATCHING_RULE) {
+            let points = read_datapoints(emulator, case, metric, &dimensions, 60, None).await;
+            let summed = total(&points, "Sum");
+            let occurrences = total(&points, "SampleCount");
+            assert_eq!(
+                (summed, occurrences),
+                (matched, matched),
+                "case {case:?}: expected {metric} read under {dimensions} to hold {matched} \
+                 occurrence(s) summing to {matched}, got {points:?}"
+            );
+        }
+
         // And every other dimension set a client may name: a series nothing was
         // published under answers with no datapoint at all rather than a zero one.
-        let absent: [(&str, Value); 5] = [
+        let absent: [(&str, Value); 4] = [
             ("the bus with no rule", bus_dimensions(row.bus)),
-            ("the rule name with no bus", rule_name_dimensions(MATCHING_RULE)),
             (
                 "the whole identity of the rule the events did not match",
                 rule_dimensions(row.bus, SIBLING_RULE),
@@ -390,9 +405,13 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
     // for the rule that matched nothing.
     let mut metrics = ROUTING_METRICS.to_vec();
     if row.targeted {
+        metrics.push(INVOCATIONS_CREATED_METRIC);
         metrics.push(INVOCATIONS_METRIC);
         metrics.push(INVOCATION_ATTEMPTS_METRIC);
         metrics.push(SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC);
+        // Each accepted handover also reported the two spans it waited since its
+        // event was ingested.
+        metrics.extend(DELIVERY_LATENCY_METRICS);
     }
     let expected = rule_series(row.bus, MATCHING_RULE, &metrics);
     let (status, listed) = cloudwatch(

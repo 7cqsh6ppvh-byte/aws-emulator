@@ -79,6 +79,9 @@ struct Held {
     /// When the event was published, which is what a target's event-age bound is
     /// read against.
     published: ::std::time::SystemTime,
+    /// When EventBridge received the event, which the latency this delivery
+    /// reports is measured from ([`Handover::ingested`]).
+    ingested: ::std::time::SystemTime,
 }
 
 impl Held {
@@ -145,6 +148,7 @@ impl QueueSends {
             target: handover.target.clone(),
             trace_header: handover.trace_header.map(str::to_string),
             published: handover.published,
+            ingested: handover.ingested,
         });
     }
 }
@@ -322,6 +326,10 @@ pub(crate) async fn flush(
     // in this service, since every delivery is made from a served request — sends
     // the queues one after another instead, which delivers the same messages.
     let runtime = ::tokio::runtime::Handle::try_current().ok();
+    // When these invocations are MADE, which is the instant each delivery's
+    // ingestion-to-invocation-start latency is measured to: a held message's
+    // invocation is the batched send it goes out in.
+    let attempted_at = ::std::time::SystemTime::now();
     let mut sending: Vec<Sending> = Vec::with_capacity(queues.len());
     for (region, queue_url, batches) in &queues {
         let client = client_of.get(region).cloned();
@@ -390,6 +398,7 @@ pub(crate) async fn flush(
                     rendered: &message.body,
                     trace_header: message.trace_header.as_deref(),
                     published: message.published,
+                    ingested: message.ingested,
                 };
                 // A send nothing retries: the retries a target's `RetryPolicy`
                 // bounds are made by an api-destination invocation, which is not
@@ -410,7 +419,14 @@ pub(crate) async fn flush(
                 // target's `RetryPolicy` bounds are made by an api-destination
                 // invocation, which is not a queue delivery
                 // ([`crate::state::retry_bounds`]).
-                count_invocation(stores.cloudwatch, &handover, &outcome, 1, dead_lettered);
+                count_invocation(
+                    stores.cloudwatch,
+                    &handover,
+                    &outcome,
+                    1,
+                    dead_lettered,
+                    attempted_at,
+                );
                 invocations.push(crate::state::TargetInvocation {
                     event_id: message.event_id.clone(),
                     rule: message.rule.clone(),

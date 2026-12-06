@@ -72,8 +72,9 @@ mod tests {
     const RULE: &str = "attempting";
 
     /// Counting the attempts of ONE handover appends one occurrence per attempt
-    /// to EVERY series the counter is published under, for any count one
-    /// delivery can make.
+    /// to EVERY series the counter is published under — the account level, the
+    /// rule's name and the rule's whole identity — for any count one delivery can
+    /// make.
     ///
     /// The fact that does not depend on what the attempts came to, which is why
     /// it is asserted here: an invocation accepted on its last attempt counts all
@@ -110,15 +111,17 @@ mod tests {
                 continue;
             }
             let counted = usize::try_from(expected).expect("the bound is positive");
-            // The two dimension sets a handover counter is published under: the
-            // rule's whole identity, and the rule name on its own.
+            // The THREE dimension sets every `AWS/Events` series is published
+            // under, by how many dimensions each carries: none at all (the
+            // account level), the rule's name on its own, and the rule's whole
+            // identity ([`super::super::rule_metrics`]).
             let mut held = series;
             held.sort_unstable();
             assert_eq!(
                 held,
-                vec![(1, counted), (2, counted)],
+                vec![(0, counted), (1, counted), (2, counted)],
                 "case {attempts} attempt(s): expected {counted} occurrence(s) in each of the \
-                 two series the counter is published under, got {held:?}"
+                 three series the counter is published under, got {held:?}"
             );
             for (key, data) in &cloudwatch.metrics {
                 assert_eq!(

@@ -813,6 +813,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         rendered: &dispatch.rendered,
                         trace_header: dispatch.trace_header.as_deref(),
                         published: dispatch.published,
+                        ingested: dispatch.ingested,
                     };
                     // A bus target is reached by re-publishing onto that bus
                     // rather than by an API call to another service, so it is
@@ -867,7 +868,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &mut clients,
                             &stores,
                             &handover,
-                            dispatch.ingested,
                             &mut budget,
                             &mut sends,
                         )
@@ -1706,6 +1706,16 @@ pub(crate) struct Handover<'a> {
     /// old the event already is, which is the second bound on a retried
     /// delivery ([`crate::state::retry_bounds`]).
     pub(crate) published: ::std::time::SystemTime,
+    /// When EventBridge RECEIVED the event this handover carries, which a
+    /// publisher's own `Time` does not change and which is the same instant for
+    /// every handover one request makes.
+    ///
+    /// Two things are measured from it: what the reserved placeholder
+    /// `<aws.events.event.ingestion-time>` of a target's `InputTransformer`
+    /// resolves to ([`transformed`]), and the span the rule's
+    /// `IngestionToInvocationStartLatency` reports for a delivery this handover
+    /// made ([`crate::state::count_ingestion_to_invocation_latency`]).
+    pub(crate) ingested: ::std::time::SystemTime,
 }
 
 /// One rule of a bus, ready to route: its name, its parsed `EventPattern`, and
@@ -2263,19 +2273,15 @@ impl DeliveryBudget {
 /// by this same code (`crate::ops::start_replay`): a replay re-publishes the
 /// event onto a bus and the bus's rules deliver it, so the delivery rules above
 /// are stated ONCE and hold for a replayed event as they do for a published one.
-/// `ingested` is when EventBridge RECEIVED the event this handover carries, which
-/// a publisher's own `Time` does not change: it is what the reserved placeholder
-/// `<aws.events.event.ingestion-time>` of a target's `InputTransformer` resolves
-/// to ([`transformed`]), and it is the same instant for every handover one
-/// request makes.
-#[allow(clippy::too_many_arguments)]
+/// When EventBridge RECEIVED the event is the handover's own
+/// ([`Handover::ingested`]), so every path that delivers one carries that instant
+/// with the event rather than beside it.
 pub(crate) async fn deliver(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     clients: &mut Clients,
     stores: &Stores<'_>,
     handover: &Handover<'_>,
-    ingested: ::std::time::SystemTime,
     budget: &mut DeliveryBudget,
     sends: &mut QueueSends,
 ) -> Handed {
@@ -2319,7 +2325,7 @@ pub(crate) async fn deliver(
     // target's own constant replaces the envelope when it carries one — and
     // `InputPath` or an `InputTransformer` reshapes the event into what that
     // target asked for ([`transformed`]).
-    let reshaped = match transformed(handover, ingested) {
+    let reshaped = match transformed(handover, handover.ingested) {
         Ok(reshaped) => reshaped,
         Err(refusal) => {
             return Handed::Outcome(crate::state::InvocationOutcome::NotAttempted(refusal))
@@ -2354,6 +2360,11 @@ pub(crate) async fn deliver(
     // which is what the attempts are counted from, and the retry accounting the
     // dead-letter message below reports.
     let mut spent = Spent::default();
+    // When this delivery's invocation is MADE, which is the instant the rule's
+    // ingestion-to-invocation-start latency is measured to: the decisions below
+    // are what EventBridge does to make the invocation, so the span before them is
+    // the wait the event spent in this service.
+    let attempted_at = ::std::time::SystemTime::now();
     // A role EventBridge cannot assume fails the delivery first of all; a role it
     // can assume is asked next whether the policies in force on it allow the
     // target's own API call, which is a question about THAT call and so is asked
@@ -2470,6 +2481,7 @@ pub(crate) async fn deliver(
         &outcome,
         spent.attempts,
         dead_lettered,
+        attempted_at,
     );
     Handed::Outcome(outcome)
 }
@@ -2585,6 +2597,7 @@ async fn pace_api_destination(
         body: body.to_string(),
         trace_header: handover.trace_header.map(str::to_string),
         published: handover.published,
+        ingested: handover.ingested,
         due,
     };
     let owned = deferred::DeferredStores {
@@ -4463,6 +4476,11 @@ async fn dead_letter(
 /// and a gap in this emulator is not a failure AWS reports.
 ///
 /// Every handover that WAS attempted also counts on the rule's
+/// `InvocationsCreated`, once per handover whatever it came to: the invocation
+/// EventBridge created for the matched event is one fact, and what became of it
+/// is another ([`crate::state::count_invocation_created`]).
+///
+/// Every handover that WAS attempted also counts on the rule's
 /// `InvocationAttempts`, once per attempt it made: "the number of times
 /// EventBridge attempted invoking a target" is the attempt series' total, so an
 /// attempt counts there whatever it came to — the one the target accepted as well
@@ -4480,6 +4498,15 @@ async fn dead_letter(
 /// than lost — and a client reads the second to tell a dead-lettered delivery
 /// from one whose target carried no dead-letter queue at all.
 ///
+/// A handover whose invocation was MADE also reports the two spans its event
+/// waited: from EventBridge receiving the event to that invocation being made,
+/// and to that invocation being finished with, on the rule's
+/// `IngestionToInvocationStartLatency` and
+/// `IngestionToInvocationCompleteLatency`
+/// ([`crate::state::count_ingestion_to_invocation_latency`]). They are the facts
+/// about a delivery that are not tallies, and both are measured rather than
+/// chosen.
+///
 /// The decision is EventBridge's; where the metric LIVES and how it is appended
 /// is CloudWatch's, so the write itself is [`crate::state::count_invocation`] /
 /// [`crate::state::count_failed_invocation`] /
@@ -4493,6 +4520,7 @@ fn count_invocation(
     outcome: &crate::state::InvocationOutcome,
     attempts_made: i32,
     dead_lettered: bool,
+    attempted_at: ::std::time::SystemTime,
 ) {
     let Some(cloudwatch) = cloudwatch else {
         return;
@@ -4520,6 +4548,36 @@ fn count_invocation(
         _ => attempts_made.max(1),
     };
     crate::state::count_invocation_attempts(&mut cloudwatch.lock(), bus, rule, attempts);
+    // The one INVOCATION that handover was, counted whatever it came to and
+    // however many attempts it spent: a handover EventBridge made is an
+    // invocation it created for the matched event
+    // ([`crate::state::count_invocation_created`]), which is what tells a client
+    // that an event reached a target at all — the counter the outcome counters
+    // then split.
+    if attempts > 0 {
+        crate::state::count_invocation_created(&mut cloudwatch.lock(), bus, rule);
+        // The two spans that invocation waited, both measured from the instant
+        // EventBridge received the event: until the invocation was made, and
+        // until it was finished with. They are facts about the invocation rather
+        // than about its outcome — an attempt that was refused started and
+        // finished as much as one the target took — so they are reported wherever
+        // an invocation was made, and for no handover that made none. Measured
+        // rather than chosen.
+        let to_start = attempted_at
+            .duration_since(handover.ingested)
+            .unwrap_or_default();
+        let to_complete = ::std::time::SystemTime::now()
+            .duration_since(handover.ingested)
+            .unwrap_or_default()
+            .max(to_start);
+        crate::state::count_ingestion_to_invocation_latency(
+            &mut cloudwatch.lock(),
+            bus,
+            rule,
+            to_start,
+            to_complete,
+        );
+    }
     if dead_lettered {
         crate::state::count_invocation_sent_to_dlq(&mut cloudwatch.lock(), bus, rule);
     }

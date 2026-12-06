@@ -41,14 +41,15 @@ use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state;
 use service_com_amazonaws_eventbridge_awsevents::state::retry_bounds::RETRY_ATTEMPTS;
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_METRIC,
-    INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC,
-    SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
+    DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_CREATED_METRIC,
+    INVOCATIONS_METRIC, INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC,
+    MATCHED_EVENTS_METRIC, SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
 };
 
 use crate::target_dispatch::{
     drain, emulator, events, given_queue, given_queue_with_policy, metric_sum, metric_sum_over,
-    ordered, published_series, rule_name_dimensions, rule_series, Emulator, DETAIL_TYPE, SOURCE,
+    ordered, published_series, rule_name_dimensions, rule_series, Emulator,
+    DELIVERY_LATENCY_METRICS, DETAIL_TYPE, SOURCE,
 };
 
 /// The rule every event below matches, and the one on the same bus that nothing
@@ -307,6 +308,9 @@ async fn every_attempted_handover_counts_one_attempt_whatever_it_came_to() {
         let mut metrics = vec![
             MATCHED_EVENTS_METRIC,
             TRIGGERED_RULES_METRIC,
+            // The invocation EventBridge created for each matched event, and the
+            // attempt it made — both counted whatever the handover came to.
+            INVOCATIONS_CREATED_METRIC,
             INVOCATION_ATTEMPTS_METRIC,
         ];
         if row.admitted {
@@ -316,6 +320,9 @@ async fn every_attempted_handover_counts_one_attempt_whatever_it_came_to() {
             metrics.push(FAILED_INVOCATIONS_METRIC);
             metrics.push(INVOCATIONS_SENT_TO_DLQ_METRIC);
         }
+        // Every handover here had its invocation MADE, so each reported the two
+        // spans it waited since its event was ingested, whichever way it went.
+        metrics.extend(DELIVERY_LATENCY_METRICS);
         let series = published_series(&emulator).await;
         assert_eq!(
             ordered(&series),

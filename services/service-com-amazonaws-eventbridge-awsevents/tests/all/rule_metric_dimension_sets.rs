@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Each AWS/Events per-rule counter is served under exactly the dimension set(s)
-//! EventBridge publishes THAT counter under, end to end over the wire with
-//! CloudWatch mounted beside EventBridge on one engine.
+//! Each AWS/Events per-rule series is served under exactly the dimension sets
+//! EventBridge publishes it under, end to end over the wire with CloudWatch
+//! mounted beside EventBridge on one engine.
 //!
-//! The RULE asserted here: EventBridge publishes a rule's routing counters
-//! (`MatchedEvents`, `TriggeredRules`) under the rule's whole identity —
-//! `EventBusName` together with `RuleName` — and its handover counters
-//! (`Invocations`, `InvocationAttempts`, `SuccessfulInvocationAttempts`,
-//! `FailedInvocations`) under that
-//! identity AND under `RuleName` on its own; every other dimension set a client
-//! may name — the bus with no rule, the rule name alone for a routing counter,
-//! another rule's name — is a series the counter is not published under, so a
-//! read of it answers with no datapoint at all rather than with a zero one
-//! ("CloudWatch treats each unique combination of dimensions as a separate
-//! metric", `GetMetricStatistics$Dimensions`).
+//! The RULE asserted here: EventBridge publishes every `AWS/Events` series it
+//! reports about a rule — its routing counters (`MatchedEvents`,
+//! `TriggeredRules`), the invocation it created (`InvocationsCreated`), its
+//! handover counters (`Invocations`, `InvocationAttempts`,
+//! `SuccessfulInvocationAttempts`, `FailedInvocations`, `InvocationsSentToDlq`)
+//! and the latencies of a started delivery
+//! (`IngestionToInvocationStartLatency`,
+//! `IngestionToInvocationCompleteLatency`) — under THREE dimension sets: no
+//! dimension at all (the account level), the rule's name on its own, and the
+//! rule's whole identity, `EventBusName` together with `RuleName`; every other
+//! dimension set a client may name — the bus with no rule, another rule's name —
+//! is a series nothing is published under, so a read of it answers with no
+//! datapoint at all rather than with a zero one ("CloudWatch treats each unique
+//! combination of dimensions as a separate metric",
+//! `GetMetricStatistics$Dimensions`).
 //!
 //! The counters are the ones this crate names
 //! (`service_com_amazonaws_eventbridge_awsevents::state`'s `*_METRIC` /
@@ -33,14 +37,15 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
     DEFAULT_EVENT_BUS_NAME, EVENT_BUS_NAME_DIMENSION, FAILED_INVOCATIONS_METRIC,
-    INVOCATIONS_METRIC, INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC, METRIC_NAMESPACE,
-    RULE_NAME_DIMENSION, SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
+    INVOCATIONS_CREATED_METRIC, INVOCATIONS_METRIC, INVOCATION_ATTEMPTS_METRIC,
+    MATCHED_EVENTS_METRIC, METRIC_NAMESPACE, RULE_NAME_DIMENSION,
+    SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
 };
 
 use crate::target_dispatch::{
-    bus_dimensions, cloudwatch, drain, emulator, events, given_queue, metric_sum_over, ordered,
-    published_series, rule_dimensions, rule_name_dimensions, rule_series, series_filtered_by,
-    Emulator, DETAIL_TYPE, SOURCE,
+    account_dimensions, bus_dimensions, cloudwatch, drain, emulator, events, given_queue,
+    metric_sum_over, ordered, published_series, rule_dimensions, rule_name_dimensions, rule_series,
+    series_filtered_by, Emulator, DELIVERY_LATENCY_METRICS, DETAIL_TYPE, SOURCE,
 };
 
 /// The rule the published events match, and the one on the same bus they do not.
@@ -161,24 +166,25 @@ fn rows() -> Vec<Row> {
 }
 
 /// The counters a rule on a bus reports, each with what it counts for a rule
-/// whose queue target accepted every matched event, and whether EventBridge
-/// publishes it under the rule name ALONE beside the rule's whole identity.
+/// whose queue target accepted every matched event.
 ///
 /// A LITERAL table, stated here rather than asked of the service: an expectation
 /// computed from the code under test would move with a regression instead of
-/// catching it. The counters are the six this crate names; the two routing ones
+/// catching it. The counters are the seven this crate names; the two routing ones
 /// come first.
-fn counters(matched: f64) -> [(&'static str, f64, bool); 6] {
+fn counters(matched: f64) -> [(&'static str, f64); 7] {
     [
-        (MATCHED_EVENTS_METRIC, matched, false),
-        (TRIGGERED_RULES_METRIC, matched, false),
-        (INVOCATIONS_METRIC, matched, true),
+        (MATCHED_EVENTS_METRIC, matched),
+        (TRIGGERED_RULES_METRIC, matched),
+        // One invocation created per matched event, which the queue accepted.
+        (INVOCATIONS_CREATED_METRIC, matched),
+        (INVOCATIONS_METRIC, matched),
         // One attempt per handover, each of which the queue accepted.
-        (INVOCATION_ATTEMPTS_METRIC, matched, true),
-        (SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, matched, true),
+        (INVOCATION_ATTEMPTS_METRIC, matched),
+        (SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, matched),
         // The queue accepted every handover, so nothing failed permanently and
         // this counter has no series for this rule at all.
-        (FAILED_INVOCATIONS_METRIC, 0.0, true),
+        (FAILED_INVOCATIONS_METRIC, 0.0),
     ]
 }
 
@@ -328,13 +334,12 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
         );
 
         let matched = f64::from(u32::try_from(row.events).unwrap_or(u32::MAX));
-        for (metric, counted, by_name) in counters(matched) {
+        for (metric, counted) in counters(matched) {
             // The dimension sets a client may name, and what each answers for
-            // the rule that matched: its whole identity always carries the
-            // count, the rule name alone carries it only for a counter
-            // published under it, and a set no series was published under
-            // answers with NO DATAPOINT at all rather than with a zero one.
-            let probes: [(&str, Value, f64); 5] = [
+            // the rule that matched: each of the three sets the series is
+            // published under carries the count, and a set nothing was published
+            // under answers with NO DATAPOINT at all rather than with a zero one.
+            let probes: [(&str, Value, f64); 6] = [
                 (
                     "the bus and the rule",
                     rule_dimensions(row.bus, MATCHING_RULE),
@@ -343,8 +348,9 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
                 (
                     "the rule name alone",
                     rule_name_dimensions(MATCHING_RULE),
-                    if by_name { counted } else { 0.0 },
+                    counted,
                 ),
+                ("no dimension at all", account_dimensions(), counted),
                 ("the bus alone", bus_dimensions(row.bus), 0.0),
                 (
                     "the sibling rule's whole identity",
@@ -407,7 +413,7 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
         // query per counter, answers the same sums and reports each result
         // complete.
         let counters = counters(matched);
-        let metrics: Vec<&str> = counters.iter().map(|(metric, _, _)| *metric).collect();
+        let metrics: Vec<&str> = counters.iter().map(|(metric, _)| *metric).collect();
         let read = metric_data_sums(
             &emulator,
             case,
@@ -415,7 +421,7 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
             &rule_dimensions(row.bus, MATCHING_RULE),
         )
         .await;
-        for ((metric, counted, _), (got, code)) in counters.iter().zip(read) {
+        for ((metric, counted), (got, code)) in counters.iter().zip(read) {
             assert_eq!(
                 got, *counted,
                 "case {case:?}: expected GetMetricData to answer {counted} for {metric} \
@@ -428,40 +434,54 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
         }
 
         // And the series CloudWatch holds in the namespace: exactly the matching
-        // rule's counters, each under the dimension set(s) that counter is
-        // published under, and nothing for the rule that matched nothing.
+        // rule's series, each under the three dimension sets it is published
+        // under, and nothing for the rule that matched nothing.
         let expected_series = rule_series(
             row.bus,
             MATCHING_RULE,
             &[
                 MATCHED_EVENTS_METRIC,
                 TRIGGERED_RULES_METRIC,
+                INVOCATIONS_CREATED_METRIC,
                 INVOCATIONS_METRIC,
                 INVOCATION_ATTEMPTS_METRIC,
                 SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
+                // Every delivery was accepted, so each one reported the two spans
+                // it waited since its event was ingested.
+                DELIVERY_LATENCY_METRICS[0],
+                DELIVERY_LATENCY_METRICS[1],
             ],
         );
         let series = published_series(&emulator).await;
         assert_eq!(
             ordered(&series),
             ordered(&expected_series),
-            "case {case:?}: expected one series per dimension set of each counter the \
+            "case {case:?}: expected one series per dimension set of each series the \
              matching rule reports, got {series:?}"
         );
         // The same listing reached through a dimension FILTER on the rule name,
-        // which is how a client discovers a rule's series: every one of them
-        // carries that dimension, so the filter answers the same set — and the
-        // routing counters come back under their two-dimension set, which a
-        // filter naming one dimension matches.
+        // which is how a client discovers a rule's series: the two sets carrying
+        // that dimension come back — the rule name alone and the rule's whole
+        // identity, which a filter naming one dimension matches — while the
+        // ACCOUNT-level series, which carries no dimension at all, does not.
         let filtered = series_filtered_by(&emulator, RULE_NAME_DIMENSION, MATCHING_RULE).await;
+        let dimensioned: Vec<Value> = expected_series
+            .iter()
+            .filter(|found| {
+                found["Dimensions"]
+                    .as_array()
+                    .is_some_and(|names| !names.is_empty())
+            })
+            .cloned()
+            .collect();
         assert_eq!(
             ordered(&filtered),
-            ordered(&expected_series),
-            "case {case:?}: expected the RuleName filter to answer the rule's own series, \
-             got {filtered:?}"
+            ordered(&dimensioned),
+            "case {case:?}: expected the RuleName filter to answer the rule's own \
+             dimensioned series, got {filtered:?}"
         );
         for metric in [MATCHED_EVENTS_METRIC, TRIGGERED_RULES_METRIC] {
-            let dimension_names: Vec<Vec<String>> = filtered
+            let mut dimension_names: Vec<Vec<String>> = filtered
                 .iter()
                 .filter(|found| found["MetricName"] == json!(metric))
                 .map(|found| {
@@ -476,14 +496,18 @@ async fn each_counter_is_served_under_its_own_dimension_sets() {
                         .collect()
                 })
                 .collect();
+            dimension_names.sort();
             assert_eq!(
                 dimension_names,
-                vec![vec![
-                    EVENT_BUS_NAME_DIMENSION.to_string(),
-                    RULE_NAME_DIMENSION.to_string(),
-                ]],
-                "case {case:?}: expected the one {metric} series the filter answers to carry \
-                 exactly the bus and the rule, got {dimension_names:?}"
+                vec![
+                    vec![
+                        EVENT_BUS_NAME_DIMENSION.to_string(),
+                        RULE_NAME_DIMENSION.to_string(),
+                    ],
+                    vec![RULE_NAME_DIMENSION.to_string()],
+                ],
+                "case {case:?}: expected the {metric} series the filter answers to carry \
+                 the rule name alone and the bus with the rule, got {dimension_names:?}"
             );
         }
     }

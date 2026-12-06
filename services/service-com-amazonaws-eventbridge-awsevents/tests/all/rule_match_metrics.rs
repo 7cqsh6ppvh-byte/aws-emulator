@@ -5,11 +5,11 @@
 //!
 //! The RULE asserted here: for every enabled rule whose `EventPattern` matches a
 //! published event, EventBridge publishes one AWS/Events datapoint of value 1 for
-//! that event on BOTH `MatchedEvents` and `TriggeredRules`, under the ONE
-//! dimension set those two routing counters are published under — the rule's
-//! whole identity, `EventBusName` together with `RuleName` — and under no looser
-//! dimension set, so a reader naming the rule name alone finds no datapoint for
-//! them at all; and it attributes the count to that one rule, so a sibling rule
+//! that event on BOTH `MatchedEvents` and `TriggeredRules`, under each of the
+//! three dimension sets an `AWS/Events` series is published under — no dimension
+//! at all (the account level), the rule's name on its own, and the rule's whole
+//! identity, `EventBusName` together with `RuleName` — and under no other
+//! dimension set; and it attributes the count to that one rule, so a sibling rule
 //! on the same bus whose pattern did NOT match sums to zero over the same window.
 //! The match is counted because the pattern selected the event, not because
 //! anything was delivered: a matched rule carrying no target at all counts its
@@ -27,13 +27,15 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    DEFAULT_EVENT_BUS_NAME, INVOCATIONS_METRIC, INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC,
-    SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
+    DEFAULT_EVENT_BUS_NAME, INVOCATIONS_CREATED_METRIC, INVOCATIONS_METRIC,
+    INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC, SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
+    TRIGGERED_RULES_METRIC,
 };
 
 use crate::target_dispatch::{
-    drain, emulator, events, given_queue, metric_sum_over, metric_sum_over_last_minute, ordered,
-    published_series, rule_dimensions, rule_name_dimensions, rule_series, Emulator,
+    account_dimensions, drain, emulator, events, given_queue, metric_sum_over,
+    metric_sum_over_last_minute, ordered, published_series, rule_dimensions, rule_name_dimensions,
+    rule_series, Emulator, DELIVERY_LATENCY_METRICS,
 };
 
 /// The rule whose pattern the published events match, and the one on the same bus
@@ -219,54 +221,58 @@ async fn every_pattern_match_is_counted_on_the_matched_rules_own_metrics() {
         let expected = f64::from(u32::try_from(row.events).unwrap_or(u32::MAX));
         // The match itself: counted once per matching event on each of the two
         // routing metrics, for the rule whose pattern selected it and for no
-        // other — under the rule's whole identity, which is the one dimension
-        // set those two counters are published under.
+        // other — under each of the three dimension sets the series is published
+        // under.
         for metric in MATCH_METRICS {
-            let dimensions = rule_dimensions(row.bus, MATCHING_RULE);
-            let got = metric_sum_over(&emulator, metric, &dimensions).await;
-            assert_eq!(
-                got, expected,
-                "case {case:?}: expected {metric} for the matching rule under the bus and \
-                 the rule to sum to {expected}, got {got}"
-            );
-            // The same count read at the granularity the series is published
-            // at: the one 60-second period ending now, which is where a
-            // datapoint of a just-published event belongs.
-            let aligned = metric_sum_over_last_minute(&emulator, metric, &dimensions).await;
-            assert_eq!(
-                aligned, expected,
-                "case {case:?}: expected {metric} for the matching rule under the bus and \
-                 the rule to sum to {expected} over the minute ending now, got {aligned}"
-            );
-            // And under no looser dimension set: a routing counter is not
-            // published under the rule name on its own, so that series holds
-            // nothing — for the matching rule as much as for the sibling.
-            for (whose, dimensions) in [
-                ("the matching rule", rule_name_dimensions(MATCHING_RULE)),
-                ("the rule the events did not match", rule_name_dimensions(SIBLING_RULE)),
+            for (dimensioned, dimensions) in [
+                (
+                    "the bus and the rule",
+                    rule_dimensions(row.bus, MATCHING_RULE),
+                ),
+                ("the rule name alone", rule_name_dimensions(MATCHING_RULE)),
+                ("no dimension at all", account_dimensions()),
+            ] {
+                let got = metric_sum_over(&emulator, metric, &dimensions).await;
+                assert_eq!(
+                    got, expected,
+                    "case {case:?}: expected {metric} for the matching rule under \
+                     {dimensioned} to sum to {expected}, got {got}"
+                );
+                // The same count read at the granularity the series is published
+                // at: the one 60-second period ending now, which is where a
+                // datapoint of a just-published event belongs.
+                let aligned = metric_sum_over_last_minute(&emulator, metric, &dimensions).await;
+                assert_eq!(
+                    aligned, expected,
+                    "case {case:?}: expected {metric} for the matching rule under \
+                     {dimensioned} to sum to {expected} over the minute ending now, \
+                     got {aligned}"
+                );
+            }
+            // And nothing at all for the rule the events did not match, under
+            // either of the sets that name a rule.
+            for (dimensioned, dimensions) in [
+                ("the rule name alone", rule_name_dimensions(SIBLING_RULE)),
+                (
+                    "the bus and the rule",
+                    rule_dimensions(row.bus, SIBLING_RULE),
+                ),
             ] {
                 let got = metric_sum_over(&emulator, metric, &dimensions).await;
                 assert_eq!(
                     got, 0.0,
-                    "case {case:?}: expected no {metric} datapoint for {whose} under the rule \
-                     name alone, got a sum of {got}"
+                    "case {case:?}: expected no {metric} datapoint for the rule the events \
+                     did not match under {dimensioned}, got a sum of {got}"
                 );
             }
-            let got = metric_sum_over(&emulator, metric, &rule_dimensions(row.bus, SIBLING_RULE))
-                .await;
-            assert_eq!(
-                got, 0.0,
-                "case {case:?}: expected {metric} for the rule the events did not match, \
-                 under the bus and the rule, to sum to 0, got {got}"
-            );
         }
 
         // What became of the match is a different fact, counted separately: a
         // matched rule with no target invokes nothing and still counts every
         // match above, and one whose queue target accepted the events counts an
         // accepted handover per delivery beside them — on both counters an
-        // accepted handover is reported on, and under the rule name alone as
-        // well as under the rule's whole identity.
+        // accepted handover is reported on, and under each of the three dimension
+        // sets the series are published under.
         let delivered = if let Some((url, _)) = &target {
             drain(&emulator, url).await.len()
         } else {
@@ -274,6 +280,7 @@ async fn every_pattern_match_is_counted_on_the_matched_rules_own_metrics() {
         };
         let expected_invocations = if row.targeted { expected } else { 0.0 };
         for metric in [
+            INVOCATIONS_CREATED_METRIC,
             INVOCATIONS_METRIC,
             INVOCATION_ATTEMPTS_METRIC,
             SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
@@ -284,6 +291,7 @@ async fn every_pattern_match_is_counted_on_the_matched_rules_own_metrics() {
                     rule_dimensions(row.bus, MATCHING_RULE),
                 ),
                 ("the rule name alone", rule_name_dimensions(MATCHING_RULE)),
+                ("no dimension at all", account_dimensions()),
             ] {
                 let invoked = metric_sum_over(&emulator, metric, &dimensions).await;
                 assert_eq!(
@@ -301,15 +309,19 @@ async fn every_pattern_match_is_counted_on_the_matched_rules_own_metrics() {
         );
 
         // And the series CloudWatch holds: the matched rule's two routing series
-        // under its whole identity, plus its accepted-handover series under both
-        // dimension sets where it delivered, and nothing at all for the rule
-        // that did not match.
+        // under each of the three dimension sets, plus its accepted-handover
+        // series where it delivered, and nothing at all for the rule that did not
+        // match.
         let series = published_series(&emulator).await;
         let mut metrics = MATCH_METRICS.to_vec();
         if row.targeted {
+            metrics.push(INVOCATIONS_CREATED_METRIC);
             metrics.push(INVOCATIONS_METRIC);
             metrics.push(INVOCATION_ATTEMPTS_METRIC);
             metrics.push(SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC);
+            // Each accepted handover also reported the two spans it waited since
+            // its event was ingested.
+            metrics.extend(DELIVERY_LATENCY_METRICS);
         }
         assert_eq!(
             ordered(&series),

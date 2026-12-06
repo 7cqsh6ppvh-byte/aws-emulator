@@ -35,6 +35,10 @@ pub(super) struct Deferred {
     /// When the event was PUBLISHED, which is what the target's event-age bound
     /// is read against: a deferred invocation's age includes the span it waited.
     pub(super) published: ::std::time::SystemTime,
+    /// When EventBridge received the event, which the latency this invocation
+    /// reports is measured from ([`Handover::ingested`]): a deferred invocation
+    /// waited for its slot, so its own latency includes that wait.
+    pub(super) ingested: ::std::time::SystemTime,
     /// The instant the destination's pacing booked this invocation for.
     pub(super) due: ::std::time::SystemTime,
 }
@@ -98,6 +102,7 @@ async fn perform(
         rendered: &invocation.body,
         trace_header: invocation.trace_header.as_deref(),
         published: invocation.published,
+        ingested: invocation.ingested,
     };
     let mut clients = Clients::default();
     // A deferred invocation is ONE delivery of its own, so it carries its own budget: the
@@ -107,6 +112,10 @@ async fn perform(
     // delivery to one target, which is the unit a per-request budget bounds a fan-out in.
     let mut budget = DeliveryBudget::new();
     let mut spent = Spent::default();
+    // When this deferred invocation is MADE, which is what its
+    // ingestion-to-invocation-start latency is measured to: the wait for the
+    // destination's slot is part of the span, because the event spent it here.
+    let attempted_at = ::std::time::SystemTime::now();
     let outcome = invoke_api_destination(
         callback,
         &handover,
@@ -133,6 +142,7 @@ async fn perform(
         &outcome,
         spent.attempts,
         dead_lettered,
+        attempted_at,
     );
     let mut store = stores.events.lock();
     // The place this invocation held while it waited is given back on every path, so a

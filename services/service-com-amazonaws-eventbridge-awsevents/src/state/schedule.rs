@@ -546,6 +546,11 @@ async fn fire<Eng: Send + Sync + 'static>(
             // A scheduled firing publishes the event as it fires, so the event
             // is as old as this firing.
             published: event_time,
+            // This firing is when EventBridge took the event it publishes — the
+            // instant itself rather than the second the envelope reports, so the
+            // span a delivery of it waited is measured from when the event was
+            // really received.
+            ingested: now,
         };
         let outcome = match crate::ops::put_events::deliver(
             callback,
@@ -553,8 +558,6 @@ async fn fire<Eng: Send + Sync + 'static>(
             &mut clients,
             &stores,
             &handover,
-            // This firing is when EventBridge took the event it publishes.
-            now,
             &mut budget,
             &mut sends,
         )

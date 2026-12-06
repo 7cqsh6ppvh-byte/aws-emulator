@@ -13,11 +13,14 @@
 //! `InvocationAttempts` for the attempt either of them was the outcome of, and
 //! `InvocationsSentToDlq` for the event that refusal parked there —
 //! and attributes it to that one rule, so a sibling rule on the same bus, matched
-//! by the same event, is counted only for its own deliveries. A handover counter
-//! is published under the rule's whole identity, because a rule's name alone does
-//! not name a rule ("CloudWatch treats each unique combination of dimensions as a
-//! separate metric", `GetMetricStatistics$Dimensions`), and under the rule name
-//! alone beside it.
+//! by the same event, is counted only for its own deliveries. Each of them is
+//! published under the three dimension sets an `AWS/Events` series is published
+//! under — no dimension at all, the rule's name on its own, and the rule's whole
+//! identity, because a rule's name alone does not name a rule ("CloudWatch treats
+//! each unique combination of dimensions as a separate metric",
+//! `GetMetricStatistics$Dimensions`). A delivery the target ACCEPTED also reports
+//! the span it waited since its event was ingested, on
+//! `IngestionToInvocationStartLatency`.
 //!
 //! The table spans the class rather than the one recorded case: its rows differ
 //! along the BUS the rules live on (a custom bus and the default one), along HOW
@@ -32,16 +35,16 @@
 
 use serde_json::json;
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_METRIC,
-    INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC, MATCHED_EVENTS_METRIC,
-    NO_PERMISSIONS, SERVICE_PRINCIPAL, SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
-    TRIGGERED_RULES_METRIC,
+    DEFAULT_EVENT_BUS_NAME, FAILED_INVOCATIONS_METRIC, INVOCATIONS_CREATED_METRIC,
+    INVOCATIONS_METRIC, INVOCATIONS_SENT_TO_DLQ_METRIC, INVOCATION_ATTEMPTS_METRIC,
+    MATCHED_EVENTS_METRIC, NO_PERMISSIONS, SERVICE_PRINCIPAL,
+    SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC, TRIGGERED_RULES_METRIC,
 };
 
 use crate::target_dispatch::{
     drain, emulator, events, given_queue, given_state_machine, iam, metric_sum, metric_sum_over,
-    ordered, published_series, rule_name_dimensions, rule_series, sfn, trust_policy, xml_text,
-    Emulator, DETAIL_TYPE, REGION, SOURCE,
+    ordered, ordered_set, published_series, rule_name_dimensions, rule_series, sfn, trust_policy,
+    xml_text, Emulator, DELIVERY_LATENCY_METRICS, DETAIL_TYPE, REGION, SOURCE,
 };
 
 /// The rule whose target role lets the invocation through, and the one whose
@@ -457,10 +460,15 @@ async fn each_delivery_is_counted_on_its_own_rules_invocation_metric() {
             DELIVERING_RULE,
             &[
                 INVOCATIONS_METRIC,
+                INVOCATIONS_CREATED_METRIC,
                 INVOCATION_ATTEMPTS_METRIC,
                 SUCCESSFUL_INVOCATION_ATTEMPTS_METRIC,
                 MATCHED_EVENTS_METRIC,
                 TRIGGERED_RULES_METRIC,
+                // Every one of this rule's deliveries was accepted, so each
+                // reported the two spans it waited since its event was ingested.
+                DELIVERY_LATENCY_METRICS[0],
+                DELIVERY_LATENCY_METRICS[1],
             ],
         );
         expected_series.extend(rule_series(
@@ -468,15 +476,20 @@ async fn each_delivery_is_counted_on_its_own_rules_invocation_metric() {
             REFUSED_RULE,
             &[
                 FAILED_INVOCATIONS_METRIC,
+                INVOCATIONS_CREATED_METRIC,
                 INVOCATION_ATTEMPTS_METRIC,
                 INVOCATIONS_SENT_TO_DLQ_METRIC,
                 MATCHED_EVENTS_METRIC,
                 TRIGGERED_RULES_METRIC,
+                // This rule's invocations were MADE and refused, so each reported
+                // the two spans it waited, as an accepted one does.
+                DELIVERY_LATENCY_METRICS[0],
+                DELIVERY_LATENCY_METRICS[1],
             ],
         ));
         assert_eq!(
             ordered(&series),
-            ordered(&expected_series),
+            ordered_set(&expected_series),
             "case {case:?}: expected one series per metric per dimension set of each rule, \
              got {series:?}"
         );

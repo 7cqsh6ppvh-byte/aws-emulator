@@ -51,8 +51,9 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 };
 
 use crate::target_dispatch::{
-    bus_dimensions, cloudwatch, drain, emulator, events, given_queue_with_policy, ordered,
-    rule_dimensions, rule_name_dimensions, Emulator, DETAIL_TYPE, SOURCE,
+    account_dimensions, bus_dimensions, cloudwatch, drain, emulator, events,
+    given_queue_with_policy, ordered, published_dimension_sets, rule_dimensions,
+    rule_name_dimensions, Emulator, DETAIL_TYPE, SOURCE,
 };
 
 /// The rule the published events match, and the twin on the same bus that differs
@@ -432,7 +433,8 @@ async fn listed_dimension_names(
 }
 
 /// Every dimension set a client may name for the row, with whether the matched
-/// rule's counters were published under it.
+/// rule's counters were published under it: the three an `AWS/Events` series is
+/// published under, and four nothing was.
 fn dimension_probes(bus: &str) -> Vec<(&'static str, Value, bool)> {
     vec![
         (
@@ -440,12 +442,13 @@ fn dimension_probes(bus: &str) -> Vec<(&'static str, Value, bool)> {
             rule_dimensions(bus, MATCHING_RULE),
             true,
         ),
-        ("the bus with no rule", bus_dimensions(bus), false),
         (
             "the rule name with no bus",
             rule_name_dimensions(MATCHING_RULE),
-            false,
+            true,
         ),
+        ("no dimension at all", account_dimensions(), true),
+        ("the bus with no rule", bus_dimensions(bus), false),
         (
             "the whole identity of the twin the events did not match",
             rule_dimensions(bus, TWIN_RULE),
@@ -549,12 +552,15 @@ async fn assert_parity(emulator: &Emulator, row: &Row, pass: u32, matched: f64) 
         );
         assert_eq!(
             appended,
-            vec![vec![
-                EVENT_BUS_NAME_DIMENSION.to_string(),
-                RULE_NAME_DIMENSION.to_string(),
-            ]],
-            "case {case:?}: expected the one {metric} series the filter answers to carry \
-             exactly the bus and the rule, got {appended:?}"
+            vec![
+                vec![
+                    EVENT_BUS_NAME_DIMENSION.to_string(),
+                    RULE_NAME_DIMENSION.to_string(),
+                ],
+                vec![RULE_NAME_DIMENSION.to_string()],
+            ],
+            "case {case:?}: expected the {metric} series the filter answers to carry the rule \
+             name alone and the bus with the rule, got {appended:?}"
         );
     }
 }
@@ -623,10 +629,13 @@ async fn a_services_own_namespace_is_read_on_the_same_terms_as_an_ingested_one()
         let matched = f64::from(u32::try_from(row.events).unwrap_or(u32::MAX));
         let published = rule_dimensions(row.bus, MATCHING_RULE);
         // Wait for the accounting of the round to be complete before the mirror is
-        // written, so the two series carry the same observations.
+        // written, so the two series carry the same observations — one mirror per
+        // dimension set the counter is published under.
         for metric in ROUTING_METRICS {
             settled_sum(&emulator, case, metric, &published, matched).await;
-            mirror_observations(&emulator, case, metric, &published, row.events).await;
+            for dimensions in published_dimension_sets(row.bus, MATCHING_RULE) {
+                mirror_observations(&emulator, case, metric, &dimensions, row.events).await;
+            }
         }
 
         // The two namespaces now hold the same observations under the same metric
@@ -644,19 +653,21 @@ async fn a_services_own_namespace_is_read_on_the_same_terms_as_an_ingested_one()
         let mirror: Vec<Value> = listed["Metrics"].as_array().cloned().unwrap_or_default();
         let expected_mirror: Vec<Value> = ROUTING_METRICS
             .iter()
-            .map(|metric| {
-                json!({
-                    "Namespace": MIRROR_NAMESPACE,
-                    "MetricName": metric,
-                    "Dimensions": published,
+            .flat_map(|metric| {
+                published_dimension_sets(row.bus, MATCHING_RULE).map(move |dimensions| {
+                    json!({
+                        "Namespace": MIRROR_NAMESPACE,
+                        "MetricName": metric,
+                        "Dimensions": dimensions,
+                    })
                 })
             })
             .collect();
         assert_eq!(
             ordered(&mirror),
             ordered(&expected_mirror),
-            "case {case:?}: expected the mirror namespace to hold one series per counter \
-             under the published dimension set, got {mirror:?}"
+            "case {case:?}: expected the mirror namespace to hold one series per counter per \
+             published dimension set, got {mirror:?}"
         );
 
         for pass in 1..=PASSES {
