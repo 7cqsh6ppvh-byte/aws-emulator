@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(DescribePipelineExecutionOutput {
             pipeline_arn: Some(reported.pipeline_arn),
             pipeline_execution_arn: Some(reported.arn),
-            pipeline_execution_display_name: reported.display_name,
+            pipeline_execution_display_name: Some(reported.display_name),
             pipeline_execution_status: Some(reported.status),
             pipeline_execution_description: reported.description,
             failure_reason: reported.failure_reason,

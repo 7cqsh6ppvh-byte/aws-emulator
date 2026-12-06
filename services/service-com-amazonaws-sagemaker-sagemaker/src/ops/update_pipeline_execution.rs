@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 written = true;
             }
             if let Some(display_name) = input.pipeline_execution_display_name {
-                execution.display_name = Some(display_name);
+                execution.display_name = display_name;
                 written = true;
             }
             // "This configuration, if specified, overrides the parallelism configuration of

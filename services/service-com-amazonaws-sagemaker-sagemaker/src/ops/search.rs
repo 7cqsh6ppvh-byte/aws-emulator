@@ -1307,7 +1307,7 @@ fn pipeline_execution_entity(execution: &crate::state::PipelineExecution) -> Pip
     PipelineExecution {
         pipeline_arn: Some(execution.pipeline_arn.clone()),
         pipeline_execution_arn: Some(execution.arn.clone()),
-        pipeline_execution_display_name: execution.display_name.clone(),
+        pipeline_execution_display_name: Some(execution.display_name.clone()),
         pipeline_execution_status: Some(execution.status.clone()),
         pipeline_execution_description: execution.description.clone(),
         failure_reason: execution.failure_reason.clone(),

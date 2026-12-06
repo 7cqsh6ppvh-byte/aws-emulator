@@ -25,6 +25,7 @@ use service_com_amazonaws_sagemaker_sagemaker::state;
 use super::inference_deployment_lifecycle::{
     error_code, message, str_field, Emulator, ACCOUNT, CREATE_SPACING,
 };
+use super::pipeline_execution_identity::derived_display_name;
 use super::pipeline_lifecycle::{create_body, definition, step, token};
 // The wording of a constraint refusal is this service's own, stated once for every suite
 // that asserts one.
@@ -167,10 +168,15 @@ async fn a_listing_projects_every_stored_execution_of_the_pipeline_it_names() {
                 .iter()
                 .find(|summary| str_field(summary, "PipelineExecutionArn") == *arn)
                 .unwrap_or_else(|| panic!("case {addressing}/{case}: no summary in {listing}"));
+            let displayed = str_field(summary, "PipelineExecutionDisplayName");
             assert_eq!(
-                summary.get("PipelineExecutionDisplayName"),
-                extra.get("PipelineExecutionDisplayName"),
-                "case {addressing}/{case}: the display name the start stored, got {summary}"
+                displayed,
+                extra
+                    .get("PipelineExecutionDisplayName")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| derived_display_name(summary, "StartTime"), str::to_string),
+                "case {addressing}/{case}: the summary projects the name the start stored, or \
+                 the one the service derived for it, got {summary}"
             );
             assert_eq!(
                 summary.get("PipelineExecutionDescription"),

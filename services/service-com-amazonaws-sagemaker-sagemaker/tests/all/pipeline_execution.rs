@@ -20,6 +20,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::inference_deployment_lifecycle::{error_code, str_field, Emulator, ACCOUNT};
+use super::pipeline_execution_identity::derived_display_name;
 use super::pipeline_lifecycle::{create_body, step, token, DEFINITION_VERSION};
 
 /// Long enough to pass `state::PIPELINE_EXECUTION_ENDS_AFTER` (400 ms).
@@ -224,9 +225,9 @@ async fn a_start_records_an_execution_the_reader_replays() {
         );
 
         // Every member the start supplied is replayed, and a member it did not supply is
-        // ABSENT rather than empty.
+        // ABSENT rather than empty — except the display name, which every run carries: a
+        // start that supplied none is displayed under the one the service derived for it.
         for member in [
-            "PipelineExecutionDisplayName",
             "PipelineExecutionDescription",
             "ParallelismConfiguration",
             "SelectiveExecutionConfig",
@@ -237,6 +238,16 @@ async fn a_start_records_an_execution_the_reader_replays() {
                 "case {case}: {member} round-trips, got {described:?}"
             );
         }
+        let displayed = str_field(&described, "PipelineExecutionDisplayName");
+        assert_eq!(
+            displayed,
+            extra
+                .get("PipelineExecutionDisplayName")
+                .and_then(Value::as_str)
+                .map_or_else(|| derived_display_name(&described, "CreationTime"), str::to_string),
+            "case {case}: the run is displayed under the name the start supplied, or the one \
+             the service derived for it, got {described:?}"
+        );
         assert_eq!(
             described
                 .pointer("/MLflowConfig/MlflowExperimentName")

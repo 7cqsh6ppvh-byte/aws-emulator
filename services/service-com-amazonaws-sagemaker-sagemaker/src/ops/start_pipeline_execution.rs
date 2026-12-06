@@ -6,7 +6,10 @@
 //! deleted pipeline, an unknown version, a parameter its definition does not declare, a
 //! selected step or reference execution that does not resolve — then records one
 //! `PipelineExecution` under a minted `PipelineExecutionArn` and stamps the pipeline's
-//! `LastRunTime`. This is the ONLY file to touch for this operation.
+//! `LastRunTime`. A start that supplies no `PipelineExecutionDisplayName` records the one
+//! the service derives for the run
+//! ([`crate::state::derived_pipeline_execution_display_name`]), because every run is
+//! displayed under a name. This is the ONLY file to touch for this operation.
 //!
 //! The run's steps are DISPATCHED here, because this is where a step would be performed:
 //! a callback step's work is the message it hands the caller's own Amazon SQS queue, so
@@ -555,10 +558,11 @@ fn start_run(
     }
 
     // The execution id is the server's to generate: it names a resource the caller
-    // did not name, so it is derived from nothing in the request.
+    // did not name, so it is derived from nothing in the request, and it carries the short
+    // lowercase-alphanumeric form SageMaker's own execution ARNs do.
     let arn = crate::state::pipeline_execution_arn(
         &pipeline_arn,
-        &crate::state::mint_opaque_resource_id(),
+        &crate::state::mint_pipeline_execution_id(),
     );
     // The steps this run is to perform: the ones the stored definition declares, cut
     // down to the selection where the run selects some.
@@ -597,7 +601,12 @@ fn start_run(
             arn: arn.clone(),
             pipeline_name: name.clone(),
             pipeline_arn,
-            display_name: input.pipeline_execution_display_name,
+            // "The display name of the pipeline execution": a start that names none leaves
+            // the run displayed under the name the service derives for it, so the value is
+            // resolved here, once, rather than left for each reader to decide again.
+            display_name: input
+                .pipeline_execution_display_name
+                .unwrap_or_else(|| crate::state::derived_pipeline_execution_display_name(now)),
             description: input.pipeline_execution_description,
             // A started run is non-terminal: `Executing` is what SageMaker reports for
             // it, and the clock owes its terminal status

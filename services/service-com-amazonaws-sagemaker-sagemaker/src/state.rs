@@ -1960,7 +1960,12 @@ pub struct PipelineExecution {
     /// are enumerated.
     pub pipeline_name: String,
     pub pipeline_arn: String,
-    pub display_name: Option<String>,
+    /// The name the run is DISPLAYED under: the one the start call supplied, or the one the
+    /// service derived for a start that named none
+    /// ([`derived_pipeline_execution_display_name`]). Every run has one, so this is not
+    /// optional: `PipelineExecutionDisplayName` is reported for every run a caller reads,
+    /// and `UpdatePipelineExecution` replaces it.
+    pub display_name: String,
     pub description: Option<String>,
     pub status: String,
     pub failure_reason: Option<String>,

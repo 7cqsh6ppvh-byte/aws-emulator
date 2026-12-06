@@ -269,6 +269,62 @@ pub fn pipeline_execution_arn(pipeline_arn: &str, execution_id: &str) -> String 
     format!("{pipeline_arn}/execution/{execution_id}")
 }
 
+/// How many characters the `execution/<id>` segment of a `PipelineExecutionArn` carries:
+/// SageMaker Pipelines names a run by a short id of twelve lowercase alphanumerics, which
+/// is the form every ARN the service hands back carries and the form a client that parses
+/// or displays the id segment reads.
+pub const PIPELINE_EXECUTION_ID_LEN: usize = 12;
+
+/// The digits a pipeline execution id is drawn from: the ten decimal digits and the
+/// twenty-six lowercase letters, i.e. base 36 — the one character class SageMaker's
+/// execution ids use.
+const PIPELINE_EXECUTION_ID_DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// Mint the id a started pipeline execution is named by: [`PIPELINE_EXECUTION_ID_LEN`]
+/// characters of [`PIPELINE_EXECUTION_ID_DIGITS`].
+///
+/// The caller never supplies it — a run is addressed by the ARN this id completes, so the
+/// id is the server's to generate and is derived from nothing in the request. The bits come
+/// from [`mint_opaque_resource_id`], this service's one id source, rendered in the shorter
+/// base rather than in hex so the segment has the form SageMaker's own ARNs carry; it is an
+/// identifier inside an authenticated store and never a secret, exactly as the id it comes
+/// from is.
+#[must_use]
+pub fn mint_pipeline_execution_id() -> String {
+    let minted = mint_opaque_resource_id();
+    // Sixty-four bits of the hex id, which the twelve base-36 digits below carry.
+    let mut value = minted
+        .get(..16)
+        .and_then(|bits| u64::from_str_radix(bits, 16).ok())
+        .unwrap_or_default();
+    let mut digits = [PIPELINE_EXECUTION_ID_DIGITS[0]; PIPELINE_EXECUTION_ID_LEN];
+    for digit in digits.iter_mut().rev() {
+        let base = PIPELINE_EXECUTION_ID_DIGITS.len() as u64;
+        *digit = PIPELINE_EXECUTION_ID_DIGITS[(value % base) as usize];
+        value /= base;
+    }
+    String::from_utf8(digits.to_vec()).unwrap_or_else(|_| String::from_utf8_lossy(&digits).into())
+}
+
+/// The display name SageMaker Pipelines gives a run the start call named none for:
+/// `execution-<the start instant in milliseconds since the epoch>`, which is how the
+/// service labels such a run in its own listings and consoles.
+///
+/// `PipelineExecutionDisplayName` is reported for every run, so the value is resolved at
+/// START time — once, by the call that began the run — rather than left for each reader to
+/// decide again, exactly as a pipeline that was created without a display name is displayed
+/// under the name it was created with. The rendered value is inside
+/// `PipelineExecutionName`'s modelled `len 1..82` and matches its pattern
+/// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,81}$`.
+#[must_use]
+pub fn derived_pipeline_execution_display_name(started_at: SystemTime) -> String {
+    let millis = started_at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since_epoch| since_epoch.as_millis())
+        .unwrap_or_default();
+    format!("execution-{millis}")
+}
+
 /// Every step name a pipeline definition declares, in declaration order, counting the
 /// steps nested in a condition step's branches — the one namespace a step name lives in.
 ///
