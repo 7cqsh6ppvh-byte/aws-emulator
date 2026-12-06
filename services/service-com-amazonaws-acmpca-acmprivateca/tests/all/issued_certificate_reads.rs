@@ -21,6 +21,15 @@
 //! `RequestInProgressException` keeps the one thing it says: the certificate asked for is
 //! still being minted, so the same request later succeeds.
 //!
+//! The certificate a private CA holds of its OWN is read the same way, by
+//! `GetCertificateAuthorityCertificate`: the authority's status decides first, so the CA
+//! certificate and the chain it was activated with are served in every status the CA still
+//! serves what it holds in, and a status that reaches none of them is answered about the
+//! AUTHORITY — with the sentence that read's refusal carries. A deletion is what a caller
+//! reaches that answer through, and a restore is what clears it, the stored certificate
+//! untouched throughout. The report a CA makes about the certificates it issued
+//! (`CreateCertificateAuthorityAuditReport`) is out of reach in those same statuses.
+//!
 //! The rows differ along what the rule generalises over: the status the CA rests in (every
 //! member `CertificateAuthorityStatus` declares), the stages a CA passes through before and
 //! after its key has signed anything, and the way a certificate ARN fails to resolve on it
@@ -36,18 +45,19 @@
 
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::CERTIFICATE_AUTHORITY_STATUS_VALUES;
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    not_in_state_to_have_issued_message, CERTIFICATE_NOT_FOUND_MESSAGE,
-    ISSUANCE_INVALID_STATE_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETED,
-    STATUS_DISABLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_PENDING_CERTIFICATE,
+    not_in_state_to_have_ca_certificate_message, not_in_state_to_have_issued_message,
+    CERTIFICATE_NOT_FOUND_MESSAGE, ISSUANCE_INVALID_STATE_MESSAGE, STATUS_ACTIVE, STATUS_CREATING,
+    STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_PENDING_CERTIFICATE,
 };
 
+use crate::ca_certificate_chain_import::Authority;
 use crate::delete_certificate_authority::force_status;
 use crate::private_ca_lifecycle::{
-    active_ca, blob, csr_pem, own_ca_certificate, root_ca_request, serial_in, string,
-    wait_for_the_clock, Emulator,
+    active_ca, blob, certificate_der, csr_pem, own_ca_certificate, root_ca_request, serial_in,
+    string, subordinate_ca_request, wait_for_the_clock, Emulator,
 };
 use crate::resource_policy::error_message;
 
@@ -1118,4 +1128,369 @@ async fn the_authority_answers_where_the_authority_is_what_stands_in_the_way() {
         )
         .await;
     }
+}
+
+// ---------------------------------------------------------------------------
+// The certificate a private CA holds of its OWN, read by
+// `GetCertificateAuthorityCertificate`, under the same rule: the authority's status is
+// judged before the certificate it stores is reached for.
+// ---------------------------------------------------------------------------
+
+/// A `GetCertificateAuthorityCertificate` body.
+fn own_certificate_read(ca_arn: &str) -> serde_json::Value {
+    json!({"CertificateAuthorityArn": ca_arn})
+}
+
+/// A `CreateCertificateAuthorityAuditReport` body: the report a CA makes about the
+/// certificates it issued, which is out of reach in the same statuses.
+fn audit_report_request(ca_arn: &str) -> serde_json::Value {
+    json!({
+        "CertificateAuthorityArn": ca_arn,
+        "S3BucketName": "an-audit-bucket",
+        "AuditReportResponseFormat": "JSON",
+    })
+}
+
+/// The whole sentence Amazon Web Services Private CA refuses a read of the certificate a CA
+/// holds of its own with, when the authority has none to answer with: fixed text around the
+/// `CertificateAuthorityArn` the request carried, which is the only value in it.
+///
+/// Written out here rather than read off the service's own helper, so a change to either has
+/// to be made in both.
+fn no_own_certificate_sentence(ca_arn: &str) -> String {
+    format!(
+        "The certificate authority {ca_arn} is not in the correct state to have a \
+         certificate signing request."
+    )
+}
+
+/// A private CA driven all the way to ACTIVE through the wire, answering its ARN, the CA
+/// certificate it took and the chain presented with that certificate.
+///
+/// `signer` is the authority whose key issues the CA's certificate: a ROOT CA takes the
+/// certificate it signed for itself and no chain at all, while a SUBORDINATE CA takes the
+/// certificate an authority above it issued, together with that authority's chain. Creation
+/// is waited out by polling for the status it settles in, never for a span of time.
+async fn activated_ca(
+    emulator: &Emulator,
+    case: &str,
+    label: &str,
+    signer: Option<&Authority>,
+) -> (String, String, Option<String>) {
+    let arn = match signer {
+        None => settled_ca(emulator, label).await,
+        Some(_) => {
+            let created = emulator
+                .ok(case, "CreateCertificateAuthority", &subordinate_ca_request(label))
+                .await;
+            let arn = string(&created, "CertificateAuthorityArn", case);
+            poll_for_status(emulator, case, &arn, STATUS_PENDING_CERTIFICATE).await;
+            arn
+        }
+    };
+    let (certificate, chain) = match signer {
+        None => (own_ca_certificate(emulator, case, &arn).await, None),
+        Some(signer) => {
+            let csr = string(
+                &emulator
+                    .ok(
+                        case,
+                        "GetCertificateAuthorityCsr",
+                        &json!({"CertificateAuthorityArn": arn}),
+                    )
+                    .await,
+                "Csr",
+                case,
+            );
+            (signer.certificate_for(&csr), Some(signer.chain()))
+        }
+    };
+    let mut body = json!({"CertificateAuthorityArn": arn, "Certificate": blob(&certificate)});
+    if let Some(chain) = &chain {
+        body["CertificateChain"] = blob(chain);
+    }
+    emulator
+        .ok(case, "ImportCertificateAuthorityCertificate", &body)
+        .await;
+    (arn, certificate, chain)
+}
+
+/// Require the read of the CA's own certificate to be refused for the AUTHORITY's state,
+/// with the service's sentence for it built out of the CA ARN the request carried.
+async fn reports_no_certificate_of_its_own(emulator: &Emulator, case: &str, ca_arn: &str) {
+    let refused = emulator
+        .refused(
+            case,
+            "GetCertificateAuthorityCertificate",
+            &own_certificate_read(ca_arn),
+            "InvalidStateException",
+        )
+        .await;
+    let message = error_message(&refused, case);
+    assert_eq!(
+        message,
+        no_own_certificate_sentence(ca_arn),
+        "case {case:?}: expected the sentence about the authority, got {message:?}"
+    );
+    assert_eq!(
+        message,
+        not_in_state_to_have_ca_certificate_message(ca_arn),
+        "case {case:?}: the service's helper has to spell that same sentence, got {message:?}"
+    );
+}
+
+/// The state refusal of a CA-certificate read is fixed text with ONE value interpolated — the
+/// CA ARN — so it reads differently for two authorities and the same for one.
+#[test]
+fn the_own_certificate_state_sentence_interpolates_only_the_authority_arn() {
+    let arns = [
+        "arn:aws:acm-pca:eu-west-1:000000000000:certificate-authority/\
+         66666666-7777-4888-8999-aaaaaaaaaaaa",
+        "arn:aws:acm-pca:us-east-1:123456789012:certificate-authority/short-id",
+    ];
+    for arn in arns {
+        let message = not_in_state_to_have_ca_certificate_message(arn);
+        assert_eq!(
+            message,
+            no_own_certificate_sentence(arn),
+            "case {arn:?}: expected the service's state sentence, got {message:?}"
+        );
+        assert!(
+            message.contains(arn),
+            "case {arn:?}: the sentence carries the CA ARN of the request it answers, got \
+             {message:?}"
+        );
+    }
+    assert_ne!(
+        not_in_state_to_have_ca_certificate_message(arns[0]),
+        not_in_state_to_have_ca_certificate_message(arns[1]),
+        "the sentence carries the CA ARN of the request it answers"
+    );
+}
+
+/// Every `CertificateAuthorityStatus` a private CA can rest in, against what a read of the
+/// certificate it holds of its OWN answers there: the stored certificate — and the chain it
+/// was activated with, byte for byte — in every status the authority serves what it holds in,
+/// and the refusal about the AUTHORITY in the statuses that reach none of its certificates,
+/// where the CA holds that certificate just the same.
+///
+/// The rows differ along the two things the answer is built out of: the status the authority
+/// rests in ([`READS_BY_STATUS`], the whole enum), and whether the CA was activated with a
+/// chain above its certificate or signed that certificate for itself and has none.
+#[tokio::test]
+async fn which_statuses_serve_the_certificate_the_authority_holds_of_its_own() {
+    let emulator = Emulator::new();
+    let signer = Authority::new("own-certificate-signer");
+    let (root, root_certificate, _) =
+        activated_ca(&emulator, "a root authority", "own-certificate-root", None).await;
+    let (subordinate, subordinate_certificate, chain) = activated_ca(
+        &emulator,
+        "a subordinate authority",
+        "own-certificate-subordinate",
+        Some(&signer),
+    )
+    .await;
+    let chain = chain.expect("a subordinate CA is activated with the chain above it");
+
+    // What each authority answers while it is ACTIVE: the certificate it took, and the chain
+    // presented with it — "If this is a root CA, the value will be null"
+    // (`GetCertificateAuthorityCertificateResponse$CertificateChain`).
+    let case = "a root authority, ACTIVE";
+    let root_served = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&root))
+        .await;
+    assert_eq!(
+        certificate_der(&string(&root_served, "Certificate", case), case),
+        certificate_der(&root_certificate, case),
+        "case {case:?}: expected the certificate the CA took, got {root_served:?}"
+    );
+    assert_eq!(
+        root_served.get("CertificateChain").and_then(Value::as_str),
+        None,
+        "case {case:?}: a root CA was activated with no chain, got {root_served:?}"
+    );
+    let case = "a subordinate authority, ACTIVE";
+    let subordinate_served = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&subordinate))
+        .await;
+    assert_eq!(
+        certificate_der(&string(&subordinate_served, "Certificate", case), case),
+        certificate_der(&subordinate_certificate, case),
+        "case {case:?}: expected the certificate the CA took, got {subordinate_served:?}"
+    );
+    let served_chain = string(&subordinate_served, "CertificateChain", case);
+    assert_eq!(
+        certificate_der(&served_chain, case),
+        certificate_der(&chain, case),
+        "case {case:?}: expected the chain the CA was activated with, got {served_chain:?}"
+    );
+
+    for (authority, arn, served) in [
+        ("a root authority", &root, &root_served),
+        ("a subordinate authority", &subordinate, &subordinate_served),
+    ] {
+        for (status, serves) in READS_BY_STATUS {
+            let case = format!("{authority} resting in {status}");
+            force_status(&emulator, arn, status, &case);
+            if *serves {
+                let answer = emulator
+                    .ok(&case, "GetCertificateAuthorityCertificate", &own_certificate_read(arn))
+                    .await;
+                assert_eq!(
+                    &answer, served,
+                    "case {case:?}: expected the certificate the CA holds, served as it was \
+                     stored, got {answer:?}"
+                );
+            } else {
+                reports_no_certificate_of_its_own(&emulator, &case, arn).await;
+            }
+        }
+    }
+}
+
+/// A CA that has not been given a certificate of its own has none to answer with, in every
+/// stage before it takes one: while its creation has not completed, and once creation has
+/// settled and it is waiting for the certificate its published request asks for. Asking
+/// changes nothing — the stage is the same on the next call, and a certificate imported
+/// afterwards is served.
+#[tokio::test]
+async fn an_authority_that_holds_no_certificate_of_its_own_answers_none() {
+    let emulator = Emulator::new();
+    let creating = created_ca(&emulator, "no-own-certificate-creating").await;
+    force_status(&emulator, &creating, STATUS_CREATING, "a creation still in progress");
+    let settled = settled_ca(&emulator, "no-own-certificate-pending").await;
+
+    for (stage, arn) in [
+        ("a CA whose creation has not completed", &creating),
+        ("a CA waiting for the certificate it published a request for", &settled),
+    ] {
+        reports_no_certificate_of_its_own(&emulator, stage, arn).await;
+        // Reading it again answers the same: the read moved nothing.
+        reports_no_certificate_of_its_own(&emulator, &format!("{stage}, asked again"), arn).await;
+    }
+
+    // And the CA that was only waiting serves the certificate as soon as it is given one,
+    // which is what says the refusal above was about the state and not about the ARN.
+    let case = "the CA that was waiting, once it holds its certificate";
+    let certificate = own_ca_certificate(&emulator, case, &settled).await;
+    emulator
+        .ok(
+            case,
+            "ImportCertificateAuthorityCertificate",
+            &json!({"CertificateAuthorityArn": settled, "Certificate": blob(&certificate)}),
+        )
+        .await;
+    let served = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&settled))
+        .await;
+    assert_eq!(
+        certificate_der(&string(&served, "Certificate", case), case),
+        certificate_der(&certificate, case),
+        "case {case:?}: expected the certificate just imported, got {served:?}"
+    );
+}
+
+/// A deletion withdraws a private CA from service: the certificate it holds of its own is out
+/// of reach while the restoration window runs, as every other certificate it holds is, and the
+/// report it makes about the certificates it issued is too. A restore puts the authority back
+/// and the same read answers exactly what it answered before the deletion — the stored
+/// certificate was never touched.
+///
+/// Every status here is reached THROUGH THE API — created, polled for, disabled, deleted,
+/// restored — so what a caller observes is what is asserted.
+#[tokio::test]
+async fn a_deletion_withdraws_the_certificate_the_authority_holds_of_its_own() {
+    let emulator = Emulator::new();
+    let case = "an authority a deletion withdraws";
+    let signer = Authority::new("withdrawn-signer");
+    let (arn, _certificate, _chain) =
+        activated_ca(&emulator, case, "withdrawn-subordinate", Some(&signer)).await;
+    let served = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&arn))
+        .await;
+
+    // DISABLED is a status a deletion is allowed from, and one the CA still serves what it
+    // holds in: the same answer, before anything is withdrawn.
+    let case = "an authority disabled before the deletion";
+    emulator
+        .ok(
+            case,
+            "UpdateCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn, "Status": STATUS_DISABLED}),
+        )
+        .await;
+    let disabled = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&arn))
+        .await;
+    assert_eq!(
+        disabled, served,
+        "case {case:?}: a disabled CA still serves the certificate it holds, got {disabled:?}"
+    );
+
+    let case = "an authority withdrawn by its deletion";
+    emulator
+        .ok(
+            case,
+            "DeleteCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn, "PermanentDeletionTimeInDays": 7}),
+        )
+        .await;
+    let withdrawn = described_status(&emulator, &arn, case).await;
+    assert_eq!(
+        withdrawn, STATUS_DELETED,
+        "case {case:?}: expected the deletion to withdraw the authority, got {withdrawn:?}"
+    );
+    reports_no_certificate_of_its_own(&emulator, case, &arn).await;
+    // The other reads of what the CA holds agree, and so does the report it makes about the
+    // certificates it issued.
+    let refused = emulator
+        .refused(
+            case,
+            "CreateCertificateAuthorityAuditReport",
+            &audit_report_request(&arn),
+            "InvalidStateException",
+        )
+        .await;
+    let message = error_message(&refused, case);
+    assert_eq!(
+        message,
+        not_in_state_to_have_issued_message(&arn),
+        "case {case:?}: expected the sentence about the authority, got {message:?}"
+    );
+    let refused = emulator
+        .refused(
+            case,
+            "GetCertificateAuthorityCsr",
+            &json!({"CertificateAuthorityArn": arn}),
+            "InvalidStateException",
+        )
+        .await;
+    assert!(
+        error_message(&refused, case).contains(&arn),
+        "case {case:?}: the CSR reader refuses a withdrawn authority too, naming it"
+    );
+
+    // Restored, the authority is back where the deletion found it and serves what it held,
+    // byte for byte: nothing the refusals above answered consumed anything.
+    let case = "an authority restored inside its window";
+    emulator
+        .ok(
+            case,
+            "RestoreCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    let restored_status = described_status(&emulator, &arn, case).await;
+    assert_eq!(
+        restored_status, STATUS_DISABLED,
+        "case {case:?}: expected the restore to put the authority back where the deletion \
+         found it, got {restored_status:?}"
+    );
+    let restored = emulator
+        .ok(case, "GetCertificateAuthorityCertificate", &own_certificate_read(&arn))
+        .await;
+    assert_eq!(
+        restored, served,
+        "case {case:?}: a restored CA serves the certificate it held, got {restored:?}"
+    );
 }

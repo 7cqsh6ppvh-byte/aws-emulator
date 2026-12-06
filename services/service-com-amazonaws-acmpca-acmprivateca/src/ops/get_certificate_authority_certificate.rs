@@ -195,17 +195,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // Only a CA that has taken its certificate has one to return; before that the
-        // CA is in a state that cannot answer this read. The sentence is the service's
-        // own for this refusal, naming the CA it is about.
-        let Some(certificate) = record.ca_certificate_pem.clone() else {
+        // A read of a certificate a private CA holds is answered about the AUTHORITY
+        // first: in a status that reaches NONE of the certificates it holds
+        // (`crate::state::STATUSES_SERVING_NO_CERTIFICATE` — a creation that has not
+        // completed, a deletion no restore has undone yet) the stored certificate is
+        // never resolved, and a CA that has not been given its own certificate yet holds
+        // none to answer with either. Both are this operation's one state refusal, whose
+        // sentence names the CA it is about.
+        let held = (!record.serves_no_certificate())
+            .then(|| record.ca_certificate_pem.clone())
+            .flatten();
+        let Some(certificate) = held else {
             return Err(
                 GetCertificateAuthorityCertificateErrorModeled::InvalidStateException(
                     InvalidStateException {
-                        message: Some(format!(
-                            "The certificate authority {arn} is not in the correct state to have \
-                             a certificate signing request."
-                        )),
+                        message: Some(
+                            crate::state::not_in_state_to_have_ca_certificate_message(&arn),
+                        ),
                     },
                 )
                 .into(),

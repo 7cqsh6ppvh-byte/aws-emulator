@@ -299,6 +299,27 @@ pub fn not_in_state_to_have_issued_message(certificate_authority_arn: &str) -> S
     )
 }
 
+/// What Amazon Web Services Private CA answers for a read of the certificate a private CA
+/// holds of its OWN (`GetCertificateAuthorityCertificate`) from a status in which it has no
+/// such certificate to answer with: one sentence about the CA, fixed text around the
+/// `CertificateAuthorityArn` the request carried, which is the only value in it.
+///
+/// The counterpart of [`not_in_state_to_have_issued_message`] for the CA's own certificate,
+/// and like it about the AUTHORITY, because the authority's status is what stands in the way
+/// of the read: a CA that has not been given its certificate yet has none to hand out, and a
+/// CA in a status that reaches none of the certificates it holds
+/// ([`STATUSES_SERVING_NO_CERTIFICATE`]) does not reach that one either.
+///
+/// The sentence names a certification request rather than the certificate the read asks for:
+/// it is worded that way by the service itself, which is why it is written here once instead
+/// of per operation.
+pub fn not_in_state_to_have_ca_certificate_message(certificate_authority_arn: &str) -> String {
+    format!(
+        "The certificate authority {certificate_authority_arn} is not in the correct state \
+         to have a certificate signing request."
+    )
+}
+
 /// What Amazon Web Services Private CA answers when the certificate a revocation names
 /// has already been revoked: NOTHING — the refusal's `RequestAlreadyProcessedException`
 /// carries an empty message, so the code alone says the request was already completed.
