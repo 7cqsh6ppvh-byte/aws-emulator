@@ -26,7 +26,7 @@
 //!   integration request carries in its BODY, as that protocol's wire form does — one rule
 //!   over the wire facts each such api's own model publishes ([`json_rpc`]), rather than a
 //!   reading per service: the table api ([`dynamodb`]), the data-stream api
-//!   ([`kinesis`]) and the workflow api ([`states`]);
+//!   ([`kinesis`]), the workflow api ([`states`]) and the event-bus api ([`events`]);
 //! * AMAZON SNS, whose actions the `action` form names and whose parameters the integration
 //!   request then carries as its own query api's wire form does ([`sns`]) — the `path` form
 //!   of a `uri` naming it addresses that api's root, which is where every action of it is
@@ -129,6 +129,7 @@ use super::{
 };
 
 mod dynamodb;
+mod events;
 mod json_rpc;
 mod kinesis;
 mod lambda;

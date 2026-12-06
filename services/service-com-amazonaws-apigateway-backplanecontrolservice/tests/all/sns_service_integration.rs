@@ -147,7 +147,10 @@ async fn sns_ok(gateway: &Gateway, case: &str, action: &str, fields: &str) -> St
 }
 
 /// One Amazon SQS call on the same router that has to succeed, as its parsed body.
-async fn sqs_ok(gateway: &Gateway, case: &str, operation: &str, body: Value) -> Value {
+///
+/// `pub(crate)` for the sibling `eventbridge_service_integration` suite, whose rule targets are
+/// queues read back the same way.
+pub(crate) async fn sqs_ok(gateway: &Gateway, case: &str, operation: &str, body: Value) -> Value {
     let host = format!("sqs.{REGION}.amazonaws.com");
     let request = http::Request::builder()
         .method("POST")
@@ -319,7 +322,10 @@ async fn topic_with_subscriber(gateway: &Gateway) -> (String, String) {
 
 /// Every message waiting on the queue at `url`, as its body and its message attributes, with
 /// each one removed as it is read.
-async fn drained(gateway: &Gateway, case: &str, url: &str) -> Vec<(String, Value)> {
+///
+/// `pub(crate)` for the sibling `eventbridge_service_integration` suite, which reads what a
+/// rule's queue target was delivered through this same drain.
+pub(crate) async fn drained(gateway: &Gateway, case: &str, url: &str) -> Vec<(String, Value)> {
     let received = sqs_ok(
         gateway,
         case,

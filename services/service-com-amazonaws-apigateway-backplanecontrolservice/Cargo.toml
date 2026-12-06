@@ -265,6 +265,11 @@ service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 # suite's engine beside this one.
 service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# A deployed method whose `AWS` integration names an EventBridge action is served by making that
+# call, and what the bus then delivers to a rule's queue target is read back through that
+# service's own API (`tests/all/eventbridge_service_integration.rs`), so it is mounted on that
+# suite's engine beside this one and Amazon SQS above.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
 # A deployed method whose `AWS` integration names a Step Functions action is served by making
 # that call, and the execution it started is read back through that service's own
 # `DescribeExecution`/`ListExecutions` (`tests/all/step_functions_service_integration.rs`), so

@@ -264,6 +264,31 @@ pub(crate) fn gateway_with_sns_sqs_and_iam() -> Gateway {
     gateway
 }
 
+/// One emulator with this service, Amazon EventBridge, Amazon SQS and IAM mounted on ONE
+/// shared engine.
+///
+/// An `AWS` integration naming an EventBridge action is PERFORMED by making that call against
+/// the service that OWNS the event bus, in process, under the role its `credentials` names —
+/// and what the bus then does with a published event is its rules' business, so a suite that
+/// drives such an integration needs the bus service to answer the call, the queue service to
+/// hold what a rule's queue target was delivered, and IAM to hold the role whose policies
+/// decide whether the call is made. Built on the one constructor above, so this service is
+/// mounted and the router configured exactly once in this target.
+pub(crate) fn gateway_with_eventbridge_sqs_and_iam() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
+    );
+    gateway.router.register_service(
+        service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(Arc::clone(&engine)),
+    );
+    gateway.router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
+    gateway
+}
+
 /// One emulator with this service AND Amazon EC2 mounted on ONE shared engine.
 ///
 /// A domain name access association's `accessAssociationSource` is resolved against the VPC

@@ -105,8 +105,12 @@ pub(super) struct JsonRpcApi {
 /// Every AWS JSON-RPC api this data plane places an `AWS` integration's call against. The
 /// subdomain of the integration ARN picks one of them, so serving another service is one
 /// more entry here and nothing else.
-const SERVED: &[&JsonRpcApi] =
-    &[&super::dynamodb::API, &super::kinesis::API, &super::states::API];
+const SERVED: &[&JsonRpcApi] = &[
+    &super::dynamodb::API,
+    &super::kinesis::API,
+    &super::states::API,
+    &super::events::API,
+];
 
 /// The status one of these apis refuses a call the caller may not make with: each declares
 /// `AccessDeniedException` a CLIENT error carrying no explicit `@httpError`, which the
