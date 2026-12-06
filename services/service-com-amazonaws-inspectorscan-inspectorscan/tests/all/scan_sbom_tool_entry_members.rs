@@ -33,7 +33,10 @@ use serde_json::{json, Value};
 
 /// A valid document carrying one clean component, with `metadata.tools` set to
 /// the deprecated array form holding `entries`.
-fn document_with_tool_entries(entries: Vec<Value>) -> Value {
+///
+/// `pub(crate)` so a suite covering another rule of that same deprecated form
+/// builds the document the same way rather than spelling it again.
+pub(crate) fn document_with_tool_entries(entries: Vec<Value>) -> Value {
     let mut sbom = bom(vec![component(
         "ref-clean",
         "left-pad",

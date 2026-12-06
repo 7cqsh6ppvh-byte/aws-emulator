@@ -1099,7 +1099,8 @@ fn submitted_bom_version(
 }
 
 /// Refuse a submitted document that carries one of the members the report is
-/// built from with a JSON type CycloneDX does not allow there.
+/// built from with a JSON type CycloneDX does not allow there, or that states
+/// none of a member the form it is built into requires.
 ///
 /// Every member is read through the accessor [`cyclonedx_report`] reads it
 /// with, so ONE rule decides both what is refused and what a report carries,
@@ -1124,8 +1125,10 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
         }
         // Each entry of the deprecated 1.4 array form is carried over into the
         // report as a tool component, so its own members are read through the
-        // accessors that build that component, and a mistyped one is refused
-        // here rather than written into the report.
+        // accessors that build that component, and an entry that component
+        // cannot be built from — a mistyped member, or none at the `name` the
+        // component form requires — is refused here rather than written into
+        // the report.
         SubmittedTools::Entries(entries) => {
             for entry in entries {
                 let _component = tool_component(entry)?;
@@ -1177,6 +1180,25 @@ fn submitted_component_type(object: &Map<String, Value>) -> Result<Option<&str>,
     Ok(declared)
 }
 
+/// The component name a submitted object states, or a refusal when it states
+/// none ([`submitted_string`] gives the type check) or states an empty one.
+///
+/// ONE accessor for the ONE rule this member is read by, at every site a
+/// component of the report is built from a submitted object — a `components[]`
+/// entry ([`resolve_component_tree`]) and a deprecated 1.4 `metadata.tools[]`
+/// entry ([`tool_component`]) alike. CycloneDX 1.5 makes `name` REQUIRED on a
+/// component, with no value the scan could state on the object's behalf (unlike
+/// the `type` beside it, whose classification for a tool the specification
+/// fixes), so an object naming nothing is refused for that member rather than
+/// reported as a component of a document the response declares to be a
+/// CycloneDX 1.5 BOM: a consumer reading it would find a component it cannot
+/// identify. An EMPTY name states no name, exactly as an absent member does.
+fn required_component_name(object: &Map<String, Value>) -> Result<&str, ScanSbomError> {
+    submitted_string(object, "name")?
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| invalid(SbomDefect::InvalidValue("name")))
+}
+
 /// SECOND PASS over the component tree: resolve every entry to a scannable
 /// coordinate, and return the entries with the `bom-ref` this scan assigns
 /// stamped on each.
@@ -1213,7 +1235,6 @@ fn resolve_component_tree(
     for entry in entries {
         let object = component_object(entry)?;
 
-        let name = submitted_string(object, "name")?.unwrap_or_default();
         let declared_version = submitted_string(object, "version")?.unwrap_or_default();
         let purl = submitted_string(object, "purl")?;
 
@@ -1229,9 +1250,10 @@ fn resolve_component_tree(
         if submitted_component_type(object)?.is_none() {
             return Err(invalid(SbomDefect::InvalidValue("type")));
         }
-        if name.is_empty() {
-            return Err(invalid(SbomDefect::InvalidValue("name")));
-        }
+        // The same requiredness, through the accessor every site that builds a
+        // component of the report reads this member by
+        // ([`required_component_name`]), so one rule decides it for all of them.
+        let name = required_component_name(object)?;
         // The array the report appends the scanner's annotation to when this
         // component is one the scan draws no conclusion about: its type is
         // checked for every entry, so whether a document is accepted does not
@@ -1882,7 +1904,8 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 
 /// A deprecated 1.4-style `metadata.tools[]` entry as the tool COMPONENT the
 /// 1.5 object form holds, or a refusal when a member of the entry carries a
-/// JSON type CycloneDX does not allow there.
+/// JSON type CycloneDX does not allow there, or when the entry states none of
+/// the members the component form requires.
 ///
 /// CycloneDX 1.5 replaces the array of `{vendor, name, version}` tool objects
 /// with an object carrying `components` and `services`, and the scan reports
@@ -1912,6 +1935,12 @@ const TOOL_COMPONENT_TYPE: &str = "application";
 /// the accessor a `components[]` entry's `type` is read through
 /// ([`submitted_component_type`]), so it is carried over and one outside that
 /// enumeration is refused rather than replaced.
+///
+/// `name` is the OTHER member the component form requires, and the one the scan
+/// can state nothing for, so an entry naming none is refused through the
+/// accessor that decides it for every component of the report
+/// ([`required_component_name`]) rather than carried over as a component with no
+/// name at all.
 fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
     let object = entry
         .as_object()
@@ -1925,6 +1954,10 @@ fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
         let _array = submitted_array(object, member)?;
     }
     let declared_type = submitted_component_type(object)?;
+    // The component form's required members, decided by the rule every
+    // component of the report is built by: a classification, which the scan
+    // states below where the entry does not, and a name, which it cannot.
+    let _name = required_component_name(object)?;
 
     let mut component = Map::new();
     for (member, value) in object {
