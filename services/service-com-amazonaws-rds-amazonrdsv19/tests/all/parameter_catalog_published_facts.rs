@@ -342,9 +342,10 @@ async fn a_modifiable_entry_can_be_set_and_a_reserved_one_cannot() {
     }
 }
 
-/// The CLUSTER-parameter list of the same vocabulary names no value the managed service
-/// supplies: an entry published at both levels is the engine's own default there, however the
-/// DB-parameter list of a family sources it.
+/// The CLUSTER-parameter list of the same vocabulary answers its OWN level's source for an
+/// entry published at both: the engine's own default here, however the DB-parameter list of a
+/// family sources it (the cluster-level entries the managed service supplies the value of are
+/// its write-forwarding pair, asserted in `crate::static_catalog_member_presence`).
 #[tokio::test]
 async fn the_cluster_parameter_list_reports_the_engines_own_source() {
     let router = emulator();

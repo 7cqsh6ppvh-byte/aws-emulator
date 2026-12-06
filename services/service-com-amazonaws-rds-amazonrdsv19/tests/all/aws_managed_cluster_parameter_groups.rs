@@ -173,7 +173,9 @@ async fn the_account_holds_the_default_cluster_group_of_every_cluster_family() {
 
         // Its parameters are the FAMILY's: the group itself holds none of the caller's, so a
         // report of the caller's own parameters is empty while the unfiltered report carries
-        // the family's published list, each entry sourced `engine-default`.
+        // the family's published list, each entry under the PUBLISHED source its value comes
+        // from — the engine's own default, or the managed service for an entry whose value
+        // the service supplies (`crate::static_catalog_member_presence`).
         let own = expect_ok(&case, describe_parameters(&router, &name, Some("user")).await);
         assert_eq!(
             texts(&own, "ParameterName"),
@@ -189,8 +191,10 @@ async fn the_account_holds_the_default_cluster_group_of_every_cluster_family() {
             "case {case:?}: every reported parameter names its source, got {inherited}"
         );
         assert!(
-            sources.iter().all(|source| source == "engine-default"),
-            "case {case:?}: a default group reports the engine's own values, got {sources:?}"
+            sources
+                .iter()
+                .all(|source| source == "engine-default" || source == "system"),
+            "case {case:?}: a default group reports no value of the caller's, got {sources:?}"
         );
         // The same list the FAMILY publishes as its engine defaults, read from the report
         // that owns that catalogue.

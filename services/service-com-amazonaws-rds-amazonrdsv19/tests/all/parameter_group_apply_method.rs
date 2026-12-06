@@ -23,12 +23,13 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
     published_spec_for_family,
     ClusterParameterSpec,
     APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC,
-    PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
+    PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{call, emulator, expect_ok, optional_text, text};
 use crate::engine_default_parameters::{published_source, reported, Reported};
+use crate::static_catalog_member_presence::cluster_source;
 
 /// A group name one row can be created under: the documented name rule admits letters,
 /// digits and hyphens only, so a family's dots and underscores become hyphens, and the row's
@@ -334,7 +335,15 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
         )
         .await;
 
-        for source in [None, Some(PARAMETER_SOURCE_ENGINE_DEFAULT)] {
+        // Every value the member publishes that selects a published row, plus the request
+        // that names no source: a row is selected by the source its own value comes from
+        // (`crate::static_catalog_member_presence::cluster_source`), and a request naming
+        // none reports them all.
+        for source in [
+            None,
+            Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
+            Some(PARAMETER_SOURCE_SYSTEM),
+        ] {
             let case = format!("{family} under Source {source:?}");
             let listed = listing(
                 &router,
@@ -345,22 +354,26 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
                 source,
             )
             .await;
+            let expected: Vec<&str> = catalog
+                .iter()
+                .map(|spec| spec.name)
+                .filter(|name| source.is_none_or(|asked| cluster_source(name) == asked))
+                .collect();
             assert_eq!(
-                listed.len(),
-                catalog.len(),
-                "case {case:?}: expected one row per published cluster parameter, got {:?}",
-                listed.iter().map(|entry| &entry.name).collect::<Vec<_>>()
+                listed.iter().map(|entry| entry.name.as_str()).collect::<Vec<&str>>(),
+                expected,
+                "case {case:?}: expected the published rows this source selects"
             );
             for entry in &listed {
                 let case = format!("{case}, {}", entry.name);
                 assert_eq!(
                     (entry.source.as_deref(), entry.apply_method.as_deref()),
                     (
-                        Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
+                        Some(cluster_source(&entry.name)),
                         Some(APPLY_METHOD_PENDING_REBOOT)
                     ),
-                    "case {case:?}: an unchanged cluster parameter is the engine's default \
-                     and waits for the reboot, got {entry:?}"
+                    "case {case:?}: an unchanged cluster parameter reports the source its \
+                     value comes from and waits for the reboot, got {entry:?}"
                 );
             }
         }

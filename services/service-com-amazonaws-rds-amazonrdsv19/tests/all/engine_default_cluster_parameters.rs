@@ -14,7 +14,8 @@
 //!
 //! 1. A DB cluster parameter group family is an engine that HAS a cluster form followed by
 //!    that engine's version, and the report is that engine's published cluster parameters,
-//!    each sourced `engine-default`, in parameter-name order. The table is DERIVED rather
+//!    each under the source its value comes from, in parameter-name order. The table is
+//!    DERIVED rather
 //!    than hand-picked: it is every `DBParameterGroupFamily` the engine-version catalogue
 //!    publishes, for every engine, read back through `DescribeDBEngineVersions` — the cluster
 //!    engines' families served, every other engine's refused.
@@ -36,13 +37,14 @@ use std::collections::BTreeSet;
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     APPLY_TYPE_DYNAMIC, APPLY_TYPE_STATIC, DB_CLUSTER_ENGINES, DB_INSTANCE_ENGINES,
-    MAX_RECORDS_RANGE, PARAMETER_SOURCE_ENGINE_DEFAULT, SIBLING_CONTROL_PLANE_ENGINES,
+    MAX_RECORDS_RANGE, SIBLING_CONTROL_PLANE_ENGINES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_engine_versions::all_versions_of;
 use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, text};
 use crate::engine_default_parameters::{reported, Reported, DATA_TYPES, NO_PUBLISHED_VALUE};
+use crate::static_catalog_member_presence::cluster_source;
 
 /// The operation under test.
 const ACTION: &str = "DescribeEngineDefaultClusterParameters";
@@ -191,11 +193,16 @@ async fn every_published_cluster_family_reports_its_engines_cluster_defaults() {
 
         for parameter in &parameters {
             let name = &parameter.name;
+            // The published source of the entry: the engine's own default, or the managed
+            // service for one whose value the service supplies
+            // (`crate::static_catalog_member_presence::cluster_source`, which owns that
+            // list).
+            let expected_source = cluster_source(name);
             assert_eq!(
                 parameter.source.as_deref(),
-                Some(PARAMETER_SOURCE_ENGINE_DEFAULT),
-                "case {case:?}: {name} is the engine's default, so expected Source \
-                 {PARAMETER_SOURCE_ENGINE_DEFAULT}, got {:?}",
+                Some(expected_source),
+                "case {case:?}: {name} must report the source its value comes from, expected \
+                 {expected_source}, got {:?}",
                 parameter.source
             );
             assert_eq!(

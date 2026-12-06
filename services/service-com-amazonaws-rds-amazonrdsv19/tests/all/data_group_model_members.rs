@@ -8,9 +8,12 @@
 //! * whether a DB cluster can be a member of a DB CLUSTER GROUP is a fact about its ENGINE —
 //!   a DB cluster group takes one engine for every member cluster, out of the two
 //!   `CreateDBClusterGroup$Engine` admits (`aurora-mysql`, `aurora-postgresql`) — so
-//!   `DBEngineVersion$SupportsDBClusterGroup` and
-//!   `OrderableDBInstanceOption$SupportsDBClusterGroup` are reported true for every version
-//!   and option of an Aurora engine and false for every other engine this front door serves;
+//!   `DBEngineVersion$SupportsDBClusterGroup` is reported true for every version of an Aurora
+//!   engine and false for every other engine this front door serves, while an ORDERABLE
+//!   OPTION, which reports a capability only where the engine publishes the facility it names,
+//!   carries `OrderableDBInstanceOption$SupportsDBClusterGroup` true on an Aurora option and
+//!   carries no such member at all on an option of an engine whose clusters no DB cluster
+//!   group admits;
 //! * whether a cluster can hold a DATA GROUP is a fact about its engine VERSION, which is
 //!   where the model states it (`UpgradeTarget$SupportsDataGroups` is "whether the target
 //!   engine VERSION supports data groups"), and no version this catalogue publishes offers
@@ -207,11 +210,17 @@ async fn every_orderable_option_reports_the_db_cluster_group_capability_of_its_e
                 text(option, "DBInstanceClass"),
                 text(option, "StorageType")
             );
-            assert_flag(
-                &case,
-                option,
-                "SupportsDBClusterGroup",
-                row.holds_data_groups,
+            // The capability is reported where the engine admits a DB cluster group, and the
+            // member is ABSENT where it admits none: an option reports a capability of a
+            // facility that engine's own control plane publishes, not `false` about one it
+            // has no form of.
+            let expected = row.holds_data_groups.then_some("true");
+            let reported = optional_text(option, "SupportsDBClusterGroup");
+            assert_eq!(
+                reported.as_deref(),
+                expected,
+                "case {case:?}: expected SupportsDBClusterGroup {expected:?}, got \
+                 {reported:?} in {option}"
             );
         }
     }

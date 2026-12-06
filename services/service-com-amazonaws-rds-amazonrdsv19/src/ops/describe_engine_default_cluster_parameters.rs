@@ -488,8 +488,11 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         // Write forwarding arrived in this release of the 5.7-compatible line, which is the
         // earliest release the pair can apply to.
         "5.7.mysql_aurora.2.08.1",
-        "Number of seconds the writer waits for activity on a connection forwarded from a \
-         secondary cluster before closing it.",
+        // The engine's OWN catalog text for the parameter, which the API reports byte for
+        // byte: the 5.7-compatible line names the reader instances of a cluster its
+        // REPLICAS, and its published sentence is written in those terms.
+        "The number of seconds the server waits for activity on a forwarded Replica \
+         connection before closing it.",
     ),
     parameter(
         "aurora_fwd_master_max_connections_pct",
@@ -499,12 +502,14 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "10",
         true,
         "5.7.mysql_aurora.2.08.1",
-        "Upper limit, as a percentage of max_connections, on the connections the writer \
-         uses for queries forwarded from secondary clusters.",
+        "The percentage of max_connections that can be used for connections forwarded from \
+         Replicas.",
     ),
     parameter(
         // The 8.0-line spelling of the same pair, introduced with that line, so a family of
-        // the 5.7 line does not carry it ([`crate::state::family_carries_parameter`]).
+        // the 5.7 line does not carry it ([`crate::state::family_carries_parameter`]). That
+        // line names a cluster's reader instances READERS rather than replicas, which is the
+        // only thing that differs between the two lines' published sentences.
         "aurora_fwd_writer_idle_timeout",
         crate::state::APPLY_TYPE_DYNAMIC,
         "integer",
@@ -512,8 +517,8 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "60",
         true,
         "8.0.mysql_aurora.3.01.0",
-        "Number of seconds the writer waits for activity on a connection forwarded from a \
-         secondary cluster before closing it.",
+        "The number of seconds the server waits for activity on a forwarded Reader \
+         connection before closing it.",
     ),
     parameter(
         "aurora_fwd_writer_max_connections_pct",
@@ -523,31 +528,17 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "10",
         true,
         "8.0.mysql_aurora.3.01.0",
-        "Upper limit, as a percentage of max_connections, on the connections the writer \
-         uses for queries forwarded from secondary clusters.",
-    ),
-    parameter(
-        // The switch of the engine's lab mode, which turns on the features of the release that
-        // are not on by default; the server reads it at startup. Published at the CLUSTER
-        // level because lab mode is a property of the whole DB cluster.
-        //
-        // Source: the cluster-level rows of the Aurora MySQL parameter tables, as this
-        // catalog's own docs name them, which carry this entry and the one below for the
-        // 5.7-compatible release line.
-        "aurora_lab_mode",
-        crate::state::APPLY_TYPE_STATIC,
-        "boolean",
-        "0,1",
-        "0",
-        true,
-        "",
-        "Enable Aurora lab mode.",
+        "The percentage of max_connections that can be used for connections forwarded from \
+         Readers.",
     ),
     parameter(
         // An IAM role ARN rather than a value out of a domain: the engine publishes no
         // enumeration and no range for it, and no default at all, so both columns are empty
         // and both members are reported absent
         // (`crate::state::engine_default_parameter_to_wire`).
+        //
+        // The published sentence of a role-ARN entry of this catalog names the ARN and the
+        // integration it configures, which is what the API reports byte for byte.
         "aurora_load_from_s3_role",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
@@ -555,7 +546,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to access your S3 bucket for LOAD DATA FROM S3.",
+        "IAM role ARN used to load data from AWS S3",
     ),
     parameter(
         "aurora_parallel_query",
@@ -575,7 +566,7 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "",
         true,
         "",
-        "IAM role that Aurora uses to access your S3 bucket for SELECT INTO OUTFILE S3.",
+        "IAM role ARN used to select into AWS S3",
     ),
     parameter(
         "aurora_tmpdir_upgrade",
@@ -590,8 +581,8 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
     ),
     parameter(
         // Whether the engine bounds the size of ONE temporary table rather than the storage
-        // the cluster gives all of them together; see `aurora_lab_mode` above for the source
-        // of both rows.
+        // the cluster gives all of them together; one of the cluster-level rows of the Aurora
+        // MySQL parameter tables this catalog's own docs name as its source.
         "aurora_tmptable_enable_per_table_limit",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",
@@ -630,6 +621,22 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         true,
         "",
         "Determines the starting point for the AUTO_INCREMENT column value",
+    ),
+    parameter(
+        // The transaction mode every connection to the cluster opens in, a server system
+        // variable of the same kind as the auto-increment pair above: it applies to every
+        // instance of the cluster at once, so this level publishes it, and its published
+        // record is the engine's own — the same one the per-instance catalog of this engine
+        // carries for it (`super::describe_engine_default_parameters::MYSQL_PARAMETERS`),
+        // because ONE parameter has ONE published record.
+        "autocommit",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "1",
+        true,
+        "",
+        "Sets the autocommit mode",
     ),
     parameter(
         // The machine-learning and Lambda integrations are configured with role ARNs at the
@@ -888,3 +895,44 @@ pub(crate) fn cluster_parameter_engine_modes() -> Vec<String> {
 /// [`cluster_parameter_engine_modes`] for why it is one mode and which one.
 pub(crate) const CLUSTER_PARAMETER_ENGINE_MODES: [&str; 1] =
     [crate::state::DEFAULT_DB_CLUSTER_ENGINE_MODE];
+
+/// The CLUSTER parameters whose reported value the MANAGED SERVICE supplies rather than the
+/// engine's own build; see [`cluster_parameter_value_source`].
+///
+/// WRITE FORWARDING is the facility the service runs around the engine: a write a secondary
+/// cluster receives is carried to the writer by the service's own forwarding layer, and these
+/// two entries bound the connections THAT layer opens — how long it keeps an idle forwarded
+/// connection and how much of `max_connections` it may take. The value a report carries for
+/// one of them therefore comes from the system around the engine rather than from the engine's
+/// compiled-in default, which is what `Parameter$Source` distinguishes
+/// (`smithy_query(query="doc", shape="Parameter", member="Source")`, "the source of the
+/// parameter value"). Both spellings of the pair are entries of it, since the release lines
+/// publish the same pair under their own names ([`MYSQL_CLUSTER_PARAMETERS`]).
+///
+/// Source: recorded behaviour of the cluster-level defaults of a MySQL-compatible family,
+/// which report this pair under `system` and every other entry of the catalog under
+/// `engine-default`.
+const SERVICE_SUPPLIED_CLUSTER_PARAMETERS: [&str; 4] = [
+    "aurora_fwd_master_idle_timeout",
+    "aurora_fwd_master_max_connections_pct",
+    "aurora_fwd_writer_idle_timeout",
+    "aurora_fwd_writer_max_connections_pct",
+];
+
+/// Where the value a CLUSTER-level report carries for the parameter `name` comes from, as
+/// `Parameter$Source` names it: [`crate::state::PARAMETER_SOURCE_SYSTEM`] for a value the
+/// managed service supplies ([`SERVICE_SUPPLIED_CLUSTER_PARAMETERS`]) and
+/// [`crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT`] for one the engine's own build settles.
+///
+/// The CLUSTER-level sibling of
+/// [`super::describe_engine_default_parameters::parameter_value_source`], which answers the
+/// same question for the DB-parameter list of a family. A value a CALLER set is neither: a
+/// group reports its own settings under `crate::state::PARAMETER_SOURCE_USER`, whichever
+/// source the published entry has.
+pub(crate) fn cluster_parameter_value_source(name: &str) -> &'static str {
+    if SERVICE_SUPPLIED_CLUSTER_PARAMETERS.contains(&name) {
+        crate::state::PARAMETER_SOURCE_SYSTEM
+    } else {
+        crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT
+    }
+}

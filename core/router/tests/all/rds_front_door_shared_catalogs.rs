@@ -229,11 +229,14 @@ const RDS_ONLY_OPTION_MEMBERS: &[(&str, bool)] = &[
     ("OutpostCapable", false),
 ];
 
-/// The engine modes and network types an option of this engine is offered with, in the order
-/// the report publishes them. Both are unnamed `<member>` lists, so they read as one sequence,
-/// and both are members only the Amazon RDS view's model declares; see
-/// [`RDS_ONLY_VERSION_MEMBERS`].
-const OPTION_LIST_MEMBERS: [&str; 3] = ["provisioned", "IPV4", "DUAL"];
+/// The network types an option of this engine is offered with, in the order the report
+/// publishes them. They are an unnamed `<member>` list, and the only such list an option of
+/// this engine carries: `SupportedNetworkTypes` is a member only the Amazon RDS view's model
+/// declares (see [`RDS_ONLY_VERSION_MEMBERS`]), while `SupportedEngineModes` is reported by
+/// NEITHER view of this engine — a DB engine mode is named at a cluster's create and is
+/// "Valid for Cluster Type: Aurora DB clusters only" (`CreateDBClusterMessage$EngineMode`),
+/// so an option of an engine ordered in no mode carries no such member at all.
+const OPTION_LIST_MEMBERS: [&str; 2] = ["IPV4", "DUAL"];
 
 /// The storage types an option of this engine is offered with, in the order its own
 /// `CreateDBCluster$StorageType` publishes them ("standard | iopt1"): the class is offered

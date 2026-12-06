@@ -204,25 +204,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let group = &group;
 
+        // The parameters the FAMILY publishes that the group sets no value of its own for,
+        // narrowed to the ones reported UNDER `source`: a published entry carries the source
+        // its value comes from — the engine's own build or the managed service around it
+        // (`crate::state::published_parameter_source`) — so the source a request selects by
+        // and the source a row reports are one answer, and the sources partition the group's
+        // list. A parameter the GROUP sets reports under the caller's source instead, so it is
+        // no part of either half
+        // (`crate::state::DbClusterParameterGroupRecord::parameter_is_the_callers`).
+        let published_under = |source: &str| -> Vec<(String, Parameter)> {
+            group
+                .published_defaults()
+                .into_iter()
+                .filter(|(name, _)| !group.parameter_is_the_callers(name))
+                .filter(|(_, parameter)| parameter.source.as_deref() == Some(source))
+                .collect()
+        };
         // Which source the caller asked for decides what is reported: the group's own
-        // parameters (`user`, the ones the group carries a setting a caller applied for),
-        // the family's published defaults
-        // (`engine-default`), nothing for `system` — because this emulator sets no
-        // service-sourced parameter — or, where the caller names no source, EVERY parameter of
-        // the group at once, which is the detailed parameter list this operation reports for a
-        // group. A value outside the three was refused above, so the `Unknown` arm is
-        // unreachable here and answers the same nothing it would select.
+        // parameters (`user`, the ones the group carries a setting a caller applied for), the
+        // family's published defaults the engine settles (`engine-default`) or the ones the
+        // service supplies (`system`) — or, where the caller names no source, EVERY parameter
+        // of the group at once, which is the detailed parameter list this operation reports
+        // for a group. A value outside the three was refused above, so the `Unknown` arm is
+        // unreachable here and answers the nothing it would select.
         let parameters: Vec<(String, Parameter)> = match input.source.as_deref() {
             None => group.every_parameter().into_iter().collect(),
             Some(source) => match crate::state::parameter_source_filter(Some(source)) {
-                crate::state::ParameterSourceFilter::Engine => group
-                    .published_defaults()
-                    .into_iter()
-                    // A parameter the GROUP sets reports under the caller's source instead, so
-                    // it is no part of this half: the sources partition the group's parameters
-                    // (`crate::state::DbClusterParameterGroupRecord::parameter_is_the_callers`).
-                    .filter(|(name, _)| !group.parameter_is_the_callers(name))
-                    .collect(),
+                crate::state::ParameterSourceFilter::Engine => {
+                    published_under(crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT)
+                }
+                crate::state::ParameterSourceFilter::Service => {
+                    published_under(crate::state::PARAMETER_SOURCE_SYSTEM)
+                }
                 crate::state::ParameterSourceFilter::Customer => group
                     .caller_set_parameters()
                     .into_iter()
@@ -231,8 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         (name, wire)
                     })
                     .collect(),
-                crate::state::ParameterSourceFilter::Service
-                | crate::state::ParameterSourceFilter::Unknown => Vec::new(),
+                crate::state::ParameterSourceFilter::Unknown => Vec::new(),
             },
         };
 

@@ -171,6 +171,12 @@ const UPGRADE_TARGET: MemberSet = MemberSet {
 
 /// `OrderableDBInstanceOption`: one orderable combination and the capabilities it offers.
 ///
+/// `SupportsDBClusterGroup` and `SupportedEngineModes` are NOT in this set: each names a
+/// facility only some engines of this front door publish, and an option reports such a member
+/// only for an engine that publishes it, so the presence of those two is asserted per engine
+/// (`crate::static_catalog_member_presence`, `crate::data_group_model_members`) rather than
+/// for every option here.
+///
 /// Source: `smithy_query(query="shape", shape="OrderableDBInstanceOption")`.
 const ORDERABLE_OPTION: MemberSet = MemberSet {
     case: "an orderable DB instance option",
@@ -183,7 +189,6 @@ const ORDERABLE_OPTION: MemberSet = MemberSet {
         "SupportsDedicatedLogVolume",
         "SupportsAdditionalStorageVolumes",
         "SupportsHttpEndpoint",
-        "SupportsDBClusterGroup",
     ],
     undeclared: &[],
 };

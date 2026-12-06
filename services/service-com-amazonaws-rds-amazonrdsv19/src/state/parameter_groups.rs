@@ -1025,12 +1025,14 @@ fn published_column(value: &str) -> Option<String> {
 /// whose first release this front door does not publish keeps the introduction version
 /// unchanged.
 ///
-/// `Source` is answered about the CLUSTER-parameter list, which names no value the managed
-/// service supplies: the entries it does supply belong to the DB-parameter list of a family
-/// (`crate::ops::describe_engine_default_parameters::parameter_value_source`), and a cluster
-/// group's report selects nothing at all under [`PARAMETER_SOURCE_SYSTEM`]
-/// ([`parameter_source_filter`]), so every cluster-level entry is the engine's own default
-/// until a caller sets it.
+/// `Source` is answered about the CLUSTER-parameter list, which has its own entries whose
+/// value the managed service supplies
+/// (`crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_value_source`,
+/// the cluster-level sibling of the DB-parameter list's
+/// `crate::ops::describe_engine_default_parameters::parameter_value_source`): a parameter
+/// bounding a facility the service runs AROUND the engine is reported under
+/// [`PARAMETER_SOURCE_SYSTEM`] and one the engine's own build settles under
+/// [`PARAMETER_SOURCE_ENGINE_DEFAULT`], until a caller sets it.
 pub fn cluster_engine_default_parameter_to_wire(
     family: &str,
     spec: &ClusterParameterSpec,
@@ -1039,7 +1041,12 @@ pub fn cluster_engine_default_parameter_to_wire(
         supported_engine_modes: Some(
             crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_engine_modes(),
         ),
-        source: Some(PARAMETER_SOURCE_ENGINE_DEFAULT.to_string()),
+        source: Some(
+            crate::ops::describe_engine_default_cluster_parameters::cluster_parameter_value_source(
+                spec.name,
+            )
+            .to_string(),
+        ),
         minimum_engine_version: (!spec.minimum_engine_version.is_empty())
             .then(|| minimum_engine_version_in_family(family, spec)),
         ..engine_default_parameter_to_wire(family, spec)

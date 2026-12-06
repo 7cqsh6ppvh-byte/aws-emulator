@@ -1603,6 +1603,24 @@ fn supports_kerberos_authentication(engine: &str) -> bool {
     !engine.starts_with("db2") && engine != crate::state::NEPTUNE_ENGINE
 }
 
+/// Whether an option of `engine` reports the DB engine modes it can be ordered in
+/// (`SupportedEngineModes`, "a list of the supported DB engine modes").
+///
+/// A DB engine mode is named at the DB CLUSTER's create, and the member that names it is
+/// "Valid for Cluster Type: Aurora DB clusters only"
+/// (`smithy_query(query="doc",shape="CreateDBClusterMessage",member="EngineMode")`): an
+/// engine whose create takes no mode is ordered in none, so an option of it has no engine
+/// mode to report and leaves the member ABSENT — the reading every capability member of this
+/// report gets whose facility the engine publishes no form of (`SupportsStorageAutoscaling`
+/// on an engine whose cluster owns the storage is the same case), rather than reporting a
+/// mode of a facility that engine's own control plane has none of. The engines of the other
+/// control planes this one door serves publish no mode either, and their own option shapes
+/// declare no such member at all
+/// (`smithy_query(query="shape",shape="OrderableDBInstanceOption",model_path="services/service-com-amazonaws-neptune-amazonrdsv19/smithy-model/com-amazonaws-neptune-amazonrdsv19.json")`).
+fn offers_a_db_engine_mode(engine: &str) -> bool {
+    crate::state::is_aurora(engine)
+}
+
 /// The Database Activity Streams modes an option reports, exactly as
 /// `OrderableDBInstanceOption$SupportedActivityStreamModes` documents them: "Aurora
 /// PostgreSQL returns the value `[sync, async]`. Aurora MySQL and RDS for Oracle return
@@ -1780,14 +1798,17 @@ fn to_wire(
         supports_iam_database_authentication: Some(supports_iam_database_authentication(engine)),
         // The engine modes and the global-database capability are the VERSION's, read
         // from the engine catalogue, so this report and `DescribeDBEngineVersions` cannot
-        // disagree about the version an option is offered for.
-        supported_engine_modes: Some(
+        // disagree about the version an option is offered for. The engine modes are reported
+        // only where the engine is ordered in one at all ([`offers_a_db_engine_mode`]): an
+        // engine that publishes no DB engine mode carries no such member, rather than naming
+        // a mode for a facility its own create has none of.
+        supported_engine_modes: offers_a_db_engine_mode(engine).then(|| {
             profile
                 .engine_modes
                 .iter()
                 .map(|mode| (*mode).to_string())
-                .collect(),
-        ),
+                .collect()
+        }),
         supports_global_databases: Some(docdb.map_or(
             profile.supports_global_databases,
             |capabilities| capabilities.global_databases,
@@ -1871,10 +1892,13 @@ fn to_wire(
         // the engine's — read through the predicate `DescribeDBEngineVersions` answers
         // `SupportsDBClusterGroup` with
         // ([`crate::ops::describe_db_engine_versions::holds_data_groups`]), so the two
-        // reports cannot disagree about an engine's DB cluster groups.
-        supports_db_cluster_group: Some(
-            crate::ops::describe_db_engine_versions::holds_data_groups(engine),
-        ),
+        // reports cannot disagree about an engine's DB cluster groups. An engine whose
+        // clusters no DB cluster group admits publishes no such grouping, so the member is
+        // left absent on its options for the same reason the engine modes above are.
+        supports_db_cluster_group: crate::ops::describe_db_engine_versions::holds_data_groups(
+            engine,
+        )
+        .then_some(true),
         ..Default::default()
     }
 }
