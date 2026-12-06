@@ -770,6 +770,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // status-change event this command publishes is the first status it moves to
             // (`crate::state::command_events`).
             published_status: crate::state::commands::COMMAND_STATUS_PENDING.to_string(),
+            // Nothing has settled yet, so this command owes no metric datapoint yet
+            // (`crate::state::command_metrics`).
+            counted_in_command_metrics: false,
         };
         (invocations, scripts, patch_baseline_runs, record)
         };

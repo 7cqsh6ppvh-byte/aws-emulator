@@ -116,6 +116,13 @@ service-com-amazonaws-efs-magnolioapiservice-v20150201 = { workspace = true }
 # script that mounts one of ITS file systems writes files that are objects of the bucket the
 # file system is a view of (`state::guest_execution`).
 service-com-amazonaws-s3files-s3files = { workspace = true }
+# The CloudWatch metric store: the `AWS/SSM-RunCommand` series Run Command publishes about the
+# commands it ran (`state::command_metrics`) are appended to the very store that service's own
+# `GetMetricStatistics` and `ListMetrics` answer from, because CloudWatch reserves the `AWS/`
+# namespaces for the services that own them — so a service's own metric never travels over
+# `PutMetricData` and is written through that service's own state accessors rather than into a
+# second copy of them here.
+service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
 # The AWS SDK for EventBridge, driven over the in-process callback
 # (`OperationContext::callback`): a write to Parameter Store — a create, an update, a delete —
 # is published onto the account's default event bus (`state::parameter_events`). Only the

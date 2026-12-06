@@ -295,6 +295,10 @@ pub mod command_cloudwatch_output;
 /// it, reaches a new status.
 pub mod command_events;
 
+/// The CloudWatch metrics Run Command publishes about the commands it ran: one observation per
+/// command that reached a terminal status, in the series that names the outcome it reached.
+pub mod command_metrics;
+
 /// An automation execution a caller started, the step executions it is made of, and the
 /// walk through them the clock owes.
 pub mod automation;

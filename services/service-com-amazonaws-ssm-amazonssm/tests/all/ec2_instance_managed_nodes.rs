@@ -18,6 +18,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328 as logs;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use service_com_amazonaws_eventbridge_awsevents as eventbridge;
@@ -55,6 +56,15 @@ const EVENTS_TARGET_PREFIX: &str = "AWSEvents";
 /// wire-protocol section (`awsJson1_1`, `POST /` with
 /// `X-Amz-Target: Logs_20140328.<OperationName>`).
 const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
+
+/// The Amazon CloudWatch `X-Amz-Target` prefix, from that crate's `OPERATIONS.md`
+/// wire-protocol section (`POST /` with
+/// `X-Amz-Target: GraniteServiceVersion20100801.<OperationName>`).
+const CLOUDWATCH_TARGET_PREFIX: &str = "GraniteServiceVersion20100801";
+
+/// The sigv4 signing name that service's requests carry, which is how the router picks it out
+/// (same section).
+const CLOUDWATCH_SIGNING_NAME: &str = "monitoring";
 
 /// The path prefix every Route 53 request carries, which is that service's own API version.
 pub(crate) const ROUTE53_PREFIX: &str = "/2013-04-01";
@@ -142,6 +152,10 @@ impl Emulator {
         // CloudWatch output streams: the log group it is delivered into and the events in it
         // are that service's own, read back through its own front door.
         router.register_service(logs::EmulatedService::new(Arc::clone(&engine)));
+        // Amazon CloudWatch, for the suite about the metrics Run Command publishes about the
+        // commands it ran: the series are that service's own, read back through its own front
+        // door — which is where a client watching a fleet of nodes reads them.
+        router.register_service(cloudwatch::EmulatedService::new(Arc::clone(&engine)));
         Self { engine, router }
     }
 
@@ -374,6 +388,35 @@ impl Emulator {
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("{LOGS_TARGET_PREFIX}.{operation}"))
             .header("authorization", authorization("logs", REGION))
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    /// One Amazon CloudWatch call over that service's JSON wire, answered as the HTTP status and
+    /// the parsed body — a read of the series a command's outcome was published into, which this
+    /// harness does not assert is served so that an empty series is a condition a case can poll
+    /// on.
+    pub(crate) async fn cloudwatch(&self, operation: &str, body: &Value) -> (u16, Value) {
+        let host = format!("monitoring.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.0")
+            .header(
+                "x-amz-target",
+                format!("{CLOUDWATCH_TARGET_PREFIX}.{operation}"),
+            )
+            .header(
+                "authorization",
+                authorization(CLOUDWATCH_SIGNING_NAME, REGION),
+            )
             .body(Bytes::from(
                 serde_json::to_vec(body).expect("serialize the request body"),
             ))

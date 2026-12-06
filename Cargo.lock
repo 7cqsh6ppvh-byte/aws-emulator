@@ -23630,6 +23630,7 @@ dependencies = [
  "roxmltree",
  "rrule",
  "serde_json",
+ "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-ec2-amazonec2",
  "service-com-amazonaws-efs-magnolioapiservice-v20150201",

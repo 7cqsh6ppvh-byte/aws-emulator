@@ -161,7 +161,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as a publisher that owes `AWS/SSM-RunCommand`
+    /// DATAPOINTS to the clock ([`crate::state::command_metrics`]): a command reaches its
+    /// terminal status whether or not anybody called, and the client that reads those series
+    /// reads them from the service that holds the metric store rather than from this one — so
+    /// that service asks the register for them before it answers, instead of the series
+    /// stopping at the last Systems Manager call.
     pub fn new(engine: Arc<Eng>) -> Self {
+        crate::state::command_metrics::register_as_a_due_metric_publisher(&*engine);
         // EVERY modelled operation, each served behind the AUDIT recorder and, inside it,
         // behind [`StatedPerOperation`] — because a constraint is a property of the INPUT
         // SHAPE and this service's boundary refusal is the same `ValidationException`

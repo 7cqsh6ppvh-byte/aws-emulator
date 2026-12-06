@@ -674,6 +674,9 @@ pub struct CommandRecord {
     /// the send answered until the command moves off it
     /// ([`super::command_events::take_command_status_changes`]).
     pub published_status: String,
+    /// Whether the CloudWatch datapoint this command's terminal outcome owes has been taken
+    /// already, so one command is counted once ([`super::command_metrics`]).
+    pub counted_in_command_metrics: bool,
 }
 
 impl CommandRecord {
