@@ -59,6 +59,32 @@ pub const DECREASE_DATA_RETENTION: &str = "DECREASE_DATA_RETENTION";
 /// rather than one chosen here.
 pub const MAX_DATA_RETENTION_IN_HOURS: i64 = 87_600;
 
+/// How an operation that leaves a stream carrying `hours` of data retention refuses a
+/// figure above [`MAX_DATA_RETENTION_IN_HOURS`], or `None` when `hours` is inside the
+/// published band.
+///
+/// The band bounds the retention a stream RECORD carries rather than one operation's
+/// argument — "the minimum value for data retention is 0 and the maximum value is 87600
+/// (ten years)" — so every write of that field asks this, the create that sets the first
+/// retention as much as the update that moves an existing one, and both state the same
+/// sentence: the clause naming the bound the desired retention fell outside, then
+/// `request_members`, the state and request members that produced it.
+///
+/// Only the ceiling is asked here. The floor is `DataRetentionInHours`'
+/// `@range(min: 0)`, a modelled constraint on a scalar member the request walk reports
+/// ahead of any handler, so the only way a desired retention sits below it is arithmetic
+/// a handler did itself — which that handler checks where it does the arithmetic.
+#[must_use]
+pub fn retention_ceiling_violation(hours: i64, request_members: &str) -> Option<String> {
+    if hours <= MAX_DATA_RETENTION_IN_HOURS {
+        return None;
+    }
+    Some(format!(
+        "The desired data retention cannot be more than {MAX_DATA_RETENTION_IN_HOURS}. \
+         {request_members}"
+    ))
+}
+
 /// The `DefaultStorageTier` a stream carries when the create call named no
 /// `StreamStorageConfiguration`: `HOT`, the tier `DefaultStorageTier`'s docs describe as
 /// "Optimized for frequent access with the lowest latency and highest performance", from

@@ -275,14 +275,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if updated > crate::state::MAX_DATA_RETENTION_IN_HOURS {
+        // The ceiling bounds the retention a RECORD carries rather than this operation's
+        // argument, so the refusal is the shared one every write of the field states
+        // (`crate::state::retention_ceiling_violation`), handed this call's own state and
+        // request members.
+        if let Some(violation) = crate::state::retention_ceiling_violation(
+            updated,
+            &format!(
+                "Current data retention: {current}. Operation: {}, Requested change: {change}",
+                input.operation
+            ),
+        ) {
             return Err(UpdateDataRetentionErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
-                    message: Some(format!(
-                        "The desired data retention cannot be more than {}. Current data \
-                         retention: {current}. Operation: {}, Requested change: {change}",
-                        crate::state::MAX_DATA_RETENTION_IN_HOURS, input.operation
-                    )),
+                    message: Some(violation),
                 },
             )
             .into());

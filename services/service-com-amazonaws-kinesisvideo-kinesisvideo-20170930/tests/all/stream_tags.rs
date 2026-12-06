@@ -1691,3 +1691,113 @@ async fn the_structure_keyed_tagging_surface_refuses_the_same_character_class() 
          got {observed:?}"
     );
 }
+
+/// RULE: a tag pair `CreateStream` carries is held to the LENGTH bands of the shapes the
+/// `ResourceTags` map targets — `TagKey` `@length(min: 1, max: 128)` and `TagValue`
+/// `@length(min: 0, max: 256)` — so a pair outside them is refused 400
+/// `InvalidArgumentException` and no stream is left behind, while one at each published
+/// bound is stored and reported back by `ListTagsForStream`.
+///
+/// The sibling suite above pins the same bands on the map-keyed tagging operations; these
+/// rows are the create, where the map reaches the store for the first time.
+#[tokio::test]
+async fn create_stream_holds_its_tags_to_the_modeled_length_bands() {
+    let router = harness();
+    let min_key = kvs::state::MIN_TAG_KEY_LENGTH;
+    let max_key = kvs::state::MAX_TAG_KEY_LENGTH;
+    let max_value = kvs::state::MAX_TAG_VALUE_LENGTH;
+
+    // (case, the key, the value, whether the modelled bands admit the pair): each
+    // published bound of both shapes and one character past each one a string can pass.
+    let rows: Vec<(&str, String, String, bool)> = vec![
+        (
+            "an empty key, one character below TagKey's minimum",
+            "k".repeat(min_key - 1),
+            "v".to_string(),
+            false,
+        ),
+        (
+            "a key at TagKey's minimum",
+            "k".repeat(min_key),
+            "v".to_string(),
+            true,
+        ),
+        (
+            "a key at TagKey's maximum",
+            "k".repeat(max_key),
+            "v".to_string(),
+            true,
+        ),
+        (
+            "a key one character past TagKey's maximum",
+            "k".repeat(max_key + 1),
+            "v".to_string(),
+            false,
+        ),
+        (
+            "an empty value, TagValue's own minimum",
+            "k".to_string(),
+            String::new(),
+            true,
+        ),
+        (
+            "a value at TagValue's maximum",
+            "k".to_string(),
+            "v".repeat(max_value),
+            true,
+        ),
+        (
+            "a value one character past TagValue's maximum",
+            "k".to_string(),
+            "v".repeat(max_value + 1),
+            false,
+        ),
+        (
+            "a value far past TagValue's maximum",
+            "k".to_string(),
+            "v".repeat(300),
+            false,
+        ),
+    ];
+
+    for (index, (case, key, value, admitted)) in rows.iter().enumerate() {
+        // `StreamName`'s modelled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names
+        // the stream rather than the prose label.
+        let stream = format!("create-tag-length-{index}");
+        let reply = call(
+            &router,
+            "/createStream",
+            serde_json::json!({
+                "StreamName": &stream,
+                "Tags": tag_map(&[(key.as_str(), value.as_str())]),
+            }),
+        )
+        .await;
+        if *admitted {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: expected HTTP 200, got {} with {:?}",
+                reply.status, reply.body
+            );
+            let observed = read_tags(&router, case, serde_json::json!({ "StreamName": &stream }))
+                .await;
+            let expected = one_tag(key, value);
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: expected the created stream to carry {expected:?}, got \
+                 {observed:?}"
+            );
+        } else {
+            assert_modeled_failure(case, &reply, 400, "InvalidArgumentException");
+            // A refused create stores nothing, so the stream it named is missing —
+            // which is also what keeps a tag outside the bands out of a later listing.
+            let reply = call(
+                &router,
+                "/describeStream",
+                serde_json::json!({ "StreamName": &stream }),
+            )
+            .await;
+            assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
+        }
+    }
+}

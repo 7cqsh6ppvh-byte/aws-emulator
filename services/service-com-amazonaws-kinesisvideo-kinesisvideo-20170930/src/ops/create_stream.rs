@@ -6,7 +6,9 @@
 //! asynchronous operation" — and the clock owes it `ACTIVE` after
 //! [`crate::state::STREAM_ACTIVATION_SPAN`]. A create past
 //! [`crate::state::MAX_STREAMS`], the emulator's own ceiling on the stream index, is
-//! refused with the modeled `AccountStreamLimitExceededException`.
+//! refused with the modeled `AccountStreamLimitExceededException`. A create whose
+//! `Tags` or `DataRetentionInHours` is outside what the model and the published
+//! retention band admit is refused `InvalidArgumentException` and nothing is stored.
 //!
 //! ## Shape of an operation
 //!
@@ -220,6 +222,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The retention a create asks for is a retention the RECORD would carry, so it is
+        // held to the same published band every write of that field is held to: a figure
+        // above the ceiling is refused here rather than persisted, which is what keeps a
+        // stored stream inside the band `UpdateDataRetention` moves it within (see
+        // `crate::state::retention_ceiling_violation`). Judged with the tag map, ahead of
+        // anything this operation asks about the store.
+        let requested_retention = i64::from(input.data_retention_in_hours.unwrap_or(0));
+        if let Some(violation) = crate::state::retention_ceiling_violation(
+            requested_retention,
+            &format!("Requested data retention: {requested_retention}"),
+        ) {
+            return Err(
+                CreateStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                    message: Some(violation),
+                })
+                .into(),
+            );
+        }
+
         // The stream name is the per-account, per-region identifier, so a create
         // under a name already in the store is a conflict, never an update.
         if store.streams.contains_key(&input.stream_name) {
@@ -268,6 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: crate::state::STATUS_CREATING.to_string(),
             creation_time_millis,
             // "The default value is 0, indicating that the stream does not persist data."
+            // Inside the published band, checked above.
             data_retention_in_hours: input.data_retention_in_hours.unwrap_or(0),
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             default_storage_tier: input

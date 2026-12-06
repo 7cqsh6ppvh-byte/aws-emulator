@@ -1115,3 +1115,230 @@ async fn one_non_active_record_gets_the_same_refusal_from_every_write_of_it() {
     .await;
     assert_in_use_refusal("a second delete", "DELETING", status, &answered);
 }
+
+/// What a create is expected to do with the `DataRetentionInHours` it was handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpectedRetention {
+    /// Accepted and stored, reported back by `DescribeStream` as this many hours.
+    Stored(i64),
+    /// Refused above the published ceiling, by the rule every write of the field
+    /// applies, with the sentence that rule states.
+    AboveTheCeiling,
+    /// Refused below `DataRetentionInHours`' modelled `@range(min: 0)`, which the
+    /// request walk reads ahead of the handler.
+    BelowTheFloor,
+}
+
+/// Assert the store holds NO stream called `name`: a refused create persists nothing, so
+/// the record it named is missing rather than present with the refused value.
+async fn assert_no_such_stream(router: &MultiServiceRouter, case: &str, name: &str) {
+    let (status, body) = call(
+        router,
+        "/describeStream",
+        serde_json::json!({ "StreamName": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 404,
+        "case {case}: a refused create must store nothing, but DescribeStream answered \
+         {status} with {body:?}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "ResourceNotFoundException",
+        "case {case}: expected ResourceNotFoundException, got {body:?}"
+    );
+}
+
+/// RULE: a retention a request asks a stream to carry is held to the published band
+/// ("the minimum value for data retention is 0 and the maximum value is 87600") wherever
+/// the service writes that field, the create that sets the first retention included — so
+/// a create above the ceiling is `InvalidArgumentException` (400) and stores nothing,
+/// and no stored stream ever sits outside the band `UpdateDataRetention` moves it within.
+#[tokio::test]
+async fn a_create_outside_the_published_retention_band_is_refused() {
+    let router = harness();
+    // The ceiling is the published one the crate already states for the other writer of
+    // this field; the floor is the member's own modelled `@range(min: 0)`.
+    let ceiling = kvs::state::MAX_DATA_RETENTION_IN_HOURS;
+
+    // Rows differ along the size of the retention asked for: the default (the member
+    // left out), each published bound, one step past each of them, and figures far
+    // outside, up to the largest the modelled integer carries.
+    let rows: Vec<(&str, Option<i64>, ExpectedRetention)> = vec![
+        (
+            "DataRetentionInHours left out of the create",
+            None,
+            ExpectedRetention::Stored(0),
+        ),
+        (
+            "at the floor",
+            Some(0),
+            ExpectedRetention::Stored(0),
+        ),
+        (
+            "one hour above the floor",
+            Some(1),
+            ExpectedRetention::Stored(1),
+        ),
+        (
+            "a day",
+            Some(24),
+            ExpectedRetention::Stored(24),
+        ),
+        (
+            "one hour below the ceiling",
+            Some(ceiling - 1),
+            ExpectedRetention::Stored(ceiling - 1),
+        ),
+        (
+            "at the ceiling",
+            Some(ceiling),
+            ExpectedRetention::Stored(ceiling),
+        ),
+        (
+            "one hour past the ceiling",
+            Some(ceiling + 1),
+            ExpectedRetention::AboveTheCeiling,
+        ),
+        (
+            "twice the ceiling",
+            Some(ceiling * 2),
+            ExpectedRetention::AboveTheCeiling,
+        ),
+        (
+            "far past the ceiling",
+            Some(1_000_000),
+            ExpectedRetention::AboveTheCeiling,
+        ),
+        (
+            "the largest figure the modelled integer carries",
+            Some(i64::from(i32::MAX)),
+            ExpectedRetention::AboveTheCeiling,
+        ),
+        (
+            "one hour below the floor",
+            Some(-1),
+            ExpectedRetention::BelowTheFloor,
+        ),
+    ];
+
+    for (index, (case, requested, expected)) in rows.iter().enumerate() {
+        // `StreamName`'s modelled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names
+        // the stream rather than the prose label.
+        let name = format!("create-retention-{index}");
+        let mut body = serde_json::json!({ "StreamName": &name });
+        if let Some(hours) = requested {
+            body["DataRetentionInHours"] = serde_json::json!(hours);
+        }
+        let (status, answered) = call(&router, "/createStream", body).await;
+
+        match expected {
+            ExpectedRetention::Stored(hours) => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected HTTP 200, got {status} with {answered:?}"
+                );
+                let stored = retention(&router, &name).await;
+                assert_eq!(
+                    stored, *hours,
+                    "case {case}: expected DataRetentionInHours {hours}, got {stored}"
+                );
+            }
+            ExpectedRetention::AboveTheCeiling => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} with {answered:?}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "InvalidArgumentException",
+                    "case {case}: expected InvalidArgumentException, got {answered:?}"
+                );
+                let hours = requested.expect("a row past the ceiling names a retention");
+                let stated = format!(
+                    "The desired data retention cannot be more than {ceiling}. Requested \
+                     data retention: {hours}"
+                );
+                let actual = error_message(&answered);
+                assert_eq!(
+                    actual, stated,
+                    "case {case}: expected Message {stated:?}, got {actual:?}"
+                );
+                assert_no_such_stream(&router, case, &name).await;
+            }
+            ExpectedRetention::BelowTheFloor => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: expected HTTP 400, got {status} with {answered:?}"
+                );
+                assert_eq!(
+                    error_code(&answered),
+                    "InvalidArgumentException",
+                    "case {case}: expected InvalidArgumentException, got {answered:?}"
+                );
+                // The floor is a modelled constraint on a scalar member, so the refusal
+                // is the counted validation envelope the request walk states.
+                let actual = error_message(&answered);
+                assert!(
+                    actual.starts_with("1 validation error detected: "),
+                    "case {case}: expected the counted validation envelope, got {actual:?}"
+                );
+                assert_no_such_stream(&router, case, &name).await;
+            }
+        }
+    }
+}
+
+/// RULE: the band holds over a stream's whole life — a create is served at the ceiling,
+/// and the next increase of that same stream is refused, so the retention a create
+/// accepted is one the update rule can still reason about.
+#[tokio::test]
+async fn a_stream_created_at_the_ceiling_can_be_moved_no_higher() {
+    let router = harness();
+    let ceiling = kvs::state::MAX_DATA_RETENTION_IN_HOURS;
+    let name = "create-at-the-ceiling";
+    create_stream(
+        &router,
+        name,
+        i32::try_from(ceiling).expect("the published ceiling is a modelled integer"),
+    )
+    .await;
+
+    let current = version(&router, name).await;
+    let (status, body) = call(
+        &router,
+        "/updateDataRetention",
+        serde_json::json!({
+            "StreamName": name,
+            "CurrentVersion": current,
+            "Operation": "INCREASE_DATA_RETENTION",
+            "DataRetentionChangeInHours": 1,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case \"an increase from the ceiling\": expected HTTP 400, got {status} with {body:?}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidArgumentException",
+        "case \"an increase from the ceiling\": expected InvalidArgumentException, got {body:?}"
+    );
+    // One rule, one clause: both writers of the field name the same bound.
+    let actual = error_message(&body);
+    assert!(
+        actual.starts_with(&format!(
+            "The desired data retention cannot be more than {ceiling}."
+        )),
+        "case \"an increase from the ceiling\": expected the shared ceiling clause, got \
+         {actual:?}"
+    );
+    let stored = retention(&router, name).await;
+    assert_eq!(
+        stored, ceiling,
+        "case \"an increase from the ceiling\": expected the retention left at {ceiling}, \
+         got {stored}"
+    );
+}
