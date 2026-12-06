@@ -10,10 +10,14 @@
 //! provisioning reports it and the operation deploys nothing.
 //!
 //! The bounds are judged INDEPENDENTLY of the pattern, and that independence is observable: a
-//! value that is both too short and outside its property's pattern is reported as TWO errors —
-//! the length and the spelling are two conditions of the schema, and a schema validator reports
-//! each condition a value breaks. A value that is not TEXT has no length to judge and is
-//! admitted, exactly as it is for the spelling question.
+//! value that is both too short and outside a pattern ITS PROPERTY'S SCHEMA STATES is reported
+//! as TWO errors — the length and the spelling are then two conditions of the schema, and a
+//! schema validator reports each condition a value breaks. What is NOT a condition is a form
+//! only the owning API publishes, which the type's schema does not state
+//! ([`super::patterned_properties::PATTERNED_PROPERTIES`] carries a row only for a pattern that
+//! schema states): a value under its bound that is outside such a form is the ONE error its
+//! length is. A value that is not TEXT has no length to judge and is admitted, exactly as it is
+//! for the spelling question.
 //!
 //! What the validator reports is the JSON POINTER of the judged value inside the property
 //! document, the bound it was held to and the length it had ([`length_failure_reason`]) — and
@@ -50,7 +54,10 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
     // when it gathers investigation data", whose published bounds are `@length 20..2048`
     // (`smithy_query(query="operation",operation="CreateInvestigationGroup")` of the
     // `com-amazonaws-aiops-aiops` model) — which this type's schema states as those two members'
-    // `minLength`/`maxLength`.
+    // `minLength`/`maxLength`, and a recorded refusal confirms: a declaration whose `RoleArn` is
+    // a short value that is no ARN is refused with that bound as its ONE error, so the LENGTH is
+    // what this type's schema states about those values and the spelling that API publishes is
+    // not ([`super::patterned_properties::PATTERNED_PROPERTIES`] carries no row for the type).
     BoundedProperty {
         resource_type: crate::state::template::AIOPS_INVESTIGATION_GROUP,
         property: &["Name"],

@@ -29,9 +29,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::primary_identifi
 use service_com_amazonaws_cloudformation_cloudformation::state::property_validation::bounded_properties::{
     length_failure_reason, Bound, BOUNDED_PROPERTIES,
 };
-use service_com_amazonaws_cloudformation_cloudformation::state::property_validation::patterned_properties::{
-    pattern_failure_reason, PATTERNED_PROPERTIES,
-};
+use service_com_amazonaws_cloudformation_cloudformation::state::property_validation::patterned_properties::PATTERNED_PROPERTIES;
 use service_com_amazonaws_cloudformation_cloudformation::state::property_validation::{
     missing_property_reason, PROPERTY_VALIDATION, REQUIRED_PROPERTIES,
 };
@@ -288,16 +286,21 @@ fn the_catalogue_publishes_the_investigation_group_type_and_what_it_returns() {
     );
 }
 
-/// The pattern the type publishes for one of its properties, read from the catalogue the stage
-/// judges against rather than restated here, so the suite and the rule cannot drift apart.
-fn published_pattern(property: &str) -> &'static str {
-    PATTERNED_PROPERTIES
+/// The conditions this type's SCHEMA states about a property's value are its length bounds
+/// alone: the forms the owning API publishes for its two scalar properties are that API's own
+/// constraint set, not the schema's, so the stage holds no pattern for this type at all.
+#[test]
+fn the_type_states_no_pattern_for_this_stage_to_judge() {
+    let patterned: Vec<&[&str]> = PATTERNED_PROPERTIES
         .iter()
-        .find(|row| {
-            row.resource_type == AIOPS_INVESTIGATION_GROUP && row.property == [property]
-        })
-        .map(|row| row.pattern)
-        .unwrap_or_else(|| panic!("the type's {property} pattern is catalogued"))
+        .filter(|row| row.resource_type == AIOPS_INVESTIGATION_GROUP)
+        .map(|row| row.property)
+        .collect();
+    assert!(
+        patterned.is_empty(),
+        "expected this type's schema to state no pattern for the stage to judge, got \
+         {patterned:?}"
+    );
 }
 
 /// The validation RESULTS the operation's own events report for `stack`: one tuple per event
@@ -328,20 +331,18 @@ async fn validation_results(
         .collect()
 }
 
-/// What the stage must make of one declared value: the verdict the type's published contract
-/// owes it.
+/// What the stage must make of one declared value: the verdict the conditions the type's SCHEMA
+/// states owe it.
 enum Verdict {
-    /// Every condition the type publishes for the property admits the value.
+    /// Every condition the type's schema states for the property admits the value, so this
+    /// stage refuses nothing — a value outside a form only the owning API publishes included,
+    /// which that service refuses on the create it is carried onto instead.
     Admitted,
-    /// The value is outside the SPELLING the property publishes.
-    Pattern,
-    /// The value is shorter than the property's published `minLength`, which is that bound.
+    /// The value is shorter than the property's published `minLength`, which is that bound: ONE
+    /// condition of the schema, so one error, whatever else the owning API would make of it.
     TooShort(usize),
     /// ...and longer than its published `maxLength`.
     TooLong(usize),
-    /// The value is shorter than that bound AND outside the spelling the property publishes:
-    /// two conditions of the type's schema, each reported as its own error.
-    TooShortAndOutsideThePattern(usize),
 }
 
 /// One value row: which property the declaration states, the value it states for it, and the
@@ -385,9 +386,10 @@ fn value_rows() -> Vec<ValueRow> {
     let (role_min, role_max) = published_bounds("RoleArn");
     let (name_min, name_max) = published_bounds("Name");
     vec![
-        // The `RoleArn` rows: the form the type publishes admits any ARN inside its length
-        // bounds, so the rows differ along what makes a value an ARN and along its length —
-        // each published bound and one character past it.
+        // The `RoleArn` rows: the conditions this type's schema states about the role are its
+        // length bounds, so the rows differ along the value's length — each published bound and
+        // one character past it — and along what makes a value an ARN, which the owning API
+        // publishes a form for and this stage states no condition about.
         ValueRow {
             case: "an IAM role ARN of this account",
             stack_name: "aiops-role-iam",
@@ -403,7 +405,7 @@ fn value_rows() -> Vec<ValueRow> {
             verdict: Verdict::Admitted,
         },
         ValueRow {
-            case: "an ARN of another service, which the published form still admits",
+            case: "an ARN of another service, which those bounds still admit",
             stack_name: "aiops-role-other-service",
             property: "RoleArn",
             value: format!("arn:aws:sqs:us-east-1:{own_account}:a-queue"),
@@ -438,40 +440,43 @@ fn value_rows() -> Vec<ValueRow> {
             verdict: Verdict::TooLong(role_max),
         },
         ValueRow {
-            // The recorded class: a short value that is no ARN either. The LENGTH bound and the
-            // SPELLING are two conditions of the type's schema, so both are reported.
+            // The recorded class: a short value that is no ARN either. The LENGTH bound is the
+            // one condition this type's schema states about the value, so it is ONE error — the
+            // form the owning API publishes is that API's own, and it refuses a value outside it
+            // on the create itself.
             case: "a bare role name, too short to be an ARN at all",
             stack_name: "aiops-role-bare-name",
             property: "RoleArn",
             value: "bad-role".to_string(),
-            verdict: Verdict::TooShortAndOutsideThePattern(role_min),
+            verdict: Verdict::TooShort(role_min),
         },
         ValueRow {
-            case: "a long value that is no ARN",
+            case: "a long value that is no ARN, which this stage states no condition about",
             stack_name: "aiops-role-not-an-arn",
             property: "RoleArn",
             value: "definitely-not-an-arn-at-all".to_string(),
-            verdict: Verdict::Pattern,
+            verdict: Verdict::Admitted,
         },
         ValueRow {
             case: "a value whose ARN prefix is mis-cased",
             stack_name: "aiops-role-miscased",
             property: "RoleArn",
             value: format!("ARN:aws:iam::{own_account}:role/AIOpsAssumeRole"),
-            verdict: Verdict::Pattern,
+            verdict: Verdict::Admitted,
         },
         ValueRow {
             case: "a value carrying the ARN prefix after something else",
             stack_name: "aiops-role-prefixed",
             property: "RoleArn",
             value: format!("role=arn:aws:iam::{own_account}:role/AIOpsAssumeRole"),
-            verdict: Verdict::Pattern,
+            verdict: Verdict::Admitted,
         },
-        // The `Name` rows: the published alphabet is letters, digits, the space and the
-        // punctuation the pattern names, so the rows differ along which characters a name uses
-        // and along its length — each published bound and one character past it.
+        // The `Name` rows: the conditions the type's schema states about a name are its length
+        // bounds, so the rows differ along its length — each published bound and one character
+        // past it — and along which characters it uses, which this stage states no condition
+        // about.
         ValueRow {
-            case: "a name over the whole published alphabet",
+            case: "a name over the whole alphabet the owning API publishes",
             stack_name: "aiops-name-alphabet",
             property: "Name",
             value: "retail-ops_2026 [tier].(1){a}:b".to_string(),
@@ -496,9 +501,9 @@ fn value_rows() -> Vec<ValueRow> {
             stack_name: "aiops-name-empty",
             property: "Name",
             value: "a".repeat(name_min - 1),
-            // The published alphabet requires at least one character, so a name under the lower
-            // bound is outside the spelling too: two conditions, two errors.
-            verdict: Verdict::TooShortAndOutsideThePattern(name_min),
+            // The length bound is the one condition the type's schema states about a name, so a
+            // name under it is the one error that bound is.
+            verdict: Verdict::TooShort(name_min),
         },
         ValueRow {
             case: "a name one character past the upper bound",
@@ -508,52 +513,48 @@ fn value_rows() -> Vec<ValueRow> {
             verdict: Verdict::TooLong(name_max),
         },
         ValueRow {
-            case: "a character outside the published alphabet",
+            case: "a character outside the alphabet the owning API publishes",
             stack_name: "aiops-name-punctuated",
             property: "Name",
             value: "retail!ops".to_string(),
-            verdict: Verdict::Pattern,
+            verdict: Verdict::Admitted,
         },
         ValueRow {
-            case: "a path separator, which the alphabet does not carry",
+            case: "a path separator, which that alphabet does not carry either",
             stack_name: "aiops-name-slash",
             property: "Name",
             value: "retail/ops".to_string(),
-            verdict: Verdict::Pattern,
+            verdict: Verdict::Admitted,
         },
     ]
 }
 
-/// The sentences the stage reports for one refused row, as the published contract words them —
-/// one per condition of the type's schema the value breaks, in the order the stage reports them.
+/// The sentences the stage reports for one refused row, as the conditions the type's schema
+/// states word them — one per condition the value breaks, in the order the stage reports them.
 fn refusal_reasons(row: &ValueRow) -> Vec<String> {
     let length = row.value.chars().count();
     let too_short = |bound| length_failure_reason(&[row.property], Bound::Minimum(bound), length);
-    let misspelled = || pattern_failure_reason(&row.value, published_pattern(row.property));
     match row.verdict {
         Verdict::Admitted => Vec::new(),
-        Verdict::Pattern => vec![misspelled()],
         Verdict::TooShort(bound) => vec![too_short(bound)],
         Verdict::TooLong(bound) => vec![length_failure_reason(
             &[row.property],
             Bound::Maximum(bound),
             length,
         )],
-        Verdict::TooShortAndOutsideThePattern(bound) => vec![too_short(bound), misspelled()],
     }
 }
 
-/// The WORDING each of the two sentences carries, pinned literally so the rows above — which
-/// build their expectation through the same functions the stage reports with — cannot both drift
-/// at once.
+/// The WORDING each refusal sentence carries, pinned literally so the rows above — which build
+/// their expectation through the same function the stage reports with — cannot both drift at
+/// once.
 ///
 /// A length failure is the schema validator's own `#/<pointer>: expected <keyword>: <bound>,
-/// actual: <length>`, and a spelling failure the form CloudFormation reports a value outside its
-/// pattern with. Every variable part is what was judged: the property, its published bound, the
-/// value's own length, and the pattern the property is held to.
+/// actual: <length>`. Every variable part is what was judged: the property, its published bound
+/// and the value's own length.
 #[test]
-fn the_two_refusal_sentences_are_worded_as_the_contract_words_them() {
-    let rows: [(&str, String, String); 3] = [
+fn the_refusal_sentences_are_worded_as_the_contract_words_them() {
+    let rows: [(&str, String, String); 2] = [
         (
             "a value under the published minimum",
             length_failure_reason(&["RoleArn"], Bound::Minimum(20), 8),
@@ -564,12 +565,6 @@ fn the_two_refusal_sentences_are_worded_as_the_contract_words_them() {
             length_failure_reason(&["Name"], Bound::Maximum(512), 513),
             "#/Name: expected maxLength: 512, actual: 513".to_string(),
         ),
-        (
-            "a value outside the published spelling",
-            pattern_failure_reason("retail/ops", r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$"),
-            r"Property value [retail/ops] does not match pattern: ^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$"
-                .to_string(),
-        ),
     ];
     for (case, reported, expected) in rows {
         assert_eq!(
@@ -579,12 +574,13 @@ fn the_two_refusal_sentences_are_worded_as_the_contract_words_them() {
     }
 }
 
-/// A value outside the form the type publishes for one of its properties fails the stage that
-/// runs before any provider is invoked — naming the resource, the condition it broke and the
-/// property's own path — while a value that form admits passes it, whatever the stack then does
-/// about the service that owns the resource.
+/// A value outside a condition the type's SCHEMA states for one of its properties fails the
+/// stage that runs before any provider is invoked — naming the resource, the condition it broke
+/// and the property's own path — while a value every such condition admits passes it, whatever
+/// the stack then does about the service that owns the resource and whatever the form that
+/// service publishes for the property would make of it.
 #[tokio::test]
-async fn a_value_outside_the_types_published_form_fails_property_validation() {
+async fn a_value_outside_a_condition_of_the_types_schema_fails_property_validation() {
     for row in value_rows() {
         let case = row.case;
         // A router of its own per row: what each case is about is its own declaration, not what
@@ -613,16 +609,16 @@ async fn a_value_outside_the_types_published_form_fails_property_validation() {
         if reasons.is_empty() {
             assert!(
                 results.is_empty(),
-                "case {case:?}: expected a value the published form admits to pass the stage, \
-                 got {results:?}"
+                "case {case:?}: expected a value every condition of the type's schema admits to \
+                 pass the stage, got {results:?}"
             );
             continue;
         }
         assert_eq!(
             settled,
             status::ROLLBACK_COMPLETE,
-            "case {case:?}: expected a value outside the published form to roll the stack back, \
-             got {settled:?}"
+            "case {case:?}: expected a value outside a condition of the type's schema to roll \
+             the stack back, got {settled:?}"
         );
         let expected: Vec<(String, String, String, String, String, String)> = reasons
             .into_iter()

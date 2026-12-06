@@ -74,6 +74,15 @@ pub struct PatternedProperty {
 /// not always with the same anchoring (a schema states the CodePipeline role-ARN form
 /// unanchored and trailing `.*` where the API anchors it at the start), and what a declaration
 /// is held to — and told about — is the schema's.
+///
+/// The SCHEMA is also what decides whether a property is a row at all. A type's schema and the
+/// constraint set the owning API publishes are two documents, and the one this stage applies is
+/// the schema's: a form only that API states is no condition of this stage, so the property has
+/// no row and a value outside that form is left to the service that owns the resource. That is
+/// why a property whose refusal is reported with the length bound ALONE, for a value the owning
+/// API would refuse on its spelling too, is catalogued by
+/// [`super::bounded_properties::BOUNDED_PROPERTIES`] and not here: each condition the SCHEMA
+/// states is one error, and a condition it does not state is none.
 pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
     // `AWS::CodePipeline::Pipeline`'s `RoleArn` is `PipelineDeclaration$roleArn`, "the Amazon
     // Resource Name (ARN) for CodePipeline to use to either perform actions with no
@@ -159,25 +168,14 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["Widgets", "Description"],
         pattern: r"^(?!.* {2})[ a-zA-Z0-9.,!?;:@#$%&\-_/\\]*$",
     },
-    // `AWS::AIOps::InvestigationGroup`'s `RoleArn` is `CreateInvestigationGroup$roleArn`, "the
-    // ARN of the IAM role that CloudWatch investigations will use when it gathers investigation
-    // data", and its `Name` that call's `name`, "a name for the investigation group" — the forms
-    // that service publishes for those members
-    // (`smithy_query(query="operation",operation="CreateInvestigationGroup")` of the
-    // `com-amazonaws-aiops-aiops` model: `^arn:.*$` and
-    // `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`), which this type's schema states verbatim, anchors
-    // and all. A value outside either is one that service would refuse, so the stage that runs
-    // before provisioning refuses it first.
-    PatternedProperty {
-        resource_type: crate::state::template::AIOPS_INVESTIGATION_GROUP,
-        property: &["Name"],
-        pattern: r"^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$",
-    },
-    PatternedProperty {
-        resource_type: crate::state::template::AIOPS_INVESTIGATION_GROUP,
-        property: &["RoleArn"],
-        pattern: r"^arn:.*$",
-    },
+    // `AWS::AIOps::InvestigationGroup` has NO row, for either of the two scalar properties the
+    // owning API publishes a form for (`CreateInvestigationGroup$roleArn`, `^arn:.*$`, and that
+    // call's `name`, `^[\-_A-Za-z0-9\[\]\(\)\{\}\.: ]+$`): a recorded refusal of a declaration
+    // of this type whose `RoleArn` is a short value that is no ARN carries ONE error, the length
+    // bound this type's schema states for that property
+    // ([`super::bounded_properties::BOUNDED_PROPERTIES`]) — so that schema states no `pattern`
+    // for it, and the forms only that API publishes are left to the service that owns the
+    // resource, which refuses a value outside them on the create itself.
     // `AWS::BackupGateway::Hypervisor`'s properties, in the order its own property reference
     // publishes them, each held to the form Backup Gateway publishes for the member of
     // `ImportHypervisorConfiguration`/`UpdateHypervisor` the property is passed to, which this
