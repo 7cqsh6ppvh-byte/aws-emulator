@@ -223,6 +223,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias,
+        // or key alias ARN" (this operation's `KmsKeyIdentifier`), so an identifier in
+        // either ALIAS spelling names a pointer rather than a key: an alias this account
+        // and Region hold none of resolves to no key, so it is refused and the archive
+        // keeps the key it has (`crate::state::customer_managed_key`). The same check
+        // `CreateArchive` makes, so both writers of an archive's key admit exactly the
+        // same identifiers.
+        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+            ctx,
+            &region,
+            input.kms_key_identifier.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::customer_managed_key::unresolved_alias_reason(&named),
+            ));
+        }
+
         // Sealing what an archive keeps means having a data key generated under the
         // archive's key, which only a symmetric encryption key can produce — so an
         // identifier resolving (directly or through an alias) to a key of any other

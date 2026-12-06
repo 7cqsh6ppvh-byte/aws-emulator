@@ -233,6 +233,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
+        // "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias,
+        // or key alias ARN" (this operation's `KmsKeyIdentifier`), so an identifier in
+        // either ALIAS spelling names a pointer rather than a key: an alias this account
+        // and Region hold none of resolves to no key, so it is refused and the bus keeps
+        // the key it has (`crate::state::customer_managed_key`). The same check
+        // `CreateEventBus` makes, so both writers of a bus's key admit exactly the same
+        // identifiers.
+        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+            ctx,
+            &region,
+            input.kms_key_identifier.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::customer_managed_key::unresolved_alias_reason(&named),
+            ));
+        }
+
         // Encrypting the events on a bus means having a data key generated under the
         // bus's key, which only a symmetric encryption key can produce — so an
         // identifier resolving (directly or through an alias) to a key of any other
@@ -299,8 +318,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.description.is_some() {
             bus.description = input.description;
         }
-        if let Some(identifier) = input.kms_key_identifier {
-            bus.kms_key_identifier = Some(crate::state::kms_key_identifier(&region, &identifier));
+        // "If you do not specify a customer managed key identifier, EventBridge uses an
+        // Amazon Web Services owned key to encrypt events on the event bus" (this
+        // operation's `KmsKeyIdentifier`), and the EMPTY identifier specifies none: it
+        // is how a caller moves a bus off its customer managed key — which is what
+        // re-enables schema discovery on it ("to enable schema discovery on an event
+        // bus, choose to use an Amazon Web Services owned key", the same member) — so
+        // the bus stops reporting one rather than keeping the key it had. The same
+        // reading `UpdateArchive` takes of the same member.
+        if let Some(identifier) = input.kms_key_identifier.as_deref() {
+            bus.kms_key_identifier = (!identifier.is_empty())
+                .then(|| crate::state::kms_key_identifier(&region, identifier));
         }
         if input.dead_letter_config.is_some() {
             bus.dead_letter_config = input.dead_letter_config;

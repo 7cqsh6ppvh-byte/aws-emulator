@@ -226,6 +226,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(reason));
         }
 
+        // "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias,
+        // or key alias ARN" (this operation's `KmsKeyIdentifier`), so an identifier in
+        // either ALIAS spelling names a pointer rather than a key: an alias this account
+        // and Region hold none of resolves to no key, so it is refused before the bus
+        // exists rather than stored as the bus's key and reported back as an identifier
+        // that resolves to nothing (`crate::state::customer_managed_key`). Asked first
+        // of the two verdicts on the value, because the key's own kind below is a fact of
+        // the key the identifier resolved to.
+        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+            ctx,
+            &region,
+            input.kms_key_identifier.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::customer_managed_key::unresolved_alias_reason(&named),
+            ));
+        }
+
         // Encrypting the events on a bus means having a data key generated under the
         // bus's key, which only a symmetric encryption key can produce — so an
         // identifier resolving (directly or through an alias) to a key of any other
@@ -366,10 +386,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut bus = crate::state::EventBus::new(&input.name, Some(created));
         bus.description = input.description;
         // An identifier that is not already an ARN names a key in this account
-        // and region; the bus reports back the key it stored.
+        // and region; the bus reports back the key it stored. "If you do not specify a
+        // customer managed key identifier, EventBridge uses an Amazon Web Services owned
+        // key to encrypt events on the event bus" (this operation's `KmsKeyIdentifier`),
+        // and the empty identifier specifies none — so it leaves the bus on that owned
+        // key rather than being stored as a customer managed key spelled with no
+        // characters.
         bus.kms_key_identifier = input
             .kms_key_identifier
             .as_deref()
+            .filter(|identifier| !identifier.is_empty())
             .map(|identifier| crate::state::kms_key_identifier(&region, identifier));
         bus.dead_letter_config = input.dead_letter_config;
         bus.log_config = input.log_config;

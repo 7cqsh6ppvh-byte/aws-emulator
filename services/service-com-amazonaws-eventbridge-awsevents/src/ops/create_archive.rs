@@ -221,6 +221,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
+        // "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias,
+        // or key alias ARN" (this operation's `KmsKeyIdentifier`), so an identifier in
+        // either ALIAS spelling names a pointer rather than a key: an alias this account
+        // and Region hold none of resolves to no key, so it is refused before the
+        // archive exists (`crate::state::customer_managed_key`). The same check every
+        // other writer of a `KmsKeyIdentifier` in this service makes.
+        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+            ctx,
+            &region,
+            input.kms_key_identifier.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::customer_managed_key::unresolved_alias_reason(&named),
+            ));
+        }
+
         // Sealing what an archive keeps means having a data key generated under the
         // archive's key, which only a symmetric encryption key can produce — so an
         // identifier resolving (directly or through an alias) to a key of any other
@@ -307,10 +325,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.event_pattern = input.event_pattern;
         record.retention_days = input.retention_days;
         // An identifier that is not already an ARN names a key in this account
-        // and region; the archive reports back the key it stored.
+        // and region; the archive reports back the key it stored. The EMPTY identifier
+        // specifies none, which leaves the archive on the Amazon Web Services owned key
+        // — the same reading `UpdateArchive` takes of the same member.
         record.kms_key_identifier = input
             .kms_key_identifier
             .as_deref()
+            .filter(|identifier| !identifier.is_empty())
             .map(|identifier| crate::state::kms_key_identifier(&region, identifier));
         store
             .archives

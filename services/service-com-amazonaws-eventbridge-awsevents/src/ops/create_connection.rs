@@ -209,6 +209,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
+        // "The identifier can be the key Amazon Resource Name (ARN), KeyId, key alias,
+        // or key alias ARN" (this operation's `KmsKeyIdentifier`), so an identifier in
+        // either ALIAS spelling names a pointer rather than a key: an alias this account
+        // and Region hold none of resolves to no key, so it is refused before the
+        // connection exists (`crate::state::customer_managed_key`). The same check every
+        // other writer of a `KmsKeyIdentifier` in this service makes.
+        if let Some(named) = crate::state::customer_managed_key::unresolvable_alias(
+            ctx,
+            &region,
+            input.kms_key_identifier.as_deref(),
+        )
+        .await
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(refused(
+                &crate::state::customer_managed_key::unresolved_alias_reason(&named),
+            )));
+        }
         // Encrypting a connection means having a data key generated under the key it
         // names, which only a symmetric encryption key can produce — so an identifier
         // resolving (directly or through an alias) to a key of any other kind is
@@ -313,10 +330,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }),
                 // An identifier that is not already an ARN names a key in this
                 // account and region; the connection reports back the key it
-                // stored.
+                // stored. "If you do not specify a customer managed key
+                // identifier, EventBridge uses an Amazon Web Services owned key to
+                // encrypt the connection" (this operation's `KmsKeyIdentifier`),
+                // and the EMPTY identifier specifies none.
                 kms_key_identifier: input
                     .kms_key_identifier
                     .as_deref()
+                    .filter(|identifier| !identifier.is_empty())
                     .map(|identifier| crate::state::kms_key_identifier(&region, identifier)),
                 // An OAuth connection is AUTHORIZING while its token exchange is
                 // outstanding — a transient state, so a caller acting straight
