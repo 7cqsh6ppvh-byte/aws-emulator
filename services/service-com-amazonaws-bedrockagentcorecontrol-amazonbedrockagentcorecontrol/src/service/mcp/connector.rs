@@ -345,6 +345,16 @@ fn configuration_name_member(index: usize) -> String {
 /// in the `fieldList` entry the refusal carries for it.
 const OPERATION_NOT_PROVIDED: &str = "names a tool the connector does not provide";
 
+/// The whole sentence the refusal of a per-tool configuration that the connector does not
+/// expose states, for the entry submitted under `name`.
+///
+/// The API reports a target configuration that fails this check by the `name` the entry was
+/// submitted with and by nothing else — not by the connector, and not as a "tool" — so the
+/// name, copied verbatim from the request, is the sentence's only variable part.
+fn configuration_not_found_message(name: &str) -> String {
+    format!("Connector target validation failed: Configuration '{name}': not found in connector.")
+}
+
 /// The modelled validation error for a target backed by a built-in connector whose per-tool
 /// configurations name an operation that connector does not provide, and `None` for a
 /// configuration every entry of which it does.
@@ -359,11 +369,11 @@ const OPERATION_NOT_PROVIDED: &str = "names a tool the connector does not provid
 ///
 /// The refusal names the FIRST entry outside the set: `configurations` carries no modelled
 /// length (`smithy_query query=shape shape=ConnectorConfigurations`), so one request's
-/// refusal states one subject whatever a caller submits. No recording of AWS's own sentence
-/// is at hand, so it is worded the way this service words its other refusal of a member
-/// whose value names nothing ([`crate::state::lambda_function_not_found`]): what is not
-/// there, then the one remedy the caller has, with the member's own path in the `fieldList`
-/// the shape declares for exactly that, and `reason` saying a field failed validation.
+/// refusal states one subject whatever a caller submits. The sentence is the one the API
+/// states for a target configuration that fails this check
+/// ([`configuration_not_found_message`]): the rejected entry is identified by the `name` it
+/// was submitted with and by nothing else. The member's own path travels in the `fieldList`
+/// the shape declares for exactly that, with `reason` saying a field failed validation.
 pub(crate) fn unprovided_operation_refusal(
     configuration: &crate::ops::types::TargetConfiguration,
 ) -> Option<crate::ops::types::ValidationException> {
@@ -389,11 +399,7 @@ pub(crate) fn unprovided_operation_refusal(
                 .any(|operation| operation.name == configured.name)
         })?;
     Some(crate::ops::types::ValidationException {
-        message: format!(
-            "Connector {} does not provide a tool named {}. Verify the tool name is one the \
-             connector provides and retry.",
-            connector.id, named.name
-        ),
+        message: configuration_not_found_message(&named.name),
         reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![crate::ops::types::ValidationExceptionField {
             name: configuration_name_member(index),

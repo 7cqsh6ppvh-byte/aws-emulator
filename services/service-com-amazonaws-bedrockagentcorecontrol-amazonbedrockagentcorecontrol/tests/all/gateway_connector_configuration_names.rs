@@ -12,16 +12,20 @@
 //! > A per-tool configuration of a connector target is what one tool is provisioned with, so
 //! > every entry of `configurations` has to name an operation the named connector PROVIDES: a
 //! > write — the create or the update — carrying an entry that names anything else is refused
-//! > the operation's modelled `ValidationException` (HTTP 400) naming the connector and that
-//! > name, with the entry's own path in the `fieldList`, and nothing of it is stored. A
-//! > `connectorId` naming no connector this emulator carries is judged on nothing, because
-//! > which operations it provides is not known here.
+//! > the operation's modelled `ValidationException` (HTTP 400) whose message states
+//! > `Connector target validation failed: Configuration '<name>': not found in connector.`
+//! > with the rejected entry's own `name` copied verbatim from the request as its only
+//! > variable part, with the entry's own path in the `fieldList`, and nothing of it is
+//! > stored. A `connectorId` naming no connector this emulator carries is judged on nothing,
+//! > because which operations it provides is not known here.
 //!
 //! The rows differ along what the rule generalises over: WHICH name is outside the
 //! connector's set (another operation of the connected service, one of another service, a
-//! tool name of another connector), WHERE in the list the offending entry sits, how many
-//! entries the list carries, and whether a pin accompanies it — and, for the served rows,
-//! which operations of the connector are named.
+//! tool name of another connector, one differing from a provided operation only in case, one
+//! spelling the other characters `ConnectorConfiguration.name`'s pattern admits, one as long
+//! as its `length` allows), WHERE in the list the offending entry sits, how many entries the
+//! list carries, and whether a pin accompanies it — and, for the served rows, which
+//! operations of the connector are named.
 //!
 //! Sources: `smithy_query(query="shape",
 //! shape="ConnectorTargetConfiguration,ConnectorConfiguration,ConnectorSource,ValidationException")`
@@ -65,6 +69,11 @@ const PROVIDED: [&str; 3] = ["StartExecution", "DescribeExecution", "SendTaskSuc
 
 /// Why the offending entry is reported, in the `fieldList` entry the refusal carries for it.
 const NOT_PROVIDED: &str = "names a tool the connector does not provide";
+
+/// A name as long as `ConnectorConfiguration.name` admits — `length` max 64, pattern
+/// `^[a-zA-Z][a-zA-Z0-9_-]*$` (`smithy_query(query="shape",shape="ConnectorConfiguration")`) —
+/// so the refusal is seen to state the whole submitted name rather than a clipped one.
+const LONGEST_NAME: &str = "Z23456789_123456789-123456789_123456789-123456789_123456789-1234";
 
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -157,12 +166,11 @@ fn credential_providers() -> Value {
     json!([{"credentialProviderType": "CALLER_IAM_CREDENTIALS"}])
 }
 
-/// The whole sentence a refusal of the entry naming `tool` carries.
-fn refusal_message(tool: &str) -> String {
-    format!(
-        "Connector {CONNECTOR_ID} does not provide a tool named {tool}. Verify the tool name is \
-         one the connector provides and retry."
-    )
+/// The whole sentence a refusal of the entry submitted under `name` carries: the fixed text
+/// of the API's own report that a target configuration failed this check, with the rejected
+/// entry's `name` as its only variable part.
+fn refusal_message(name: &str) -> String {
+    format!("Connector target validation failed: Configuration '{name}': not found in connector.")
 }
 
 /// The `fieldList` path the entry at `index` is reported under.
@@ -312,6 +320,24 @@ fn refused_rows() -> Vec<Refused> {
             tool: "ListActivities",
             index: 0,
         },
+        Refused {
+            case: "a name differing from a provided operation only in case",
+            configurations: vec![configured("startexecution", None)],
+            tool: "startexecution",
+            index: 0,
+        },
+        Refused {
+            case: "a name spelled with the other characters the member's pattern admits",
+            configurations: vec![configured("Start_Execution-2", None)],
+            tool: "Start_Execution-2",
+            index: 0,
+        },
+        Refused {
+            case: "a name as long as the member's length admits",
+            configurations: vec![configured(LONGEST_NAME, None)],
+            tool: LONGEST_NAME,
+            index: 0,
+        },
     ]
 }
 
@@ -344,8 +370,8 @@ async fn a_create_naming_an_operation_outside_the_connector_is_refused() {
         assert_eq!(
             text(&refused, "message"),
             refusal_message(row.tool),
-            "case {case:?}: expected the refusal to name the tool the connector does not \
-             provide, got {refused}"
+            "case {case:?}: expected the refusal to state the submitted configuration name as \
+             not found in the connector, got {refused}"
         );
         assert_eq!(
             refused.get("fieldList"),
@@ -417,8 +443,8 @@ async fn an_update_naming_an_operation_outside_the_connector_is_refused() {
         assert_eq!(
             text(&refused, "message"),
             refusal_message(row.tool),
-            "case {case:?}: expected the update's refusal to name the tool the connector does \
-             not provide, got {refused}"
+            "case {case:?}: expected the update's refusal to state the submitted configuration \
+             name as not found in the connector, got {refused}"
         );
     }
 
