@@ -62,14 +62,14 @@ const RECOVERY_POINT_NOT_FOUND: (&str, &str) = ("ERROR_2603", "Cannot find recov
 pub(crate) const VAULT_ARN_NULL: (&str, &str) = ("ERROR_41005", "Backup Vault ARN is null");
 const ROLE_NOT_ASSUMABLE: (&str, &str) = ("ERROR_3017", "IAM Role cannot be assumed by AWS Backup");
 pub(crate) const VAULT_NAME_NULL: (&str, &str) = ("ERROR_4002", "Backup vault name is null");
-/// The conditions this emulator states with a sentence and NO token: the token AWS numbers
-/// each of them with on this call is not one the model, the operation's documentation or a
+pub(crate) const VAULT_NAME_INVALID: (&str, &str) =
+    ("ERROR_3001", "Backup vault name is not valid");
+/// The one condition of this call this emulator states with a sentence and NO token: the
+/// token AWS numbers it with is not one the model, the operation's documentation or a
 /// recorded answer of this service states, so the emulator states the class and the sentence
-/// and carries no `Code` rather than a value no AWS answer does. These two rows therefore pin
-/// what the emulator states TODAY — the day a recorded answer names those tokens, the
-/// builders in `crate::state`'s copy-start refusals carry them and these two constants gain
-/// them with it.
-pub(crate) const VAULT_NAME_INVALID: (&str, &str) = (UNSET, "Backup vault name is not valid");
+/// and carries no `Code` rather than a value no AWS answer does. This row therefore pins what
+/// the emulator states TODAY — the day a recorded answer names that token, the builder in
+/// `crate::state`'s copy-start refusals carries it and this constant gains it with it.
 pub(crate) const ROLE_ARN_INVALID: (&str, &str) = (UNSET, "Provided IamRoleArn is invalid.");
 
 /// What a case reports for a body member the refusal does not carry.

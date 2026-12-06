@@ -68,19 +68,24 @@ pub const ERROR_CODE_COPY_VAULT_NAME_IS_NULL: &str = "ERROR_4002";
 /// The sentence AWS states for "the name the copy reads its source vault by is not one a
 /// backup vault can be called" — FIXED text: it states neither the grammar a vault name has
 /// nor the name that was submitted, where the framework's own constraint report states both.
-///
-/// No `Code`: the token AWS numbers THIS condition with is not one the model, the
-/// documentation or a recorded answer of this service states, and a token no AWS answer
-/// carries is worse for a client keying on it than none at all — so the class and the
-/// sentence are stated and the member is left unset rather than filled with an invented
-/// value.
 pub const MESSAGE_COPY_VAULT_NAME_INVALID: &str = "Backup vault name is not valid";
 
+/// `Code` for that condition — the token the recorded refusal of a copy start whose source
+/// vault NAME is outside the grammar the model declares for one carries, in the
+/// parameter-value class as the sibling value conditions of this call are numbered
+/// ([`ERROR_CODE_COPY_RECOVERY_POINT_ARN_INVALID`],
+/// `super::ERROR_CODE_BACKUP_VAULT_ARN_INVALID`), on the member whose null condition is
+/// [`ERROR_CODE_COPY_VAULT_NAME_IS_NULL`].
+pub const ERROR_CODE_COPY_VAULT_NAME_INVALID: &str = "ERROR_3001";
+
 /// The modelled refusal for a copy start whose source vault name is outside the grammar the
-/// model declares for a `BackupVaultName` — see [`MESSAGE_COPY_VAULT_NAME_INVALID`].
+/// model declares for a `BackupVaultName` — see [`MESSAGE_COPY_VAULT_NAME_INVALID`], with
+/// that condition's own token. `Context` is unset: the sentence is about the name the request
+/// already carried, and AWS carries resource ARNs there rather than member values.
 #[must_use]
 pub fn rejected_copy_vault_name() -> InvalidParameterValueException {
     InvalidParameterValueException {
+        code: Some(ERROR_CODE_COPY_VAULT_NAME_INVALID.to_string()),
         message: Some(MESSAGE_COPY_VAULT_NAME_INVALID.to_string()),
         ..Default::default()
     }

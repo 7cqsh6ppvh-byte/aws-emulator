@@ -44,3 +44,22 @@ No open issue covers this: the open backup issues concern GetBackupPlan not-foun
 2. Replay fixture `backup-start-copy-job-parameter-validation` and stop at step `task#5`: a StartCopyJob (PUT /copy-jobs) whose parameter-value condition the service refuses with HTTP 400.
 3. Read the response body: it carries the expected Message but no `Code` member.
 4. Expected (recorded AWS answer): HTTP 400 with `Code` = "ERROR_3001" for that condition alongside the same Message. Actual: `Code` absent.
+
+## Resolution
+
+Fixed, and replay confirms it: the fixture passes end to end and the key
+`backup|StartCopyJob|4xx->4xx|$.Code` reports `fixed`.
+
+The condition the diverging step exercises is the one the previous fix left open: a copy start
+whose `SourceBackupVaultName` is outside the grammar the model declares for a vault name
+(`^[a-zA-Z0-9\-\_]{2,50}$`), whose sentence ("Backup vault name is not valid") already matched.
+That condition now carries the token the recording names for it (`ERROR_3001`), declared as a
+`pub const ERROR_CODE_*` beside its `MESSAGE_*` the way every other condition of that module
+declares its own, so the refusal reports its class, its token, its fixed sentence and no
+`Context`. Nothing else about the answer changed.
+
+The sibling condition for a role ARN that is not one ("Provided IamRoleArn is invalid.") is
+unchanged and still states no `Code`: no recorded answer, the model nor the operation's
+documentation names the token AWS numbers it with, and a token no AWS answer carries would
+mislead a client keying on `Code`. The day a recording names it, that builder gains it the same
+way.
