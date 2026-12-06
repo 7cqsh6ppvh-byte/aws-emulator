@@ -1,0 +1,60 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked
+Issue-Key: backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn|_poll_sqs_for_target_and_leak#18|Timeout|resp = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=10)
+Issue-Key: backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked|_wait_for_message#8|Timeout|resp = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=remaining)
+Issue-Commit: 806fa5016112ceb029c7ac2060f7df3f1fb8a6e0
+
+# backup__events: 2 net-new causes — a vault-ARN-scoped rule still receives no native 'Backup Job State Change' event, and the EventBridge→Lambda invoke-permission gate is still unobservable
+
+> _Note: this issue was identified against the code base at commit `806fa5016112ceb029c7ac2060f7df3f1fb8a6e0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartBackupJob / PutTargets / PutEvents
+
+## Description
+This issue carries 2 net-new root causes in AWS Backup's EventBridge delivery surface. Neither failing check is marked ALREADY FILED or OWNED by the suite, so no OPEN issue carries their replay keys. Prior art a fixer must read first, because both causes were already filed and marked resolved and both still fail on this replay: 20261115T205809Z-backup-events-2-net-new-causes-a-vault.md (fixed) and 20261125T024502Z-backup-events-2-net-new-causes-a-vault--r2.md (fixed) each name these exact two checks and claim the native job-state-change publication and the Lambda-target permission evaluation are served; this replay does not reproduce that, and a resolved issue never covers a failing check. Neighbouring OPEN issue 20261122T064544Z-backup-events-the-failed-backup-job-state-change--r2.md owns only the detail.state=FAILED check and does not carry either key here. Neither cause is a refusal — nothing is answered with a wrong status or error code; in both cases the graded facts are simply never observable, so a fixer should first instrument WHERE the budget goes (job acceptance, job settle clock, rule match, target dispatch) rather than assume a single missing emit.
+
+Cause 1 of 2: a real StartBackupJob's native 'Backup Job State Change' event never reaches a rule whose pattern filters on one backup vault's ARN in the event detail, so neither the positive delivery nor the cross-vault suppression is observable.
+AWS: recorded behavior only for the EventBridge envelope — it is in neither service's Smithy model. Smithy (backup, com-amazonaws-backup-cryocontrollerusermanager): StartBackupJob PUT /backup-jobs, 200, required BackupVaultName (pattern ^[a-zA-Z0-9\-\_]{2,50}$), ResourceArn, IamRoleArn; output BackupJobId, RecoveryPointArn, CreationDate; DescribeBackupJob GET /backup-jobs/{BackupJobId} reports State (enum BackupJobState) and StatusMessage. Recorded behavior: each state transition of an accepted job is published on the default bus of the vault's Region with source="aws.backup", detail-type="Backup Job State Change" and a detail carrying backupJobId and backupVaultArn; an ENABLED rule with EventPattern {"source":["aws.backup"],"detail-type":["Backup Job State Change"],"detail":{"backupVaultArn":[<vault arn>]}} and an SQS target whose queue policy grants events.amazonaws.com sqs:SendMessage with Condition ArnEquals aws:SourceArn=<rule arn> receives that envelope unchanged for a job in THAT vault, and receives nothing for an otherwise identical job in a different vault. The job ids, vault ARNs, queue URL and timestamps are per-run values; the requirement is the source, the detail-type, the presence of detail.backupJobId / detail.backupVaultArn, and the exact-ARN scoping.
+Emulator: the replay reports '[mismatch] backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn — Error: Check timed out after 60.0s'. No call is refused; the determinable fact is that the shared observation window makes no progress — neither the target vault's envelope ('event for the exact target vault ARN must be delivered') nor a leak for the other vault is ever seen — so the vault-ARN scoping of a rule is ungraded on this build.
+Why: a client that scopes an EventBridge rule to one vault ARN to drive per-vault automation (notification, compliance reaction, downstream copy) sees the rule never fire, and cannot distinguish 'no job ran' from 'the event was never delivered'; a negative test over the other vault passes vacuously.
+Fix: the backup crate's job-state machinery and its event-publication path (a job's transitions must put an aws.backup / 'Backup Job State Change' event whose detail includes backupJobId and backupVaultArn on the default bus), plus the EventBridge rule-match and SQS target-dispatch leg that must carry a matched envelope to the target promptly, and the latency of the states the check waits on (StartBackupJob acceptance, job settle clock).
+Traces: backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn.
+
+Cause 2 of 2: the Lambda-target invoke-permission gate for an EventBridge rule reaches no verdict — a matched custom-source event produces no observable invocation either before or after the invoke permission is granted.
+AWS: recorded behavior only (no model statement covers target invocation). A rule with EventPattern {"source":["sim2real.backup"],"detail-type":["Backup Job State Change"],"detail":{"state":["COMPLETED"]}} and a Lambda target must NOT invoke the function while the function's resource policy carries no lambda:InvokeFunction grant for principal events.amazonaws.com scoped to that rule ARN; after lambda:AddPermission(StatementId, Action=lambda:InvokeFunction, Principal=events.amazonaws.com, SourceArn=<rule arn>) a subsequent matching PutEvents MUST invoke it, and the handler then forwards detail.backupJobId to its SQS queue. Recorded behavior: no marker message in the pre-grant window, and exactly the latest attempt's marker after the grant.
+Emulator: the replay reports '[mismatch] backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked — Error: Check timed out after 60.0s'. The scenario makes no progress inside the budget, so the positive control ('positive control: Lambda was not invoked even after granting the invoke permission') is never reached and the permission gate is unobservable in either direction.
+Why: a client cannot tell whether EventBridge honours a Lambda target's resource policy. Both failure modes are serious and both are currently indistinguishable: an unauthorized rule silently invoking the function (over-permissive), or an authorized one never invoking it (delivery lost).
+Fix: the EventBridge rule-target dispatch path for Lambda targets — it must evaluate the target function's resource policy (principal events.amazonaws.com, SourceArn = rule ARN) and invoke only when permitted, and must invoke promptly once AddPermission has granted it; also the latency of the setup states on that path (CreateFunction → function_active) so the round trip completes inside a normal observation window.
+Traces: backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked.
+
+## Evidence
+Suite report (backup__events, 53/56, 3 failed; the third failing check is OWNED and excluded here):
+  '[mismatch] backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn — Error: Check timed out after 60.0s'
+  '[mismatch] backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked — Error: Check timed out after 60.0s'
+Neither line carries an OWNED or ALREADY FILED marker.
+
+Cause 1 — Expected (AWS): exactly one SQS message whose body is an EventBridge envelope with source=="aws.backup", detail-type=="Backup Job State Change", detail.backupJobId == the job started in the target vault and detail.backupVaultArn == the vault ARN named in the rule pattern (job id and ARN are per-run values; the fixed part is the source, the detail-type and the two detail members), and NO message for the job started in the other vault. Actual (emulator): no message of either kind arrives; the shared 220 s observation window makes no progress and the runner ends the check with no verdict ('Check timed out after 60.0s'). No status, error code or message diverged — the divergence is that none of the graded facts is observable.
+
+Cause 2 — Expected (AWS): pre-grant window yields no marker message (the Lambda target is not invoked without an invoke permission for that rule); after lambda.AddPermission(Principal=events.amazonaws.com, Action=lambda:InvokeFunction, SourceArn=<rule arn>), a matching PutEvents yields a marker message whose 'marker' equals the detail.backupJobId of the latest attempt. Actual (emulator): 'Check timed out after 60.0s' — the check is cut off before the positive control, so no delivery (permitted or refused) is observed at all.
+
+Context for the fixer: both causes were previously filed and closed — fixed issues 20261115T205809Z-backup-events-2-net-new-causes-a-vault.md and 20261125T024502Z-backup-events-2-net-new-causes-a-vault--r2.md name these same two check ids and claim the publication and the Lambda permission evaluation now work. This replay does not reproduce those claims, so either the replayed path differs from the pinned one or the time is spent somewhere else on the pre-delivery path; re-replay both check ids listed in trace_ids to confirm any fix.
+
+## Steps to Reproduce
+Cause 1 (backup__events.eventbridge-rule-scoped-to-specific-backup-vault-arn):
+1. dynamodb.CreateTable twice (PAY_PER_REQUEST, single HASH key 'pk'), wait for ACTIVE.
+2. backup.CreateBackupVault twice (a target vault and another vault); iam.CreateRole trusting backup.amazonaws.com and attach arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup.
+3. events.PutRule(State=ENABLED, EventPattern={"source":["aws.backup"],"detail-type":["Backup Job State Change"],"detail":{"backupVaultArn":[<target vault arn>]}}).
+4. sqs.CreateQueue; sqs.SetQueueAttributes with a Policy allowing events.amazonaws.com sqs:SendMessage on the queue ARN with Condition ArnEquals aws:SourceArn=<rule arn>; events.PutTargets(Rule=<rule>, Targets=[{Id:'sqs-target', Arn:<queue arn>}]).
+5. backup.StartBackupJob for (other vault, other table) and for (target vault, target table) with the role ARN.
+6. sqs.ReceiveMessage in a loop — AWS: one envelope for the target job (source aws.backup, detail-type 'Backup Job State Change', detail.backupVaultArn == target vault ARN) and none for the other job. Emulator: nothing arrives before the budget expires. Record how long StartBackupJob acceptance, the job's settle to a terminal state, and the rule→SQS dispatch each take.
+
+Cause 2 (backup__events.eventbridge-rule-missing-target-permission-backup-job-event-not-invoked):
+1. sqs.CreateQueue; iam.CreateRole trusting lambda.amazonaws.com + AWSLambdaBasicExecutionRole + an inline sqs:SendMessage policy on the queue ARN.
+2. lambda.CreateFunction (python3.12, handler forwarding event['detail']['backupJobId'] as {'marker': ...} to QUEUE_URL); wait for the function_active waiter.
+3. events.PutRule(State=ENABLED, EventPattern={"source":["sim2real.backup"],"detail-type":["Backup Job State Change"],"detail":{"state":["COMPLETED"]}}); events.PutTargets with the function ARN.
+4. events.PutEvents one matching entry with a fresh marker; poll the queue — AWS: nothing (no invoke permission).
+5. lambda.AddPermission(StatementId='AllowEventBridgeInvoke', Action='lambda:InvokeFunction', Principal='events.amazonaws.com', SourceArn=<rule arn>).
+6. events.PutEvents again with a fresh marker and poll — AWS: a message whose 'marker' is that attempt's marker. Emulator: the check never reaches step 6's verdict inside its budget.
