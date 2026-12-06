@@ -652,12 +652,11 @@ async fn update_workspace_mutates_only_the_members_the_request_carries() {
             json!("ORGANIZATION"),
         ),
         (
-            "the permission type",
-            json!({"permissionType": "SERVICE_MANAGED"}),
-            "/permissionType",
-            json!("SERVICE_MANAGED"),
-        ),
-        (
+            // `permissionType` is NOT in this table: the only move the member admits from
+            // this baseline is the one its own documentation rules out (a
+            // `CUSTOMER_MANAGED` workspace to `SERVICE_MANAGED`, console-only), so the
+            // member's two directions are exercised where that rule lives, in
+            // `workspace_refusal_messages::permission_type_conversion`.
             "the IAM role",
             json!({"workspaceRoleArn": "arn:aws:iam::000000000000:role/Updated"}),
             "/workspaceRoleArn",

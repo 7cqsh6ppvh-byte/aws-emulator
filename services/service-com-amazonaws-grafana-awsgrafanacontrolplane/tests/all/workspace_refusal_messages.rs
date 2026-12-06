@@ -26,7 +26,9 @@
 //!    rules out is 400 `ValidationException` naming the member at fault, with nothing
 //!    written. On `UpdateWorkspace` those conditions are the `workspaceRoleArn` a request
 //!    that sets `permissionType` to `CUSTOMER_MANAGED` must leave the workspace holding,
-//!    and `organizationRoleName` being admitted only on a customer-managed workspace.
+//!    `organizationRoleName` being admitted only on a customer-managed workspace, and the
+//!    one move `permissionType` may not be used for — a `CUSTOMER_MANAGED` workspace to
+//!    `SERVICE_MANAGED`, a conversion available only in the Amazon Managed Grafana console.
 //!
 //! The tables span what the rules generalise over: the operation (every implemented one
 //! that takes a `workspaceId` in its URI, across all four HTTP methods this service uses),
@@ -95,6 +97,15 @@ mod organization_role_name_condition;
 /// `emulator`, `call` and `Answer`.
 #[path = "workspace_refusal_messages/vpc_configuration_duplicates.rs"]
 mod vpc_configuration_duplicates;
+
+/// The same question asked of the THIRD condition the `permissionType` member's own
+/// documentation states — the one move it may not be used for — on the operation that
+/// carries it: which way the permission type may travel through this API.
+///
+/// A child module of this suite for the same reason as the five above, and sharing the same
+/// `emulator`, `update`, `describe` and `Answer`.
+#[path = "workspace_refusal_messages/permission_type_conversion.rs"]
+mod permission_type_conversion;
 
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \

@@ -143,6 +143,14 @@ use super::types::*;
 /// writers of a workspace record judge the same value.
 const PERMISSION_TYPE_CUSTOMER_MANAGED: &str = crate::state::PERMISSION_TYPE_CUSTOMER_MANAGED;
 
+/// `PermissionType$SERVICE_MANAGED`, the other value
+/// [`super::types::PERMISSION_TYPE_VALUES`] carries: the workspace accesses Amazon
+/// Web Services resources through roles Amazon Managed Grafana manages itself. It is
+/// the value a workspace may be moved AWAY from through this operation but never back
+/// to, which is the one use this request's `permissionType` documents as unavailable
+/// here.
+const PERMISSION_TYPE_SERVICE_MANAGED: &str = "SERVICE_MANAGED";
+
 /// `ValidationExceptionReason$FIELD_VALIDATION_FAILED`, one of the four values
 /// [`super::types::VALIDATION_EXCEPTION_REASON_VALUES`] carries: the
 /// classification every refusal of this request's own member VALUES answers with,
@@ -395,6 +403,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             permission_after,
         ) {
             return Err(UpdateWorkspaceErrorModeled::ValidationException(refusal).into());
+        }
+
+        // The same member's documentation closes by naming the one move it may NOT
+        // be used for: "Do not use this to convert a CUSTOMER_MANAGED workspace to
+        // SERVICE_MANAGED", a conversion that is available only in the Amazon
+        // Managed Grafana console. So the permission type travels one way through
+        // this API — a workspace may be moved to customer managed, never back — and
+        // a request asking for the move the API does not serve is refused rather
+        // than written for `DescribeWorkspace` to report. Judged on the STORED
+        // value against the one the request asks for, so re-stating the type a
+        // record already carries, and the conversion the member exists for, are
+        // both left alone.
+        if workspace.permission_type == PERMISSION_TYPE_CUSTOMER_MANAGED
+            && input.permission_type.as_deref() == Some(PERMISSION_TYPE_SERVICE_MANAGED)
+        {
+            return Err(UpdateWorkspaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "permissionType cannot be used to convert a \
+                         {PERMISSION_TYPE_CUSTOMER_MANAGED} workspace to \
+                         {PERMISSION_TYPE_SERVICE_MANAGED}"
+                    ),
+                    reason: FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "permissionType".to_string(),
+                        message: format!(
+                            "a {PERMISSION_TYPE_CUSTOMER_MANAGED} workspace cannot be \
+                             converted to {PERMISSION_TYPE_SERVICE_MANAGED}"
+                        ),
+                    }]),
+                },
+            )
+            .into());
         }
 
         // A change to a workspace whose previous accepted change is still in flight
