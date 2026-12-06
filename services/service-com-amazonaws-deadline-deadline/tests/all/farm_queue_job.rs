@@ -70,6 +70,30 @@ impl Emulator {
         emulator
     }
 
+    /// [`Emulator::with_cloud_watch_logs`] with the account's IAM and token services mounted
+    /// beside them on the same engine.
+    ///
+    /// A credential this service VENDS is a session of an IAM role, and what a later call
+    /// signed with it may do is decided against that role's own policies and the scope the
+    /// vend capped the session with — records the account's IAM and token services hold. A
+    /// suite about what such a credential can then do at another service's endpoint therefore
+    /// needs all four mounted together, which is how the router mounts every service in
+    /// production.
+    pub(crate) fn with_cloud_watch_logs_and_identity() -> Self {
+        let mut emulator = Self::with_cloud_watch_logs();
+        emulator.router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                emulator.engine.clone(),
+            ),
+        );
+        emulator.router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                emulator.engine.clone(),
+            ),
+        );
+        emulator
+    }
+
     /// This service's store inside the emulator's engine — the very store the handlers
     /// read and write.
     ///
@@ -153,15 +177,26 @@ impl Emulator {
     /// it ([`Emulator::with_cloud_watch_logs`]) builds that service's request — a different
     /// protocol, so a different envelope — and sends it through the same router.
     pub(crate) async fn send(&self, request: http::Request<Bytes>) -> (u16, Value) {
-        let response = self.router.dispatch(request).await;
-        let status = response.status().as_u16();
-        let bytes = response.into_body();
+        let (status, bytes) = self.answered(request).await;
         let parsed = if bytes.is_empty() {
             Value::Null
         } else {
             serde_json::from_slice(&bytes).unwrap_or(Value::Null)
         };
         (status, parsed)
+    }
+
+    /// One RAW exchange with whatever this router mounts: the status and the body bytes
+    /// exactly as the answering service wrote them.
+    ///
+    /// [`Emulator::send`] parses the answer as JSON, which is this service's own wire form and
+    /// CloudWatch Logs'. A suite that drives the account's IAM or token service mounted beside
+    /// them ([`Emulator::with_cloud_watch_logs_and_identity`]) reads an XML answer instead, so
+    /// it exchanges through here — over the same router and the same shared engine.
+    pub(crate) async fn answered(&self, request: http::Request<Bytes>) -> (u16, Bytes) {
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        (status, response.into_body())
     }
 
     pub(crate) async fn get(&self, path: &str) -> (u16, Value) {

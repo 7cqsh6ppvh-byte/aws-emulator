@@ -15,8 +15,8 @@
 //! The three pieces, each held in exactly one place:
 //!
 //! 1. **who** — the principal the request's access key id speaks for, read from the SAME
-//!    place `sts:GetCallerIdentity` answers from ([`sts_store::resolve_caller`]) for a
-//!    session credential, and from IAM's own `access_keys` map (the map `iam:GetUser`
+//!    place `sts:GetCallerIdentity` answers from ([`sts_store::resolve_request_caller`]) for
+//!    a session credential, and from IAM's own `access_keys` map (the map `iam:GetUser`
 //!    resolves a caller through) for a long-term key, so the principal a refusal blames is
 //!    the one the caller reads back for the credentials it signed with;
 //! 2. **what it may do** — the identity-based policy documents in force on that principal
@@ -24,7 +24,11 @@
 //!    accessors (`principal_policies`, `permissions_boundary_document`), where the
 //!    collection rule itself lives — so a policy `iam:PutRolePolicy` wrote takes effect on
 //!    the next request, deleting it lifts it again, and this service sees exactly what
-//!    IAM's own authorizer sees;
+//!    IAM's own authorizer sees; and the SESSION POLICIES the mint of this very credential
+//!    scoped it with ([`sts_store::session_scoping_documents`]), which cap those documents
+//!    the same way: "the resulting session's permissions are the intersection of the role's
+//!    identity-based policy and the session policies" (`AssumeRoleRequest$Policy`), so a
+//!    credential vended with a scope takes permissions away and grants none of its own;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the one shared evaluation
 //!    of those documents against `(action, resource)`, so this service and every other one
 //!    handed the same documents answer alike; and the SENTENCE a refusal carries, which is
@@ -110,9 +114,9 @@ pub const ACTION_PREFIX: &str = "logs";
 ///
 /// IAM's order: an explicit `Deny` in a document that CAN be read refuses the request
 /// whatever else the principal carries; otherwise a grant is needed, which a caller this
-/// gate does not bound has by definition (see the module docs); and a grant is capped by the
-/// permissions boundary, since "a permissions boundary sets the maximum permissions that an
-/// identity-based policy can grant" (IAM, permissions boundaries).
+/// gate does not bound has by definition (see the module docs); and a grant is capped both by
+/// the session policies the credential was minted with and by the permissions boundary (see
+/// [`decided`]).
 ///
 /// Asked with NO store guard held, and before the operation reads or writes anything.
 #[must_use]
@@ -134,7 +138,9 @@ pub fn refusal<Eng: Send + Sync + 'static>(
 /// (`crate::service::http_ingestion`), so the principal is that user rather than whatever
 /// an access key id would resolve to, and what it may do is still the user's own
 /// identity-based policies. Everything past resolving the principal is shared with
-/// [`refusal`], so the two cannot decide the same `(action, resource)` differently.
+/// [`refusal`], so the two cannot decide the same `(action, resource)` differently. The
+/// credential such a request presents belongs to no session, so no mint scoped it and the
+/// caller's scope caps nothing ([`sts_store::ScopingPolicies`]).
 ///
 /// Asked with NO store guard held, and before the request writes anything.
 #[must_use]
@@ -184,38 +190,55 @@ pub fn caller_arn<Eng: Send + Sync + 'static>(
 ///
 /// IAM's order: an explicit `Deny` in a document that CAN be read refuses the request
 /// whatever else the principal carries; otherwise a grant is needed, which a caller this
-/// gate does not bound has by definition (see the module docs); and a grant is capped by the
-/// permissions boundary, since "a permissions boundary sets the maximum permissions that an
-/// identity-based policy can grant" (IAM, permissions boundaries).
+/// gate does not bound has by definition (see the module docs); and a grant is capped BOTH by
+/// the session policies the credential was minted with, since "the resulting session's
+/// permissions are the intersection of the role's identity-based policy and the session
+/// policies" (`AssumeRoleRequest$Policy`, the token service's model), AND by the permissions
+/// boundary, since "a permissions boundary sets the maximum permissions that an
+/// identity-based policy can grant" (IAM, permissions boundaries). Each cap takes permissions
+/// away and grants none of its own, so a call only a cap allows is refused as if that cap had
+/// allowed nothing.
+///
+/// Which document withheld the grant is a different fact, and needs a different fix, from an
+/// explicit deny in it — so the refusal names the one the decision rested on, in the order
+/// IAM reads them.
 fn decided(caller: &Caller, operation: &str, resource: &str) -> Option<String> {
     let action = action_for(operation);
     // An identity-based document states no `Principal` element, so the decision rests on
     // the action and the resource the request addressed.
     let request = iam::Request::new(&action, resource, &[]);
     let said = iam::identity_decision(&caller.documents, &request);
-    if said == Decision::Denied {
-        return Some(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            &action,
-            resource,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
-        ));
+    let granted = iam::is_allowed(said, Decision::NotStated)
+        || (said != Decision::Denied && caller.identity_is_unbounded());
+    // What the SCOPE this credential was minted with says, through the tree's one reading of
+    // a resolved scope: a credential no mint scoped is capped by nothing, which that reading
+    // answers as allowed.
+    let scoped = caller.scope.decision(&request);
+    // The ceiling in force on the principal. A call an identity-based policy explicitly
+    // DENIES is already refused on that deny, so no ceiling is read for it.
+    let capped = match (said == Decision::Denied, caller.boundary.as_ref()) {
+        (false, Some(boundary)) => {
+            iam::identity_decision(::std::slice::from_ref(boundary), &request)
+        }
+        _ => Decision::Allowed,
+    };
+    if granted && scoped == Decision::Allowed && capped == Decision::Allowed {
+        return None;
     }
-    if !(iam::is_allowed(said, Decision::NotStated) || caller.identity_is_unbounded()) {
-        return Some(iam::not_authorized_by_identity_policy(
-            &caller.arn,
-            &action,
-            resource,
-            &iam::no_identity_policy_allows(&action),
-        ));
-    }
-    let boundary = caller.boundary.as_ref()?;
-    let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
-        Decision::Allowed => return None,
+    let reason = if said == Decision::Denied {
+        iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+    } else if scoped == Decision::Denied {
+        iam::SESSION_POLICY_EXPLICIT_DENY.to_string()
+    } else if capped == Decision::Denied {
         // An explicit deny is a fact about the boundary document, so the refusal names it;
         // a boundary that merely states nothing withheld the grant the policies gave.
-        Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-        Decision::NotStated => iam::no_permissions_boundary_allows(&action),
+        iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string()
+    } else if !granted {
+        iam::no_identity_policy_allows(&action)
+    } else if scoped != Decision::Allowed {
+        iam::no_session_policy_allows(&action)
+    } else {
+        iam::no_permissions_boundary_allows(&action)
     };
     Some(iam::not_authorized_by_identity_policy(
         &caller.arn,
@@ -235,6 +258,11 @@ struct Caller {
     /// The permissions boundary in force on the principal, when it carries one whose
     /// document this emulator holds.
     boundary: Option<String>,
+    /// The session policy documents the mint of this request's credential scoped it with, as
+    /// they read at the instant of this request. Empty for a credential no mint scoped —
+    /// every long-term access key, and every session minted without session policies — which
+    /// is a credential capped by nothing.
+    scope: sts_store::ScopingPolicies,
     /// Set when this request presents the account's own published credential, which holds
     /// no IAM policies (see the module docs).
     account_credential: bool,
@@ -269,32 +297,41 @@ impl Caller {
     }
 }
 
-/// The principal this request speaks for, with the identity-based policies in force on it.
+/// The principal this request speaks for, with the identity-based policies in force on it
+/// and the scope its credential was minted with.
 ///
-/// Resolving the caller goes through STS's own `resolve_caller`, which materialises the
-/// session expiries the clock has already made due before it answers: that write is owed at
-/// the same instant whether or not anybody called.
+/// Resolving the caller goes through STS's own resolution, which materialises the session
+/// expiries the clock has already made due before it answers: that write is owed at the same
+/// instant whether or not anybody called. Who the credential speaks for AND what its mint
+/// scoped it to are read together from the session registry, because the scope travels with
+/// the credential: the key id a later request presents is the only thing it can be read from.
 fn caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {
     let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
-    let identity = match sts_store::service_state(engine) {
-        Some(sts) => sts_store::resolve_caller(
+    let resolved = match sts_store::service_state(engine) {
+        Some(sts) => sts_store::resolve_request_caller(
             &mut sts.lock(),
             &access_key_id,
             SystemTime::now(),
             ctx.credential_store(),
-        ),
+            sts_store::ambient_identity(),
+        )
+        .map(|caller| (caller.identity, caller.session_policies)),
         // No STS store on this engine: the only identity a request can present is the
-        // account's own published credential, which holds no identity policy.
-        None => Ok(sts_store::ambient_identity()),
+        // account's own published credential, which holds no identity policy and which no
+        // mint scoped.
+        None => Ok((
+            sts_store::ambient_identity(),
+            sts_store::SessionPolicies::default(),
+        )),
     };
     // An expired session credential speaks for nobody: it carries no document, so every
     // action it asks for is refused — and the refusal names the credential's STATE rather
     // than the key id that was presented, which this module never quotes back.
-    let identity = match identity {
-        Ok(identity) => identity,
+    let (identity, session_policies) = match resolved {
+        Ok(resolved) => resolved,
         Err(expired) => {
             let _ = expired;
             return Caller {
@@ -306,12 +343,20 @@ fn caller<Eng: Send + Sync + 'static>(
     let mut caller = Caller {
         account_credential: identity.arn == sts_store::ambient_identity().arn,
         arn: identity.arn,
+        // The inline document the mint passed scopes the credential whether or not an IAM
+        // store is there; where there is one, the scope is re-read below so a managed
+        // session policy counts at the version in force NOW.
+        scope: sts_store::session_scoping_documents(None, &session_policies),
         ..Caller::default()
     };
     let Some(iam) = iam_store::service_state(engine) else {
         return caller;
     };
     let store = iam.lock();
+    // What the mint scoped this credential to, as the documents read at the instant of this
+    // request: a managed session policy stands for its DEFAULT version, so one edited since
+    // the mint scopes by what it says now.
+    caller.scope = sts_store::session_scoping_documents(Some(&store), &session_policies);
     // A LONG-TERM access key: STS's store holds SESSIONS, so its answer for a key it never
     // minted is the account's ambient identity — but IAM's store maps an access key id to
     // the user that owns it (the map `iam:GetUser` resolves a caller through), so a request

@@ -254,13 +254,14 @@ pub fn worker_not_working_on_queue(
 /// report as not found) and the caller's own permissions are not what is lacking (so this is
 /// not a permission refusal), leaving the request itself as the thing this queue's
 /// configuration cannot answer.
-pub fn queue_has_no_role(queue_id: &str) -> crate::ops::types::ValidationException {
+pub fn queue_has_no_role() -> crate::ops::types::ValidationException {
     crate::ops::types::ValidationException {
-        // The sentence names the queue the request asked about and the thing it does not
-        // carry, in the term this operation's own documentation uses for it ("gets Amazon Web
-        // Services credentials from the queue role", `smithy_query(query="doc",
-        // shape="AssumeQueueRoleForRead")`). The trailing period is part of it.
-        message: format!("Queue {queue_id} does not have a queue role."),
+        // The sentence names the PARAMETER the queue does not carry, spelled as the request
+        // member of the queue it is missing from, and interpolates nothing of the request or
+        // of state: which queue was asked about is the caller's own fact, and what the
+        // refusal reports is the configuration the call needed and did not find. The
+        // trailing period is part of it.
+        message: QUEUE_ROLE_NOT_PROVIDED_MESSAGE.to_string(),
         // From `smithy_query(query="shape", shape="ValidationExceptionReason")`:
         // UNKNOWN_OPERATION, CANNOT_PARSE, FIELD_VALIDATION_FAILED, OTHER. No member of the
         // request failed validation — every one of them is well formed and names a resource
@@ -271,3 +272,11 @@ pub fn queue_has_no_role(queue_id: &str) -> crate::ops::types::ValidationExcepti
         context: None,
     }
 }
+
+/// The whole sentence a request for a role-less queue's role is refused with: the parameter
+/// the queue does not carry, named as the member of the queue that would hold it.
+///
+/// Fixed text: it names the missing parameter and nothing of the request or of this service's
+/// state, so two callers asking about two different queues read the same sentence.
+pub const QUEUE_ROLE_NOT_PROVIDED_MESSAGE: &str =
+    "Required parameter Queue.queueRoleArn is not provided.";

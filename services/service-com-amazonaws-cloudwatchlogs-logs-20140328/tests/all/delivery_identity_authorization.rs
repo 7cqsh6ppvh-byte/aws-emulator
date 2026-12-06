@@ -285,6 +285,22 @@ pub(crate) async fn assumed_role(
     role_name: &str,
     policies: &[String],
 ) -> Principal {
+    assumed_role_scoped(aws, role_name, policies, None).await
+}
+
+/// [`assumed_role`], with `session_policy` passed to the mint as the inline SESSION POLICY
+/// that scopes the credential down — the one mechanism AWS caps a vended session's
+/// permissions with (`AssumeRoleRequest$Policy`).
+///
+/// `None` mints the session with no scope at all, which is every credential the suites here
+/// make through [`assumed_role`]. Shared with the suite about what such a scope withholds
+/// (`crate::session_policy_authorization`), so both make their principals the same way.
+pub(crate) async fn assumed_role_scoped(
+    aws: &Emulator,
+    role_name: &str,
+    policies: &[String],
+    session_policy: Option<&str>,
+) -> Principal {
     let account = engine::emulator_account_id();
     let trust = json!({
         "Version": "2012-10-17",
@@ -325,10 +341,16 @@ pub(crate) async fn assumed_role(
             "sts",
             "2011-06-15",
             "AssumeRole",
-            &[
-                ("RoleArn", format!("arn:aws:iam::{account}:role/{role_name}")),
-                ("RoleSessionName", SESSION.to_string()),
-            ],
+            &{
+                let mut params = vec![
+                    ("RoleArn", format!("arn:aws:iam::{account}:role/{role_name}")),
+                    ("RoleSessionName", SESSION.to_string()),
+                ];
+                if let Some(scope) = session_policy {
+                    params.push(("Policy", scope.to_string()));
+                }
+                params
+            },
         )
         .await;
     Principal {

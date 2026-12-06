@@ -167,7 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member of this response: there is no answer this operation can give carrying none.
         let Some(role_arn) = role_arn else {
             return Err(AssumeQueueRoleForReadErrorModeled::ValidationException(
-                crate::state::queue_has_no_role(&input.queue_id),
+                crate::state::queue_has_no_role(),
             )
             .into());
         };

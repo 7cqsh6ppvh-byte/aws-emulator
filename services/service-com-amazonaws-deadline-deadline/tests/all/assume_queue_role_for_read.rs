@@ -15,7 +15,9 @@
 //!   a service serving a later call signed with the credential decides the call against;
 //! * a queue created with no role has none to vend, and this response's `credentials` member
 //!   is `@required`, so such a queue is refused the modelled 400 `ValidationException` and
-//!   nothing is minted for it;
+//!   nothing is minted for it — with the sentence AWS words that refusal in, which names the
+//!   missing request parameter and interpolates nothing, so every role-less queue reads the
+//!   same;
 //! * the queue is reached only through its farm, so each level the request names and this
 //!   emulator does not hold is a 404 naming that level.
 //!
@@ -123,11 +125,11 @@ fn scope_allows(scope: &str, action: &str) -> bool {
     ) == Decision::Allowed
 }
 
-/// The sentence this service refuses a queue carrying no role with, with the queue it was
-/// asked about filled in.
-fn no_queue_role_message(queue_id: &str) -> String {
-    format!("Queue {queue_id} does not have a queue role.")
-}
+/// The sentence AWS refuses a request for a role-less queue's role with: FIXED text naming
+/// the parameter the queue does not carry, which interpolates nothing of the request or of
+/// the service's state. Spelled here independently of the crate under test, so one sentence
+/// stands for every row.
+const NO_QUEUE_ROLE_MESSAGE: &str = "Required parameter Queue.queueRoleArn is not provided.";
 
 #[tokio::test]
 async fn a_vended_credential_is_a_session_of_the_queues_own_role() {
@@ -336,11 +338,10 @@ async fn a_queue_with_no_queue_role_is_refused_and_nothing_is_minted() {
             (400, "ValidationException"),
             "case {case:?}: expected a 400 ValidationException, got {status} with {body}"
         );
-        let expected = no_queue_role_message(&queue_id);
         assert_eq!(
             body.get("message").and_then(Value::as_str),
-            Some(expected.as_str()),
-            "case {case:?}: expected the refusal to read {expected:?}, got {body}"
+            Some(NO_QUEUE_ROLE_MESSAGE),
+            "case {case:?}: expected the refusal to read {NO_QUEUE_ROLE_MESSAGE:?}, got {body}"
         );
         assert_eq!(
             body.get("reason").and_then(Value::as_str),
