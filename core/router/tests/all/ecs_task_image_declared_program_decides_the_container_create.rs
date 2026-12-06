@@ -890,3 +890,138 @@ async fn an_unpushed_tag_resolves_to_nothing_until_the_manifest_carries_it() {
          {resolved_reason:?} in {resolved}"
     );
 }
+
+/// The further FORMS an image configuration's two program members take, beside the ones
+/// [`ROWS`] spans: each member present but carrying an EMPTY vector, both of them so, and an
+/// empty one beside one that does name a program.
+///
+/// Both members are arrays of strings in the Docker and OCI image-configuration
+/// specifications, so a member carrying an array with no element in it names no word of a
+/// program — the same thing a document that omits the member says, spelled another way.
+const EMPTY_VECTOR_ROWS: &[Row] = &[
+    Row {
+        case: "a configuration whose command is an empty vector",
+        repository: "program/emptycommand",
+        family: "programemptycommand",
+        configuration: r#"{"architecture":"amd64","os":"linux","config":{"Cmd":[]},"rootfs":{"type":"layers"}}"#,
+        expected: Expected::NothingToExec,
+    },
+    Row {
+        case: "a configuration whose entry point and command are both empty vectors",
+        repository: "program/emptyboth",
+        family: "programemptyboth",
+        configuration: r#"{"config":{"Entrypoint":[],"Cmd":[]}}"#,
+        expected: Expected::NothingToExec,
+    },
+    Row {
+        case: "a configuration whose entry point is empty and whose command names the program",
+        repository: "program/emptyentrypoint",
+        family: "programemptyentrypoint",
+        configuration: r#"{"config":{"Entrypoint":[],"Cmd":["/opt/report","--once"]}}"#,
+        expected: Expected::Started("/opt/report"),
+    },
+];
+
+/// RULE: what an image declares as its program is what the two members of its configuration's
+/// `config` object NAME, so the form they take decides nothing further — a member carrying an
+/// empty vector names no word of program, exactly as an omitted member does, and the container
+/// is created whenever what the two name between them is a program at all. Whichever way the
+/// document spells it, the account the container gives of itself is reached by waiting for the
+/// condition it is about: the create is attempted beside the call that placed the task, and the
+/// run of a program the create started ends later still.
+#[tokio::test]
+async fn an_empty_vector_in_a_configuration_names_no_program() {
+    let router = router();
+    let fixture = "the empty forms";
+    let role = execution_role(&router, fixture, "emptyvectorexecution").await;
+    ecs(
+        &router,
+        fixture,
+        "CreateCluster",
+        &json!({"clusterName": CLUSTER}),
+    )
+    .await;
+    register_capacity(&router, fixture).await;
+
+    // Every row's image is pushed and every row's task placed before any of them is read back,
+    // so the rows share one pass of the lifecycle rather than each waiting out its own.
+    let mut placed: Vec<(&Row, String, String)> = Vec::new();
+    for row in EMPTY_VECTOR_ROWS {
+        let (_, digest) =
+            given_image(&router, row.case, row.repository, row.configuration, PUSHED_TAG).await;
+        let image = private_image(row.repository, PUSHED_TAG);
+        let task_arn = run(&router, row.case, row.family, &image, &role).await;
+        placed.push((row, digest, task_arn));
+    }
+
+    for (row, digest, task_arn) in &placed {
+        let case = row.case;
+        match row.expected {
+            Expected::NothingToExec => {
+                let task = at_status(&router, case, task_arn, STOPPED).await;
+                assert_eq!(
+                    task["stopCode"].as_str(),
+                    Some(TASK_FAILED_TO_START),
+                    "case {case:?}: expected the stop code of a task that never started, got \
+                     {task}"
+                );
+                let reason = task["stoppedReason"].as_str().unwrap_or_default();
+                assert!(
+                    reason.starts_with(CANNOT_START_CLASS),
+                    "case {case:?}: expected a {CANNOT_START_CLASS} stop reason, got {reason:?} \
+                     in {task}"
+                );
+                assert_eq!(
+                    task.pointer("/containers/0/reason").and_then(Value::as_str),
+                    Some(reason),
+                    "case {case:?}: the container the create failed for carries the same reason, \
+                     got {task}"
+                );
+                assert!(
+                    task["startedAt"].is_null(),
+                    "case {case:?}: a task Amazon ECS never created the containers of has no \
+                     startedAt, got {task}"
+                );
+                assert!(
+                    task.pointer("/containers/0/exitCode").is_none(),
+                    "case {case:?}: no process ran, so the container reports no exit code, got \
+                     {task}"
+                );
+                assert_eq!(
+                    task.pointer("/containers/0/imageDigest")
+                        .and_then(Value::as_str),
+                    Some(digest.as_str()),
+                    "case {case:?}: the image WAS fetched before the create was attempted, so \
+                     the container reports the digest the registry resolved ({digest}), got \
+                     {task}"
+                );
+            }
+            Expected::Started(program) => {
+                let task = at_status(&router, case, task_arn, RUNNING).await;
+                for member in ["stopCode", "stoppedReason"] {
+                    assert!(
+                        task[member].is_null(),
+                        "case {case:?}: expected no {member} on a task whose container was \
+                         created, got {task}"
+                    );
+                }
+                assert!(
+                    !task["startedAt"].is_null(),
+                    "case {case:?}: a task whose containers were created reports the instant it \
+                     started, got {task}"
+                );
+                // The empty member named nothing, so the program is the one the other member
+                // named: what the container reports about its own run is reached by waiting for
+                // that detail, which the run writes where it ends.
+                let ran = at_container_detail(&router, case, task_arn, program).await;
+                assert_eq!(
+                    ran.pointer("/containers/0/imageDigest")
+                        .and_then(Value::as_str),
+                    Some(digest.as_str()),
+                    "case {case:?}: the container reports the digest the registry resolved \
+                     ({digest}), got {ran}"
+                );
+            }
+        }
+    }
+}
