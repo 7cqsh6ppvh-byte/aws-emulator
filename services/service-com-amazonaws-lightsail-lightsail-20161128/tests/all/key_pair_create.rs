@@ -13,8 +13,8 @@
 //! The rules under test:
 //!
 //! * A create mints a REAL RSA key pair, in the two encodings the modelled
-//!   output documents: the base64-encoded `ssh-rsa` key the sibling
-//!   public-key-encoding suite owns the rule for, a PKCS#1
+//!   output documents: the `ssh-rsa` public key the sibling public-key-encoding
+//!   suite owns the rendering rule for, a PKCS#1
 //!   `RSA PRIVATE KEY` PEM carrying the same modulus for the private half, and a
 //!   `fingerprint` that is the MD5 digest of that pair's DER-encoded public key
 //!   in the colon-hex form an AWS key pair fingerprint is published in. The
@@ -342,7 +342,7 @@ fn assert_real_key_material(case: &str, body: &Value) -> String {
         .to_string();
 
     // The public half: the `ssh-rsa` public key the model documents, as the
-    // base64 of the key's own blob, checked where that rule lives.
+    // key's own OpenSSH line, checked where that rule lives.
     let public = crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(
         case,
         &public_key,
@@ -705,10 +705,10 @@ async fn concurrent_creates_of_one_name_elect_exactly_one_winner() {
 ///   arrived in — and the call logs ONE terminal `ImportKeyPair` operation naming
 ///   that key pair, its resource type and its location. The submitted value is
 ///   the key's own `ssh-rsa` encoding in base64, read in either rendering that
-///   encoding is published in: the base64 body alone — which is also what every
-///   member of this service that reports a key pair's public half carries — and
-///   the whole OpenSSH public key line a caller reads out of a `.pub` file, with
-///   or without its comment. Whitespace around the value is not key material.
+///   encoding is published in: the whole OpenSSH public key line a caller reads
+///   out of a `.pub` file — which is also what every member of this service that
+///   reports a key pair's public half carries — with or without its comment, and
+///   the base64 body alone. Whitespace around the value is not key material.
 /// * A value that carries no public key of the `ssh-rsa` type — text that is not
 ///   base64, base64 that is not an SSH public key, a truncated blob, a private
 ///   key, a real public key of another algorithm, or a line whose label disagrees
@@ -743,8 +743,9 @@ mod importing {
     /// the fingerprint is what the account that minted it publishes, which an
     /// import of the same key has to publish too.
     struct MintedKey {
-        /// The key's BODY: the base64 of its own `ssh-rsa` encoding, which is
-        /// the rendering the reporting members carry.
+        /// The key's BODY: the base64 of its own `ssh-rsa` encoding, cut out of
+        /// the OpenSSH line the reporting members carry, so each rendering a row
+        /// submits is built from the key material alone.
         body: String,
         /// The `fingerprint` the minting account's own record publishes.
         fingerprint: String,
@@ -766,19 +767,19 @@ mod importing {
                 status, 200,
                 "case {case}: the source key pair must be created, got {created:?}"
             );
-            // The create reports the key as the base64 of its own `ssh-rsa`
-            // blob, and a row chooses which published rendering of it to
-            // submit, so the BODY is taken here and each rendering is built
-            // from it.
+            // The create reports the key as its whole OpenSSH line, and a row
+            // chooses which published rendering of that key to submit, so the
+            // BODY is cut out here and each rendering is built from it.
             let reported = created["publicKeyBase64"]
                 .as_str()
                 .unwrap_or_else(|| {
                     panic!("case {case}: expected publicKeyBase64, got {created:?}")
                 });
             // Checked where the reporting rule lives, so the body used below is
-            // a value in the form that rule fixes.
+            // cut from a value in the form that rule fixes.
             crate::key_pair_public_key_encoding::assert_reported_ssh_public_key(case, reported);
-            let body = reported.to_string();
+            let body =
+                crate::key_pair_public_key_encoding::reported_key_body(case, reported).to_string();
             let fingerprint = created["keyPair"]["fingerprint"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case}: expected a fingerprint, got {created:?}"))
@@ -800,13 +801,14 @@ mod importing {
     /// Which published rendering of the key's `ssh-rsa` encoding a row submits.
     #[derive(Clone, Copy, Debug)]
     enum Submitted {
-        /// The base64 body alone, which is what the members that report a
-        /// public half carry.
+        /// The base64 body alone, which is the key material without the
+        /// key-type token the reporting members publish it behind.
         Body,
         /// The body with whitespace around it, as a value read out of a file
         /// arrives.
         PaddedBody,
-        /// The whole OpenSSH public key line, `<algorithm> <body>`.
+        /// The whole OpenSSH public key line, `<algorithm> <body>`, which is
+        /// what the members that report a public half carry.
         OpensshLine,
         /// The whole OpenSSH line with the comment such a line may carry,
         /// `<algorithm> <body> <comment>`.
@@ -854,7 +856,7 @@ mod importing {
             region: None,
         },
         ImportRow {
-            case: "a whole OpenSSH line, underscores and digits, us-west-2",
+            case: "a whole OpenSSH line, the rendering a create reports, us-west-2",
             submitted: Submitted::OpensshLine,
             key_pair_name: "kp_2026_imported",
             region: Some("us-west-2"),

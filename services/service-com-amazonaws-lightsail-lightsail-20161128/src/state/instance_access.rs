@@ -199,10 +199,9 @@ pub const PASSWORD_NOT_AVAILABLE: &str = "";
 /// `publicKey` is the key BLOB alone — the base64 body of the OpenSSH public key
 /// line — because `HostKeyAttributes` reports the key's algorithm in a member of
 /// its own (`algorithm`) beside it, exactly as a `known_hosts` entry carries the
-/// two apart. It is the same rendering the public half of a key pair is reported
-/// in ([`MintedKeyPairMaterial::public_key`]), where the algorithm is fixed by
-/// the member's documented type instead: every public key this crate publishes
-/// is the key blob's base64.
+/// two apart. The public half of a KEY PAIR is reported as the whole OpenSSH
+/// line instead ([`MintedKeyPairMaterial::public_key`]), because there the
+/// member is the only place the key and its type are reported.
 ///
 /// The fingerprints are OpenSSH's own: `SHA256:<base64>` as
 /// `ssh-keygen -l` prints it, and the same encoding over a SHA-1 digest, the two
@@ -347,9 +346,10 @@ fn temporary_access_certificate(
 ///
 /// The body is the base64 of the key's own SSH encoding, which names the
 /// algorithm inside itself, so it is the whole key without the line's text
-/// prefix. The ONE owner of that split, so every member this crate publishes a
-/// key blob under — an instance's SSH host key and the public half of a key pair
-/// ([`MintedKeyPairMaterial::public_key`]) alike — is cut from an OpenSSH line
+/// prefix. The ONE owner of that split, so a member that carries a key blob
+/// without its type — an instance's SSH host key — and the key-type token a
+/// key pair's public half is published behind
+/// ([`MintedKeyPairMaterial::public_key`]) are both cut from an OpenSSH line
 /// the same way.
 pub fn openssh_key_body(openssh: &str) -> Option<&str> {
     openssh.split_whitespace().nth(1)

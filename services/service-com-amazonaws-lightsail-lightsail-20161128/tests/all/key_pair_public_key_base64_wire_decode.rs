@@ -9,19 +9,19 @@
 //! dispatched by the multi-service router, so the modelled-constraint walk and
 //! the handlers are exercised rather than bypassed.
 //!
-//! The rule under test: a member whose modelled type is `Base64` and whose
-//! documentation fixes the key's type ("a base64-encoded public key of the
-//! `ssh-rsa` type") carries the base64 of that key's own SSH wire encoding
-//! ALONE, so a client DECODES the member as it stands — with a plain base64
-//! decoder, nothing stripped off the front — and gets the key blob, which names
-//! its algorithm inside itself (RFC 4253 section 6.6). No algorithm name of the
-//! SSH public-key algorithm registry stands before the value, and the value
-//! carries no whitespace.
+//! The rule under test: a member that is the only place a response reports an
+//! SSH public key carries that key's OpenSSH public-key line — the key-type
+//! token, one space and the base64 of the key's own SSH wire encoding — so a
+//! client that wants the KEY BYTES reads the line's second field and hands it to
+//! a plain base64 decoder, and gets the blob, which names its algorithm inside
+//! itself (RFC 4253 section 6.6). The token the value opens with is the one that
+//! blob names and no other name of the SSH public-key algorithm registry, and
+//! the value carries no further whitespace.
 //!
 //! This suite reads the member the way a NON-OpenSSH consumer does: the decoded
 //! bytes are handed to the key crate's WIRE decoder rather than to its text
-//! parser, which is what a caller doing "decode, re-encode, fingerprint from the
-//! decoded blob" does — the round trip the labelled rendering broke.
+//! parser, which is what a caller doing "split, decode, fingerprint from the
+//! decoded blob" does.
 //!
 //! The rows differ along what the rule generalises over: which call reports the
 //! key, the Region the call is made in — including the one a request carrying no
@@ -33,21 +33,22 @@ use service_com_amazonaws_lightsail_lightsail_20161128::state::{
 };
 
 use crate::instance_lifecycle::Emulator;
-// The algorithm name the member's documentation fixes is the encoding suite's,
-// so this suite names it from one place.
-use crate::key_pair_public_key_encoding::SSH_RSA;
+// The algorithm name the member's documentation fixes and the cut between the
+// key-type token and the key material are the encoding suite's, so this suite
+// names neither itself.
+use crate::key_pair_public_key_encoding::{reported_key_body, SSH_RSA};
 
 /// Algorithm names an SSH public key line may open with, which a reported
-/// `publicKeyBase64` opens with NONE of.
+/// `publicKeyBase64` opens with none of — it opens with the one name the key it
+/// carries reports ([`SSH_RSA`]).
 ///
 /// The names come from the SSH public-key algorithm registry as the key crate
-/// writes them (`ssh_key::Algorithm::as_str`): the two this crate can name
-/// through the crate itself are taken from it, and the rest are written out
-/// here — among them algorithms neither this service nor this issue involves, so
-/// the assertion is about a LABEL being absent rather than about the one label
-/// this member used to carry.
+/// writes them (`ssh_key::Algorithm::as_str`), among them algorithms neither this
+/// service nor this issue involves, so the assertion is about the token naming
+/// the key's OWN type rather than about one other label.
 const OTHER_ALGORITHM_NAMES: &[&str] = &[
     "ssh-dss",
+    "ssh-ed25519",
     "ecdsa-sha2-nistp256",
     "ecdsa-sha2-nistp384",
     "ecdsa-sha2-nistp521",
@@ -144,10 +145,10 @@ impl Row {
     }
 }
 
-/// RULE: a reported `publicKeyBase64` is decoded as it stands by a plain base64
-/// decoder and the bytes it yields are the key's own SSH wire encoding — so the
-/// value carries no algorithm label and no whitespace, and the blob names the
-/// documented algorithm itself.
+/// RULE: a reported `publicKeyBase64` is the key's OpenSSH line, so its second
+/// field is decoded by a plain base64 decoder into the key's own SSH wire
+/// encoding — and the token the value opens with is the one that blob names and
+/// no other of the registry.
 #[tokio::test]
 async fn a_reported_public_key_decodes_to_the_keys_ssh_wire_blob() {
     use ::base64::Engine;
@@ -159,12 +160,11 @@ async fn a_reported_public_key_decodes_to_the_keys_ssh_wire_blob() {
         let emulator = Emulator::new();
         let reported = row.report(&emulator).await;
 
-        // No label of the SSH public-key algorithm registry before the value —
-        // not the algorithm this member's own documentation names, and not any
-        // other.
+        // The key-type token the value opens with is the key's own, and no other
+        // label of the SSH public-key algorithm registry stands before the key.
         assert!(
-            !reported.starts_with(SSH_RSA),
-            "case {case}: expected no {SSH_RSA} label before the key, got {reported:?}"
+            reported.starts_with(&format!("{SSH_RSA} ")),
+            "case {case}: expected the {SSH_RSA} key type before the key, got {reported:?}"
         );
         for name in OTHER_ALGORITHM_NAMES {
             assert!(
@@ -172,24 +172,28 @@ async fn a_reported_public_key_decodes_to_the_keys_ssh_wire_blob() {
                 "case {case}: expected no {name} label before the key, got {reported:?}"
             );
         }
-        // No whitespace anywhere: a single base64 token, so there is no field
-        // for a label or a comment to live in.
+        // Exactly two fields: the key type and the key, so there is no field for
+        // a comment to live in and no line ending.
+        let body = reported_key_body(case, &reported);
+        assert_eq!(
+            reported.split_whitespace().count(),
+            2,
+            "case {case}: expected the key type and one base64 token, got {reported:?}"
+        );
         assert!(
-            !reported.chars().any(char::is_whitespace),
-            "case {case}: expected one base64 token, got {reported:?}"
+            !body.chars().any(char::is_whitespace),
+            "case {case}: expected one base64 token of key material, got {reported:?}"
         );
 
-        // Decoded as it stands, by a plain base64 decoder: this is the step the
-        // labelled rendering failed.
+        // The key material, decoded by a plain base64 decoder.
         let decoded = ::base64::engine::general_purpose::STANDARD
-            .decode(&reported)
+            .decode(body)
             .unwrap_or_else(|error| {
-                panic!("case {case}: expected a base64 value, got {reported:?}: {error}")
+                panic!("case {case}: expected a base64 value, got {body:?}: {error}")
             });
 
         // The bytes are an SSH public key's own wire encoding, read by the
-        // crate that implements it — the WIRE decoder, not the text parser, so
-        // nothing of the value had to be stripped first.
+        // crate that implements it — the WIRE decoder, not the text parser.
         let key = ::ssh_key::PublicKey::from_bytes(&decoded).unwrap_or_else(|error| {
             panic!("case {case}: expected the decoded bytes to be an SSH public key: {error}")
         });
@@ -207,21 +211,15 @@ async fn a_reported_public_key_decodes_to_the_keys_ssh_wire_blob() {
             "case {case}: expected the blob to carry the key's modulus, got {reported:?}"
         );
 
-        // And the value is the body of that key's OpenSSH line rather than the
-        // line: the two renderings differ exactly by the label this member does
-        // not carry.
+        // And the value is that key's whole OpenSSH line, which the key's own
+        // encoder writes: the two fields of the value are the line's.
         let line = key
             .to_openssh()
             .unwrap_or_else(|error| panic!("case {case}: expected the key to encode: {error}"));
-        assert_ne!(
+        assert_eq!(
             line.trim_end(),
             reported,
-            "case {case}: expected the key's blob rather than its whole OpenSSH line"
-        );
-        assert_eq!(
-            line.split_whitespace().nth(1),
-            Some(reported.as_str()),
-            "case {case}: expected the body of the key's OpenSSH line, got {line:?}"
+            "case {case}: expected the key's whole OpenSSH line, got {line:?}"
         );
 
         // The decoded blob is enough to re-import the pair: a client that holds
