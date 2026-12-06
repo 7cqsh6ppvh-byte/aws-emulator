@@ -41,6 +41,16 @@
 //! user, whenever it arrived: a user's purchase does not stop being a purchase because a
 //! model was fitted after it.
 //!
+//! # Order
+//!
+//! A dataset group holds many trackers and each of them is read whole, so the rows of one
+//! tracker arrive here in the order that tracker ingested them while the concatenation of
+//! several trackers' rows is in no time order at all. The interaction rows of a group are
+//! therefore ORDERED where they are collected, oldest first by the
+//! instant each was recorded, so every reader of them — the slice
+//! [`RecordedInteractions::of`] returns included — reads one order whatever the group's
+//! trackers happen to be keyed by.
+//!
 //! # Bounds
 //!
 //! A dataset group's trackers and datasets each retain a bounded number of records, but a
@@ -123,9 +133,10 @@ pub struct Ingested {
     items: BTreeMap<String, BTreeMap<String, String>>,
     /// The same for its Actions dataset, by action id.
     actions: BTreeMap<String, BTreeMap<String, String>>,
-    /// The item interactions the group's trackers recorded, oldest first.
+    /// The item interactions the group's trackers recorded, oldest first by
+    /// [`Interaction::received_at`] ([`order_and_bound`]).
     interactions: Vec<Interaction>,
-    /// The action interactions the group's trackers recorded, oldest first.
+    /// The action interactions the group's trackers recorded, in the same order.
     action_interactions: Vec<Interaction>,
     /// The instant the resolved resource's catalog was fitted to this group's data;
     /// `None` when nothing fitted it, in which case no interaction is already counted.
@@ -142,8 +153,9 @@ pub struct RecordedInteractions {
 }
 
 impl RecordedInteractions {
-    /// The interactions this user recorded for `entry_id`, oldest first — empty when the
-    /// user never interacted with it.
+    /// The interactions this user recorded for `entry_id`, oldest first by the instant
+    /// each was recorded ([`Interaction::received_at`]) — empty when the user never
+    /// interacted with it.
     pub fn of(&self, entry_id: &str) -> &[BTreeMap<String, String>] {
         self.rows.get(entry_id).map(Vec::as_slice).unwrap_or(&[])
     }
@@ -301,8 +313,11 @@ pub fn read(
             });
         }
     }
-    retain_most_recent(&mut live.interactions);
-    retain_most_recent(&mut live.action_interactions);
+    // Each tracker was read whole, so both streams are in tracker order and not in time
+    // order yet: this is where the order every reader is promised is established, and the
+    // bound is applied on top of it.
+    order_and_bound(&mut live.interactions);
+    order_and_bound(&mut live.action_interactions);
     live
 }
 
@@ -510,18 +525,29 @@ fn properties(raw: Option<&::serde_json::Value>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Keep the most recent [`MAX_LIVE_INTERACTIONS`] rows: a group may hold many trackers,
-/// so what one call reads is bounded here even though each tracker's own stream is.
-fn retain_most_recent(rows: &mut Vec<Interaction>) {
-    if rows.len() <= MAX_LIVE_INTERACTIONS {
-        return;
-    }
+/// Put a dataset group's interaction rows into the order every reader of them is promised
+/// — oldest first by the instant each was recorded ([`Interaction::received_at`]) — and
+/// keep the most recent [`MAX_LIVE_INTERACTIONS`] of them.
+///
+/// The order is established here rather than inherited from how the rows were collected:
+/// a group's trackers are read one whole stream at a time, so every row of the tracker
+/// read first would otherwise precede every row of the next one whatever instant each
+/// carries. A STABLE sort, so rows recorded in the same instant — one ingestion call
+/// carries many — stay in the order their tracker holds them in.
+///
+/// The bound is applied after the order exists, so the rows one call reads are the most
+/// recent ones however many trackers they came from, even though each tracker's own
+/// stream is bounded too.
+fn order_and_bound(rows: &mut Vec<Interaction>) {
     rows.sort_by_key(|row| row.received_at);
-    let excess = rows.len() - MAX_LIVE_INTERACTIONS;
-    rows.drain(..excess);
+    if rows.len() > MAX_LIVE_INTERACTIONS {
+        let excess = rows.len() - MAX_LIVE_INTERACTIONS;
+        rows.drain(..excess);
+    }
 }
 
-/// The rows of `user_id`, grouped by the entry each is about. An empty `user_id`
+/// The rows of `user_id`, grouped by the entry each is about, keeping the order `rows`
+/// are in — oldest first, as [`order_and_bound`] established it. An empty `user_id`
 /// identifies no user, so it recorded nothing.
 fn recorded(rows: &[Interaction], user_id: &str) -> RecordedInteractions {
     let mut recorded = RecordedInteractions::default();
