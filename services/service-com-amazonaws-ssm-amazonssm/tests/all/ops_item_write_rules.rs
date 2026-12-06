@@ -209,7 +209,8 @@ async fn a_reserved_operational_data_key_is_refused_with_the_forbidden_strings()
 }
 
 /// A `Severity` outside the published options is refused by both writes, with the sentence
-/// stating the submitted value and the range, and the SDK envelope after it.
+/// stating the rule the member is held to — and NOT the submitted value — and the SDK
+/// envelope after it.
 ///
 /// The rows are values outside the range on each side of it, a value of another type and a
 /// spelling of a severity that is not one — the range itself (`1`..`4`) is pinned as
@@ -224,9 +225,9 @@ async fn a_severity_outside_the_published_range_is_refused_with_the_range() {
         .to_string();
 
     for severity in ["0", "5", "9", "HIGH", "1.0", "01"] {
-        let sentence = format!(
-            "Severity {severity} isn't one of the severity options, which range from 1 to 4"
-        );
+        // One sentence whatever the rejected value was: the text states the rule and echoes
+        // nothing of the request.
+        let sentence = "Severity should be a number from 1 to 4.".to_string();
         let created = create_refused(
             &router,
             severity,

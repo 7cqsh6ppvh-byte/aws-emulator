@@ -302,14 +302,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = record.client_token.clone() {
             if let Some(held) = store.patch_baseline_with_client_token(&region, &token) {
                 if held.creation_fingerprint() != record.creation_fingerprint() {
+                    // RECORDED BEHAVIOUR: this refusal carries NO message text at all —
+                    // Patch Manager answers the code alone, so the member is left unset
+                    // rather than filled with the error shape's own documentation
+                    // sentence, which is a description of the class and not a message AWS
+                    // sends. The sibling registers of the window plane answer it the same
+                    // way.
                     return Err(
                         CreatePatchBaselineErrorModeled::IdempotentParameterMismatch(
-                            IdempotentParameterMismatch {
-                                message: Some(
-                                    crate::state::patch_baselines::IDEMPOTENT_PARAMETER_MISMATCH
-                                        .to_string(),
-                                ),
-                            },
+                            IdempotentParameterMismatch { message: None },
                         )
                         .into(),
                     );

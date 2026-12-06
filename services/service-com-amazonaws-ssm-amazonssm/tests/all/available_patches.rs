@@ -40,11 +40,14 @@ const PATCH_SET_OS: &str = "OS";
 /// The `PatchSet` value whose products are the Microsoft applications, from the same doc.
 const PATCH_SET_APPLICATION: &str = "APPLICATION";
 
-/// The published floor of this read's `MaxResults`
+/// The published floor of this read's `MaxResults`, which is the one bound the service
+/// enforces server-side
 /// (`smithy_query(query="operation", operation="DescribeAvailablePatches")`: range 1..100).
 const MAX_RESULTS_MIN: i64 = 1;
 
-/// The published ceiling of the same member.
+/// The published ceiling of the same member, which is the page a request naming no
+/// `MaxResults` is served and NOT a bound on what one may ask for — see
+/// `all/available_patch_page_size_above_the_modelled_ceiling.rs`.
 const MAX_RESULTS_MAX: i64 = 100;
 
 /// The filter value that "matches all values" of its key (`PatchFilter`).
@@ -1022,11 +1025,12 @@ async fn an_unserviceable_request_is_refused() {
         );
     }
 
-    // A `MaxResults` outside the published range is refused, and each published bound is
-    // itself served.
+    // Only the FLOOR of the page size is enforced server-side: a `MaxResults` below it names
+    // no page at all and is refused with the clause stating that bound, while one past the
+    // published ceiling is SERVED at the size it asked for.
     for (case, max_results) in [
         ("one below the published floor", MAX_RESULTS_MIN - 1),
-        ("one past the published ceiling", MAX_RESULTS_MAX + 1),
+        ("well below the published floor", -5),
     ] {
         let mut body = request(&[]);
         body["MaxResults"] = json!(max_results);
@@ -1037,15 +1041,23 @@ async fn an_unserviceable_request_is_refused() {
             "case a MaxResults {case}: expected 400 ValidationException, got {status} \
              {response}"
         );
+        assert_eq!(
+            error_message(&response),
+            format!(
+                "1 validation error detected: Value '{max_results}' at 'maxResults' failed \
+                 to satisfy constraint: Member must have value greater than or equal to \
+                 {MAX_RESULTS_MIN}"
+            ),
+            "case a MaxResults {case}: the refusal states the floor, got {response}"
+        );
     }
-    for max_results in [MAX_RESULTS_MIN, MAX_RESULTS_MAX] {
+    for max_results in [MAX_RESULTS_MIN, MAX_RESULTS_MAX, MAX_RESULTS_MAX + 1] {
         let mut body = request(&[]);
         body["MaxResults"] = json!(max_results);
         let (status, response) = describe(&router, &body).await;
         assert_eq!(
             status, 200,
-            "case MaxResults={max_results} is inside the published range: it must be \
-             served, got {status} {response}"
+            "case MaxResults={max_results}: it must be served, got {status} {response}"
         );
     }
 

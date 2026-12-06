@@ -17,8 +17,10 @@
 //! WHAT IT REFUSES, in the order AWS decides them: the caller's own identity-based policies
 //! decide the call before anything is resolved (`AccessDeniedException`, widened in below);
 //! `ManagedInstance` is "currently the only supported resource type", so any other is
-//! `InvalidResourceType` naming the rejected type; an item carrying more than one item may is
-//! `ItemSizeLimitExceededException` and a put carrying more items than one put may is
+//! `InvalidResourceType` naming the rejected type; a write that is too big — one oversized
+//! item, or an upload past the size the service publishes for one upload — is
+//! `ItemSizeLimitExceededException` and a put carrying more items than this emulator writes in
+//! one call is
 //! `TotalSizeLimitExceededException` ([`crate::state::compliance_items::compliance_put_rejection`]);
 //! a `ResourceId` naming no managed node of the Region is `InvalidResourceId`; an eleventh
 //! custom compliance type on one resource is `ComplianceTypeCountLimitExceededException`; and a
@@ -259,11 +261,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // How much ONE put may write is bounded before anything reads the store: the items
         // and their details are the caller's, and they are what this store then holds and
         // every later read of that resource walks, so a put past either ceiling is refused
-        // and nothing oversized is ever stored. An item that is too large is the modelled
-        // `ItemSizeLimitExceededException` ("the inventory item size has exceeded the size
-        // limit") and a put carrying too many of them the modelled
-        // `TotalSizeLimitExceededException` ("the size of inventory data has exceeded the
-        // total size limit for the resource").
+        // and nothing oversized is ever stored. A write that is too BIG — one oversized item,
+        // or an upload past the size the service publishes for one upload — is the modelled
+        // `ItemSizeLimitExceededException`, the refusal that says "shrink this write and
+        // resubmit"; a put carrying more items than this emulator writes in one call is the
+        // modelled `TotalSizeLimitExceededException`, which says the room is gone.
         match compliance::compliance_put_rejection(&input.items) {
             Some(compliance::CompliancePutRejection::Item(message)) => {
                 return Err(PutComplianceItemsErrorModeled::ItemSizeLimitExceededException(

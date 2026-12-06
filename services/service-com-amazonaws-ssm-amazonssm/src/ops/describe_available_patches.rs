@@ -159,10 +159,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::patch_catalog::PublishedPatch;
         use crate::state::INVALID_NEXT_TOKEN;
 
-        // The `Filters` list's length, each filter value's length and the `MaxResults`
-        // range are MODELLED constraints the centralized walk has already refused anything
-        // outside of. What is read here is which of the published patches the request's own
-        // criteria select.
+        // The `Filters` list's length and each filter value's length are MODELLED constraints
+        // the centralized walk has already refused anything outside of. The `MaxResults` is
+        // NOT: the live service enforces only its floor, so that member's validation is this
+        // read's own ([`available_patch_page_size`], and the member's `skip_validation` in
+        // `crate::ops::types::describe_available_patches_types`). What is read here is which
+        // of the published patches the request's own criteria select.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DescribeAvailablePatchesErrorModeled::InternalServerError(InternalServerError {
                 message: Some("the published patch catalogue is unavailable".to_string()),

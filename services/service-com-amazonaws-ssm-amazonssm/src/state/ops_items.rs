@@ -537,17 +537,18 @@ pub fn attribute_not_valid_message(attribute: &str) -> String {
 /// Why `severity` is not an OpsItem severity, or `None` when it is one of
 /// [`OPS_ITEM_SEVERITIES`].
 ///
-/// The sentence states the value the request carried and the options it is held against,
-/// both read from this store rather than written into the text: "severity options range from
-/// 1 to 4" (`OpsItem$Severity`), the first and last of [`OPS_ITEM_SEVERITIES`]. The envelope
-/// that trails it is the one every refusal OpsCenter words itself carries
-/// ([`ops_item_invalid_parameter_message`]).
+/// RECORDED BEHAVIOUR: OpsCenter words this refusal "Severity should be a number from 1 to
+/// 4." — whole fixed text, naming the member's rule and carrying nothing of the submitted
+/// value, with the envelope every refusal OpsCenter words itself trails after it
+/// ([`ops_item_invalid_parameter_message`]). The bounds the sentence states are the first and
+/// last of [`OPS_ITEM_SEVERITIES`], read from this store rather than written into the text,
+/// so the sentence and the set a write is held to cannot disagree.
 pub fn severity_rejection(severity: &str) -> Option<ParameterRejection> {
     (!OPS_ITEM_SEVERITIES.contains(&severity)).then(|| {
         invalid_parameter(
             "Severity",
             format!(
-                "Severity {severity} isn't one of the severity options, which range from {} to {}",
+                "Severity should be a number from {} to {}.",
                 OPS_ITEM_SEVERITIES.first().copied().unwrap_or_default(),
                 OPS_ITEM_SEVERITIES.last().copied().unwrap_or_default()
             ),

@@ -350,14 +350,18 @@ pub fn deleted_or_missing_type_message(type_name: &str) -> String {
 /// a request the token says was already answered and record a second deletion under one
 /// token.
 ///
-/// The sentence is the modelled error's own account of its class: "one or more of the
-/// parameters specified for the delete operation isn't valid. Verify all parameters and try
-/// again." (`smithy_query(query="shape",
-/// shape="InvalidDeleteInventoryParametersException")`), fixed text interpolating nothing of
-/// the request.
+/// The sentence is AWS's own for THIS condition rather than the modelled error class's
+/// documentation: RECORDED BEHAVIOUR shows a token conflict answered
+/// `InvalidDeleteInventoryParametersException` with "The client token is used with different
+/// request parameters than original request. You must specify same parameters" — whole fixed
+/// text, carrying nothing of the request. The class's own account of itself ("one or more of
+/// the parameters specified for the delete operation isn't valid …") describes a MALFORMED
+/// delete rather than a reused token, and the two remediations differ — retry with the
+/// original parameters or a fresh token, against fix the request — so this condition carries
+/// its own words.
 pub const DELETE_INVENTORY_TOKEN_PARAMETERS_DIFFER: &str =
-    "One or more of the parameters specified for the delete operation isn't valid. Verify \
-     all parameters and try again.";
+    "The client token is used with different request parameters than original request. You \
+     must specify same parameters";
 
 /// Whether `type_name` is a name of the caller's own inventory namespace: "Custom inventory
 /// type names will start with Custom" (`InventoryItemSchema$TypeName`).

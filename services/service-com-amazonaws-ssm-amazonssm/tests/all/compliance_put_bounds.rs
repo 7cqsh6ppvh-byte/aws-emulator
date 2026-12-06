@@ -5,11 +5,11 @@
 //! RULE: a put "registers a compliance type and other compliance details on a designated
 //! resource" (`smithy_query(query="operation", operation="PutComplianceItems")`), and what it
 //! registers is held in this endpoint's store and walked by every later read and roll-up of
-//! that resource — so a write past what one call may carry is REFUSED rather than stored: an
-//! item carrying more than one item may is the modelled `ItemSizeLimitExceededException`
-//! ("the inventory item size has exceeded the size limit") and a put carrying more items than
-//! one put may is the modelled `TotalSizeLimitExceededException` ("the size of inventory data
-//! has exceeded the total size limit for the resource"), both HTTP 400, and either leaves the
+//! that resource — so a write past what one call may carry is REFUSED rather than stored: a
+//! write that is too BIG — one oversized item, or an upload past the size the service
+//! publishes for one upload — is the modelled `ItemSizeLimitExceededException` ("shrink this
+//! write and resubmit") and a put carrying more items than this emulator writes in one call is
+//! the modelled `TotalSizeLimitExceededException`, both HTTP 400, and either leaves the
 //! compliance the resource already held exactly as it was.
 //!
 //! The rows span what the rule generalises over: the bound being tested (how many items a put
@@ -40,7 +40,8 @@ const NODE: &str = "i-0123456789abcdef0";
 /// `PutComplianceItemsRequest$ComplianceType`).
 const COMPLIANCE_TYPE: &str = "Custom:Sim2RealBounds";
 
-/// The error class an item past what one item may carry is refused with
+/// The error class a write that is too big is refused with — one oversized item, or an upload
+/// past the size one upload may carry
 /// (`smithy_query(query="operation", operation="PutComplianceItems")`).
 const ITEM_TOO_LARGE: &str = "ItemSizeLimitExceededException";
 
@@ -146,14 +147,14 @@ async fn a_put_is_bounded_by_what_one_call_may_write() {
             refused_with: Some(TOO_MANY_ITEMS),
         },
         Row {
-            case: "more item content than one put may carry",
+            case: "more item content than one upload may carry",
             // Inside every per-item bound and well inside the item count, so what the put is
             // refused for is the content it carries in TOTAL: each item carries nearly the
-            // bytes one item may, and there are enough of them to pass the put's own bound.
+            // bytes one item may, and there are enough of them to pass the upload's own bound.
             items: MAX_COMPLIANCE_PUT_BYTES / MAX_COMPLIANCE_ITEM_BYTES + 10,
             details: MAX_COMPLIANCE_ITEM_DETAILS,
             value_bytes: MAX_COMPLIANCE_ITEM_BYTES / MAX_COMPLIANCE_ITEM_DETAILS - 16,
-            refused_with: Some(TOO_MANY_ITEMS),
+            refused_with: Some(ITEM_TOO_LARGE),
         },
         Row {
             case: "an item carrying as many details as one item may",

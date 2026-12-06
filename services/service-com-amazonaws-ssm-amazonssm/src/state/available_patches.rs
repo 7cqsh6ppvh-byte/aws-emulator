@@ -170,24 +170,38 @@ pub fn is_linux_only_filter_key(key: &str) -> bool {
 }
 
 /// The lower bound the modelled page size of an available-patch read carries
-/// (`DescribeAvailablePatchesRequest$MaxResults`, range 1..100).
+/// (`DescribeAvailablePatchesRequest$MaxResults`, range 1..100), and the only one this read
+/// enforces.
 pub const MIN_AVAILABLE_PATCH_PAGE_SIZE: i32 = 1;
 
-/// The upper bound of the same member, and the page a request naming no `MaxResults` is
-/// served up to: "the maximum number of patches to return (per page)" bounds a page the
-/// caller asked to be bounded, so a caller asking for no bound is served the whole page the
-/// operation allows.
-pub const MAX_AVAILABLE_PATCH_PAGE_SIZE: i32 = 100;
+/// The page a request naming no `MaxResults` is served: "the maximum number of patches to
+/// return (per page)" bounds a page the caller asked to be bounded, so a caller asking for no
+/// bound is served the page the operation serves by default — the upper bound of the member's
+/// modelled range, which is the largest page the model expresses.
+///
+/// It is NOT a ceiling on what a request may ask for: RECORDED BEHAVIOUR shows this read
+/// serving a `MaxResults` of 101 — one page of 101 patches — so the band it holds the member
+/// to server-side is the floor alone ([`available_patch_page_size`], and the member's
+/// `skip_validation` in `crate::ops::types::describe_available_patches_types`).
+pub const DEFAULT_AVAILABLE_PATCH_PAGE_SIZE: i32 = 100;
 
 /// The page size an available-patch read serves, or the refusal message for a `MaxResults`
-/// outside the modelled range — which the boundary walk already refuses, so this is a
-/// backstop rather than the first line of defence (see [`super::page_size`]).
+/// the read does not admit.
+///
+/// The ONE bound enforced here is the floor: a page of zero patches, or of fewer than none,
+/// is no page at all, and the clause states that bound exactly as the boundary walk states a
+/// broken `@range` minimum — the value the request carried, the member path, and the limit —
+/// so a client reads one wording whichever layer judged the page size. A value ABOVE the
+/// modelled maximum is SERVED, at the size it asked for.
 pub fn available_patch_page_size(max_results: Option<i32>) -> Result<usize, String> {
-    super::page_size(
-        max_results,
-        MIN_AVAILABLE_PATCH_PAGE_SIZE,
-        MAX_AVAILABLE_PATCH_PAGE_SIZE,
-    )
+    let requested = max_results.unwrap_or(DEFAULT_AVAILABLE_PATCH_PAGE_SIZE);
+    usize::try_from(requested).ok().filter(|_| requested >= MIN_AVAILABLE_PATCH_PAGE_SIZE).ok_or_else(|| {
+        format!(
+            "1 validation error detected: Value '{requested}' at 'maxResults' failed to \
+             satisfy constraint: Member must have value greater than or equal to \
+             {MIN_AVAILABLE_PATCH_PAGE_SIZE}"
+        )
+    })
 }
 
 /// One filter of an available-patch read, read off the request: the patch property it

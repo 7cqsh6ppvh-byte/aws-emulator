@@ -173,16 +173,49 @@ pub fn item_ceiling_message() -> String {
 /// it is refused through the modelled `TotalSizeLimitExceededException` and writes nothing —
 /// "this call overwrites existing compliance information on the resource", so a refused put
 /// leaves the items the resource already held standing.
+///
+/// It is asked AFTER what the upload carries in total ([`MAX_COMPLIANCE_PUT_BYTES`]), because
+/// that bound is the SERVICE's own: a write past both is refused for its size, which is what
+/// the recording shows.
 pub const MAX_COMPLIANCE_ITEMS_PER_PUT: usize = MAX_COMPLIANCE_ITEMS / 10;
 
-/// How many bytes of item CONTENT one put may carry, over every item in it: what the
-/// modelled `TotalSizeLimitExceededException` states — "the size of inventory data has
-/// exceeded the total size limit for the resource".
+/// What a put refused by [`MAX_COMPLIANCE_ITEMS_PER_PUT`] reports: the emulator's own
+/// ceiling, named as the emulator's, with the figure it stands at — the way this plane's
+/// other total guards are named ([`item_ceiling_message`]). Nothing recorded words a count
+/// breach, so this refusal does not restate the error class's own documentation as if the
+/// service had sent it.
+#[must_use]
+pub fn put_count_ceiling_message() -> String {
+    format!(
+        "This emulator writes at most {MAX_COMPLIANCE_ITEMS_PER_PUT} compliance items in one \
+         call"
+    )
+}
+
+/// How many bytes of item CONTENT one put may carry, over every item in it.
 ///
-/// The emulator's own ceiling beside the count: the modelled `ComplianceItemDetails` bounds
-/// one detail value at 4,096 bytes and bounds neither the map nor the list of items, so a put
-/// well inside the count ceiling can still carry megabytes of content for this store to hold.
-pub const MAX_COMPLIANCE_PUT_BYTES: usize = 1024 * 1024;
+/// The SERVICE's own limit on one compliance upload, which it publishes in the refusal it
+/// states for a breach of it ([`compliance_put_size_limit_message`]) — so the figure here is
+/// that published limit rather than a ceiling the emulator chose, and the message states this
+/// constant rather than a written-out number.
+pub const MAX_COMPLIANCE_PUT_BYTES: usize = 800 * 1024;
+
+/// The sentence a put carrying more content than [`MAX_COMPLIANCE_PUT_BYTES`] is refused
+/// with, through the modelled `ItemSizeLimitExceededException`.
+///
+/// RECORDED BEHAVIOUR: a write whose titles total about a megabyte is refused HTTP 400
+/// `ItemSizeLimitExceededException` with that whole sentence; the figure is the service's
+/// published limit for one upload and not a per-run value, so it is read off the bound above.
+/// The sibling `TotalSizeLimitExceededException` reports a COUNT the plane has no room for
+/// ([`put_count_ceiling_message`], [`item_ceiling_message`]), which is a different
+/// remediation, so this upload-sized refusal does not borrow it.
+#[must_use]
+pub fn compliance_put_size_limit_message() -> String {
+    format!(
+        "Compliance item can have up to {} KB in total.",
+        MAX_COMPLIANCE_PUT_BYTES / 1024
+    )
+}
 
 /// How many detail pairs ONE compliance item may carry.
 ///
@@ -212,22 +245,24 @@ pub const MAX_COMPLIANCE_ITEM_BYTES: usize = 20 * 1024;
 pub const COMPLIANCE_ITEM_TOO_LARGE: &str = "The inventory item size has exceeded the size \
                                             limit.";
 
-/// The sentence the modelled `TotalSizeLimitExceededException` states — "the size of
-/// inventory data has exceeded the total size limit for the resource" (the same query of that
-/// shape) — as this service words that class.
-pub const COMPLIANCE_PUT_TOO_LARGE: &str = "The size of inventory data has exceeded the \
-                                            total size limit for the resource.";
+// What a put of this plane is refused with under `TotalSizeLimitExceededException` is a COUNT
+// the plane has no room for — one call's ([`put_count_ceiling_message`]) or this store's
+// ([`item_ceiling_message`]), each named as the emulator's own ceiling — while the service's
+// published limit on how BIG one upload is, is reported under `ItemSizeLimitExceededException`
+// ([`compliance_put_size_limit_message`]).
 
 /// Why a put of compliance items cannot be served, which also says WHICH modelled refusal
-/// states it: an item that is too large is `ItemSizeLimitExceededException`, a put carrying
-/// too much of them `TotalSizeLimitExceededException`.
+/// states it: a write that is too BIG — one oversized item, or an upload past the size one
+/// upload may carry — is `ItemSizeLimitExceededException`, and a put carrying more items than
+/// this emulator writes in one call `TotalSizeLimitExceededException`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompliancePutRejection {
     /// One item carries more than one item may ([`MAX_COMPLIANCE_ITEM_DETAILS`],
-    /// [`MAX_COMPLIANCE_ITEM_BYTES`]).
+    /// [`MAX_COMPLIANCE_ITEM_BYTES`]), or the UPLOAD carries more content than one upload may
+    /// ([`MAX_COMPLIANCE_PUT_BYTES`]) — both are "this write is too big, shrink it and
+    /// resubmit", which is what `ItemSizeLimitExceededException` reports.
     Item(String),
-    /// The put carries more items, or more item content, than one put may
-    /// ([`MAX_COMPLIANCE_ITEMS_PER_PUT`], [`MAX_COMPLIANCE_PUT_BYTES`]).
+    /// The put carries more items than one put may ([`MAX_COMPLIANCE_ITEMS_PER_PUT`]).
     Total(String),
 }
 
@@ -235,16 +270,25 @@ pub enum CompliancePutRejection {
 ///
 /// Held to before anything reads the store, so a refused put reads nothing and writes
 /// nothing: the item count is a length, and each item's own size is read off the request the
-/// call already carries. The put's count is decided first — it is what bounds how much of the
-/// request is walked at all — then each item in the order the put states them, and last what
-/// the put carries in total.
+/// call already carries. What the whole upload carries is decided FIRST, because that is the
+/// bound the service publishes for one upload; then how many items it carries, then each item
+/// in the order the put states them.
 pub fn compliance_put_rejection(items: &[ComplianceItemEntry]) -> Option<CompliancePutRejection> {
-    if items.len() > MAX_COMPLIANCE_ITEMS_PER_PUT {
-        return Some(CompliancePutRejection::Total(
-            COMPLIANCE_PUT_TOO_LARGE.to_string(),
+    // What ONE upload may carry in total is the SERVICE's own published limit, so it is read
+    // first and over the whole request: a write that breaks this bound and the count bound at
+    // once is refused for its SIZE.
+    let total: usize = items
+        .iter()
+        .map(compliance_item_bytes)
+        .fold(0usize, usize::saturating_add);
+    if total > MAX_COMPLIANCE_PUT_BYTES {
+        return Some(CompliancePutRejection::Item(
+            compliance_put_size_limit_message(),
         ));
     }
-    let mut carried = 0usize;
+    if items.len() > MAX_COMPLIANCE_ITEMS_PER_PUT {
+        return Some(CompliancePutRejection::Total(put_count_ceiling_message()));
+    }
     for item in items {
         let details = item.details.as_ref().map_or(0, HashMap::len);
         if details > MAX_COMPLIANCE_ITEM_DETAILS {
@@ -252,17 +296,13 @@ pub fn compliance_put_rejection(items: &[ComplianceItemEntry]) -> Option<Complia
                 COMPLIANCE_ITEM_TOO_LARGE.to_string(),
             ));
         }
-        let bytes = compliance_item_bytes(item);
-        if bytes > MAX_COMPLIANCE_ITEM_BYTES {
+        if compliance_item_bytes(item) > MAX_COMPLIANCE_ITEM_BYTES {
             return Some(CompliancePutRejection::Item(
                 COMPLIANCE_ITEM_TOO_LARGE.to_string(),
             ));
         }
-        carried = carried.saturating_add(bytes);
     }
-    (carried > MAX_COMPLIANCE_PUT_BYTES).then(|| {
-        CompliancePutRejection::Total(COMPLIANCE_PUT_TOO_LARGE.to_string())
-    })
+    None
 }
 
 /// How many bytes one item's own content carries: its id, its title and each detail key and

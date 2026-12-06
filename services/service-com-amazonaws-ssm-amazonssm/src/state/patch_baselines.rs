@@ -146,17 +146,17 @@ pub fn defaults_store_full_message() -> String {
     )
 }
 
-/// How this service reports a create that reuses an idempotency token with members that
-/// differ from the create that token already ran, through `IdempotentParameterMismatch`.
-///
-/// The sentence is the modelled error's own account of its class — "an idempotent operation
-/// is retried and the parameters don't match the original call to the API with the same
-/// idempotency token" (`smithy_query(query="doc",
-/// shape="IdempotentParameterMismatch")`) — so it is fixed text and interpolates nothing from
-/// the request, the way the sibling refusals of this plane are stated
-/// ([`PATCH_BASELINE_NOT_FOUND`]).
-pub const IDEMPOTENT_PARAMETER_MISMATCH: &str = "The parameters don't match the original \
-     call to the API with the same idempotency token.";
+// How this service reports a create that reuses an idempotency token with members that
+// differ from the create that token already ran, through `IdempotentParameterMismatch`:
+// with the code alone.
+//
+// RECORDED BEHAVIOUR: Patch Manager answers that refusal with NO message text at all, so
+// there is no sentence for a handler to word and no constant here to word it from. The
+// modelled error's own account of its class ("an idempotent operation is retried and the
+// parameters don't match the original call to the API with the same idempotency token")
+// describes the CLASS rather than stating a message the service sends, so no refusal of this
+// crate is worded from it — the sibling registers of the maintenance-window plane answer the
+// same class the same way.
 
 /// How this service reports a `BaselineId` that names no patch baseline reachable through
 /// this endpoint, through `DoesNotExistException`.

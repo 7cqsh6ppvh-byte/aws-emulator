@@ -10,7 +10,8 @@
 //! asking for anything else is not a retry of it at all and is refused rather than served.
 //! `CreatePatchBaseline` refuses it as the modelled `IdempotentParameterMismatch` and
 //! `DeleteInventory` as the modelled `InvalidDeleteInventoryParametersException`, each
-//! carrying the sentence that error class states.
+//! carrying the words AWS states for THAT condition: the code alone for the create, and the
+//! token-conflict sentence for the delete.
 //!
 //! Every case goes through the front door a client uses — the shared harness in
 //! `all/parameter_store.rs` dispatches `POST /` with `X-Amz-Target: AmazonSSM.<Operation>`
@@ -33,22 +34,22 @@ use crate::parameter_store::{call, error_code, error_message, router_with_engine
 /// (`smithy_query(query="shape", shape="IdempotentParameterMismatch")`: httpError 400).
 const MISMATCH: &str = "IdempotentParameterMismatch";
 
-/// The sentence that class states — the modelled error's own account of itself: "an
-/// idempotent operation is retried and the parameters don't match the original call to the
-/// API with the same idempotency token" (`smithy_query(query="doc",
-/// shape="IdempotentParameterMismatch")`), fixed text carrying nothing of the request.
-const MISMATCH_SENTENCE: &str = "The parameters don't match the original call to the API \
-                                 with the same idempotency token.";
+/// The message that refusal carries: NONE. RECORDED BEHAVIOUR: Patch Manager answers the
+/// token conflict with the code alone, so the message member carries no text at all and a
+/// client reading it reads the empty string.
+const MISMATCH_SENTENCE: &str = "";
 
 /// The error class a delete that reuses a token with other parameters reports
 /// (`smithy_query(query="shape", shape="InvalidDeleteInventoryParametersException")`:
 /// httpError 400).
 const INVALID_DELETE_PARAMETERS: &str = "InvalidDeleteInventoryParametersException";
 
-/// The sentence that class states, from the same shape's documentation.
-const INVALID_DELETE_SENTENCE: &str = "One or more of the parameters specified for the \
-                                       delete operation isn't valid. Verify all parameters \
-                                       and try again.";
+/// The sentence AWS states for THAT condition — a token used with other parameters, which is
+/// a different fault from a malformed delete and carries its own words. RECORDED BEHAVIOUR:
+/// the whole string is fixed text, carrying nothing of the request.
+const INVALID_DELETE_SENTENCE: &str = "The client token is used with different request \
+                                       parameters than original request. You must specify \
+                                       same parameters";
 
 /// The node the inventory cases write about: an EC2 node id of the 17-character form the
 /// modelled `InstanceId` pattern admits.
@@ -98,8 +99,7 @@ struct BaselineRow<'a> {
 
 /// A `CreatePatchBaseline` repeated under one token reports the baseline that token already
 /// minted; one that changes any member of the request is refused
-/// `IdempotentParameterMismatch` with that class's sentence and the SDK envelope after it,
-/// and mints nothing.
+/// `IdempotentParameterMismatch` with no message text, and mints nothing.
 #[tokio::test]
 async fn a_patch_baseline_token_binds_the_create_it_answered() {
     let (router, _engine) = router_with_engine();
@@ -181,6 +181,11 @@ async fn a_patch_baseline_token_binds_the_create_it_answered() {
         assert_eq!(
             message, MISMATCH_SENTENCE,
             "case {}: expected {MISMATCH_SENTENCE:?}, got {message:?}",
+            row.case
+        );
+        assert!(
+            response["Message"].is_null() && response["message"].is_null(),
+            "case {}: the refusal carries no message member at all, got {response}",
             row.case
         );
 
