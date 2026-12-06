@@ -28,9 +28,12 @@
 //! * one per member the request CARRIES whose JSON Schema declares a numeric `format` the
 //!   validator does not implement ([`unsupported_format`]). It is a statement about the
 //!   validator rather than about the value, so it is listed whatever the value is — but it
-//!   refuses nothing on its own: a request whose only finding is this one is served. This is
-//!   the one sentence of the list the shared module does not hold, because nothing else in
-//!   the tree has recorded it yet; it belongs beside the others once a second service does.
+//!   refuses nothing on its own: a request whose only finding is this one is served. It is
+//!   stated beside the findings about that same member's VALUE where the member has any, and
+//!   after every member's value findings where it has none, because it is then a statement
+//!   about a member nothing is wrong with. This is the one sentence of the list the shared
+//!   module does not hold, because nothing else in the tree has recorded it yet; it belongs
+//!   beside the others once a second service does.
 //!
 //! # Why this cannot live in `Service::override_refusal` alone
 //!
@@ -135,6 +138,12 @@ fn envelope(findings: &[String]) -> String {
 /// ([`super::front_door::body_members`]), which is what lets a member's
 /// unsupported-`format` finding be listed for the members the request CARRIES; without it
 /// the list is the violated members' findings alone.
+///
+/// A carried member the walk found nothing wrong with contributes its unsupported-`format`
+/// statement at the END of the list rather than in its own place in member order: the list
+/// states what is wrong with the request first — every violated member's findings, each with
+/// that member's own `format` statement beside them — and what the validator does not
+/// implement about the members nothing is wrong with after them.
 fn findings_for(
     violations: &[Violation],
     input_schema: &Schema,
@@ -145,17 +154,27 @@ fn findings_for(
     }
     let violations = &violations[..violations.len().min(MAX_VIOLATIONS)];
     let mut findings = Vec::new();
+    // The statements about the carried members nothing is wrong with, which follow every
+    // finding about what IS wrong with the request.
+    let mut carried_formats = Vec::new();
     for member in input_schema.members().iter().copied() {
         let Some(name) = member.member_name() else {
             continue;
         };
         let member_path = path::member(name);
+        let mut violated = false;
         for violation in violations.iter().filter(|v| v.path == member_path) {
             findings.push(finding_for(violation, name));
+            violated = true;
         }
         if let (Some(format), Some(carried)) = (unsupported_format(member), carried) {
             if carried.contains_key(wire_name(member, name)) {
-                findings.push(format!("format attribute \"{format}\" not supported"));
+                let statement = format!("format attribute \"{format}\" not supported");
+                if violated {
+                    findings.push(statement);
+                } else {
+                    carried_formats.push(statement);
+                }
             }
         }
     }
@@ -167,6 +186,7 @@ fn findings_for(
             findings.push(finding_for(violation, &violation.path));
         }
     }
+    findings.extend(carried_formats);
     (!findings.is_empty()).then_some(findings)
 }
 

@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTaskContact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTaskContact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Starts one task contact of an instance: records it against the flow the
+//! request routes it to and reports the `ContactId` it minted
+//! ([`crate::state::TaskContactRecord`]).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTaskContact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A task has no data plane of its own, so everything it reports is the control-plane
+//! record this writes: the name and description an agent is shown, the references and
+//! attachments the request carried, the attributes it was started with, the chain it is
+//! linked into and the instant it is scheduled to run. `DescribeContact` is its reader
+//! ([`crate::state::InstanceRecord::contact_detail`]) and `StopContact` is what ends it.
+//!
+//! The rules the model states in prose are checked here, before anything is minted or
+//! stored, so a refused start leaves no task behind: the operation runs ONE flow, so
+//! exactly one of `ContactFlowId`, `QuickConnectId` and `TaskTemplateId` identifies it; a
+//! schedule is neither in the past nor further ahead than the documented horizon; a
+//! reference carries one of the types a task may be created with; the attribute map is
+//! within its documented bounds; a chain holds no more than the documented number of linked
+//! tasks; and the instance holds no more open tasks than its active-tasks quota. A repeat
+//! of a request carrying the same `ClientToken` reports the task that request already
+//! started rather than starting a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -221,18 +231,287 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTaskContact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTaskContactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTaskContact"))
+        // Which task is started follows the request's own members and this service's state,
+        // so nothing about the request's metadata is read.
+        let _ = ctx;
+        let now = ::std::time::SystemTime::now();
+
+        // Every rule the model states in prose is checked before anything is minted or
+        // stored, so a refused start leaves no task and no identifier behind.
+        let routing = routing_target(&input)?;
+        let scheduled_at = scheduled_at(input.scheduled_time.as_ref(), now)?;
+        unsupported_reference(input.references.as_ref())?;
+        if let Some(problem) = input
+            .attributes
+            .as_ref()
+            .and_then(crate::state::attributes_problem)
+        {
+            return Err(invalid_parameter(problem));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTaskContactErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+        let mut store = state.lock();
+
+        // Minted before the instance is borrowed, so the borrow below is the only one.
+        // Identifiers need not be contiguous: a refused start leaves its id unused.
+        let contact_id = store.mint_resource_id();
+
+        // The instance is resolved on its own first: a request naming an instance this
+        // account does not hold names no contact that could exist, and is answered in the
+        // one sentence this service states for a resource inside an instance — the same
+        // sentence a contact read states.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            StartTaskContactErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // A repeat of a request reports the task that request already started, which is
+        // what the `@idempotencyToken` on `ClientToken` means.
+        let client_token = input.client_token.as_deref().filter(|it| !it.is_empty());
+        if let Some(started) = client_token
+            .and_then(|token| instance.task_contact_started_with_token(token))
+        {
+            return Ok(StartTaskContactOutput {
+                contact_id: Some(started.id.clone()),
+            });
+        }
+
+        // The task runs a flow of the instance, so an identifier that names no flow of it
+        // starts nothing. A quick connect and a task template identify the flow the same
+        // way, and this service stores neither, so one naming either resolves to nothing
+        // here as well.
+        let contact_flow_id = match routing {
+            RoutingTarget::ContactFlow(label) => instance
+                .contact_flow_for_label(label)
+                .map(|flow| flow.id.clone())
+                .ok_or_else(|| {
+                    StartTaskContactErrorModeled::ResourceNotFoundException(
+                        crate::state::resource_not_found(),
+                    )
+                })?,
+            RoutingTarget::Unstored => {
+                return Err(StartTaskContactErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+                .into())
+            }
+        };
+
+        // A chain holds up to the documented number of linked tasks, and the instance holds
+        // up to its active-tasks quota — both refused with the error this operation
+        // documents for an exceeded quota rather than served.
+        if let Some(previous) = input.previous_contact_id.as_deref() {
+            if instance.linked_task_contact_count(previous)
+                >= crate::state::MAX_LINKED_TASK_CONTACTS
+            {
+                return Err(quota_exceeded(format!(
+                    "There can be a maximum of {} linked task contacts in a chain",
+                    crate::state::MAX_LINKED_TASK_CONTACTS
+                )));
+            }
+        }
+        if !instance.reserve_task_contact_slot() {
+            return Err(quota_exceeded(format!(
+                "The maximum number of open tasks ({}) for this instance has been reached; end \
+                 a task before starting another",
+                crate::state::TASK_CONTACTS_PER_INSTANCE_QUOTA
+            )));
+        }
+
+        // "RelatedContactId copies contact attributes from the related task contact to the
+        // new contact", and an update on the new task's attributes does not reach the
+        // related one — so the copy is taken once, here, and the request's own attributes
+        // are written over it.
+        let mut attributes = input
+            .related_contact_id
+            .as_deref()
+            .and_then(|related| instance.task_contacts.get(related))
+            .map(|related| related.attributes.clone())
+            .unwrap_or_default();
+        attributes.extend(crate::state::tags_in(input.attributes.clone()));
+
+        let record = crate::state::TaskContactRecord {
+            initial_contact_id: input
+                .previous_contact_id
+                .as_deref()
+                .map_or_else(|| contact_id.clone(), |previous| instance.chain_root_of(previous)),
+            previous_contact_id: input.previous_contact_id.clone(),
+            related_contact_id: input.related_contact_id.clone(),
+            description: input.description.clone(),
+            attributes,
+            segment_attributes: input
+                .segment_attributes
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            references: input
+                .references
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect(),
+            attachments: input.attachments.clone().unwrap_or_default(),
+            scheduled_at,
+            client_token: client_token.map(str::to_string),
+            ..crate::state::TaskContactRecord::started(
+                contact_id.clone(),
+                input.name.clone(),
+                contact_flow_id,
+                now,
+            )
+        };
+        instance.task_contacts.insert(contact_id.clone(), record);
+
+        Ok(StartTaskContactOutput {
+            contact_id: Some(contact_id),
+        })
     }
+}
+
+/// Which of the three identifiers names the flow one call runs.
+enum RoutingTarget<'request> {
+    /// `ContactFlowId`: a flow of the instance, resolved against its own inventory.
+    ContactFlow(&'request str),
+    /// `QuickConnectId` or `TaskTemplateId`: the flow is the one configured on a resource
+    /// this service stores none of, so nothing of this instance resolves it.
+    Unstored,
+}
+
+/// The flow the request routes its task to, or the modelled refusal for a request that does
+/// not identify exactly one.
+///
+/// "When calling StartTaskContact include only one of these parameters: ContactFlowID,
+/// QuickConnectID, or TaskTemplateID. Only one parameter is required as long as the task
+/// template has a flow configured to run it. If more than one parameter is specified … the
+/// request returns an error because Connect Customer cannot identify the unique flow to run
+/// when the task is created." A request naming none identifies no flow either, so it is the
+/// same refusal.
+fn routing_target(input: &StartTaskContactInput) -> Result<RoutingTarget<'_>, StartTaskContactError> {
+    let named: Vec<&str> = [
+        input.contact_flow_id.as_deref().map(|_| CONTACT_FLOW_ID),
+        input.quick_connect_id.as_deref().map(|_| QUICK_CONNECT_ID),
+        input.task_template_id.as_deref().map(|_| TASK_TEMPLATE_ID),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if named.len() != 1 {
+        return Err(invalid_request(format!(
+            "Include only one of {CONTACT_FLOW_ID}, {QUICK_CONNECT_ID}, or {TASK_TEMPLATE_ID}, \
+             so that the unique flow to run when the task is created can be identified"
+        )));
+    }
+    Ok(match input.contact_flow_id.as_deref() {
+        Some(label) => RoutingTarget::ContactFlow(label),
+        None => RoutingTarget::Unstored,
+    })
+}
+
+/// The three members that identify the flow a task runs, spelled as the model spells them.
+const CONTACT_FLOW_ID: &str = "ContactFlowId";
+/// See [`CONTACT_FLOW_ID`].
+const QUICK_CONNECT_ID: &str = "QuickConnectId";
+/// See [`CONTACT_FLOW_ID`].
+const TASK_TEMPLATE_ID: &str = "TaskTemplateId";
+
+/// The instant a task is scheduled to run at, or the modelled refusal for a `ScheduledTime`
+/// outside the window the member documents.
+///
+/// "The scheduled time cannot be in the past. It must be within up to 6 days in future"
+/// (`StartTaskContactRequest$ScheduledTime`, the horizon in
+/// [`crate::state::TASK_SCHEDULE_HORIZON`]). A request that schedules nothing runs its flow
+/// when it arrives, which is the member being absent.
+fn scheduled_at(
+    scheduled_time: Option<&::aws_smithy_types::DateTime>,
+    now: ::std::time::SystemTime,
+) -> Result<Option<::std::time::SystemTime>, StartTaskContactError> {
+    let Some(scheduled_time) = scheduled_time else {
+        return Ok(None);
+    };
+    // The horizon is reached by checked arithmetic, like every arithmetic on a value that
+    // came off the request: a clock the span does not fit in schedules nothing rather than
+    // ending the request.
+    let horizon = now.checked_add(crate::state::TASK_SCHEDULE_HORIZON);
+    let at = crate::state::scheduled_instant(scheduled_time)
+        .filter(|at| *at >= now && horizon.is_some_and(|limit| *at <= limit))
+        .ok_or_else(|| {
+            StartTaskContactErrorModeled::InvalidParameterException(
+                crate::state::invalid_parameter(SCHEDULED_TIME),
+            )
+        })?;
+    Ok(Some(at))
+}
+
+/// The member a schedule outside its documented window is refused by name as.
+const SCHEDULED_TIME: &str = "ScheduledTime";
+
+/// The modelled refusal for a `References` map carrying a type a task cannot be created
+/// with, or `Ok(())` when every reference carries one of them.
+///
+/// "Tasks can have the following reference types at the time of creation: URL | NUMBER |
+/// STRING | DATE | EMAIL. ATTACHMENT is not a supported reference type during task
+/// creation" (`StartTaskContactRequest$References`, the set in
+/// [`crate::state::TASK_REFERENCE_TYPES`]).
+fn unsupported_reference(
+    references: Option<&::std::collections::HashMap<String, Reference>>,
+) -> Result<(), StartTaskContactError> {
+    let Some(references) = references else {
+        return Ok(());
+    };
+    // Deterministic in which reference a request breaking several is refused by.
+    let mut unsupported: Vec<&str> = references
+        .values()
+        .map(|reference| reference.r#type.as_str())
+        .filter(|kind| !crate::state::TASK_REFERENCE_TYPES.contains(kind))
+        .collect();
+    unsupported.sort_unstable();
+    match unsupported.first() {
+        None => Ok(()),
+        Some(kind) => Err(invalid_parameter(format!(
+            "References contains a reference of type '{kind}', which is not a supported \
+             reference type during task creation; expected one of [{}]",
+            crate::state::TASK_REFERENCE_TYPES.join(", ")
+        ))),
+    }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a value this operation cannot accept
+/// is refused with, stating the rule the value broke.
+fn invalid_parameter(message: impl Into<String>) -> StartTaskContactError {
+    StartTaskContactErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// The modelled `InvalidRequestException` (HTTP 400) a request this operation cannot act on
+/// at all is refused with — one that identifies no single flow to run.
+fn invalid_request(message: impl Into<String>) -> StartTaskContactError {
+    StartTaskContactErrorModeled::InvalidRequestException(InvalidRequestException {
+        message: Some(message.into()),
+        // The modelled `reason` union carries only an attached-file reason, which this
+        // refusal is not one of.
+        reason: None,
+    })
+    .into()
+}
+
+/// The modelled `ServiceQuotaExceededException` (HTTP 402) this operation documents for a
+/// start the instance has no room for: "A ServiceQuotaExceededException occurs when the
+/// number of open tasks exceeds the active tasks quota or there are already 12 tasks
+/// referencing the same PreviousContactId."
+fn quota_exceeded(message: String) -> StartTaskContactError {
+    StartTaskContactErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message: Some(message),
+        // The modelled `reason` union carries only an attached-file reason, which neither
+        // of these quotas is one of.
+        reason: None,
+    })
+    .into()
 }

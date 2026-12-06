@@ -44,6 +44,17 @@ pub use chat_contacts::{
     REQUIRED_MESSAGING_CONTENT_TYPE, SUPPORTED_MESSAGING_CONTENT_TYPES,
 };
 
+/// The task half of the instance: what `StartTaskContact` records here, and the one reader
+/// of a contact of an instance whatever started it. Its own file because it is one concern
+/// of its own, and it is re-exported so a handler reaches it through `crate::state` like
+/// everything else here.
+mod task_contacts;
+pub use task_contacts::{
+    scheduled_instant, TaskContactRecord, MAX_LINKED_TASK_CONTACTS,
+    TASK_CONTACTS_PER_INSTANCE_QUOTA, TASK_CONTACT_INITIATION_METHOD, TASK_REFERENCE_TYPES,
+    TASK_SCHEDULE_HORIZON, TASK_CHANNEL,
+};
+
 /// The in-flight message processing a chat contact's messages run through: what
 /// `StartContactMediaProcessing` records and what the service that SENDS a message is handed
 /// for it. Its own file because it is one concern of its own, and it is re-exported so a
@@ -351,19 +362,64 @@ pub struct DefaultContactFlow {
 
 /// The contact flows every new Connect instance is born with.
 ///
-/// AWS stands a new instance up as a complete contact center: it ships with a sample
-/// inbound flow plus one default flow for each of the hold/whisper/queue/transfer
-/// roles, which is why `ListContactFlows` answers non-empty on an instance nobody has
-/// created a flow in (Amazon Connect Administrator Guide, "Sample flows" / "Default
-/// flows"). The Smithy model states the operations but not the inventory, so the
-/// requirement this encodes is the non-empty default set and the TYPES it covers; the
-/// names below are this emulator's rendering of that documented set, not a claim about
-/// any particular flow's id. Every `flow_type` is a member of
+/// AWS stands a new instance up as a complete contact center: it ships with the SET of
+/// sample flows the service publishes — several of them routable inbound flows, of type
+/// `CONTACT_FLOW` — plus one default flow for each of the hold/whisper/queue/transfer
+/// roles, which is why `ListContactFlows` answers with that whole set on an instance
+/// nobody has created a flow in (Amazon Connect Administrator Guide, "Sample flows" /
+/// "Default flows", which is the source of every name below). The Smithy model states the
+/// operations but not the inventory, so the requirement this encodes is the documented
+/// sample set, one stored flow per distinct sample name, and the TYPES it covers; the ids
+/// are minted per instance and are no part of it. Every `flow_type` is a member of
 /// `com.amazonaws.connect#ContactFlowType`.
-pub const DEFAULT_CONTACT_FLOWS: [DefaultContactFlow; 9] = [
+pub const DEFAULT_CONTACT_FLOWS: [DefaultContactFlow; 19] = [
+    // The sample flows a contact can be routed to — the inbound ones, which is the type a
+    // caller discovering a flow to start a contact on filters for.
     DefaultContactFlow {
         name: "Sample inbound flow (first contact experience)",
         flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample AB test",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample disconnect flow",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample Lambda integration",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample note for screenpop",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample queue configurations flow",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample recording behavior",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample secure input with agent",
+        flow_type: "CONTACT_FLOW",
+    },
+    DefaultContactFlow {
+        name: "Sample secure input with no agent",
+        flow_type: "CONTACT_FLOW",
+    },
+    // The sample flows that run while a customer waits in queue, and then the default
+    // flow of each remaining role.
+    DefaultContactFlow {
+        name: "Sample interruptible queue flow with callback",
+        flow_type: "CUSTOMER_QUEUE",
+    },
+    DefaultContactFlow {
+        name: "Sample queue customer",
+        flow_type: "CUSTOMER_QUEUE",
     },
     DefaultContactFlow {
         name: "Default agent hold",
@@ -1146,6 +1202,10 @@ pub struct InstanceRecord {
     /// The chats `StartChatContact` started in this instance, keyed by contact id.
     /// Bounded by [`CHAT_CONTACTS_PER_INSTANCE_QUOTA`].
     pub chat_contacts: BTreeMap<String, ChatContactRecord>,
+    /// The tasks `StartTaskContact` started in this instance, keyed by contact id. Bounded
+    /// by [`TASK_CONTACTS_PER_INSTANCE_QUOTA`]. A contact read resolves an identifier over
+    /// this map and the chats alike ([`InstanceRecord::contact_detail`]).
+    pub task_contacts: BTreeMap<String, TaskContactRecord>,
     /// This instance's storage configurations, keyed by association id — the one
     /// record `AssociateInstanceStorageConfig` writes and
     /// `DescribeInstanceStorageConfig` projects.
@@ -1223,6 +1283,7 @@ impl InstanceRecord {
             contact_flows: BTreeMap::new(),
             hours_of_operations: BTreeMap::new(),
             chat_contacts: BTreeMap::new(),
+            task_contacts: BTreeMap::new(),
             storage_configs: BTreeMap::new(),
             attached_files_configurations: BTreeMap::new(),
             instance_attributes: BTreeMap::new(),

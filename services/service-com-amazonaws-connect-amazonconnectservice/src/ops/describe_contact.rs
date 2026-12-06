@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeContact
-//! IMPLEMENTED. Reads one contact of an instance back: the chat `StartChatContact`
-//! recorded on that instance, projected onto the modelled `Contact`
-//! ([`crate::state::ChatContactRecord::to_contact`]).
+//! IMPLEMENTED. Reads one contact of an instance back: the chat `StartChatContact` or the
+//! task `StartTaskContact` recorded on that instance, projected onto the modelled `Contact`
+//! through the one reader of a contact of an instance
+//! ([`crate::state::InstanceRecord::contact_detail`]).
 //!
 //! A reporting operation — "Describes the specified contact" — so it writes nothing and
 //! derives everything it reports from the stored record and the clock. A `ContactId` this
@@ -13,8 +14,8 @@
 //! the bad parameter it is (`InvalidParameterException`, HTTP 400) rather than a resource
 //! that happens to be missing.
 //!
-//! The chats this service records are the only contacts it holds: every other contact
-//! start (`StartTaskContact`, `StartOutboundVoiceContact` and the rest) is a scaffold of
+//! The chats and tasks this service records are the contacts it holds: every other contact
+//! start (`StartOutboundVoiceContact`, `StartEmailContact` and the rest) is a scaffold of
 //! its own, so a contact one of them would have started resolves to nothing here until it
 //! is implemented — at which point it is this operation's reader too, because it reads the
 //! instance's own records rather than anything of its own.
@@ -204,20 +205,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::resource_not_found(),
             )
         })?;
-        let contact = instance
-            .chat_contacts
-            .get(&input.contact_id)
-            .ok_or_else(|| {
-                DescribeContactErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(),
-                )
-            })?;
+        // One lookup over every contact the instance holds, whichever start recorded it:
+        // the request names a contact without saying which kind it is
+        // ([`crate::state::InstanceRecord::contact_detail`]).
+        let contact = instance.contact_detail(&input.contact_id, now).ok_or_else(|| {
+            DescribeContactErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
 
         // The contact's ARN hangs off the instance that holds it, in the Region that
         // instance was created in — the one stored on the record rather than the one this
         // request happens to be signed for.
         Ok(DescribeContactOutput {
-            contact: Some(contact.to_contact(&instance.region, &instance.id, now)),
+            contact: Some(contact),
         })
     }
 }

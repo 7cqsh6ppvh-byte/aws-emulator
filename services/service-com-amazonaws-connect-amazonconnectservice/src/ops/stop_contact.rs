@@ -202,25 +202,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // modelled error is for, rather than the service-wide not-found above: the error
         // shape states the sentence itself, and it quotes neither the identifier the request
         // carried nor the instance it was looked for in.
-        let contact = instance
-            .chat_contacts
-            .get_mut(&input.contact_id)
-            .ok_or_else(|| {
-                StopContactErrorModeled::ContactNotFoundException(ContactNotFoundException {
-                    message: Some(CONTACT_NOT_FOUND_MESSAGE.to_string()),
-                })
-            })?;
-
+        //
         // The end itself. A contact still running disconnects now, carrying the code the
         // request named; one that has already disconnected — stopped before, or past the
         // close of its own window — stays as it disconnected, so a repeated stop of one
-        // contact is the same answer and the same state.
-        contact.stop(input.disconnect_reason.and_then(|reason| reason.code), now);
-        // The chat's data plane ends with its contact: the participant service serves no
-        // further call of a chat whose contact has ended. That end is the participant
-        // service's own (`end_session`, the one its `DisconnectParticipant` reaches), so
-        // there is one ending of a session rather than a second spelling of it here.
-        sessions.end_session(&input.contact_id);
+        // contact is the same answer and the same state. Which kind of start recorded the
+        // contact decides nothing about the end: a contact of the instance is ended
+        // whatever started it.
+        let reason = input.disconnect_reason.and_then(|reason| reason.code);
+        if let Some(contact) = instance.chat_contacts.get_mut(&input.contact_id) {
+            contact.stop(reason, now);
+            // The chat's data plane ends with its contact: the participant service serves no
+            // further call of a chat whose contact has ended. That end is the participant
+            // service's own (`end_session`, the one its `DisconnectParticipant` reaches), so
+            // there is one ending of a session rather than a second spelling of it here.
+            sessions.end_session(&input.contact_id);
+        } else if let Some(task) = instance.task_contacts.get_mut(&input.contact_id) {
+            // A task has no data plane to end with it: nothing but this call ends it.
+            task.stop(reason, now);
+        } else {
+            return Err(StopContactErrorModeled::ContactNotFoundException(
+                ContactNotFoundException {
+                    message: Some(CONTACT_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
 
         Ok(StopContactOutput {})
     }
