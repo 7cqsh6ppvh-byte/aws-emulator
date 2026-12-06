@@ -32,22 +32,14 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use crate::deployment_update::{every_pattern, one_pattern_per_workload};
-use crate::harness::Harness;
+use crate::harness::{one_page, walk_page_list, Harness, Page};
 
 /// The route the model binds `ListDeploymentPatternVersions` to.
-const PATH: &str = "/listDeploymentPatternVersions";
+pub(crate) const PATH: &str = "/listDeploymentPatternVersions";
 /// The member a page of versions travels on.
-const ITEMS: &str = "deploymentPatternVersions";
-/// The member a continuation travels on, named by the model's `@paginated`
-/// `outputToken`/`inputToken`.
-const TOKEN: &str = "nextToken";
+pub(crate) const ITEMS: &str = "deploymentPatternVersions";
 /// The one `DeploymentPatternVersionFilterKey` the model declares.
 const UPDATE_FROM_VERSION: &str = "updateFromVersion";
-
-/// How many pages a walk may take before the test calls the listing non-terminating.
-/// Every selection in this crate's catalogue fits a handful of pages at the smallest
-/// page size, so a walk that reaches this is a listing that does not end.
-const MAX_PAGES: usize = 64;
 
 /// Filter values tried for a selection that holds nothing:
 /// `DeploymentPatternVersionFilterValue` is
@@ -56,14 +48,8 @@ const MAX_PAGES: usize = 64;
 /// pattern; which one is read off the service rather than assumed.
 const SPARSE_FILTER_VALUES: &[&str] = &["9999.0.0", "0.0.1", "7.7.7"];
 
-/// One answered page: the version names it carried, and the token it handed back.
-struct Page {
-    items: Vec<String>,
-    token: Option<String>,
-}
-
 /// A request body naming only the two required members.
-fn list_body(workload: &str, pattern: &str) -> Value {
+pub(crate) fn list_body(workload: &str, pattern: &str) -> Value {
     json!({
         "workloadName": workload,
         "deploymentPatternName": pattern,
@@ -71,7 +57,7 @@ fn list_body(workload: &str, pattern: &str) -> Value {
 }
 
 /// `body` with `member` set to `value`.
-fn with(body: &Value, member: &str, value: Value) -> Value {
+pub(crate) fn with(body: &Value, member: &str, value: Value) -> Value {
     let mut object = body
         .as_object()
         .expect("a request body is an object")
@@ -81,67 +67,33 @@ fn with(body: &Value, member: &str, value: Value) -> Value {
 }
 
 /// One `updateFromVersion` filter over a single value.
-fn update_from(value: &str) -> Value {
+pub(crate) fn update_from(value: &str) -> Value {
     json!([{"name": UPDATE_FROM_VERSION, "values": [value]}])
 }
 
-/// One answered page, requiring HTTP 200 and the items member to be PRESENT — an empty
-/// page says what it has to say by carrying no entry, not by leaving the member out.
-async fn page_of(harness: &Harness, case: &str, body: Value) -> Page {
-    let reply = harness.ok(case, PATH, body).await;
-    let items = reply
-        .get(ITEMS)
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("case {case:?}: {PATH} reported no {ITEMS} member: {reply}"))
-        .iter()
-        .map(|summary| {
-            summary["deploymentPatternVersionName"]
-                .as_str()
-                .unwrap_or_else(|| {
-                    panic!("case {case:?}: a reported version carries no name: {summary}")
-                })
-                .to_string()
-        })
-        .collect();
-    let token = reply
-        .get(TOKEN)
-        .map(|token| {
-            token
-                .as_str()
-                .unwrap_or_else(|| panic!("case {case:?}: {TOKEN} must be a string, got {token}"))
-        })
-        .map(ToString::to_string);
-    Page { items, token }
+/// The version name one reported summary carries.
+pub(crate) fn version_name(case: &str, summary: &Value) -> String {
+    summary["deploymentPatternVersionName"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a reported version carries no name: {summary}"))
+        .to_string()
 }
 
-/// Walk every page of one listing, at `page_size` (`None` for a request that names no
-/// page size), and hand back the pages in the order they were answered.
-///
-/// The crate's [`crate::harness::walk_pages`] hands back the ITEMS of a walk; the
-/// invariant this suite asserts is about each page's own token, so the pages themselves
-/// are what this walk keeps.
-async fn walk(harness: &Harness, case: &str, base: &Value, page_size: Option<usize>) -> Vec<Page> {
-    let mut pages: Vec<Page> = Vec::new();
-    let mut token: Option<String> = None;
-    loop {
-        let mut body = base.clone();
-        if let Some(size) = page_size {
-            body = with(&body, "maxResults", json!(size));
-        }
-        if let Some(token) = &token {
-            body = with(&body, TOKEN, json!(token));
-        }
-        let page = page_of(harness, case, body).await;
-        token = page.token.clone();
-        pages.push(page);
-        assert!(
-            pages.len() <= MAX_PAGES,
-            "case {case:?}: the listing did not end after {MAX_PAGES} pages"
-        );
-        if token.is_none() {
-            return pages;
-        }
-    }
+/// The version names `summaries` carry, in the order they were reported.
+pub(crate) fn names(case: &str, summaries: &[Value]) -> Vec<String> {
+    summaries
+        .iter()
+        .map(|summary| version_name(case, summary))
+        .collect()
+}
+
+/// One answered page as the version names it carried and the token it handed back, read
+/// through the crate's one single-page read — which requires HTTP 200 and the items
+/// member to be PRESENT, an empty page saying what it has to say by carrying no entry
+/// rather than by leaving the member out.
+async fn page_of(harness: &Harness, case: &str, body: Value) -> (Vec<String>, Option<String>) {
+    let (items, token) = one_page(harness, case, PATH, body, ITEMS).await;
+    (names(case, &items), token)
 }
 
 /// The invariant: a token comes back exactly while a further page holds an item.
@@ -162,7 +114,7 @@ fn assert_token_tells_the_truth(
                 "case {case:?}: page {index} held {} items, more than the maxResults {size} it \
                  asked for: {:?}",
                 page.items.len(),
-                page.items
+                names(case, &page.items)
             );
         }
         if index == last {
@@ -194,13 +146,13 @@ fn assert_token_tells_the_truth(
                 "case {case:?}: page {index} handed back a token after serving {} of the {size} \
                  items it could have, items {:?}",
                 page.items.len(),
-                page.items
+                names(case, &page.items)
             );
         }
     }
     let walked: Vec<String> = pages
         .iter()
-        .flat_map(|page| page.items.iter().cloned())
+        .flat_map(|page| names(case, &page.items))
         .collect();
     assert_eq!(
         walked, selection,
@@ -211,11 +163,15 @@ fn assert_token_tells_the_truth(
 
 /// The filter value that selects NOTHING for `base`'s pattern, read off the service: the
 /// first of [`SPARSE_FILTER_VALUES`] whose unbounded call answers an empty page.
-async fn value_that_selects_nothing(harness: &Harness, case: &str, base: &Value) -> String {
+pub(crate) async fn value_that_selects_nothing(
+    harness: &Harness,
+    case: &str,
+    base: &Value,
+) -> String {
     for value in SPARSE_FILTER_VALUES {
         let case = format!("{case} filtered from {value}");
-        let page = page_of(harness, &case, with(base, "filters", update_from(value))).await;
-        if page.items.is_empty() {
+        let (items, _) = page_of(harness, &case, with(base, "filters", update_from(value))).await;
+        if items.is_empty() {
             return (*value).to_string();
         }
     }
@@ -235,7 +191,7 @@ async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
     for (workload, pattern) in one_pattern_per_workload(&harness).await {
         let base = list_body(&workload, &pattern);
         let case = format!("{workload}/{pattern}");
-        let published = page_of(&harness, &case, base.clone()).await.items;
+        let (published, _) = page_of(&harness, &case, base.clone()).await;
         assert!(
             published.len() > 1,
             "case {case:?}: the pattern must publish more than one version for a page scope to \
@@ -263,10 +219,11 @@ async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
             let case = format!("{case}, {label}");
             // The selection itself is whatever the service reports when no page size
             // bounds it: this suite asserts how it is PAGED, not what is in it.
-            let unbounded = walk(&harness, &case, &body, None).await;
+            let unbounded =
+                walk_page_list(&harness, &case, PATH, &body, ITEMS, &[None]).await;
             let selection: Vec<String> = unbounded
                 .iter()
-                .flat_map(|page| page.items.iter().cloned())
+                .flat_map(|page| names(&case, &page.items))
                 .collect();
             assert_token_tells_the_truth(&case, &unbounded, None, &selection);
             sizes_spanned.insert(match selection.len() {
@@ -290,7 +247,8 @@ async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
             let total = selection.len();
             for page_size in [1usize, 2, total.max(1), total + 1] {
                 let case = format!("{case}, at maxResults {page_size}");
-                let pages = walk(&harness, &case, &body, Some(page_size)).await;
+                let pages =
+                    walk_page_list(&harness, &case, PATH, &body, ITEMS, &[Some(page_size)]).await;
                 assert_token_tells_the_truth(&case, &pages, Some(page_size), &selection);
             }
         }
@@ -324,21 +282,18 @@ async fn a_listing_that_selects_nothing_answers_an_empty_page_and_no_token() {
                 Some(size) => with(&body, "maxResults", json!(size)),
                 None => body.clone(),
             };
-            let page = page_of(&harness, &case, request.clone()).await;
+            let (items, token) = page_of(&harness, &case, request.clone()).await;
             assert!(
-                page.items.is_empty() && page.token.is_none(),
-                "case {case:?}: expected an empty page and no token, got {:?} with token {:?}",
-                page.items,
-                page.token
+                items.is_empty() && token.is_none(),
+                "case {case:?}: expected an empty page and no token, got {items:?} with token \
+                 {token:?}"
             );
             // A read changes nothing a later caller sees.
-            let again = page_of(&harness, &case, request).await;
+            let (again, token_again) = page_of(&harness, &case, request).await;
             assert!(
-                again.items.is_empty() && again.token.is_none(),
-                "case {case:?}: the same request must answer the same page, got {:?} with token \
-                 {:?}",
-                again.items,
-                again.token
+                again.is_empty() && token_again.is_none(),
+                "case {case:?}: the same request must answer the same page, got {again:?} with \
+                 token {token_again:?}"
             );
         }
     }

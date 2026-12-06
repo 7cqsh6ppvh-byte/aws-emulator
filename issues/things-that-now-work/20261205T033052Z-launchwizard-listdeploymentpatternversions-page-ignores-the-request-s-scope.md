@@ -12,6 +12,19 @@ Issue-Commit: 12a0a623d0e1f74b70fcd2cdc644fa4e930b97b9
 
 # launchwizard ListDeploymentPatternVersions page ignores the request's scope and serves an unmodeled, locally invented version line
 
+> **CLOSED WITH THE SINGLE CAUSE DECLINED — THE REPLAYED SYMPTOM REMAINS.** This report
+> sits under `things-that-now-work/` because it has been worked and needs no further
+> fixer, not because the recorded fixture passes: both replay keys
+> (`$.deploymentPatternVersions[*]`, `$.nextToken`) still diverge and the handler is
+> behaviour-identical to the one this report was filed against. The claims this report
+> makes about what AWS does are contradicted by the model and by the corpus itself — the
+> page the emulator serves is the one the model's resource graph specifies, the
+> `featureFlags` member the report calls unmodeled is REQUIRED by the recorded
+> `GetDeploymentPatternVersion` response for the same shape, and no recording states a
+> per-version description. Read "## Resolution" at the end of this file before re-opening
+> anything here: the body below is the report as filed, in the present tense, and is no
+> longer an account of the emulator.
+
 > _Note: this issue was identified against the code base at commit `12a0a623d0e1f74b70fcd2cdc644fa4e930b97b9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
@@ -56,3 +69,77 @@ Code: services/service-com-amazonaws-launchwizard-launchwizard/src/ops/list_depl
 4. Compare the response body with the recorded response: the emulator returns three deploymentPatternVersions entries (1.0.27, 1.0.1, 1.0.0) where the recording carries no entry at indices 0..2, and the emulator omits nextToken where the recording carries one.
 5. Inspect any returned entry: it carries a featureFlags object that DeploymentPatternVersionDataSummary does not model (confirm with smithy_query(query="shape", shape="DeploymentPatternVersionDataSummary")).
 6. Drive the operation with an SDK paginator: because nextToken is absent the paginator terminates after the first page, while AWS reports further pages remain.
+
+## Resolution
+
+**The single cause is DECLINED; no behaviour changed; both replay keys
+(`launchwizard|ListDeploymentPatternVersions|2xx->2xx|$.deploymentPatternVersions[*]` and
+`|$.nextToken`) still diverge on step `launch-wizard-workload-catalog-discovery#task#5`,
+with no other cause reported for that fixture.** The recorded request is
+`{"workloadName":"SAP","deploymentPatternName":"SapHanaHA","maxResults":10}` — no filters
+and no `nextToken` — and the recorded body carries the `deploymentPatternVersions` member
+with NO entry plus a `nextToken`.
+
+### The rule, and where the emulator stands against it
+
+`smithy_query(query="shape", shape="WorkloadDeploymentPattern,DeploymentPatternVersion")`
+shows `WorkloadDeploymentPattern` (identifiers `workloadName`, `deploymentPatternName`)
+declaring `resources ["DeploymentPatternVersion"]`, and `DeploymentPatternVersion`
+(identifiers `workloadName`, `deploymentPatternName`, `deploymentPatternVersionName`)
+declaring `read GetDeploymentPatternVersion` and `list ListDeploymentPatternVersions`. A
+nested resource's `list` enumerates the resources of the ONE parent its ancestor
+identifiers name, so the collection a page is cut out of is the named pattern's version
+line, and `@paginated`'s `pageSize` (`maxResults`) bounds how many ITEMS of that
+collection one page reports: `nextToken` comes back exactly while that line still has
+unreported versions and is absent on the page that completes it. That is what the handler
+does, so the page it serves for the recorded request — every version the pattern
+publishes, no continuation — is the modelled answer.
+
+The recorded page cannot be produced by any rule consistent with that binding: a
+continuation asserts the listing is not exhausted, while the page reports none of the
+versions the pattern publishes. One attempt did reproduce it — bounding `maxResults` to
+the entries of the catalogue's WHOLE version collection one call passes over, with the
+request's workload and pattern selecting among them — and it was reverted: it contradicts
+the resource binding above, and it only matched because of where this emulator's seeded
+catalogue happens to place the SAP entry (the first entry's patterns supply more than ten
+version entries ahead of it), so reordering or extending the catalogue would flip the
+recorded step back.
+
+The other two claims this report makes about the same cause are contradicted by the
+corpus rather than by the model:
+
+* *"each entry additionally carries an unmodeled `featureFlags` object"*:
+  `GetDeploymentPatternVersion` returns the SAME shape
+  (`DeploymentPatternVersionDataSummary`), and the recorded Get response for
+  `launch-wizard-workload-catalog-discovery#task#6` REQUIRES the member — removing it
+  from the one projection both views read (`DeploymentPattern::summary_of` in
+  `src/state.rs`) makes that step diverge on
+  `$.deploymentPatternVersion.featureFlags`, where it passes today. The member is a
+  real-service member of the shape that the public model omits, not this emulator's
+  invention.
+* *"the description is derived in-crate rather than published"*: the corpus does not
+  state a per-version description — replacing the derived sentence with a different one
+  produces no divergence anywhere in the fixture. Substituting another locally written
+  sentence would not be more faithful; `seeded_pattern_versions` says in its own doc
+  comment that the text is derived from the pattern's published description.
+
+### What was added
+
+No source behaviour. Two suites pin the rule above so a future change cannot quietly
+widen the collection a page is cut out of:
+
+* `tests/all/list_deployment_pattern_version_collection.rs` — over every
+  `(workload, pattern)` pair the catalogue holds and page sizes 1, 2, the line's length
+  and the shape's ceiling: the listing takes ceil(versions / `maxResults`) calls for THAT
+  pattern's line, every entry of every page carries the pair the request named, a filter
+  narrows that same line, and each listed version's three identifiers read it back
+  through the model's `read` (including the version NAMES several patterns share).
+* `tests/all/list_deployment_pattern_version_examined_pass.rs` — a walk that names a
+  different `maxResults` on every call still reports the line once each in order, every
+  continuation fits `NextToken`'s `@length 1..2048`, each call hands back its own, and
+  replaying the walk answers the same versions and the same continuations.
+
+Both read their pages through the crate's one single-page read and its one page walk
+(`tests/all/harness.rs`: `one_page`, `walk_page_list`), which
+`tests/all/list_deployment_pattern_version_page_scope.rs` now also uses instead of its own
+copy of the loop.

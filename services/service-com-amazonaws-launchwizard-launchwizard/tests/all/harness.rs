@@ -299,10 +299,11 @@ pub async fn catalogue(harness: &Harness) -> Vec<String> {
 /// One page of a paginated operation: the items `items_member` carried, and the
 /// continuation token the page handed back (`None` when it handed none).
 ///
-/// The ONE single-page read in this crate, beside [`walk_pages`] which walks every page:
-/// a suite that asserts the token contract itself — that a token comes back exactly while
-/// items remain, and that it resumes where the page ended — reads one page through here
-/// rather than copying the member lookup and the token lookup per suite.
+/// The ONE single-page read in this crate, beside [`walk_page_list`] which walks every
+/// page through it: a suite that asserts the token contract itself — that a token comes
+/// back exactly while items remain, and that it resumes where the page ended — reads one
+/// page through here rather than copying the member lookup and the token lookup per
+/// suite.
 pub async fn one_page(
     harness: &Harness,
     case: &str,
@@ -322,6 +323,74 @@ pub async fn one_page(
     (items, token)
 }
 
+/// One answered page of a walk: the items it carried and the continuation it handed back
+/// (`None` on the page that completed the listing).
+pub struct Page {
+    pub items: Vec<Value>,
+    pub token: Option<String>,
+}
+
+/// How many pages a walk may take before a suite calls the listing non-terminating.
+const MAX_WALK_PAGES: usize = 64;
+
+/// Walk every page of a paginated operation, naming `sizes[call % sizes.len()]` as each
+/// call's `maxResults` (`None` names no page size at all), and hand back the PAGES in the
+/// order they were answered.
+///
+/// The ONE page walk in this crate, beside [`one_page`] which reads a single page:
+/// [`walk_pages`] is this walk plus the token contract, and a suite that asserts something
+/// about each page of its own — how many calls the listing took, what each page carried,
+/// which continuations it was handed — reads them through here rather than copying the
+/// loop. Asserts what holds of every page: it carries at most the `maxResults` its call
+/// asked for, and the walk ends on the page that hands back no token.
+pub async fn walk_page_list(
+    harness: &Harness,
+    case: &str,
+    path: &str,
+    base: &Value,
+    items_member: &str,
+    sizes: &[Option<usize>],
+) -> Vec<Page> {
+    assert!(
+        !sizes.is_empty(),
+        "case {case:?}: a walk names a page size per call, or None for no page size"
+    );
+    let mut pages: Vec<Page> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let size = sizes[pages.len() % sizes.len()];
+        let mut request: Map<String, Value> = base
+            .as_object()
+            .cloned()
+            .expect("a paginated request body is an object");
+        if let Some(size) = size {
+            request.insert("maxResults".to_string(), json!(size));
+        }
+        if let Some(token) = &token {
+            request.insert("nextToken".to_string(), json!(token));
+        }
+        let (items, next) = one_page(harness, case, path, Value::Object(request), items_member).await;
+        if let Some(size) = size {
+            assert!(
+                items.len() <= size,
+                "case {case:?}: page {} of {path} held {} items, more than maxResults {size}",
+                pages.len(),
+                items.len()
+            );
+        }
+        token = next.clone();
+        pages.push(Page { items, token: next });
+        assert!(
+            pages.len() < MAX_WALK_PAGES,
+            "case {case:?}: {path} did not terminate after {} pages",
+            pages.len()
+        );
+        if token.is_none() {
+            return pages;
+        }
+    }
+}
+
 /// Walk every page of a paginated operation at `page_size`, returning the items in
 /// order. Asserts the token contract: a token only when items remain, and resumption
 /// exactly where the previous page ended.
@@ -333,46 +402,18 @@ pub async fn walk_pages(
     items_member: &str,
     page_size: usize,
 ) -> Vec<Value> {
-    let mut collected = Vec::new();
-    let mut token: Option<String> = None;
-    let mut pages = 0;
-    loop {
-        let mut request: Map<String, Value> = base
-            .as_object()
-            .cloned()
-            .expect("a paginated request body is an object");
-        request.insert("maxResults".to_string(), json!(page_size));
-        if let Some(token) = &token {
-            request.insert("nextToken".to_string(), json!(token));
+    let pages = walk_page_list(harness, case, path, base, items_member, &[Some(page_size)]).await;
+    let last = pages.len() - 1;
+    for (index, page) in pages.iter().enumerate() {
+        if index == last {
+            continue;
         }
-        let body = harness.ok(case, path, Value::Object(request)).await;
-        let page = body[items_member]
-            .as_array()
-            .unwrap_or_else(|| panic!("case {case:?}: {path} reported no {items_member}: {body}"))
-            .clone();
-        assert!(
-            page.len() <= page_size,
-            "case {case:?}: page {pages} of {path} held {} items, more than maxResults {page_size}",
-            page.len()
+        assert_eq!(
+            page.items.len(),
+            page_size,
+            "case {case:?}: {path} handed back a nextToken after a short page of {} items",
+            page.items.len()
         );
-        collected.extend(page.iter().cloned());
-        pages += 1;
-        assert!(
-            pages < 64,
-            "case {case:?}: {path} did not terminate after {pages} pages"
-        );
-        match body.get("nextToken").and_then(Value::as_str) {
-            Some(next) => {
-                assert_eq!(
-                    page.len(),
-                    page_size,
-                    "case {case:?}: {path} handed back a nextToken after a short page of {} items",
-                    page.len()
-                );
-                token = Some(next.to_string());
-            }
-            None => break,
-        }
     }
-    collected
+    pages.into_iter().flat_map(|page| page.items).collect()
 }

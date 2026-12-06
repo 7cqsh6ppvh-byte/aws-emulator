@@ -3,8 +3,9 @@
 //! @op ListDeploymentPatternVersions
 //!
 //! Pages the versions ONE deployment pattern of the seeded catalogue in
-//! [`crate::state`] publishes, narrowed by the filters the request carries. This is the
-//! ONLY file to touch for this operation.
+//! [`crate::state`] publishes, narrowed by the filters the request carries — the
+//! collection the model's `DeploymentPatternVersion` resource binds this operation to as
+//! its `list`. This is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation would mean "nobody has written it yet"; this operation is
 //! implemented, so it answers no 501 — an absent workload or pattern is the modelled
@@ -156,8 +157,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         let filters = input.filters.unwrap_or_default();
-        // The request is judged BEFORE the store is reached, so no request-sized work
-        // happens while the shared state lock is held.
+        // The request is JUDGED before the store is reached, so a request this handler
+        // refuses never takes the shared state lock at all. What the lock does cover is
+        // the narrowing below: resolving the pattern and deciding, for each version it
+        // publishes, whether the request's filters hold — work proportional to the
+        // seeded catalogue entry and the request's filter count, not to anything that
+        // grows per call.
         //
         // A filter is a name-and-values PAIR, so a filter that names no value to match
         // is refused rather than dropped — dropping it answers a BROADER result set
@@ -209,6 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // version the filters select". Its message is the fixed, identifier-free one a
         // catalogue lookup carries for the kind that is missing, so a caller cannot
         // probe the catalogue through the error channel.
+        //
+        // What a page draws from is the version line of the ONE pattern the request
+        // names: the model binds this operation as the `list` of the
+        // `DeploymentPatternVersion` resource, whose identifiers are the workload, the
+        // pattern and the version, so the collection a page is cut out of is that
+        // pattern's versions and `maxResults` (`@paginated` `pageSize`) bounds how many
+        // of them one page reports.
         let summaries: Vec<DeploymentPatternVersionDataSummary> = {
             let store = state.lock();
             let pattern = store
