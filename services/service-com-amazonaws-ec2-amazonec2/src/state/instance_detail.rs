@@ -67,10 +67,12 @@ pub const METADATA_OPTIONS_STATE_APPLIED: &str = "applied";
 ///
 /// The lower-case word the member's own documentation publishes, which is also the one the
 /// `platform` filter of every instance read documents ("to list only Windows instances, use
-/// `windows`") — the modelled `PlatformValues` spells its enum member `Windows`, which is
-/// the value an IMAGE reports ([`super::IMAGE_PLATFORM_WINDOWS`]), so the two spellings live
-/// one beside the other rather than one being derived from the other by case folding.
-pub const INSTANCE_PLATFORM_WINDOWS: &str = "windows";
+/// `windows`") and the one an IMAGE reports for its own member
+/// ([`super::IMAGE_PLATFORM_WINDOWS`], whose documentation publishes the same word) — so one
+/// platform has ONE spelling wherever this crate reads or writes it, and the spelling the
+/// modelled `PlatformValues` enum carries ([`super::PLATFORM_VALUES_WINDOWS`]) is only
+/// accepted on input.
+pub const INSTANCE_PLATFORM_WINDOWS: &str = super::IMAGE_PLATFORM_WINDOWS;
 
 /// `InstanceMetadataOptionsState`'s `pending`: "the metadata options are being updated and
 /// the instance is not ready to process metadata traffic with the new selection"

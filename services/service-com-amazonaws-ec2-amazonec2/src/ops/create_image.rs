@@ -868,11 +868,9 @@ fn snapshot_description(instance_id: &str, image_id: &str) -> String {
 
 /// The code EC2 answers for a block device mapping an image cannot be created with: "a block
 /// device mapping parameter is not valid. The returned message indicates the incorrect
-/// parameter" (EC2 API "Error codes", `InvalidBlockDeviceMapping`).
-///
-/// It lives in this file rather than in `crate::state` for the reason
-/// `crate::ops::register_image`'s own copy does: each operation's block-device validator
-/// words its own refusals, and these are this operation's.
+/// parameter" (EC2 API "Error codes", `InvalidBlockDeviceMapping`) — the one refusal of a bad
+/// mapping this crate has ([`crate::state::invalid_block_device_mapping`]), worded here with
+/// what this operation's own validator found.
 fn invalid_block_device_mapping(message: impl Into<String>) -> CreateImageError {
-    crate::scaffolded::Scaffolded::service_error("InvalidBlockDeviceMapping", 400, message)
+    crate::state::invalid_block_device_mapping(message)
 }

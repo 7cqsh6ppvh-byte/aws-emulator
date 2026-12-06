@@ -18,8 +18,8 @@ use ec2::ops::types::{
     ImageWatermark, InstanceTypeItem, InstanceTypeSpecification, ProductCode, StateReason, Tag,
 };
 use ec2::state::{
-    AMAZON_IMAGE_OWNER_ID, ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_STATE_DISABLED,
-    ImageSpec, image_is_free_tier_eligible, published_image_specs,
+    AMAZON_IMAGE_OWNER_ID, ComAmazonawsEc2Amazonec2State as Ec2State, IMAGE_PLATFORM_WINDOWS,
+    IMAGE_STATE_DISABLED, ImageSpec, image_is_free_tier_eligible, published_image_specs,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -207,7 +207,7 @@ fn seeded_specs(account: &str) -> Vec<ImageSpec> {
         ImageSpec {
             name: "app-windows-image".to_string(),
             description: "The account's own Windows image".to_string(),
-            platform: Some("Windows".to_string()),
+            platform: Some(IMAGE_PLATFORM_WINDOWS.to_string()),
             owner_id: account.to_string(),
             ..ImageSpec::default()
         },
@@ -529,27 +529,38 @@ async fn the_newest_image_matching_a_name_pattern_can_be_launched() {
 
     // Rows: the minimal and the standard Amazon Linux 2023 variants, both architectures,
     // an Amazon Linux 2 build and a Windows base image — with the published name the
-    // newest build of each carries.
+    // newest build of each carries. The Amazon Linux 2 family is republished on a rolling
+    // schedule, so the build its public parameters resolve to carries the build date that
+    // schedule gives it: that row's expected name is read off the catalog the service
+    // publishes rather than written out here, which is also the one place that says which
+    // variant of the family is the newest of a release.
+    let newest_al2_x86_64_gp2 = ec2::state::published_image_specs()
+        .into_iter()
+        .filter(|spec| {
+            spec.name.starts_with("amzn2-ami-")
+                && spec.name.ends_with("-x86_64-gp2")
+                && spec.deprecation_time.is_none()
+        })
+        .max_by(|left, right| left.creation_date.cmp(&right.creation_date))
+        .map(|spec| spec.name)
+        .expect("the catalog publishes an Amazon Linux 2 x86_64 gp2 build");
     let cases = [
         (
             "al2023-ami-minimal-*-x86_64",
-            "al2023-ami-minimal-2023.8.20251104.0-kernel-6.18-x86_64",
+            "al2023-ami-minimal-2023.8.20251104.0-kernel-6.18-x86_64".to_string(),
         ),
         (
             "al2023-ami-2023.*-kernel-6.1-x86_64",
-            "al2023-ami-2023.6.20241121.0-kernel-6.1-x86_64",
+            "al2023-ami-2023.6.20241121.0-kernel-6.1-x86_64".to_string(),
         ),
         (
             "al2023-ami-2023.*-arm64",
-            "al2023-ami-2023.8.20251104.0-kernel-6.18-arm64",
+            "al2023-ami-2023.8.20251104.0-kernel-6.18-arm64".to_string(),
         ),
-        (
-            "amzn2-ami-*-x86_64-gp2",
-            "amzn2-ami-kernel-5.10-hvm-2.0.20241113.1-x86_64-gp2",
-        ),
+        ("amzn2-ami-*-x86_64-gp2", newest_al2_x86_64_gp2),
         (
             "Windows_Server-2022-*",
-            "Windows_Server-2022-English-Full-Base-2024.11.13",
+            "Windows_Server-2022-English-Full-Base-2024.11.13".to_string(),
         ),
     ];
 
@@ -657,6 +668,9 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
         spec.name.starts_with("al2023-ami-minimal-") && spec.name.ends_with("-x86_64")
     });
     let sda1_catalog = catalog_names_where(|spec| spec.root_device_name == "/dev/sda1");
+    // The Windows builds of the catalog, read off the one member that says an image is one.
+    let windows_catalog =
+        catalog_names_where(|spec| spec.platform.as_deref() == Some(IMAGE_PLATFORM_WINDOWS));
     let instance_store_catalog =
         catalog_names_where(|spec| spec.root_device_type == "instance-store");
     let paravirtual_catalog =
@@ -693,14 +707,11 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             vec!["legacy-i386-image"],
         ),
         (
-            // Both published Windows AMIs — the plain one and the NitroTPM-preconfigured
-            // build — restore their root volume at the Windows root device name.
+            // Every published Windows AMI — the NitroTPM-preconfigured builds included —
+            // restores its root volume at the Windows root device name.
             "block-device-mapping.device-name",
             vec!["/dev/sda1".into()],
-            vec![
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-            ],
+            borrowed(&windows_catalog),
         ),
         ("block-device-mapping.device-name", vec!["/dev/sdh".into()], vec![]),
         (
@@ -714,13 +725,10 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             vec!["Windows_Server-2022-English-Full-Base-2024.11.13"],
         ),
         (
-            // Both published Windows AMIs restore a 30 GiB root volume.
+            // Every published Windows AMI restores a 30 GiB root volume.
             "block-device-mapping.volume-size",
             vec!["30".into()],
-            vec![
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-            ],
+            borrowed(&windows_catalog),
         ),
         (
             "block-device-mapping.volume-type",
@@ -746,8 +754,9 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             ],
         ),
         (
-            // Both published Windows AMIs are builds of the same release, so they carry the
-            // same `CreationDate`.
+            // The plain and the NitroTPM-preconfigured builds of the same Windows release are
+            // published minutes apart in one publication, so those two carry the same
+            // `CreationDate` while the other releases carry their own.
             "creation-date",
             vec!["2024-11-13T07:36:19.000Z".into()],
             vec![
@@ -880,25 +889,18 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             vec![PARTNER_ACCOUNT.into()],
             vec!["partner-public-image"],
         ),
-        // The member carries the modelled `PlatformValues` value, the filter documents the
-        // lowercase spelling, and either selects the Windows images.
+        // The member carries the lower-case word its own documentation publishes, the
+        // spelling the modelled `PlatformValues` enum carries selects the same images, and
+        // either selects every Windows image.
         (
             "platform",
             vec!["windows".into()],
-            vec![
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-                "app-windows-image",
-            ],
+            borrowed_with(&windows_catalog, &["app-windows-image"]),
         ),
         (
             "platform",
             vec!["Windows".into()],
-            vec![
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-                "app-windows-image",
-            ],
+            borrowed_with(&windows_catalog, &["app-windows-image"]),
         ),
         (
             "product-code",
@@ -912,13 +914,10 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
         ),
         (
             // Amazon publishes a parameter per Windows AMI family, the NitroTPM-preconfigured
-            // build included.
+            // builds included.
             "public-ssm-parameter-name",
             vec!["/aws/service/ami-windows-latest/*".into()],
-            vec![
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-            ],
+            borrowed(&windows_catalog),
         ),
         (
             "ramdisk-id",

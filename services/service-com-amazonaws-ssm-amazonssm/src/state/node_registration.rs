@@ -381,6 +381,12 @@ impl ManagedInstance {
         // The id the node registers under is also the id of the resource it reports as its
         // source, so it is taken before the record is opened with it.
         let source_id = self.id.clone();
+        // "The value of the EC2 `Name` tag associated with the node. If a `Name` tag hasn't
+        // been applied to the node, this value is blank" (`InstanceProperty$Name`): read off
+        // the instance's own tags — which ARE this node's tags — before they are moved onto
+        // the record, so the name a client joins Systems Manager's view of a machine to
+        // Amazon EC2's own by is the tag `DescribeInstances` reports.
+        let name_tag = self.tags.get(EC2_NAME_TAG).cloned();
         let mut node =
             ManagedNodeRecord::registering(self.id, RESOURCE_TYPE_EC2_INSTANCE, self.registered_at);
         node.registered_from_instance = true;
@@ -410,6 +416,13 @@ impl ManagedInstance {
         reported.computer_name = Some(self.computer_name);
         reported.instance_state = Some(NODE_STATUS_ACTIVE.to_string());
         reported.instance_type = Some(self.instance_type);
+        reported.name = name_tag;
+        // "The instance profile attached to the node. If an instance profile isn't attached to
+        // the node, this value is blank" (`InstanceProperty$InstanceRole`): the profile
+        // itself, named the way Amazon EC2 reports it on the instance
+        // (`IamInstanceProfile$Arn`) — the ROLE that profile carries is the member beside it
+        // (`$IamRole`), so the two name different resources rather than two spellings of one.
+        reported.instance_role = Some(self.profile_arn);
         reported.key_name = self.key_name;
         reported.architecture = Some(self.architecture);
         reported.launch_time = Some(crate::state::wire_instant(self.launch_time));
@@ -451,6 +464,11 @@ fn agent_reaches_service(
     group_ids.is_empty()
         || store.security_groups_admit_outbound(&group_ids, AGENT_PROTOCOL, AGENT_ENDPOINT_PORT)
 }
+
+/// The tag key whose value an instance's NAME is: "the value of the EC2 `Name` tag associated
+/// with the node" (`InstanceProperty$Name`) is the value of the tag every console and client
+/// names a resource by.
+const EC2_NAME_TAG: &str = "Name";
 
 /// The NAME Amazon EC2 published the image `instance` was launched from under, or `None` for
 /// an instance launched from no image, from one this store no longer holds, or from one

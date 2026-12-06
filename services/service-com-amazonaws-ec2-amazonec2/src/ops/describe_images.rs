@@ -122,11 +122,11 @@ use super::types::*;
 use crate::state::{
     ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, IMAGE_OWNER_ALIASES, IMAGE_PLATFORM_WINDOWS,
     IMAGE_STATE_DISABLED, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_PAGE_SIZE,
-    MAX_RESOURCE_IDS, OWNER_SELF, aws_account_id_is_well_formed, decode_page_token,
-    dry_run_operation, encode_page_token, filter_value_matches, image_id_is_well_formed,
-    image_is_deprecated, image_is_visible, invalid_ami_id_malformed, invalid_ami_id_not_found,
-    invalid_pagination_token_for, invalid_parameter_value, invalid_user_id_malformed,
-    require_service_state,
+    MAX_RESOURCE_IDS, OWNER_SELF, PLATFORM_VALUES_WINDOWS, aws_account_id_is_well_formed,
+    decode_page_token, dry_run_operation, encode_page_token, filter_value_matches,
+    image_id_is_well_formed, image_is_deprecated, image_is_visible, invalid_ami_id_malformed,
+    invalid_ami_id_not_found, invalid_pagination_token_for, invalid_parameter_value,
+    invalid_user_id_malformed, require_service_state,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -648,15 +648,16 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
         "name" => text(image.name.as_deref()),
         "owner-alias" => text(image.image_owner_alias.as_deref()),
         "owner-id" => text(image.owner_id.as_deref()),
-        // The member carries the modelled `PlatformValues` value (`Windows`), while the
-        // filter's own documentation publishes it as `windows`, so an image answers the
-        // filter with both spellings and either value selects it.
+        // The member reports the lower-case word its own documentation publishes
+        // ([`IMAGE_PLATFORM_WINDOWS`]), and the spelling the modelled `PlatformValues` enum
+        // carries selects the image as well, so a caller that took the word off the model
+        // rather than off a report still finds the Windows images.
         "platform" => image
             .platform
             .as_deref()
             .map(|platform| {
                 if platform == IMAGE_PLATFORM_WINDOWS {
-                    vec![platform.to_string(), platform.to_lowercase()]
+                    vec![platform.to_string(), PLATFORM_VALUES_WINDOWS.to_string()]
                 } else {
                     vec![platform.to_string()]
                 }

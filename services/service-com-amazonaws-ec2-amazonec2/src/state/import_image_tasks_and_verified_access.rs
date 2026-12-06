@@ -79,7 +79,12 @@ pub const IMPORT_IMAGE_HYPERVISORS: [&str; 1] = [IMAGE_HYPERVISOR_XEN];
 
 /// The operating systems `ImportImage` accepts: "Valid values: Windows | Linux"
 /// (`ImportImageRequest$Platform`).
-pub const IMPORT_IMAGE_PLATFORMS: [&str; 2] = ["Linux", IMAGE_PLATFORM_WINDOWS];
+pub const IMPORT_IMAGE_PLATFORMS: [&str; 2] = ["Linux", IMPORT_IMAGE_PLATFORM_WINDOWS];
+
+/// The Windows value of that sentence — the operating system an import NAMES, spelled the
+/// way `ImportImageRequest$Platform` publishes it, which is not the word the AMI the import
+/// creates reports for `Image$Platform` ([`IMAGE_PLATFORM_WINDOWS`]).
+pub const IMPORT_IMAGE_PLATFORM_WINDOWS: &str = "Windows";
 
 /// The license type that replaces the source-system license: "Specify AWS to replace the
 /// source-system license with an Amazon Web Services license" (`ImportImageRequest$LicenseType`).
@@ -549,7 +554,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// (`ImportImageRequest$TagSpecifications`) tags the task, not the image.
     pub(super) fn imported_image_spec(&self, task_id: &str) -> Option<ImageSpec> {
         let record = self.import_image_tasks.get(task_id)?;
-        let windows = record.view.platform.as_deref() == Some(IMAGE_PLATFORM_WINDOWS);
+        let windows = record.view.platform.as_deref() == Some(IMPORT_IMAGE_PLATFORM_WINDOWS);
         let defaults = ImageSpec::default();
         let default_architecture = defaults.architecture.clone();
         let root_volume_size = record
@@ -573,7 +578,10 @@ impl ComAmazonawsEc2Amazonec2State {
                 .architecture
                 .clone()
                 .unwrap_or(default_architecture),
-            platform: record.view.platform.clone().filter(|_| windows),
+            // The AMI reports the platform through `Image$Platform`, whose value is the
+            // lower-case word that member publishes — the import's own capitalised
+            // `Platform` names the operating system, it is not the value the image carries.
+            platform: windows.then(|| IMAGE_PLATFORM_WINDOWS.to_string()),
             platform_details: if windows {
                 PLATFORM_DETAILS_WINDOWS.to_string()
             } else {

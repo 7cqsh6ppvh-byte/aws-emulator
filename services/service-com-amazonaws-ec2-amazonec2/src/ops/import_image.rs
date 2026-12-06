@@ -200,10 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             ImportImageTaskRecord, import_image_task_payload_bytes, require_service_state, tag_list,
             unresolvable_snapshot_id, validate_tag_size, resource_count_exceeded,
-            BOOT_MODE_UEFI_PREFERRED, IMAGE_PLATFORM_WINDOWS, IMPORT_DISK_IMAGE_FORMATS,
+            BOOT_MODE_UEFI_PREFERRED, IMPORT_DISK_IMAGE_FORMATS,
             IMPORT_IMAGE_ARCHITECTURES, IMPORT_IMAGE_HYPERVISORS,
             IMPORT_IMAGE_LICENSE_TYPE_AWS, IMPORT_IMAGE_LICENSE_TYPE_BYOL,
-            IMPORT_IMAGE_LICENSE_TYPES, IMPORT_IMAGE_PLATFORMS,
+            IMPORT_IMAGE_LICENSE_TYPES, IMPORT_IMAGE_PLATFORMS, IMPORT_IMAGE_PLATFORM_WINDOWS,
             IMPORT_IMAGE_TASK_ID_PREFIX, IMPORT_IMAGE_TASK_TAGGABLE_RESOURCE,
             IMPORT_TASK_STATE_ACTIVE, IMPORT_TASK_STATUS_MESSAGE_CONVERTING,
             MAX_CLIENT_TOKEN_CHARS, MAX_IMPORT_DISK_CONTAINERS,
@@ -427,7 +427,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // platform leaves it for the import to determine, and the task reports none.
         let license_type = input.license_type.clone().or_else(|| {
             match input.platform.as_deref() {
-                Some(IMAGE_PLATFORM_WINDOWS) => Some(IMPORT_IMAGE_LICENSE_TYPE_AWS.to_string()),
+                Some(IMPORT_IMAGE_PLATFORM_WINDOWS) => {
+                    Some(IMPORT_IMAGE_LICENSE_TYPE_AWS.to_string())
+                }
                 Some(_) => Some(IMPORT_IMAGE_LICENSE_TYPE_BYOL.to_string()),
                 None => None,
             }

@@ -35,7 +35,12 @@ use crate::query_wire::{element, elements, opt_element};
 const CLASSIC_VERSION: &str = "2012-06-01";
 
 /// An id of the right form that names no subnet of the account.
-const ABSENT_SUBNET: &str = "subnet-00000000000000090";
+///
+/// At the TOP of the identifier run the long id form carries, so it stays an id of no
+/// resource however many the account has: Amazon EC2 numbers its resources from one counter,
+/// so a value just above the ids a fresh account's own records happen to reach is one a later
+/// create can be handed.
+const ABSENT_SUBNET: &str = "subnet-0fffffffffffffff0";
 
 /// Drive one awsQuery action against the Classic model, on the signing name its front door
 /// claims.

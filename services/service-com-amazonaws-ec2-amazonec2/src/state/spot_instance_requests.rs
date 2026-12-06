@@ -187,8 +187,10 @@ pub const MONITORING_STATE_DISABLING: &str = "disabling";
 /// `RIProductDescription` catalog.
 pub const PRODUCT_DESCRIPTION_LINUX_UNIX: &str = "Linux/UNIX";
 
-/// The product description of a Spot request for a Windows AMI, from the same sentence.
-pub const PRODUCT_DESCRIPTION_WINDOWS: &str = IMAGE_PLATFORM_WINDOWS;
+/// The product description of a Spot request for a Windows AMI, from the same sentence —
+/// the capitalised word that catalog publishes, which is a value of its own rather than the
+/// platform an image or an instance reports.
+pub const PRODUCT_DESCRIPTION_WINDOWS: &str = "Windows";
 
 /// EC2's code for a Spot Instance request id no request of the account has.
 pub const INVALID_SPOT_INSTANCE_REQUEST_ID_NOT_FOUND: &str =

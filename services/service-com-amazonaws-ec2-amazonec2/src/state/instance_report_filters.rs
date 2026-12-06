@@ -354,16 +354,17 @@ impl ComAmazonawsEc2Amazonec2State {
             // (`DescribeInstancesRequest$Filters`): answered off the value the instance
             // REPORTS for the member ([`INSTANCE_PLATFORM_WINDOWS`]), which is that same
             // word, so the filter and the report cannot disagree. The spelling the modelled
-            // enum carries ([`IMAGE_PLATFORM_WINDOWS`]) selects the instance as well, the way
-            // `DescribeImages` answers the same filter with both spellings, so a caller that
-            // took the value off an image's own report still finds the instances it launched.
+            // `PlatformValues` enum carries ([`PLATFORM_VALUES_WINDOWS`]) selects the
+            // instance as well, the way `DescribeImages` answers the same filter with both
+            // spellings, so a caller that took the value off the model still finds the
+            // instances it launched.
             "platform" => Some(
                 reported
                     .platform
                     .iter()
                     .flat_map(|platform| {
                         if platform == INSTANCE_PLATFORM_WINDOWS {
-                            vec![platform.clone(), IMAGE_PLATFORM_WINDOWS.to_string()]
+                            vec![platform.clone(), PLATFORM_VALUES_WINDOWS.to_string()]
                         } else {
                             vec![platform.clone()]
                         }

@@ -132,8 +132,10 @@ const ECS_AL2023_X86_64_SOURCE_IMAGE: &str = "al2023-ami-2023.8.20251104.0-kerne
 const ECS_AL2023_ARM64_SOURCE_IMAGE: &str = "al2023-ami-2023.8.20251104.0-kernel-6.18-arm64";
 
 /// The base Amazon Linux 2 image the ECS-optimized x86 builds of that family are built from:
-/// the family's own last base build of this catalog ([`super::published_amazon_linux`]), that
-/// family having reached the end of its standard support.
+/// the frozen base build this catalog keeps for them
+/// ([`super::published_amazon_linux::previous_amazon_linux_2_base_image`]) — a container-host
+/// image published at a fixed instant was built from the base build that was current then,
+/// not from whichever build the family's public parameter resolves to today.
 const ECS_AL2_X86_64_SOURCE_IMAGE: &str = "amzn2-ami-hvm-2.0.20241113.1-x86_64-gp2";
 
 /// The same for 64-bit Arm.

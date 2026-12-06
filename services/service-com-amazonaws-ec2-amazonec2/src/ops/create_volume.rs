@@ -562,11 +562,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own mapping), and a request that names neither member has no size to create with.
         let size = match (input.size, snapshot_size) {
             (Some(size), Some(snapshot_size)) if size < snapshot_size => {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "Volume of size {size}GB is smaller than snapshot '{snapshot_id}', \
-                     expect size >= {snapshot_size}GB",
-                    snapshot_id = input.snapshot_id.as_deref().unwrap_or_default(),
-                )));
+                return Err(Scaffolded::invalid_parameter_value(
+                    crate::state::volume_smaller_than_snapshot_message(
+                        size,
+                        input.snapshot_id.as_deref().unwrap_or_default(),
+                        snapshot_size,
+                    ),
+                ));
             }
             (Some(size), _) => size,
             (None, Some(snapshot_size)) => snapshot_size,

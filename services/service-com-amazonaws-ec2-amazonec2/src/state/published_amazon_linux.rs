@@ -202,10 +202,76 @@ fn amazon_linux_specs() -> Vec<ImageSpec> {
 // Amazon Linux 2: `amzn2-ami-…`
 // ---------------------------------------------------------------------------
 
-/// The Amazon Linux 2 release every `amzn2-ami-*` row below is a build of.
-const AL2_RELEASE: &str = "2.0.20241113.1";
+/// How long before the catalog is seeded the Amazon Linux 2 release its public parameters
+/// resolve to was built.
+///
+/// RELATIVE rather than a calendar date, for the reason the catalog's superseded builds are
+/// ([`super::images_and_zone_facts::AL2_OLDER_BUILD_DAYS_AGO`]): a published family is
+/// republished on a rolling schedule and AWS's own dates move with it, so the build a client
+/// resolves through a family's parameter is always NEWER than the builds the catalog
+/// publishes as superseded, however long this emulator's clock has advanced. It is the
+/// shortest of those ages, and still further back than the instant the family's standard
+/// support ended ([`super::images_and_zone_facts::AL2_SUPPORT_ENDED_DAYS_AGO`]), so no build
+/// of it was published after the support it was published under had ended.
+pub(super) const AMAZON_LINUX_2_BUILD_DAYS_AGO: u64 = 150;
 
-/// The kernel version an Amazon Linux 2 name that pins none is built on \u2014 the family's
+/// The day that release was built, truncated to the start of the UTC day so the build date
+/// its version carries is exactly the date every one of its builds reports.
+fn al2_build_day() -> std::time::SystemTime {
+    super::images_and_zone_facts::rolling_catalog_date(AMAZON_LINUX_2_BUILD_DAYS_AGO)
+}
+
+/// The Amazon Linux 2 release every `amzn2-ami-*` row below is a build of: an Amazon Linux 2
+/// version spells a release `2.0.<build date>.<build>`, so the version names the day
+/// [`al2_build_day`] gives it.
+fn al2_release() -> String {
+    format!(
+        "2.0.{}.1",
+        super::images_and_zone_facts::published_build_date(al2_build_day())
+    )
+}
+
+/// The Amazon Linux 2 release the catalog's last FROZEN base builds are of
+/// ([`previous_amazon_linux_2_base_image`]), with the day it was built.
+///
+/// A fixed release, because the container-host images built FROM it are published at fixed
+/// instants too ([`super::published_image_metadata`]): a build published then was built from
+/// the base build that was current then.
+const AL2_FROZEN_RELEASE: &str = "2.0.20241113.1";
+
+/// The day [`AL2_FROZEN_RELEASE`] was built, which its version carries.
+const AL2_FROZEN_RELEASE_DAY: &str = "2024-11-13";
+
+/// One of the catalog's last frozen Amazon Linux 2 base builds: the `gp2` build of
+/// [`AL2_FROZEN_RELEASE`] for `architecture`, published at `time_of_day` on the day that
+/// release was built.
+///
+/// Published like every other row of the family — public, Amazon-owned, EBS-backed — and
+/// carrying NO public Systems Manager parameter: a family's alias resolves to its current
+/// build ([`AL2_VARIANTS`]), and this is the build the ECS-optimized images of the family
+/// name as the base they were built from.
+pub(super) fn previous_amazon_linux_2_base_image(
+    architecture: &str,
+    time_of_day: &str,
+) -> ImageSpec {
+    let (root_volume_type, root_device_type) = root_device(FORM_GP2);
+    ImageSpec {
+        description: format!(
+            "Amazon Linux 2 AMI {AL2_FROZEN_RELEASE} {architecture} HVM {FORM_GP2}"
+        ),
+        boot_mode: Some(hvm_boot_mode(architecture, false)),
+        root_volume_type: root_volume_type.to_string(),
+        root_device_type: root_device_type.to_string(),
+        root_device_name: root_device_name(root_device_type),
+        ..published_amazon_image(
+            &format!("amzn2-ami-hvm-{AL2_FROZEN_RELEASE}-{architecture}-{FORM_GP2}"),
+            architecture,
+            &format!("{AL2_FROZEN_RELEASE_DAY}T{time_of_day}.000Z"),
+        )
+    }
+}
+
+/// The kernel version an Amazon Linux 2 name that pins none is built on — the family's
 /// original kernel, which is why Amazon publishes that build under both the unqualified and
 /// the `kernel-4.14` names.
 const AL2_ORIGINAL_KERNEL: &str = "4.14";
@@ -214,105 +280,109 @@ const AL2_ORIGINAL_KERNEL: &str = "4.14";
 const AL2_DEFAULT_KERNEL: &str = "5.10";
 
 /// The `amzn2-ami-*` variants Amazon publishes an alias for:
-/// `(kernel the name pins, minimal, architecture, root-device form, CreationDate)`.
+/// `(kernel the name pins, minimal, architecture, root-device form, time of day it was
+/// built)`.
 ///
 /// The combinations are the published ones rather than every product of the four. All of
-/// them come out of one release, built minutes apart, so a client resolving the family by
-/// name pattern picks the newest build of the variant it asked for.
+/// them come out of one release ([`al2_release`]), built minutes apart on that release's own
+/// day, so a client resolving the family by name pattern picks the newest build of the
+/// variant it asked for.
 const AL2_VARIANTS: &[(Option<&str>, bool, &str, &str, &str)] = &[
-    (None, false, ARCHITECTURE_X86_64, FORM_GP2, "2024-11-13T18:17:12.000Z"),
-    (None, false, ARCHITECTURE_ARM64, FORM_GP2, "2024-11-13T18:19:04.000Z"),
-    (None, false, ARCHITECTURE_X86_64, "ebs", "2024-11-13T18:01:10.000Z"),
-    (None, true, ARCHITECTURE_X86_64, "ebs", "2024-11-13T18:21:48.000Z"),
-    (None, true, ARCHITECTURE_ARM64, "ebs", "2024-11-13T18:02:25.000Z"),
+    (None, false, ARCHITECTURE_X86_64, FORM_GP2, "18:17:12"),
+    (None, false, ARCHITECTURE_ARM64, FORM_GP2, "18:19:04"),
+    (None, false, ARCHITECTURE_X86_64, "ebs", "18:01:10"),
+    (None, true, ARCHITECTURE_X86_64, "ebs", "18:21:48"),
+    (None, true, ARCHITECTURE_ARM64, "ebs", "18:02:25"),
     (
         Some(AL2_ORIGINAL_KERNEL),
         false,
         ARCHITECTURE_X86_64,
         FORM_GP2,
-        "2024-11-13T18:03:41.000Z",
+        "18:03:41",
     ),
     (
         Some(AL2_ORIGINAL_KERNEL),
         false,
         ARCHITECTURE_X86_64,
         "ebs",
-        "2024-11-13T18:04:58.000Z",
+        "18:04:58",
     ),
     (
         Some(AL2_ORIGINAL_KERNEL),
         false,
         ARCHITECTURE_ARM64,
         FORM_GP2,
-        "2024-11-13T18:06:14.000Z",
+        "18:06:14",
     ),
     (
         Some(AL2_ORIGINAL_KERNEL),
         true,
         ARCHITECTURE_X86_64,
         "ebs",
-        "2024-11-13T18:07:30.000Z",
+        "18:07:30",
     ),
     (
         Some(AL2_ORIGINAL_KERNEL),
         true,
         ARCHITECTURE_ARM64,
         "ebs",
-        "2024-11-13T18:08:47.000Z",
+        "18:08:47",
     ),
     (
         Some(AL2_DEFAULT_KERNEL),
         false,
         ARCHITECTURE_X86_64,
         FORM_GP2,
-        "2024-11-13T18:21:48.000Z",
+        "18:21:48",
     ),
     (
         Some(AL2_DEFAULT_KERNEL),
         false,
         ARCHITECTURE_X86_64,
         "ebs",
-        "2024-11-13T18:10:03.000Z",
+        "18:10:03",
     ),
     (
         Some(AL2_DEFAULT_KERNEL),
         false,
         ARCHITECTURE_ARM64,
         FORM_GP2,
-        "2024-11-13T18:11:19.000Z",
+        "18:11:19",
     ),
     (
         Some(AL2_DEFAULT_KERNEL),
         true,
         ARCHITECTURE_X86_64,
         FORM_GP2,
-        "2024-11-13T18:12:36.000Z",
+        "18:12:36",
     ),
     (
         Some(AL2_DEFAULT_KERNEL),
         true,
         ARCHITECTURE_ARM64,
         FORM_GP2,
-        "2024-11-13T18:13:52.000Z",
+        "18:13:52",
     ),
 ];
 
 /// The published Amazon Linux 2 builds, one per [`AL2_VARIANTS`] row.
 fn amazon_linux_2_specs() -> Vec<ImageSpec> {
+    let release = al2_release();
+    let build_day = al2_build_day();
     AL2_VARIANTS
         .iter()
-        .map(|&(kernel, minimal, architecture, form, creation_date)| {
+        .map(|&(kernel, minimal, architecture, form, time_of_day)| {
             let (minimal_name, minimal_description) = minimal_tokens(minimal);
             let kernel_name = kernel.map(|kernel| format!("-kernel-{kernel}")).unwrap_or_default();
             let kernel_description =
                 kernel.map(|kernel| format!("Kernel {kernel} ")).unwrap_or_default();
             let (root_volume_type, root_device_type) = root_device(form);
             let name = format!(
-                "amzn2-ami{minimal_name}{kernel_name}-hvm-{AL2_RELEASE}-{architecture}-{form}"
+                "amzn2-ami{minimal_name}{kernel_name}-hvm-{release}-{architecture}-{form}"
             );
             ImageSpec {
                 description: format!(
-                    "Amazon Linux 2 {kernel_description}AMI {AL2_RELEASE} {architecture} HVM \
+                    "Amazon Linux 2 {kernel_description}AMI {release} {architecture} HVM \
                      {form}{minimal_description}"
                 ),
                 boot_mode: Some(hvm_boot_mode(architecture, false)),
@@ -322,7 +392,11 @@ fn amazon_linux_2_specs() -> Vec<ImageSpec> {
                 public_ssm_parameter_name: Some(alias(&format!(
                     "amzn2-ami{minimal_name}{kernel_name}-hvm-{architecture}-{form}"
                 ))),
-                ..published_amazon_image(&name, architecture, creation_date)
+                ..published_amazon_image(
+                    &name,
+                    architecture,
+                    &super::images_and_zone_facts::catalog_instant(build_day, time_of_day),
+                )
             }
         })
         .collect()

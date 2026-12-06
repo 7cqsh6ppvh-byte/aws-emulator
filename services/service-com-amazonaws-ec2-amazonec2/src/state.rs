@@ -2331,6 +2331,13 @@ pub use direct_api_snapshots::*;
 pub mod published_snapshots;
 pub use published_snapshots::*;
 
+/// The size a volume RESTORED FROM A SNAPSHOT has to have — the one rule every path that
+/// creates such a volume holds to, and the sentence EC2 refuses a smaller one with — in a
+/// module of its own, re-exported so a handler reaches them as `crate::state::<item>` like
+/// every other primitive here.
+pub mod volume_snapshot_sizes;
+pub use volume_snapshot_sizes::*;
+
 /// The STORAGE TIER of one snapshot — the archive or restore action last asked for it and the
 /// tier that action leaves it in — in a module of its own, re-exported so a handler reaches
 /// them as `crate::state::<item>` like every other primitive here.
@@ -3402,6 +3409,12 @@ mod images_and_zone_facts;
 /// declares is re-exported below.
 mod published_amazon_linux;
 pub use published_amazon_linux::*;
+/// The Windows Server images Amazon publishes and the public Systems Manager parameter name
+/// each one's id is published under — the POPULATION of the `ami-windows-latest` alias
+/// namespace, in a file of its own rather than as more rows of `images_and_zone_facts`.
+/// Everything it declares is re-exported below.
+mod published_windows_server;
+pub use published_windows_server::*;
 /// The third-party enterprise Linux distributions AWS publishes public AMIs of beside its
 /// own — the rows of the catalog a client resolves by owner and name pattern rather than
 /// through a public parameter alias. Everything it declares is re-exported below.

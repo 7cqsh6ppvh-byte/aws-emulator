@@ -484,15 +484,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The code EC2 answers for a block device mapping it cannot use: "a block device mapping
-/// parameter is not valid. The returned message indicates the incorrect parameter" (EC2 API
-/// "Error codes", `InvalidBlockDeviceMapping`).
-///
-/// It lives in this file rather than in `crate::state` because `RegisterImage` is the only
-/// operation of this crate that answers it, the same reason
-/// `crate::ops::describe_image_attribute::CLIENT_AUTH_FAILURE` lives in its own operation's
-/// file.
-const INVALID_BLOCK_DEVICE_MAPPING: &str = "InvalidBlockDeviceMapping";
 
 /// The code EC2's block-device-mapping validator answers for a well-formed snapshot id no
 /// snapshot of the account has: `InvalidSnapshotID.NotFound`, which is what AWS answered the
@@ -540,11 +531,12 @@ fn unresolvable_mapping_snapshot_id(snapshot_id: &str) -> RegisterImageError {
     )
 }
 
-/// Refuse a block device mapping the AMI cannot be registered with: HTTP 400
-/// [`INVALID_BLOCK_DEVICE_MAPPING`], with `message` naming the mapping and what about it is
-/// wrong — "the returned message indicates the incorrect parameter".
+/// Refuse a block device mapping the AMI cannot be registered with: the code and status
+/// every operation of this crate answers a bad mapping with
+/// ([`crate::state::invalid_block_device_mapping`]), with `message` naming the mapping and
+/// what about it is wrong — "the returned message indicates the incorrect parameter".
 fn invalid_block_device_mapping(message: impl Into<String>) -> RegisterImageError {
-    crate::scaffolded::Scaffolded::service_error(INVALID_BLOCK_DEVICE_MAPPING, 400, message)
+    crate::state::invalid_block_device_mapping(message)
 }
 
 /// The block device mappings the AMI is registered with: the `requested` ones, each resolved
@@ -639,11 +631,13 @@ fn registered_mappings<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 // "You can specify a volume size that is equal to or larger than the
                 // snapshot size."
                 (Some(requested_size), Some(snapshot_size)) if requested_size < snapshot_size => {
-                    return Err(invalid_block_device_mapping(format!(
-                        "Volume of size {requested_size}GB is smaller than snapshot \
-                         '{snapshot_id}', expect size >= {snapshot_size}GB",
-                        snapshot_id = ebs.snapshot_id.as_deref().unwrap_or_default(),
-                    )));
+                    return Err(invalid_block_device_mapping(
+                        state::volume_smaller_than_snapshot_message(
+                            requested_size,
+                            ebs.snapshot_id.as_deref().unwrap_or_default(),
+                            snapshot_size,
+                        ),
+                    ));
                 }
                 // "If you specify a snapshot, the default is the snapshot size."
                 (None, Some(snapshot_size)) => ebs.volume_size = Some(snapshot_size),

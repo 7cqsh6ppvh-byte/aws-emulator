@@ -1029,9 +1029,19 @@ pub const IMDS_SUPPORT_V2: &str = "v2.0";
 pub const IMAGE_TPM_SUPPORT_V2: &str = "v2.0";
 
 /// "This value is set to `windows` for Windows AMIs; otherwise, it is blank"
-/// (`Image$Platform`), whose modelled `PlatformValues` enum publishes the single value
-/// `Windows` — so that is the value a stored image carries.
-pub const IMAGE_PLATFORM_WINDOWS: &str = "Windows";
+/// (`Image$Platform`): the LOWER-CASE word the member's own documentation publishes, which
+/// is the value EC2 reports on the wire and the one every "is this a Windows node"
+/// derivation compares against — the same word an INSTANCE reports for its own platform
+/// ([`super::INSTANCE_PLATFORM_WINDOWS`]), so one platform has one spelling wherever this
+/// crate reads or writes it.
+pub const IMAGE_PLATFORM_WINDOWS: &str = "windows";
+
+/// The spelling the modelled `PlatformValues` enum carries for that same platform
+/// ([`crate::ops::types::PLATFORM_VALUES_VALUES`]), which is NOT the value reported for the
+/// member: it is accepted beside [`IMAGE_PLATFORM_WINDOWS`] wherever a caller may have
+/// taken the word off the model rather than off a report, so a `platform` filter spelled
+/// either way selects the same resources.
+pub const PLATFORM_VALUES_WINDOWS: &str = "Windows";
 
 /// The `PlatformDetails` of a Linux image: "the platform details associated with the
 /// billing code of the AMI" (`Image$PlatformDetails`).
@@ -2507,22 +2517,25 @@ pub(super) fn published_amazon_image(name: &str, architecture: &str, creation_da
 }
 
 /// How long before the catalog is seeded Amazon Linux 2's standard support ended — the
-/// instant every Amazon Linux 2 build of the catalog carries as its `DeprecationTime`.
+/// instant every deprecated Amazon Linux 2 build of the catalog carries as its
+/// `DeprecationTime`.
 ///
 /// CHOSEN, and relative rather than a calendar date, so the catalog always holds an image
 /// that IS deprecated: a client auditing deprecation reads the contrast between an image
 /// `DescribeImages` leaves out and one `IncludeDeprecated` brings back, and a fixed date
 /// either has not been reached yet or recedes without bound as this emulator's clock
-/// advances. It is before every build below, so no build is published after the support it
-/// was published under had ended.
+/// advances. It falls after every build that carries it, so no such build was published
+/// after the support it was published under had ended.
 pub(super) const AL2_SUPPORT_ENDED_DAYS_AGO: u64 = 120;
 
-/// How long before the catalog is seeded the older of its two Amazon Linux 2 builds was
-/// published — the age of a build still in wide use when its family's support ended, so a
-/// deprecation audit has a build of a realistic age to read.
+/// How long before the catalog is seeded the older of its two SUPERSEDED Amazon Linux 2
+/// builds was published — the age of a build still in wide use when its family's support
+/// ended, so a deprecation audit has a build of a realistic age to read.
 pub(super) const AL2_OLDER_BUILD_DAYS_AGO: u64 = 450;
 
-/// The same for the newer of the two, published later in that family's life.
+/// The same for the newer of the two, published later in that family's life — and still
+/// further back than the build the family's public parameter resolves to
+/// ([`super::AMAZON_LINUX_2_BUILD_DAYS_AGO`]).
 pub(super) const AL2_NEWER_BUILD_DAYS_AGO: u64 = 390;
 
 /// The seconds in a day, for the catalog's relative build dates.
@@ -2590,6 +2603,18 @@ pub(super) fn published_build_date(at: SystemTime) -> String {
 /// The characters of the date part of an ISO 8601 UTC rendering (`YYYY-MM-DD`).
 pub(super) const ISO8601_DATE_WIDTH: usize = 10;
 
+/// The DAY of `at` at `time_of_day` (`HH:MM:SS`), as the ISO 8601 UTC rendering an image
+/// reports its `CreationDate` in.
+///
+/// One release's variants are built minutes apart, so a catalog row whose build DAY is
+/// computed rather than written out still carries the time of day that variant was built at —
+/// which is what keeps "the newest `CreationDate` of the images matching a name pattern"
+/// picking the same build of a release on every run.
+pub(super) fn catalog_instant(at: SystemTime, time_of_day: &str) -> String {
+    let day: String = iso8601_utc(at).chars().take(ISO8601_DATE_WIDTH).collect();
+    format!("{day}T{time_of_day}.000Z")
+}
+
 /// One deprecated Amazon Linux 2 build of the published catalog, built `days_ago` days
 /// before the catalog was seeded.
 ///
@@ -2599,6 +2624,11 @@ pub(super) const ISO8601_DATE_WIDTH: usize = 10;
 /// `DeprecationTime` is the family's end of standard support
 /// ([`AL2_SUPPORT_ENDED_DAYS_AGO`]), which has passed, so the image is deprecated and
 /// `DescribeImages` leaves it out unless the request asks for deprecated images.
+///
+/// Such a build is SUPERSEDED: it is published further back than the build the family's
+/// public parameter resolves to ([`super::AMAZON_LINUX_2_BUILD_DAYS_AGO`], which is the
+/// shorter of the two ages), so a client comparing the image it runs with the one that
+/// parameter names reads the same order AWS reports.
 pub(super) fn deprecated_amazon_linux_2_image(days_ago: u64) -> ImageSpec {
     let created = rolling_catalog_date(days_ago);
     let version = format!("2.0.{}.0", published_build_date(created));
@@ -2675,58 +2705,28 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
         // with it, so a frozen calendar date would make the catalog's deprecated images
         // arbitrarily old as this emulator's clock advances, and the age a client audits
         // deprecation by ("how long ago was this deprecated build published?") would answer
-        // differently every month. Two builds, because the choice a caller resolving a
-        // deprecated AMI by name pattern has to make is between builds.
+        // differently every month. Both are published FURTHER BACK than the build the
+        // family's public parameter resolves to ([`super::AMAZON_LINUX_2_BUILD_DAYS_AGO`]),
+        // because a superseded build of a family is an earlier build of it. Two builds,
+        // because the choice a caller resolving a deprecated AMI by name pattern has to make
+        // is between builds.
         deprecated_amazon_linux_2_image(AL2_OLDER_BUILD_DAYS_AGO),
         deprecated_amazon_linux_2_image(AL2_NEWER_BUILD_DAYS_AGO),
-        ImageSpec {
-            description: "Microsoft Windows Server 2022 Full Locale English AMI provided by Amazon"
-                .to_string(),
-            platform: Some(IMAGE_PLATFORM_WINDOWS.to_string()),
-            platform_details: PLATFORM_DETAILS_WINDOWS.to_string(),
-            usage_operation: USAGE_OPERATION_WINDOWS.to_string(),
-            boot_mode: Some(BOOT_MODE_UEFI_PREFERRED.to_string()),
-            root_device_name: WINDOWS_ROOT_DEVICE_NAME.to_string(),
-            root_volume_size: WINDOWS_ROOT_VOLUME_SIZE,
-            public_ssm_parameter_name: Some(
-                "/aws/service/ami-windows-latest/Windows_Server-2022-English-Full-Base"
-                    .to_string(),
-            ),
-            ..published_amazon_image(
-                "Windows_Server-2022-English-Full-Base-2024.11.13",
-                "x86_64",
-                "2024-11-13T07:36:19.000Z",
-            )
-        },
-        // The NitroTPM-preconfigured build of that same Windows release: Amazon publishes
-        // one per Windows AMI family under the `TPM-` name prefix, "configured for NitroTPM
-        // support", which is the AMI a client launches to use the virtual trusted platform
-        // module ("NitroTPM", Amazon EC2 User Guide). Its `TpmSupport` is the one value
-        // `TpmSupportValues` publishes ([`IMAGE_TPM_SUPPORT_V2`]) and its boot mode is
-        // `uefi`, because NitroTPM is offered to a UEFI-booting AMI only — so the row
-        // carries what a launch of it has to satisfy rather than only the name.
-        ImageSpec {
-            description: "Microsoft Windows Server 2022 Full Locale English with NitroTPM \
-                          AMI provided by Amazon"
-                .to_string(),
-            platform: Some(IMAGE_PLATFORM_WINDOWS.to_string()),
-            platform_details: PLATFORM_DETAILS_WINDOWS.to_string(),
-            usage_operation: USAGE_OPERATION_WINDOWS.to_string(),
-            boot_mode: Some(BOOT_MODE_UEFI.to_string()),
-            tpm_support: Some(IMAGE_TPM_SUPPORT_V2.to_string()),
-            root_device_name: WINDOWS_ROOT_DEVICE_NAME.to_string(),
-            root_volume_size: WINDOWS_ROOT_VOLUME_SIZE,
-            public_ssm_parameter_name: Some(
-                "/aws/service/ami-windows-latest/TPM-Windows_Server-2022-English-Full-Base"
-                    .to_string(),
-            ),
-            ..published_amazon_image(
-                "TPM-Windows_Server-2022-English-Full-Base-2024.11.13",
-                "x86_64",
-                "2024-11-13T07:36:19.000Z",
-            )
-        },
+        // The last Amazon Linux 2 base builds published under the family's FROZEN release —
+        // the builds the ECS-optimized Amazon Linux 2 images of this catalog are built from
+        // ([`super::published_image_metadata`] publishes each one's name as its
+        // `source_image_name`), which is why the catalog holds them: a container-host image
+        // published at a fixed instant was built from the base build that was current then,
+        // not from whichever build the family's parameter resolves to today. They carry no
+        // public Systems Manager parameter, the way the previous Amazon Linux 2023 builds
+        // above carry none — a family's alias resolves to its current build only.
+        previous_amazon_linux_2_base_image("x86_64", "18:17:12"),
+        previous_amazon_linux_2_base_image("arm64", "18:19:04"),
     ]);
+    // Every Windows AMI family Amazon publishes a public parameter for, one row per published
+    // family ([`super::published_windows_server_specs`]) — the hierarchy a client that cannot
+    // hardcode a Windows AMI id enumerates to find one.
+    specs.extend(super::published_windows_server_specs());
     // The distributions AWS publishes beside its own, discovered by owner and name pattern
     // rather than through an alias hierarchy.
     specs.extend(super::published_distribution_specs());

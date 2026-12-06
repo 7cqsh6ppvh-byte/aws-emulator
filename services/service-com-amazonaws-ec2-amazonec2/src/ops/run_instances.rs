@@ -857,12 +857,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let availability_zone = match (requested_zone_name, requested_zone_id.as_deref()) {
             (Some(requested), _) => {
-                crate::state::availability_zone_of_region(
+                // "Invalid availability zone: [<zone>]" is EC2's own sentence for a launch
+                // into a zone the Region does not have — this operation's recorded wording
+                // rather than the parameter-layer one every other reader of a zone answers
+                // ([`crate::state::availability_zone_of_region`]), so the LOOKUP is shared
+                // and the refusal is this operation's
+                // ([`crate::state::availability_zone_refused_with`]).
+                crate::state::availability_zone_refused_with(
                     &zones,
-                    &region,
-                    "availabilityZone",
                     &requested,
                     |zone| zone.zone_name.as_str(),
+                    || {
+                        crate::state::invalid_parameter_value(format!(
+                            "Invalid availability zone: [{requested}]"
+                        ))
+                    },
                 )?;
                 requested
             }
@@ -1011,6 +1020,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.block_device_mappings.as_deref().unwrap_or_default(),
                 &region,
             );
+            // "You can specify a volume size that is equal to or larger than the snapshot
+            // size" (`EbsBlockDevice$VolumeSize`): every device this launch would create
+            // from a snapshot — the root one the AMI names and each data device the mapping
+            // adds — is held to the one reading of that rule this crate has
+            // ([`crate::state::refuse_volume_smaller_than_its_snapshot`]), so a launch
+            // cannot store an instance whose root volume is too small to hold the image it
+            // boots. Asked HERE, with the devices resolved and before the DryRun arm: a
+            // request whose block device mapping cannot be served is refused for that
+            // whether or not it was only a probe.
+            crate::state::refuse_volume_smaller_than_its_snapshot(
+                &store,
+                &*self.engine,
+                root_block_device
+                    .iter()
+                    .chain(data_block_devices.iter().map(|(_, ebs)| ebs)),
+                ::std::time::Instant::now(),
+                ::std::time::SystemTime::now(),
+            )?;
             (image_id, root_block_device, data_block_devices)
         };
 
