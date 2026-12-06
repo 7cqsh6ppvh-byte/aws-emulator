@@ -4,7 +4,8 @@
 //! linking that places medical-condition mentions in clinical text and links each one to
 //! the ICD-10-CM codes it could refer to, and the asynchronous job family
 //! (`StartICD10CMInferenceJob` / `DescribeICD10CMInferenceJob` /
-//! `ListICD10CMInferenceJobs`) that applies the SAME pass to every document of a submitted
+//! `StopICD10CMInferenceJob` / `ListICD10CMInferenceJobs`) that applies the SAME pass to
+//! every document of a submitted
 //! input folder.
 //!
 //! The rule under test for the synchronous operation is that the answer is computed from
@@ -659,7 +660,9 @@ async fn a_text_outside_the_modelled_length_is_refused() {
 }
 
 // The asynchronous ICD-10-CM inference job family: `StartICD10CMInferenceJob` records and
-// runs a job, `DescribeICD10CMInferenceJob` reports the stored record.
+// runs a job, `DescribeICD10CMInferenceJob` reports the stored record,
+// `StopICD10CMInferenceJob` asks a job that has not finished to stop, and
+// `ListICD10CMInferenceJobs` pages through the family's jobs.
 
 /// The Region the job calls are scoped to, and the one object storage is addressed to: a
 /// call carrying no SigV4 credential scope is scoped to the service's default Region.
@@ -1399,6 +1402,203 @@ async fn repeating_one_icd10cm_submission_names_the_job_it_created() {
         Some("the first submission"),
         "case the first submission: a later submission must leave it untouched, got {properties}"
     );
+}
+
+/// The whole sentence a stop naming a job that had already finished is refused with: fixed
+/// text that echoes nothing of the request, one wording for every job family.
+const JOB_ALREADY_TERMINAL: &str = "Job is already in terminal state.";
+
+/// The whole sentence a request naming a job this family holds no record of is refused
+/// with.
+const JOB_NOT_FOUND: &str = "Could not find specified job.";
+
+/// RULE: a stop of an asynchronous job turns only on whether the job has FINISHED — the
+/// operation "stops an InferICD10CM inference job in progress" — so a job in a non-terminal
+/// status takes the stop, answers with the id of the job it stopped and is then owed
+/// `STOPPED` by the clock, while a job that already reached a terminal status has nothing
+/// left to stop and is refused with the modelled client error, its stored record untouched.
+/// A `JobId` the family holds no job for — one nothing minted, or one another family
+/// minted — is refused as a not-found resource with one fixed sentence that echoes nothing
+/// of the request.
+///
+/// The rows span what the rule generalises over: whether the job has finished, whether the
+/// stop is the first or a repeat of one still pending, and the written form of an id no job
+/// of this family answers for (both ends of the modelled length, the characters the pattern
+/// admits, and an id another family minted).
+#[tokio::test]
+async fn stopping_an_icd10cm_job_depends_only_on_whether_it_has_finished() {
+    let emulator = JobEmulator::new();
+    let case = "a stoppable job";
+    emulator.create_bucket(case, "icd10-stop").await;
+    emulator
+        .put_object(
+            case,
+            "icd10-stop",
+            "input/note.txt",
+            b"Known type 2 diabetes mellitus and asthma.",
+        )
+        .await;
+    let body = job_body(
+        json!({"S3Bucket": "icd10-stop", "S3Key": "input/"}),
+        json!({"S3Bucket": "icd10-stop", "S3Key": "output/"}),
+        vec![("JobName", json!("the job to stop"))],
+    );
+
+    // A stop asked for while the job has not finished is accepted, and the job then ends
+    // STOPPED; a stop that arrives after it finished is refused instead. Which of the two a
+    // given attempt meets is up to the clock, so BOTH are asserted on their own terms
+    // rather than on how fast this machine ran.
+    let job_id = emulator.start_job(case, &body).await;
+    let (status, answer) = call(
+        &emulator.router,
+        "StopICD10CMInferenceJob",
+        &json!({"JobId": job_id.clone()}),
+    )
+    .await;
+    if status == 200 {
+        assert_eq!(
+            answer["JobId"].as_str(),
+            Some(job_id.as_str()),
+            "case {case:?}: an accepted stop answers with the job it stopped, got {answer}"
+        );
+        // The same stop again is the same request: it is accepted too, and the job still
+        // ends STOPPED rather than being stopped twice.
+        let repeat = "the stop repeated while still pending";
+        let (repeat_status, repeat_answer) = call(
+            &emulator.router,
+            "StopICD10CMInferenceJob",
+            &json!({"JobId": job_id.clone()}),
+        )
+        .await;
+        assert!(
+            repeat_status == 200 || repeat_status == 400,
+            "case {repeat:?}: expected the stop to be accepted or refused as finished, got \
+             {repeat_status} {repeat_answer}"
+        );
+        if repeat_status == 400 {
+            assert_eq!(
+                repeat_answer["Message"].as_str(),
+                Some(JOB_ALREADY_TERMINAL),
+                "case {repeat:?}: a repeat is only refused once the job finished, got \
+                 {repeat_answer}"
+            );
+        }
+        let properties = emulator.poll_until_terminal(case, &job_id).await;
+        assert_eq!(
+            properties["JobStatus"].as_str(),
+            Some("STOPPED"),
+            "case {case:?}: a job whose stop was accepted must end STOPPED, got {properties}"
+        );
+    } else {
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a refused stop answers 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_ALREADY_TERMINAL),
+            "case {case:?}: only a finished job is refused, got {answer}"
+        );
+        let properties = emulator.properties(case, &job_id).await;
+        let reported = properties["JobStatus"].as_str().unwrap_or_default();
+        assert!(
+            TERMINAL_STATUSES.contains(&reported),
+            "case {case:?}: a stop is only refused for a job that finished, got {properties}"
+        );
+    }
+
+    // A job that has reached its terminal status has nothing left to stop.
+    let case = "a finished job";
+    let finished = emulator.start_job(case, &body).await;
+    let properties = emulator.poll_until_terminal(case, &finished).await;
+    assert_eq!(
+        properties["JobStatus"].as_str(),
+        Some("COMPLETED"),
+        "case {case:?}: the job must finish before the stop, got {properties}"
+    );
+    let (status, answer) = call(
+        &emulator.router,
+        "StopICD10CMInferenceJob",
+        &json!({"JobId": finished.clone()}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: stopping a finished job is refused, got {status} {answer}"
+    );
+    assert_eq!(
+        answer["__type"].as_str(),
+        Some("InvalidRequestException"),
+        "case {case:?}: expected the modelled client error, got {answer}"
+    );
+    assert_eq!(
+        answer["Message"].as_str(),
+        Some(JOB_ALREADY_TERMINAL),
+        "case {case:?}: expected {JOB_ALREADY_TERMINAL:?}, got {answer}"
+    );
+    // The refused stop left the job exactly as it was.
+    let after = emulator.properties(case, &finished).await;
+    assert_eq!(
+        after, properties,
+        "case {case:?}: a refused stop changes nothing about the job, got {after}"
+    );
+
+    // An id this family holds no job for, including one another family minted. The forms
+    // span what the member's modelled constraints admit (`JobId`, length 1..32, pattern
+    // `^([\p{L}\p{Z}\p{N}_.:/=+\-%@]*)$`).
+    let (status, answer) = call(&emulator.router, "StartPHIDetectionJob", &body).await;
+    assert_eq!(
+        status, 200,
+        "setup: the other family's job must start, got {status} {answer}"
+    );
+    let other_family = answer["JobId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("setup: expected a JobId, got {answer}"))
+        .to_string();
+    let absent: Vec<(&str, String)> = vec![
+        ("an id nothing ever minted", "doesnotexist".to_string()),
+        ("an id at the modelled length maximum", "j".repeat(32)),
+        ("an id at the modelled length minimum", "a".to_string()),
+        (
+            "an id of the characters the pattern admits",
+            "a.b_c:d/e=f+g%h@i 1".to_string(),
+        ),
+        ("an id another family minted", other_family),
+    ];
+    for (case, job_id) in &absent {
+        let (status, answer) = call(
+            &emulator.router,
+            "StopICD10CMInferenceJob",
+            &json!({"JobId": job_id}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {answer}"
+        );
+        assert_eq!(
+            answer["__type"].as_str(),
+            Some("ResourceNotFoundException"),
+            "case {case:?}: expected the modelled not-found error, got {answer}"
+        );
+        assert_eq!(
+            answer["Message"].as_str(),
+            Some(JOB_NOT_FOUND),
+            "case {case:?}: expected {JOB_NOT_FOUND:?}, got {answer}"
+        );
+        // The id itself appears nowhere in the refusal. Checked on the ids distinctive
+        // enough for the containment to mean something: a one-character id is a letter
+        // any sentence may legitimately contain.
+        if job_id.chars().count() > 4 {
+            assert!(
+                !answer["Message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(job_id.as_str()),
+                "case {case:?}: the refusal echoes no part of the request, got {answer}"
+            );
+        }
+    }
 }
 
 /// RULE: each job family keeps its own jobs, so a `JobId` resolves only within the family

@@ -76,6 +76,14 @@ impl CarriesJobNotFound
 }
 
 impl CarriesJobNotFound
+    for crate::ops::stop_icd10_cm_inference_job::StopICD10CMInferenceJobErrorModeled
+{
+    fn job_not_found(error: ResourceNotFoundException) -> Self {
+        Self::ResourceNotFoundException(error)
+    }
+}
+
+impl CarriesJobNotFound
     for crate::ops::describe_snomedct_inference_job::DescribeSNOMEDCTInferenceJobErrorModeled
 {
     fn job_not_found(error: ResourceNotFoundException) -> Self {
