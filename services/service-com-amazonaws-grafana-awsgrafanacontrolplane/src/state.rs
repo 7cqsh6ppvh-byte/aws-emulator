@@ -1228,6 +1228,103 @@ pub fn decimal_id_order(id: &str) -> Option<u64> {
     id.parse().ok()
 }
 
+/// The position a listing of decimal-id records resumes at, or the modelled refusal
+/// of a `nextToken` of some other form.
+///
+/// Every paginated read of such records resumes at a value it put in the token it
+/// handed out — a decimal id — so the resolution is the same for all of them and
+/// lives here ONCE instead of once per handler: `None` resumes nothing (the first
+/// page), an id orders the resume by [`decimal_id_order`], and anything else is a
+/// member value the read cannot honour, which [`not_a_pagination_token`] reports as
+/// the modelled `ValidationException` naming the operation asked.
+pub fn decimal_id_resume(
+    operation: &str,
+    next_token: Option<&str>,
+) -> Result<Option<u64>, ValidationException> {
+    match next_token {
+        None => Ok(None),
+        Some(token) => decimal_id_order(token)
+            .map(Some)
+            .ok_or_else(|| not_a_pagination_token(operation, token)),
+    }
+}
+
+/// A record a listing of this service pages over by its decimal id, and the projection
+/// that listing reports it as.
+///
+/// This is what [`decimal_id_page`] needs of a record, and all that differs between the
+/// listings sharing that rule: the collection walked and the summary pushed.
+pub trait DecimalIdRecord {
+    /// The projection one page of the listing carries.
+    type Summary;
+
+    /// This record's id — the decimal counter value a `nextToken` names it by.
+    fn page_id(&self) -> &str;
+
+    /// This record as the listing reports it.
+    fn to_page_summary(&self) -> Self::Summary;
+}
+
+impl DecimalIdRecord for ServiceAccount {
+    type Summary = ServiceAccountSummary;
+
+    fn page_id(&self) -> &str {
+        &self.id
+    }
+
+    fn to_page_summary(&self) -> Self::Summary {
+        self.to_summary()
+    }
+}
+
+impl DecimalIdRecord for ServiceAccountToken {
+    type Summary = ServiceAccountTokenSummary;
+
+    fn page_id(&self) -> &str {
+        &self.id
+    }
+
+    fn to_page_summary(&self) -> Self::Summary {
+        self.to_summary()
+    }
+}
+
+/// One page of `records`, and the token that resumes after it.
+///
+/// The records are held in the order they were minted, and their ids order by
+/// [`decimal_id_order`], so `resume_at` is the position the page starts at: the first
+/// record at or after it, which is what still serves a page when the record the token
+/// named was deleted meanwhile. The page is cut at `page_size`, and the token is `Some`
+/// only when a record is left after it — the id of the first unserved record — so the
+/// last page of a listing carries none.
+///
+/// Every listing of this service that pages over decimal-id records computes its page
+/// this one way, so the rule lives here ONCE instead of once per handler, beside the
+/// [`decimal_id_resume`] half that resolved the token and the [`page_size`] half that
+/// resolved the cut.
+pub fn decimal_id_page<Record: DecimalIdRecord>(
+    records: &[Record],
+    resume_at: Option<u64>,
+    page_size: usize,
+) -> (Vec<Record::Summary>, Option<String>) {
+    let mut page = Vec::with_capacity(page_size.min(records.len()));
+    let mut next_token = None;
+    for record in records {
+        let id = record.page_id();
+        let before_token = resume_at
+            .is_some_and(|start| decimal_id_order(id).is_some_and(|order| order < start));
+        if before_token {
+            continue;
+        }
+        if page.len() == page_size {
+            next_token = Some(id.to_string());
+            break;
+        }
+        page.push(record.to_page_summary());
+    }
+    (page, next_token)
+}
+
 /// The sort key of a Grafana version: its dot-separated components as numbers.
 ///
 /// A Grafana version is written `major.minor` (`GrafanaVersion` is otherwise an

@@ -22,6 +22,14 @@
 #[path = "workspace_lifecycle/shared_page_size_rule.rs"]
 mod shared_page_size_rule;
 
+/// The decimal-id pagination rule the two service-account listings share, driven through
+/// both of them — `crate::state::decimal_id_resume` and `crate::state::decimal_id_page`
+/// are its one home.
+///
+/// It is a CHILD module of this suite for the same reason as the one above.
+#[path = "workspace_lifecycle/shared_decimal_id_pagination.rs"]
+mod shared_decimal_id_pagination;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

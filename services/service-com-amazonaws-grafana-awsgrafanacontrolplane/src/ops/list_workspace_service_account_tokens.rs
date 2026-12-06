@@ -198,21 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The token is the id of the record the next page starts at, so the only
         // `nextToken`s this operation accepts are ids of the form it issues. Anything
         // else is a parameter value it cannot honour, which is what the modelled
-        // `ValidationException` reports.
-        let resume_at = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => {
-                let Some(order) = crate::state::decimal_id_order(token) else {
-                    return Err(
-                        ListWorkspaceServiceAccountTokensErrorModeled::ValidationException(
-                            crate::state::not_a_pagination_token(Self::NAME, token),
-                        )
-                        .into(),
-                    );
-                };
-                Some(order)
-            }
-        };
+        // `ValidationException` reports. Resolved by the rule every decimal-id listing
+        // of this service shares (`crate::state::decimal_id_resume`).
+        let resume_at = crate::state::decimal_id_resume(Self::NAME, input.next_token.as_deref())
+            .map_err(ListWorkspaceServiceAccountTokensErrorModeled::ValidationException)?;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -240,23 +229,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let mut service_account_tokens = Vec::with_capacity(page_size.min(account.tokens.len()));
-        let mut next_token = None;
-        for token in &account.tokens {
-            // Resume at the first token at or after the one the page token named, so a
-            // page is still served when that record was deleted meanwhile.
-            let before_token = resume_at.is_some_and(|start| {
-                crate::state::decimal_id_order(&token.id).is_some_and(|order| order < start)
-            });
-            if before_token {
-                continue;
-            }
-            if service_account_tokens.len() == page_size {
-                next_token = Some(token.id.clone());
-                break;
-            }
-            service_account_tokens.push(token.to_summary());
-        }
+        // The page is cut by the rule every decimal-id listing of this service shares
+        // (`crate::state::decimal_id_page`): resume at the first token at or after the
+        // one the page token named, cut at `page_size`, and owe the id of the first
+        // unserved record as the next token.
+        let (service_account_tokens, next_token) =
+            crate::state::decimal_id_page(&account.tokens, resume_at, page_size);
 
         Ok(ListWorkspaceServiceAccountTokensOutput {
             next_token,

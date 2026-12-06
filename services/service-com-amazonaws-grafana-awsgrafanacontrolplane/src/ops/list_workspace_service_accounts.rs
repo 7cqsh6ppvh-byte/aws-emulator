@@ -194,21 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this token from a previous ListWorkspaceServiceAccounts operation" — so the
         // only tokens this operation accepts are ids of the form it issues. Anything
         // else is a parameter value it cannot honour, which is what the modelled
-        // `ValidationException` reports.
-        let resume_at = match input.next_token.as_deref() {
-            None => None,
-            Some(token) => {
-                let Some(order) = crate::state::decimal_id_order(token) else {
-                    return Err(
-                        ListWorkspaceServiceAccountsErrorModeled::ValidationException(
-                            crate::state::not_a_pagination_token(Self::NAME, token),
-                        )
-                        .into(),
-                    );
-                };
-                Some(order)
-            }
-        };
+        // `ValidationException` reports. Resolved by the rule every decimal-id listing
+        // of this service shares (`crate::state::decimal_id_resume`).
+        let resume_at = crate::state::decimal_id_resume(Self::NAME, input.next_token.as_deref())
+            .map_err(ListWorkspaceServiceAccountsErrorModeled::ValidationException)?;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -229,25 +218,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A workspace below the documented Grafana floor holds no service account at
         // all (`CreateWorkspaceServiceAccount` refuses one), so its stored list is
         // empty and this reports it empty rather than refusing a read of it.
-        let mut service_accounts =
-            Vec::with_capacity(page_size.min(workspace.service_accounts.len()));
-        let mut next_token = None;
-        for account in &workspace.service_accounts {
-            // Resume at the first account at or after the token, so a page is still
-            // served when the account the token named was deleted meanwhile.
-            let before_token = resume_at.is_some_and(|start| {
-                crate::state::decimal_id_order(&account.id)
-                    .is_some_and(|order| order < start)
-            });
-            if before_token {
-                continue;
-            }
-            if service_accounts.len() == page_size {
-                next_token = Some(account.id.clone());
-                break;
-            }
-            service_accounts.push(account.to_summary());
-        }
+        //
+        // The page itself is cut by the rule every decimal-id listing of this service
+        // shares (`crate::state::decimal_id_page`): resume at the first account at or
+        // after the token, cut at `page_size`, and owe the id of the first unserved
+        // account as the next token.
+        let (service_accounts, next_token) =
+            crate::state::decimal_id_page(&workspace.service_accounts, resume_at, page_size);
 
         Ok(ListWorkspaceServiceAccountsOutput {
             next_token,
