@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 // The crate's one emulator client, declared in the channel-lifecycle suite `pub(crate)`
 // for exactly this reuse: every suite in this test target drives the emulator through it,
 // and reads an absent-or-present member through the harness's `at`.
-use crate::channel_lifecycle::{at, Emulator};
+use crate::channel_lifecycle::{at, minimal_endpoint, Emulator};
 
 /// A channel group and a channel to hang an endpoint off, named for the case index.
 async fn parent_chain(emulator: &Emulator, index: usize) -> (String, String) {
@@ -227,7 +227,10 @@ fn endpoint_cases() -> Vec<Case> {
                 ("/Segment/SegmentDurationSeconds", json!(6)),
                 ("/Segment/SegmentName", json!("segment")),
                 ("/Segment/TsUseAudioRenditionGroup", json!(true)),
-                ("/Segment/TsIncludeDvbSubtitles", json!(true)),
+                // The model documents this member's default as the EXCLUDED state ("By
+                // default, MediaPackage excludes all digital video broadcasting (DVB)
+                // subtitles from the output"), so an omitted toggle comes back off.
+                ("/Segment/TsIncludeDvbSubtitles", json!(false)),
                 ("/Segment/IncludeIframeOnlyStreams", json!(false)),
                 ("/StartoverWindowSeconds", json!(900)),
                 ("/UriSeparator", json!("UNDERSCORE")),
@@ -249,7 +252,7 @@ fn endpoint_cases() -> Vec<Case> {
                 ("/Segment/SegmentDurationSeconds", json!(6)),
                 ("/Segment/SegmentName", json!("segment")),
                 ("/Segment/TsUseAudioRenditionGroup", json!(true)),
-                ("/Segment/TsIncludeDvbSubtitles", json!(true)),
+                ("/Segment/TsIncludeDvbSubtitles", json!(false)),
                 ("/Segment/IncludeIframeOnlyStreams", json!(false)),
                 ("/StartoverWindowSeconds", json!(900)),
                 ("/UriSeparator", json!("UNDERSCORE")),
@@ -308,7 +311,7 @@ fn endpoint_cases() -> Vec<Case> {
                 ("/Segment/SegmentName", json!("s")),
                 // Untouched members of a submitted segment still get the service's value.
                 ("/Segment/TsUseAudioRenditionGroup", json!(true)),
-                ("/Segment/TsIncludeDvbSubtitles", json!(true)),
+                ("/Segment/TsIncludeDvbSubtitles", json!(false)),
                 ("/Segment/IncludeIframeOnlyStreams", json!(false)),
                 ("/StartoverWindowSeconds", json!(0)),
                 // Several manifests: every entry is materialised, not just the first.
@@ -664,7 +667,7 @@ async fn an_update_re_materialises_the_settings_the_service_applies() {
         ("/Segment/SegmentDurationSeconds", json!(6)),
         ("/Segment/SegmentName", json!("segment")),
         ("/Segment/TsUseAudioRenditionGroup", json!(true)),
-        ("/Segment/TsIncludeDvbSubtitles", json!(true)),
+        ("/Segment/TsIncludeDvbSubtitles", json!(false)),
         ("/Segment/IncludeIframeOnlyStreams", json!(false)),
         ("/StartoverWindowSeconds", json!(900)),
         ("/StreamNameOutputMode", json!("INDEX")),
@@ -717,7 +720,7 @@ async fn an_update_re_materialises_the_settings_the_service_applies() {
         ("/Segment/SegmentDurationSeconds", json!(10)),
         ("/Segment/SegmentName", json!("updated-seg")),
         // Untouched members of a submitted segment still get the service's value.
-        ("/Segment/TsIncludeDvbSubtitles", json!(true)),
+        ("/Segment/TsIncludeDvbSubtitles", json!(false)),
         ("/StartoverWindowSeconds", json!(60)),
         ("/UriSeparator", json!("UNDERSCORE")),
         ("/StreamNameOutputMode", json!("INDEX")),
@@ -1086,4 +1089,197 @@ async fn an_update_re_materialises_the_dash_bandwidth_reporting_mode() {
         "case \"a mode the enum does not list\": a refused update must store nothing, got \
          {actual}"
     );
+}
+
+/// One row of the segment-toggle table: the container the endpoint is written with, the
+/// `Segment` block the request sends (or none at all), and the three boolean segment
+/// members every projection of the endpoint must then report.
+struct ToggleCase {
+    label: &'static str,
+    container: &'static str,
+    segment: Option<Value>,
+    ts_use_audio_rendition_group: bool,
+    ts_include_dvb_subtitles: bool,
+    include_iframe_only_streams: bool,
+}
+
+/// The `Segment` boolean rows.
+///
+/// The member docs are the source of each expected default
+/// (`smithy_query(query="doc", shape="Segment", member="<member>")`):
+/// `TsIncludeDvbSubtitles` is documented off — "By default, MediaPackage excludes all
+/// digital video broadcasting (DVB) subtitles from the output. When selected, MediaPackage
+/// passes through DVB subtitles into the output" — while `TsUseAudioRenditionGroup` ("When
+/// selected, MediaPackage bundles all audio tracks in a rendition group") and
+/// `IncludeIframeOnlyStreams` ("When selected, the stream set includes an additional
+/// I-frame only stream... If false, this extra stream is not included") document no
+/// default, so those two keep the values the service is recorded reporting.
+///
+/// The rows differ in whether the block is absent, empty, partial or complete, in which
+/// toggles are named, in whether a named value equals the default or its opposite, and in
+/// the container type the endpoint carries (TS | CMAF | ISM, the model's `ContainerType`
+/// enum) — the toggles are modelled on `Segment` itself, so no container may withhold
+/// them.
+fn segment_toggle_cases() -> Vec<ToggleCase> {
+    vec![
+        ToggleCase {
+            label: "no Segment member at all",
+            container: "TS",
+            segment: None,
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "an empty Segment block",
+            container: "TS",
+            segment: Some(json!({})),
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "a Segment naming everything except the toggles",
+            container: "CMAF",
+            segment: Some(json!({"SegmentDurationSeconds": 4, "SegmentName": "named"})),
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "an ISM endpoint whose Segment names no toggle",
+            container: "ISM",
+            segment: None,
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "DVB subtitle passthrough selected",
+            container: "TS",
+            segment: Some(json!({"TsIncludeDvbSubtitles": true})),
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: true,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "DVB subtitle passthrough named at its documented default",
+            container: "TS",
+            segment: Some(json!({"TsIncludeDvbSubtitles": false})),
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "every toggle named, each the opposite of what the service applies",
+            container: "CMAF",
+            segment: Some(json!({
+                "TsUseAudioRenditionGroup": false,
+                "TsIncludeDvbSubtitles": true,
+                "IncludeIframeOnlyStreams": true,
+            })),
+            ts_use_audio_rendition_group: false,
+            ts_include_dvb_subtitles: true,
+            include_iframe_only_streams: true,
+        },
+        ToggleCase {
+            label: "every toggle named at the value the service applies",
+            container: "TS",
+            segment: Some(json!({
+                "TsUseAudioRenditionGroup": true,
+                "TsIncludeDvbSubtitles": false,
+                "IncludeIframeOnlyStreams": false,
+            })),
+            ts_use_audio_rendition_group: true,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+        ToggleCase {
+            label: "the rendition group off while the subtitles stay unnamed",
+            container: "TS",
+            segment: Some(json!({"TsUseAudioRenditionGroup": false})),
+            ts_use_audio_rendition_group: false,
+            ts_include_dvb_subtitles: false,
+            include_iframe_only_streams: false,
+        },
+    ]
+}
+
+/// RULE — a `Segment` boolean the request leaves out is materialised to the value the
+/// member's own documentation gives for an unspecified request (the EXCLUDED state where
+/// the doc names one), never to the state the doc reserves for a caller that selected it;
+/// a named toggle is reported as named. Asserted on the create response, on a later read,
+/// and again through the update that re-materialises the block.
+#[tokio::test]
+async fn a_segment_toggle_defaults_to_what_its_documentation_states() {
+    let emulator = Emulator::new();
+
+    for (index, case) in segment_toggle_cases().into_iter().enumerate() {
+        let label = case.label;
+        let (group, channel) = parent_chain(&emulator, 1300 + index).await;
+        let endpoint = format!("toggle-{index}");
+
+        let mut body = minimal_endpoint(case.container);
+        if let Some(segment) = case.segment.clone() {
+            body["Segment"] = segment;
+        }
+        let expected: Vec<(&str, Value)> = vec![
+            (
+                "/Segment/TsUseAudioRenditionGroup",
+                json!(case.ts_use_audio_rendition_group),
+            ),
+            (
+                "/Segment/TsIncludeDvbSubtitles",
+                json!(case.ts_include_dvb_subtitles),
+            ),
+            (
+                "/Segment/IncludeIframeOnlyStreams",
+                json!(case.include_iframe_only_streams),
+            ),
+        ];
+
+        let (status, created) = emulator
+            .create_endpoint(&group, &channel, &endpoint, body.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+        );
+        let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetOriginEndpoint expected 200, got {status} {read}"
+        );
+        // The same body sent as an update: the replacement segment goes through the same
+        // materialisation, so the update's response and the read after it agree with the
+        // create.
+        let (status, updated) = emulator
+            .update_endpoint(&group, &channel, &endpoint, body, &[])
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: UpdateOriginEndpoint expected 200, got {status} {updated}"
+        );
+        let (status, read_after_update) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetOriginEndpoint after the update expected 200, got \
+             {status} {read_after_update}"
+        );
+
+        for (projection, projected) in [
+            ("CreateOriginEndpoint", &created),
+            ("GetOriginEndpoint", &read),
+            ("UpdateOriginEndpoint", &updated),
+            ("GetOriginEndpoint after the update", &read_after_update),
+        ] {
+            for (pointer, want) in &expected {
+                let actual = at(projected, pointer);
+                assert_eq!(
+                    &actual, want,
+                    "case {label:?}: {projection} {pointer} expected {want}, got {actual}"
+                );
+            }
+        }
+    }
 }

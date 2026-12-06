@@ -196,16 +196,24 @@ pub const DEFAULT_STREAM_NAME_OUTPUT_MODE: &str = "INDEX";
 
 /// Whether MediaPackage bundles the audio tracks of an endpoint created without a
 /// segment configuration into a rendition group — recorded behaviour, like
-/// [`DEFAULT_TS_INCLUDE_DVB_SUBTITLES`] and [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`]: the
-/// model declares no `@default` for any of the three.
+/// [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`]: the member's documentation states only what
+/// the selected state does ("When selected, MediaPackage bundles all audio tracks in a
+/// rendition group") and names no default, so the value comes from the recorded service.
 pub const DEFAULT_TS_USE_AUDIO_RENDITION_GROUP: bool = true;
 
 /// Whether MediaPackage passes DVB subtitles through for an endpoint created without a
-/// segment configuration — recorded behaviour.
-pub const DEFAULT_TS_INCLUDE_DVB_SUBTITLES: bool = true;
+/// segment configuration.
+///
+/// The model states this member's default in prose, the same evidence class every other
+/// documented default here is read off: "By default, MediaPackage excludes all digital
+/// video broadcasting (DVB) subtitles from the output. When selected, MediaPackage passes
+/// through DVB subtitles into the output." The excluded state is the default and the
+/// passthrough is what a caller selects, so an omitted toggle is reported off.
+pub const DEFAULT_TS_INCLUDE_DVB_SUBTITLES: bool = false;
 
 /// Whether the stream set of an endpoint created without a segment configuration carries
-/// the extra I-frame-only stream — recorded behaviour: the service reports it off.
+/// the extra I-frame-only stream — recorded behaviour, the member's documentation naming
+/// no default: the service reports it off.
 pub const DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS: bool = false;
 
 /// Whether MediaPackage URL-encodes the child-manifest query string of a manifest
@@ -2044,9 +2052,11 @@ pub struct SegmentContext<'a> {
 /// `Segment` is required on every origin-endpoint response and optional on the request,
 /// so the service applies its own segmentation settings to whatever the caller omitted
 /// and reports the result: the duration and the base name from
-/// [`DEFAULT_SEGMENT_DURATION_SECONDS`] and [`DEFAULT_SEGMENT_NAME`], the TS passthrough
-/// toggles on and the extra I-frame-only stream off — the state the recorded service
-/// reports for an endpoint created without a segment configuration — and
+/// [`DEFAULT_SEGMENT_DURATION_SECONDS`] and [`DEFAULT_SEGMENT_NAME`], the audio rendition
+/// group on and the DVB subtitle passthrough and the extra I-frame-only stream off — each
+/// from the member's own documented default where the model states one
+/// ([`DEFAULT_TS_INCLUDE_DVB_SUBTITLES`]) and from the recorded service where it does not
+/// ([`DEFAULT_TS_USE_AUDIO_RENDITION_GROUP`], [`DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS`]) — and
 /// [`DEFAULT_OUTPUT_TIMESTAMP_MODE`] on an endpoint whose channel may carry an
 /// output-timestamp mode.
 ///
