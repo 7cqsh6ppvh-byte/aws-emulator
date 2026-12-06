@@ -1147,11 +1147,12 @@ struct ProductDraft {
 ///
 /// AWS publishes reserved pricing per lease length, offering class and purchase option,
 /// keyed in `terms.Reserved` by the term's own offer term code; the lease lengths the
-/// Price List API publishes are `1yr` and `3yr`, and each is offered under the
-/// no-upfront, partial-upfront and all-upfront purchase options. `rate_percent` and
-/// `upfront_percent` are this emulator's own discount and payment split off the
-/// on-demand rate — the real figures are per SKU and are not published as a rule, so
-/// they are named here rather than implied.
+/// Price List API publishes are `1yr` and `3yr`, each is offered under the
+/// no-upfront, partial-upfront and all-upfront purchase options, and each of those is
+/// offered under both reservation offering classes — `standard` and `convertible`.
+/// `rate_percent` and `upfront_percent` are this emulator's own discount and payment
+/// split off the on-demand rate — the real figures are per SKU and are not published as
+/// a rule, so they are named here rather than implied.
 struct ReservedTermSeed {
     offer_term_code: &'static str,
     /// The lease length in years; `termAttributes.LeaseContractLength` is `<years>yr`.
@@ -1166,8 +1167,15 @@ struct ReservedTermSeed {
 }
 
 /// The reserved terms every reservable product in this catalog is offered under: one
-/// per lease length and purchase option the Price List API publishes reserved pricing
-/// for, each keyed by its own offer term code.
+/// per lease length, purchase option AND offering class the Price List API publishes
+/// reserved pricing for, each keyed by its own offer term code.
+///
+/// A reservation is bought either for exactly the configuration it names (`standard`)
+/// or with the right to exchange it for another one (`convertible`), and AWS publishes a
+/// price for BOTH classes of every lease length and purchase option — so the published
+/// set of reserved offerings for a product is the whole cross product of the three, and a
+/// price lookup that pins either class resolves. The exchangeable class is the dearer of
+/// the two for the same lease and purchase option, which is what the rates below express.
 const RESERVED_TERMS: &[ReservedTermSeed] = &[
     ReservedTermSeed {
         offer_term_code: "4NA7Y494T4",
@@ -1215,6 +1223,54 @@ const RESERVED_TERMS: &[ReservedTermSeed] = &[
         offering_class: "standard",
         purchase_option: "All Upfront",
         rate_percent: 37,
+        upfront_percent: 100,
+    },
+    ReservedTermSeed {
+        offer_term_code: "7NE97W5U4E",
+        lease_years: 1,
+        offering_class: "convertible",
+        purchase_option: "No Upfront",
+        rate_percent: 71,
+        upfront_percent: 0,
+    },
+    ReservedTermSeed {
+        offer_term_code: "CUZHX8X6JH",
+        lease_years: 1,
+        offering_class: "convertible",
+        purchase_option: "Partial Upfront",
+        rate_percent: 67,
+        upfront_percent: 50,
+    },
+    ReservedTermSeed {
+        offer_term_code: "VJWZNREJX2",
+        lease_years: 1,
+        offering_class: "convertible",
+        purchase_option: "All Upfront",
+        rate_percent: 66,
+        upfront_percent: 100,
+    },
+    ReservedTermSeed {
+        offer_term_code: "NQ3QZPMQV9",
+        lease_years: 3,
+        offering_class: "convertible",
+        purchase_option: "No Upfront",
+        rate_percent: 52,
+        upfront_percent: 0,
+    },
+    ReservedTermSeed {
+        offer_term_code: "R5XV2EPZQZ",
+        lease_years: 3,
+        offering_class: "convertible",
+        purchase_option: "Partial Upfront",
+        rate_percent: 46,
+        upfront_percent: 50,
+    },
+    ReservedTermSeed {
+        offer_term_code: "Z2E3P23VKM",
+        lease_years: 3,
+        offering_class: "convertible",
+        purchase_option: "All Upfront",
+        rate_percent: 45,
         upfront_percent: 100,
     },
 ];

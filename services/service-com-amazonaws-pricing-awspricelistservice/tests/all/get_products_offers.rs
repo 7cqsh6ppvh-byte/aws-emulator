@@ -2193,3 +2193,271 @@ async fn every_platform_group_of_a_mixed_fleet_prices_above_zero() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The published reservation offerings of a Compute Instance offer document
+// ---------------------------------------------------------------------------
+
+/// The lease lengths the Price List API publishes reserved pricing for, as a reserved
+/// term states them in `termAttributes.LeaseContractLength`.
+///
+/// Source: the `LeaseContractLength` values a published `aws_v1` Compute Instance offer
+/// document carries, the same two the price-list file's CSV form has a column for.
+const PUBLISHED_LEASE_LENGTHS: &[&str] = &["1yr", "3yr"];
+
+/// The purchase options a reservation is paid under, as `termAttributes.PurchaseOption`
+/// states them: the whole lease billed per hour, half of it paid up front, or all of it.
+const PUBLISHED_PURCHASE_OPTIONS: &[&str] = &["No Upfront", "Partial Upfront", "All Upfront"];
+
+/// The offering classes a reservation is sold under, as `termAttributes.OfferingClass`
+/// states them: one bought for exactly the configuration it names, and one that may be
+/// exchanged for another configuration later.
+const PUBLISHED_OFFERING_CLASSES: &[&str] = &["standard", "convertible"];
+
+/// The hours a reservation year is billed over (365 days of 24 hours), for turning a
+/// term's hourly rate and its one-off fee into the cost of the whole lease.
+const HOURS_PER_LEASE_YEAR: f64 = 8_760.0;
+
+/// One priced reservation: what the lease costs per hour of usage, and the one-off fee
+/// its purchase option pays.
+#[derive(Clone, Copy, Debug, Default)]
+struct ReservedOffering {
+    hourly: f64,
+    fee: f64,
+}
+
+impl ReservedOffering {
+    /// What the whole lease costs: the hours it is billed for at its hourly rate, plus
+    /// the fee paid up front.
+    fn lease_cost(self, lease_years: f64) -> f64 {
+        self.hourly * HOURS_PER_LEASE_YEAR * lease_years + self.fee
+    }
+}
+
+/// The lease length in years a `LeaseContractLength` states.
+fn lease_years(lease: &str) -> f64 {
+    lease
+        .trim_end_matches("yr")
+        .parse()
+        .expect("a published lease length is a count of years")
+}
+
+/// One compute SKU, as a reservation lookup names it: the instance, its platform, the
+/// Region it is priced in and the capacity its hour is billed under.
+#[derive(Clone, Copy)]
+struct ReservedLookup<'a> {
+    instance_type: &'a str,
+    operating_system: &'a str,
+    location: &'a str,
+    tenancy: &'a str,
+    capacity_status: &'a str,
+}
+
+#[tokio::test]
+async fn a_reserved_compute_offer_publishes_every_published_reservation_offering() {
+    let router = router();
+
+    // Rows span the class the rule generalises over: instance family and generation,
+    // size, processor vendor, platform, Region, tenancy and capacity status — not the
+    // one recorded t3.nano lookup.
+    let lookups: &[ReservedLookup<'_>] = &[
+        ReservedLookup {
+            instance_type: "t3.nano",
+            operating_system: "Linux",
+            location: "US East (N. Virginia)",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        ReservedLookup {
+            instance_type: "m5.large",
+            operating_system: "Windows",
+            location: "US West (Oregon)",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        // An ARM (Graviton) type, priced under the platform that carries no licence only.
+        ReservedLookup {
+            instance_type: "c6g.large",
+            operating_system: "Linux",
+            location: "Asia Pacific (Tokyo)",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        // Hardware dedicated to one account, in a Region priced above us-east-1.
+        ReservedLookup {
+            instance_type: "r5.large",
+            operating_system: "Linux",
+            location: "EU (Ireland)",
+            tenancy: "Dedicated",
+            capacity_status: "Used",
+        },
+        // A previous-generation type, and the hour an allocated capacity reservation is
+        // billed for rather than the hour a plain instance uses.
+        ReservedLookup {
+            instance_type: "m4.large",
+            operating_system: "Windows",
+            location: "US East (N. Virginia)",
+            tenancy: "Shared",
+            capacity_status: "AllocatedCapacityReservation",
+        },
+    ];
+
+    // Every (lease length, purchase option, offering class) the API publishes a
+    // reservation price for: the whole cross product, which is what a document must
+    // carry a term for.
+    let published: BTreeSet<(String, String, String)> = PUBLISHED_LEASE_LENGTHS
+        .iter()
+        .flat_map(|lease| {
+            PUBLISHED_PURCHASE_OPTIONS.iter().flat_map(move |option| {
+                PUBLISHED_OFFERING_CLASSES
+                    .iter()
+                    .map(move |class| ((*lease).to_string(), (*option).to_string(), (*class).to_string()))
+            })
+        })
+        .collect();
+
+    for lookup in lookups {
+        let case = format!(
+            "{}/{}/{}/{}/{}",
+            lookup.instance_type,
+            lookup.operating_system,
+            lookup.location,
+            lookup.tenancy,
+            lookup.capacity_status
+        );
+        let response = ok(
+            &router,
+            "GetProducts",
+            &json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": term_matches(&[
+                    ("instanceType", lookup.instance_type),
+                    ("operatingSystem", lookup.operating_system),
+                    ("location", lookup.location),
+                    ("tenancy", lookup.tenancy),
+                    ("capacitystatus", lookup.capacity_status),
+                    ("preInstalledSw", NO_PRE_INSTALLED_SW),
+                    ("licenseModel", NO_LICENSE_REQUIRED),
+                ]),
+            }),
+        )
+        .await;
+        let documents = offer_documents(&response);
+        assert_eq!(
+            documents.len(),
+            1,
+            "case {case}: the lookup must select exactly one priced SKU, got {documents:?}"
+        );
+        let document = &documents[0];
+        let sku = product_sku(document);
+
+        // The hour the reservation is compared against: this SKU's own on-demand rate.
+        let on_demand: Vec<f64> = terms_of(document, "OnDemand")
+            .iter()
+            .flat_map(|(_, term)| dimensions_of(term))
+            .map(|(_, dimension)| {
+                dimension_rate(&dimension)
+                    .parse::<f64>()
+                    .expect("a parsable on-demand rate")
+            })
+            .collect();
+        let cheapest_on_demand = on_demand.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            cheapest_on_demand > 0.0,
+            "case {case}: expected a positive on-demand rate, got {on_demand:?}"
+        );
+
+        let mut offerings: BTreeMap<(String, String, String), ReservedOffering> = BTreeMap::new();
+        for (code, term) in terms_of(document, "Reserved") {
+            let stated = |name: &str| {
+                term.pointer(&format!("/termAttributes/{name}"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let offering = (
+                stated("LeaseContractLength"),
+                stated("PurchaseOption"),
+                stated("OfferingClass"),
+            );
+            // A term is keyed by the SKU it prices and its own offer term code, so one
+            // offering is addressable on its own.
+            assert!(
+                code.starts_with(&format!("{sku}.")) && code.len() > sku.len() + 1,
+                "case {case}: a reserved term is keyed by its SKU and its own offer term \
+                 code, got {code:?}"
+            );
+
+            let mut priced = ReservedOffering::default();
+            let mut usage_dimensions = 0usize;
+            for (rate_code, dimension) in dimensions_of(&term) {
+                let amount: f64 = dimension_rate(&dimension)
+                    .parse()
+                    .expect("a parsable reserved rate");
+                assert_eq!(
+                    dimension.get("beginRange").and_then(Value::as_str),
+                    Some("0"),
+                    "case {case}/{rate_code}: every published dimension prices from no \
+                     usage, got {dimension}"
+                );
+                assert_eq!(
+                    dimension.get("endRange").and_then(Value::as_str),
+                    Some("Inf"),
+                    "case {case}/{rate_code}: every published dimension prices an \
+                     unbounded range, got {dimension}"
+                );
+                if attribute_text(&dimension, "unit") == "Hrs" {
+                    usage_dimensions += 1;
+                    priced.hourly = amount;
+                } else {
+                    priced.fee = amount;
+                }
+            }
+            assert_eq!(
+                usage_dimensions, 1,
+                "case {case}/{code}: a reserved term prices its usage once, got {term}"
+            );
+            assert_eq!(
+                priced.fee > 0.0,
+                offering.1 != "No Upfront",
+                "case {case}/{code}: {} pays a fee up front only when its option does, \
+                 got {priced:?}",
+                offering.1
+            );
+            assert!(
+                priced.hourly < cheapest_on_demand,
+                "case {case}/{code}: a reservation must price its usage below the \
+                 on-demand {cheapest_on_demand}, got {priced:?}"
+            );
+            assert!(
+                offerings.insert(offering.clone(), priced).is_none(),
+                "case {case}: {offering:?} is published once, {code} repeats it"
+            );
+        }
+
+        assert_eq!(
+            offerings.keys().cloned().collect::<BTreeSet<_>>(),
+            published,
+            "case {case}: the document must price every published reservation offering, \
+             got {:?}",
+            offerings.keys().collect::<Vec<_>>()
+        );
+
+        for lease in PUBLISHED_LEASE_LENGTHS.iter().copied() {
+            let years = lease_years(lease);
+            for option in PUBLISHED_PURCHASE_OPTIONS {
+                let cost = |class: &str| {
+                    offerings[&(lease.to_string(), option.to_string(), class.to_string())]
+                        .lease_cost(years)
+                };
+                let exact = cost("standard");
+                let exchangeable = cost("convertible");
+                assert!(
+                    exact > 0.0 && exchangeable > exact,
+                    "case {case}/{lease} {option}: an exchangeable reservation costs more \
+                     over its lease than the exact one, got {exchangeable} against {exact}"
+                );
+            }
+        }
+    }
+}
