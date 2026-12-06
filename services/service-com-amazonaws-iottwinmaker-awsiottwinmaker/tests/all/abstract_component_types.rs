@@ -329,6 +329,110 @@ async fn abstractness_is_decided_by_an_unservable_property_and_bars_instantiatio
     }
 }
 
+/// RULE: every data connector the service publishes for a component type serves
+/// its properties' values, so declaring any ONE of them leaves a type with an
+/// externally stored property concrete and instantiable — while the schema
+/// initializer, which serves no property's values, does not.
+#[tokio::test]
+async fn every_published_data_connector_makes_an_external_property_servable() {
+    let emulator = seeded().await;
+
+    // The connectors the AWS IoT TwinMaker data-connector-interface guide
+    // publishes a component type's `functions` may declare, and whether each
+    // one SERVES a property's values. Written out here rather than read off the
+    // service's own catalogue, so a published name the catalogue stops
+    // recognising fails this case instead of moving with it — the
+    // component-type-scoped attribute reader included, which no recorded
+    // traffic named.
+    let published: &[(&str, bool)] = &[
+        ("schemaInitializer", false),
+        ("dataReader", true),
+        ("dataReaderByEntity", true),
+        ("dataReaderByComponentType", true),
+        ("attributePropertyValueReaderByEntity", true),
+        ("attributePropertyValueReaderByComponentType", true),
+        ("dataWriter", true),
+    ];
+
+    for (connector, serves) in published {
+        assert_eq!(
+            DATA_CONNECTOR_FUNCTION_NAMES.contains(connector),
+            *serves,
+            "case {connector:?}: expected the service to count it as a data connector \
+             ({serves}), got {DATA_CONNECTOR_FUNCTION_NAMES:?}"
+        );
+
+        let component_type_id = format!("com.example.published.{connector}");
+        let created = emulator
+            .create_component_type(
+                WORKSPACE,
+                &component_type_id,
+                json!({
+                    "propertyDefinitions": {"Serial": external_property(false)},
+                    "functions": function(connector),
+                }),
+            )
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {connector:?}: expected 200 from CreateComponentType, got {created:?}"
+        );
+
+        let read = emulator
+            .get_component_type(WORKSPACE, &component_type_id)
+            .await;
+        assert_eq!(
+            read.member("isAbstract").as_bool(),
+            Some(!*serves),
+            "case {connector:?}: expected isAbstract {}, got {read:?}",
+            !*serves
+        );
+
+        let entity_name = format!("entity for {connector}");
+        let create_entity = emulator
+            .create_entity(
+                WORKSPACE,
+                json!({
+                    "entityName": entity_name,
+                    "components": {"Sensor": {"componentTypeId": component_type_id}},
+                }),
+            )
+            .await;
+        if *serves {
+            assert_eq!(
+                create_entity.status, 200,
+                "case {connector:?}: a type this connector serves must be instantiable, got \
+                 {create_entity:?}"
+            );
+            // Round trip: the component really was persisted against the type.
+            let entity_id = create_entity
+                .member("entityId")
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let entity = emulator.get_entity(WORKSPACE, &entity_id).await;
+            assert_eq!(
+                entity.member("components")["Sensor"]["componentTypeId"].as_str(),
+                Some(component_type_id.as_str()),
+                "case {connector:?}: the stored component must name the created type, got \
+                 {entity:?}"
+            );
+        } else {
+            assert_eq!(
+                (create_entity.status, create_entity.error_type.as_deref()),
+                (400, Some("ValidationException")),
+                "case {connector:?}: a type nothing serves must be refused, got {create_entity:?}"
+            );
+            assert_eq!(
+                message(&create_entity),
+                abstract_refusal(&component_type_id),
+                "case {connector:?}: expected the refusal to name the component type, got \
+                 {create_entity:?}"
+            );
+        }
+    }
+}
+
 /// RULE: a COMPOSITE component instantiates the component type the declaration
 /// its path resolved to names, so the same abstractness rule refuses it — and a
 /// composite component of a concrete type is still accepted.

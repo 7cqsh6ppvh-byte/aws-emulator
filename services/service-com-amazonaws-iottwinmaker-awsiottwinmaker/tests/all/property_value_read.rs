@@ -16,10 +16,24 @@
 //! the component's own definition, defaulted by the component type, defaulted by
 //! a type it extends, nowhere), and WHICH component carries it (a top-level one
 //! and a composite one addressed by its `componentPath`).
+//!
+//! A second rule, for the properties whose values this service does NOT hold:
+//! a property declared `isStoredExternally` reads as what the ATTRIBUTE-VALUE
+//! READER its component type declares for the scope of the read answered for it
+//! — the reader at entity scope for a read addressing one component, the one at
+//! component-type scope for a read across that type's instances — and as nothing
+//! when that reader answered nothing, never as a value this service holds. A
+//! reader that served no answer at all refuses the read with the modelled 424.
+//! Those rows differ along the data type the served value travels in, the FORM
+//! the connector answers in (a map keyed by property name, a list naming each
+//! reference), the scope of the read and which component carries the property.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_iottwinmaker_awsiottwinmaker::state::{
+    ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION, ATTRIBUTE_READER_BY_ENTITY_FUNCTION,
+};
 
-use crate::harness::Emulator;
+use crate::harness::{connector_functions, Emulator};
 
 /// The workspace every case below reads from.
 const WORKSPACE: &str = "propvalues";
@@ -1151,5 +1165,462 @@ async fn selecting_a_property_the_component_does_not_have_names_them_all() {
     assert_eq!(
         served.status, 200,
         "a selection the component has: expected 200, got {served:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The ATTRIBUTE-VALUE CONNECTORS: the current value of an externally stored
+// property is the connector's answer, not this service's.
+// ---------------------------------------------------------------------------
+
+/// The workspace the connector-backed cases below read. A second workspace, so
+/// the suite's own fixtures cannot be confused with these.
+const EXTERNAL: &str = "externalvalues";
+/// The component type whose properties are stored externally, the entity
+/// carrying a top-level component of it, and that component's name.
+const EXTERNAL_TYPE: &str = "com.example.external";
+const EXTERNAL_ENTITY: &str = "unit-x";
+const EXTERNAL_COMPONENT: &str = "Gauge";
+/// A component type declaring a COMPOSITE component type of [`EXTERNAL_TYPE`],
+/// and the entity carrying one, so the same properties are read through a
+/// `componentPath` too.
+const HOLDER_TYPE: &str = "com.example.holder.external";
+const HOLDER_ENTITY: &str = "rig-x";
+const HOLDER_PATH: &str = "Rig/inner";
+/// A second entity carrying a top-level component of [`EXTERNAL_TYPE`], so a
+/// read across the type's instances has more than one row to fill.
+const SECOND_ENTITY: &str = "unit-y";
+
+/// The property definitions of [`EXTERNAL_TYPE`]: one externally stored
+/// property per data type a `DataValue` carries, one externally stored property
+/// the external store serves nothing for — marked by a `configuration` entry the
+/// handler below reads, and carrying a `defaultValue` this service must NOT
+/// substitute — and one property this service stores itself.
+fn external_definitions() -> Value {
+    json!({
+        "Serial": {"dataType": {"type": "STRING"}, "isStoredExternally": true},
+        "Reading": {"dataType": {"type": "DOUBLE"}, "isStoredExternally": true},
+        "Count": {"dataType": {"type": "INTEGER"}, "isStoredExternally": true},
+        "Ticks": {"dataType": {"type": "LONG"}, "isStoredExternally": true},
+        "Enabled": {"dataType": {"type": "BOOLEAN"}, "isStoredExternally": true},
+        "Offline": {
+            "dataType": {"type": "STRING"},
+            "isStoredExternally": true,
+            "configuration": {"served": "no"},
+            "defaultValue": {"stringValue": "stored-in-twin"},
+        },
+        "Label": {
+            "dataType": {"type": "STRING"},
+            "defaultValue": {"stringValue": "stored-in-twin"},
+        },
+    })
+}
+
+/// An attribute-value reader handler that COMPUTES each selected property's
+/// value from what the invocation handed it — the property's name, the entity it
+/// was asked about and the `dataType` the definition declares — and answers the
+/// map keyed by property name the connector interface defines. A property whose
+/// definition is configured as unserved is left out of the answer, which is how
+/// the external store says it holds no value for one.
+const SERVING_ATTRIBUTE_READER: &str = r#"
+def lambda_handler(event, context):
+    served = {}
+    for name in event["selectedProperties"]:
+        definition = event["properties"][name]["definition"]
+        if definition.get("configuration", {}).get("served") == "no":
+            continue
+        kind = definition["dataType"]["type"]
+        if kind == "STRING":
+            value = {"stringValue": "%s@%s" % (name, event.get("entityId"))}
+        elif kind == "DOUBLE":
+            value = {"doubleValue": float(len(name))}
+        elif kind == "INTEGER":
+            value = {"integerValue": len(name)}
+        elif kind == "LONG":
+            value = {"longValue": len(name) * 1000}
+        else:
+            value = {"booleanValue": len(name) % 2 == 0}
+        served[name] = {
+            "propertyReference": {
+                "entityId": event.get("entityId"),
+                "componentName": event.get("componentName"),
+                "propertyName": name,
+            },
+            "propertyValue": value,
+        }
+    return {"propertyValues": served}
+"#;
+
+/// A connector handler that raises, which is a connector that FAILED.
+const FAILING_ATTRIBUTE_READER: &str = r#"
+def lambda_handler(event, context):
+    raise RuntimeError("the external store is unreachable")
+"#;
+
+/// The values [`SERVING_ATTRIBUTE_READER`] computes, as `(property, the
+/// `DataValue` member and value it answers)` — `None` for the property it serves
+/// nothing for, and the locally stored property's own default beside them.
+///
+/// One row per data type the handler branches on, so the rows differ along the
+/// type the served value travels in; the expectations are computed here the way
+/// the handler computes them, from the property name and the entity read.
+fn served_rows(entity_id: &str) -> Vec<(&'static str, Option<(&'static str, Value)>)> {
+    vec![
+        (
+            "Serial",
+            Some(("stringValue", json!(format!("Serial@{entity_id}")))),
+        ),
+        ("Reading", Some(("doubleValue", json!(7.0)))),
+        ("Count", Some(("integerValue", json!(5)))),
+        ("Ticks", Some(("longValue", json!(5000)))),
+        // "Enabled" is seven characters long, so the handler answers false —
+        // which is a value, and not the absence of one.
+        ("Enabled", Some(("booleanValue", json!(false)))),
+        // Served by nothing: the definition's own `defaultValue` is NOT what an
+        // externally stored property reads as.
+        ("Offline", None),
+        // This service's own property, read out of the store as ever.
+        ("Label", Some(("stringValue", json!("stored-in-twin")))),
+    ]
+}
+
+/// A workspace whose [`EXTERNAL_TYPE`] declares the connectors `function_names`,
+/// all implemented by the Lambda function whose handler is `source`, with one
+/// entity carrying a top-level component of it and one carrying a composite
+/// component of it. Answers the emulator and that function's ARN.
+///
+/// The function is created through AWS Lambda's own wire, so the connector a
+/// case asserts about is a function that service holds and runs.
+async fn external(function_names: &[&str], source: &str) -> (Emulator, String) {
+    let emulator = Emulator::with_lambda();
+    let arn = emulator
+        .create_lambda_function("twinmaker-attribute-reader", source)
+        .await;
+    let created = emulator.create_workspace(EXTERNAL).await;
+    assert_eq!(
+        created.status, 200,
+        "CreateWorkspace {EXTERNAL:?}: expected 200, got {created:?}"
+    );
+    let created = emulator
+        .create_component_type(
+            EXTERNAL,
+            EXTERNAL_TYPE,
+            json!({
+                "propertyDefinitions": external_definitions(),
+                "functions": connector_functions(function_names, &arn),
+            }),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateComponentType {EXTERNAL_TYPE:?}: expected 200, got {created:?}"
+    );
+    // The type declares a connector for its externally stored properties, so it
+    // is concrete and a component may instantiate it.
+    let read = emulator.get_component_type(EXTERNAL, EXTERNAL_TYPE).await;
+    assert_eq!(
+        read.member("isAbstract").as_bool(),
+        Some(false),
+        "a type declaring a reader for its external properties is concrete, got {read:?}"
+    );
+    let created = emulator
+        .create_component_type(
+            EXTERNAL,
+            HOLDER_TYPE,
+            json!({"compositeComponentTypes": {"inner": {"componentTypeId": EXTERNAL_TYPE}}}),
+        )
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateComponentType {HOLDER_TYPE:?}: expected 200, got {created:?}"
+    );
+    for body in [
+        json!({
+            "entityId": EXTERNAL_ENTITY,
+            "entityName": EXTERNAL_ENTITY,
+            "components": {EXTERNAL_COMPONENT: {"componentTypeId": EXTERNAL_TYPE}},
+        }),
+        json!({
+            "entityId": HOLDER_ENTITY,
+            "entityName": HOLDER_ENTITY,
+            "components": {"Rig": {"componentTypeId": HOLDER_TYPE}},
+            "compositeComponents": {HOLDER_PATH: {}},
+        }),
+    ] {
+        let created = emulator.create_entity(EXTERNAL, body.clone()).await;
+        assert_eq!(
+            created.status, 200,
+            "CreateEntity {body:?}: expected 200, got {created:?}"
+        );
+    }
+    (emulator, arn)
+}
+
+/// RULE: an externally stored property's current value is the one the
+/// attribute-value reader its component type declares answered for it, and a
+/// property that reader answered nothing for reads as nothing — while the
+/// properties this service stores are still read out of the store.
+#[tokio::test]
+async fn an_externally_stored_property_reads_as_what_its_connector_served() {
+    let (emulator, _arn) = external(
+        &[ATTRIBUTE_READER_BY_ENTITY_FUNCTION],
+        SERVING_ATTRIBUTE_READER,
+    )
+    .await;
+
+    // The rows differ along WHICH component carries the properties: a top-level
+    // one addressed by `componentName` and a composite one addressed by its
+    // `componentPath`.
+    let addresses: Vec<(&str, Value, &str)> = vec![
+        (
+            "a top-level component addressed by componentName",
+            json!({"entityId": EXTERNAL_ENTITY, "componentName": EXTERNAL_COMPONENT}),
+            EXTERNAL_ENTITY,
+        ),
+        (
+            "a composite component addressed by componentPath",
+            json!({"entityId": HOLDER_ENTITY, "componentPath": HOLDER_PATH}),
+            HOLDER_ENTITY,
+        ),
+    ];
+
+    for (address_case, address, entity_id) in addresses {
+        let rows = served_rows(entity_id);
+        let selected: Vec<&str> = rows.iter().map(|(property, _)| *property).collect();
+        let mut body = address.clone();
+        body["selectedProperties"] = json!(selected);
+        let read = emulator.get_property_value(EXTERNAL, body).await;
+        assert_eq!(
+            read.status, 200,
+            "case {address_case:?}: expected 200, got {read:?}"
+        );
+
+        for (property, expected) in rows {
+            let case = format!("{address_case} / {property}");
+            let latest = &read.member("propertyValues")[property];
+            assert!(
+                latest.is_object(),
+                "case {case:?}: expected the property to be reported, got {read:?}"
+            );
+            assert_eq!(
+                latest["propertyReference"]["entityId"],
+                json!(entity_id),
+                "case {case:?}: expected the reference to name the entity, got {latest:?}"
+            );
+            match expected {
+                Some((member, value)) => assert_eq!(
+                    latest["propertyValue"][member],
+                    value,
+                    "case {case:?}: expected propertyValue.{member} to be {value}, got {latest:?}"
+                ),
+                None => assert!(
+                    latest["propertyValue"].is_null(),
+                    "case {case:?}: a property the external store served nothing for reads as \
+                     nothing, got {latest:?}"
+                ),
+            }
+        }
+    }
+
+    // A read leaves every later caller the same answer: nothing about the
+    // connector hop writes to this service's own state.
+    let again = emulator
+        .get_property_value(
+            EXTERNAL,
+            json!({
+                "entityId": EXTERNAL_ENTITY,
+                "componentName": EXTERNAL_COMPONENT,
+                "selectedProperties": ["Serial", "Offline"],
+            }),
+        )
+        .await;
+    assert_eq!(
+        again.member("propertyValues")["Serial"]["propertyValue"],
+        json!({"stringValue": format!("Serial@{EXTERNAL_ENTITY}")}),
+        "a second read reports the same served value, got {again:?}"
+    );
+    assert!(
+        again.member("propertyValues")["Offline"]["propertyValue"].is_null(),
+        "a second read still reports no value for the unserved property, got {again:?}"
+    );
+}
+
+/// RULE: a read across a component type's INSTANCES is served by the reader
+/// declared at component-type scope, whose answer names the reference each value
+/// belongs to; those values are the table's cells, so the request's own filters
+/// and ordering apply to them.
+#[tokio::test]
+async fn a_tabular_read_is_served_by_the_component_type_scoped_reader() {
+    // The external store's own contents, keyed by the entity each value belongs
+    // to: a cross-entity invocation names no entity, so the connector is what
+    // says which instance a value came from — answered in the LIST form, each
+    // entry naming its own reference.
+    let source = format!(
+        r#"
+STORE = {{"{EXTERNAL_ENTITY}": "left", "{SECOND_ENTITY}": "right"}}
+
+
+def lambda_handler(event, context):
+    answered = []
+    for name in event["selectedProperties"]:
+        for entity_id, text in STORE.items():
+            answered.append({{
+                "entityPropertyReference": {{
+                    "entityId": entity_id,
+                    "componentName": "{EXTERNAL_COMPONENT}",
+                    "propertyName": name,
+                }},
+                "propertyValue": {{"stringValue": "%s-%s" % (text, name)}},
+            }})
+    return {{"propertyValues": answered}}
+"#
+    );
+    let (emulator, _arn) =
+        external(&[ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION], &source).await;
+    // One more entity of the same type, so the table the connector fills has a
+    // row for each instance the store knows about.
+    let created = emulator
+        .create_entity(
+            EXTERNAL,
+            json!({
+                "entityId": SECOND_ENTITY,
+                "entityName": SECOND_ENTITY,
+                "components": {EXTERNAL_COMPONENT: {"componentTypeId": EXTERNAL_TYPE}},
+            }),
+        )
+        .await;
+    assert_eq!(created.status, 200, "the third instance: got {created:?}");
+
+    // (case, the tabularConditions, the Serial cells the table must report in
+    // order). The rows differ along what the conditions ask of the served
+    // values: every instance, one selected by a filter on a served value, and
+    // every instance in the reverse order of those values. The composite
+    // instance the connector served no value for carries no cell, so it
+    // contributes no row.
+    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "no conditions",
+            json!({}),
+            vec!["left-Serial", "right-Serial"],
+        ),
+        (
+            "a filter on the served value",
+            json!({
+                "propertyFilters": [{
+                    "propertyName": "Serial",
+                    "operator": "=",
+                    "value": {"stringValue": "right-Serial"},
+                }],
+            }),
+            vec!["right-Serial"],
+        ),
+        (
+            "ordered by the served value, descending",
+            json!({"orderBy": [{"propertyName": "Serial", "order": "DESCENDING"}]}),
+            vec!["right-Serial", "left-Serial"],
+        ),
+    ];
+
+    for (case, conditions, expected) in rows {
+        let read = emulator
+            .get_property_value(
+                EXTERNAL,
+                json!({
+                    "componentTypeId": EXTERNAL_TYPE,
+                    "selectedProperties": ["Serial"],
+                    "tabularConditions": conditions,
+                }),
+            )
+            .await;
+        assert_eq!(read.status, 200, "case {case:?}: expected 200, got {read:?}");
+        let served: Vec<String> = read.member("tabularPropertyValues")[0]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|row| {
+                row["Serial"]["stringValue"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected the cells {expected:?}, got {read:?}"
+        );
+    }
+}
+
+/// RULE: a reader that served no answer is the modelled 424
+/// `ConnectorFailureException` the operation declares for exactly that, naming
+/// the Lambda function that failed — and a read that mentions no externally
+/// stored property invokes no connector at all, so it is served as ever.
+#[tokio::test]
+async fn a_read_through_a_connector_that_failed_is_the_modelled_424() {
+    let (emulator, arn) = external(
+        &[ATTRIBUTE_READER_BY_ENTITY_FUNCTION],
+        FAILING_ATTRIBUTE_READER,
+    )
+    .await;
+    assert!(
+        arn.starts_with("arn:aws:lambda:"),
+        "the connector's own function ARN is what the refusal names, got {arn:?}"
+    );
+
+    // The rows differ along which externally stored property is selected and
+    // whether one this service stores is selected beside it: either way the
+    // read reaches the connector, so either way it is refused.
+    for selected in [
+        json!(["Serial"]),
+        json!(["Reading"]),
+        json!(["Serial", "Label"]),
+    ] {
+        let refused = emulator
+            .get_property_value(
+                EXTERNAL,
+                json!({
+                    "entityId": EXTERNAL_ENTITY,
+                    "componentName": EXTERNAL_COMPONENT,
+                    "selectedProperties": selected,
+                }),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (424, Some("ConnectorFailureException")),
+            "case {selected:?}: expected the modelled 424, got {refused:?}"
+        );
+        let expected = format!(
+            "Lambda function {arn} throws exception. Please check your lambda logs for detailed \
+             information."
+        );
+        assert_eq!(
+            refused.member("message").as_str(),
+            Some(expected.as_str()),
+            "case {selected:?}: expected the refusal to read {expected:?}, got {refused:?}"
+        );
+    }
+
+    // The other side of the rule: a selection this service holds every value of
+    // asks the connector nothing, so the failing function is never invoked.
+    let served = emulator
+        .get_property_value(
+            EXTERNAL,
+            json!({
+                "entityId": EXTERNAL_ENTITY,
+                "componentName": EXTERNAL_COMPONENT,
+                "selectedProperties": ["Label"],
+            }),
+        )
+        .await;
+    assert_eq!(
+        served.status, 200,
+        "a read of a stored property alone: expected 200, got {served:?}"
+    );
+    assert_eq!(
+        served.member("propertyValues")["Label"]["propertyValue"],
+        json!({"stringValue": "stored-in-twin"}),
+        "expected the stored property's own default, got {served:?}"
     );
 }

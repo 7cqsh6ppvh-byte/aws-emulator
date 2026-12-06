@@ -11,6 +11,15 @@
 //! `propertyValue` member is omitted when neither exists. Nothing here writes:
 //! a read of a property leaves every later caller the same answer.
 //!
+//! A property whose values live OUTSIDE this service (`isStoredExternally`) is
+//! none of those: its current value is served by the ATTRIBUTE-VALUE READER the
+//! component type declares for the scope of the read, which is INVOKED and whose
+//! answer is what the read reports ([`attribute_reader`],
+//! [`crate::state::attribute_answer`]). A connector that could not be invoked,
+//! failed or did not answer in time is the modelled `ConnectorFailureException` /
+//! `ConnectorTimeoutException`, rather than a value this service made up for a
+//! store it never reached.
+//!
 //! A request addresses either ONE component — `entityId` with `componentName`,
 //! or `componentPath` for a composite component — whose selected properties come
 //! back as the `propertyValues` map keyed by property name, or a component TYPE,
@@ -216,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // serialise every other operation of this service behind one request.
         // The latest-value answer is built here instead: it is at most
         // `SelectedPropertyList`'s modelled ten properties of one component.
-        let (table, page_size) = {
+        let (answer, reader, page_size) = {
             let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
                 GetPropertyValueErrorModeled::InternalServerException(InternalServerException {
                     message: Some("the iottwinmaker store is unavailable".to_string()),
@@ -256,16 +265,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             match &query {
                 Query::LatestValues(component) => {
-                    return latest_values_response(
+                    let page = latest_values_page(
                         workspace, component, &selected, page_size, &region, &input,
-                    )
+                    )?;
+                    // The connector is resolved over the properties THIS page
+                    // reports, so the invocation below is about the page's
+                    // properties and no others.
+                    let reader = attribute_reader(workspace, &query, &page.properties());
+                    (Answer::LatestValues(page), reader, page_size)
                 }
-                Query::Table { conditions, .. } => (
-                    Table::read(workspace, &query, conditions, selected)?,
-                    page_size,
-                ),
+                Query::Table { conditions, .. } => {
+                    let table = Table::read(workspace, &query, conditions, selected)?;
+                    let reader = attribute_reader(workspace, &query, &table.mentioned);
+                    (Answer::Table(table), reader, page_size)
+                }
             }
         };
+
+        // The hop to the data connector, with the state lock RELEASED: the
+        // values of an externally stored property are not this service's to
+        // read, so the function the component type declares for them is invoked
+        // and what IT answered is what the read reports. A read that mentions no
+        // externally stored property resolves no connector and makes no hop.
+        let mut table = match answer {
+            Answer::LatestValues(mut page) => {
+                if let Some(reader) = &reader {
+                    let served = connector_values(ctx, reader, &page.properties(), &input).await?;
+                    page.serve(reader, &served);
+                }
+                return Ok(page.into_output());
+            }
+            Answer::Table(table) => table,
+        };
+        if let Some(reader) = &reader {
+            let served = connector_values(ctx, reader, &table.mentioned, &input).await?;
+            table.serve(reader, &served);
+        }
 
         // Bounded by construction — at most `MAX_TABLE_ROWS` rows, `MAX_FILTERS`
         // filter passes and `MAX_ORDER_KEYS` sorts, each row's values resolved
@@ -746,14 +781,19 @@ fn property_value(
 /// A property that reads as nothing (no value written and no default declared)
 /// is still reported, with its reference and no `propertyValue`: it was selected
 /// and it exists, it just has no value yet.
-fn latest_values_response(
+///
+/// Built out of the store alone: a property whose values are stored OUTSIDE this
+/// service is filled in afterwards from what its data connector answered
+/// ([`LatestValuesPage::serve`]), which is why the page is returned rather than
+/// serialised here.
+fn latest_values_page(
     workspace: &crate::state::Workspace,
     component: &ScopedComponent<'_>,
     selected: &[String],
     page_size: usize,
     region: &str,
     input: &GetPropertyValueInput,
-) -> Result<GetPropertyValueOutput, GetPropertyValueError> {
+) -> Result<LatestValuesPage, GetPropertyValueError> {
     let resume_at = match input.next_token.as_deref() {
         None | Some("") => None,
         Some(token) => Some(
@@ -767,36 +807,401 @@ fn latest_values_response(
             .is_some_and(|from| property_name.as_str() < from)
     });
 
-    let mut property_values = ::std::collections::HashMap::new();
+    let mut entries = Vec::new();
     for property_name in remaining.by_ref().take(page_size) {
-        property_values.insert(
-            property_name.clone(),
-            PropertyLatestValue {
-                property_reference: EntityPropertyReference {
-                    component_name: Some(component.component_name.to_string()),
-                    component_path: component.component_path.map(str::to_string),
-                    // No external id: the reference names the entity and
-                    // component this service stores the property in, not a
-                    // primary key of some external system.
-                    external_id_property: None,
-                    entity_id: Some(component.entity_id.to_string()),
-                    property_name: property_name.clone(),
-                },
-                property_value: property_value(workspace, component, property_name),
+        entries.push(LatestValueEntry {
+            property_name: property_name.clone(),
+            reference: EntityPropertyReference {
+                component_name: Some(component.component_name.to_string()),
+                component_path: component.component_path.map(str::to_string),
+                // No external id: the reference names the entity and
+                // component this service stores the property in, not a
+                // primary key of some external system.
+                external_id_property: None,
+                entity_id: Some(component.entity_id.to_string()),
+                property_name: property_name.clone(),
             },
-        );
+            value: property_value(workspace, component, property_name),
+        });
     }
     let next_token = remaining
         .next()
         .map(|property_name| encode_value_token(input, region, property_name));
 
-    Ok(GetPropertyValueOutput {
-        property_values: Some(property_values),
+    Ok(LatestValuesPage {
+        entries,
         next_token,
-        // No table: this request asked for latest values, not for a tabular
-        // query.
-        tabular_property_values: None,
     })
+}
+
+/// One entry of a latest-value page: the property it is of, the reference it is
+/// reported under, and the value it reads as — `None` for a property with no
+/// value at all.
+struct LatestValueEntry {
+    property_name: String,
+    reference: EntityPropertyReference,
+    value: Option<DataValue>,
+}
+
+/// A latest-value page before the properties a data connector serves are filled
+/// in, and the continuation the next page resumes at.
+struct LatestValuesPage {
+    entries: Vec<LatestValueEntry>,
+    next_token: Option<String>,
+}
+
+impl LatestValuesPage {
+    /// The properties this page reports, in the order the selection is held in.
+    fn properties(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .map(|entry| entry.property_name.clone())
+            .collect()
+    }
+
+    /// Fill in the properties `reader` serves with the values it answered.
+    ///
+    /// An externally stored property reads as what its connector served and as
+    /// nothing else: a value this service happens to hold for one — a default
+    /// its definition declares, say — is not its value, because its values live
+    /// outside this service. So a property the connector served no value for is
+    /// reported with no `propertyValue` rather than with a local stand-in.
+    fn serve(
+        &mut self,
+        reader: &AttributeReader,
+        served: &[crate::state::ConnectorAttributeValue],
+    ) {
+        let cells = served_cells(served);
+        for entry in &mut self.entries {
+            if !reader.serves(&entry.property_name) {
+                continue;
+            }
+            entry.value = cells.get(&cell_of(&entry.reference)).cloned();
+        }
+    }
+
+    /// The page as the operation answers it.
+    fn into_output(self) -> GetPropertyValueOutput {
+        let property_values: ::std::collections::HashMap<String, PropertyLatestValue> = self
+            .entries
+            .into_iter()
+            .map(|entry| {
+                (
+                    entry.property_name,
+                    PropertyLatestValue {
+                        property_reference: entry.reference,
+                        property_value: entry.value,
+                    },
+                )
+            })
+            .collect();
+        GetPropertyValueOutput {
+            property_values: Some(property_values),
+            next_token: self.next_token,
+            // No table: this request asked for latest values, not for a tabular
+            // query.
+            tabular_property_values: None,
+        }
+    }
+}
+
+/// What a request is answered with before a data connector has been asked for
+/// the properties whose values are stored outside this service.
+enum Answer {
+    LatestValues(LatestValuesPage),
+    Table(Table),
+}
+
+/// The CELL one value belongs to: the entity, the component — named by its
+/// `componentPath` where it is a composite one, else by its name — and the
+/// property.
+///
+/// The one key both halves of a connector-served read are matched by, so a value
+/// an answer named by reference lands on exactly the property of the component
+/// it is of.
+fn cell_of(reference: &EntityPropertyReference) -> (String, String, String) {
+    (
+        reference.entity_id.clone().unwrap_or_default(),
+        reference
+            .component_path
+            .clone()
+            .or_else(|| reference.component_name.clone())
+            .unwrap_or_default(),
+        reference.property_name.clone(),
+    )
+}
+
+/// The values a data connector served, keyed by the cell each belongs to
+/// ([`cell_of`]). A later answer for one cell replaces an earlier one.
+fn served_cells(
+    served: &[crate::state::ConnectorAttributeValue],
+) -> ::std::collections::BTreeMap<(String, String, String), DataValue> {
+    served
+        .iter()
+        .map(|one| (cell_of(&one.reference), one.value.clone()))
+        .collect()
+}
+
+/// The data connector a read delegates the properties whose values are stored
+/// outside this service to: which function to invoke, the properties it serves,
+/// and the scope the invocation is about.
+struct AttributeReader {
+    /// The `functions` key the connector was declared under, which is what a
+    /// log line and a refusal name it by.
+    function_name: &'static str,
+    lambda_arn: String,
+    /// The properties the connector serves, sorted — the order the selection is
+    /// held in everywhere else in this operation.
+    served: Vec<String>,
+    /// Their definitions, which the connector is handed beside the request.
+    definitions:
+        ::std::collections::BTreeMap<String, crate::ops::types::PropertyDefinitionRequest>,
+    component_type_id: Option<String>,
+    entity_id: Option<String>,
+    component_name: Option<String>,
+    component_path: Option<String>,
+}
+
+impl AttributeReader {
+    /// Whether this connector is the one that serves `property_name`.
+    fn serves(&self, property_name: &str) -> bool {
+        self.served.iter().any(|served| served == property_name)
+    }
+
+    /// The reference a value the connector answered is filled in from where it
+    /// names no component of its own: the component the invocation addressed.
+    fn address(&self) -> EntityPropertyReference {
+        EntityPropertyReference {
+            component_name: self.component_name.clone(),
+            component_path: self.component_path.clone(),
+            external_id_property: None,
+            entity_id: self.entity_id.clone(),
+            property_name: String::new(),
+        }
+    }
+}
+
+/// The data connector that serves the externally stored properties among
+/// `properties`, or `None` for a read every one of whose properties this service
+/// holds the values of itself.
+///
+/// A property's values are the connector's exactly when its definition says they
+/// are stored OUTSIDE this service
+/// ([`crate::state::property_is_stored_externally`]) and the component type
+/// declares a Lambda reader for them. WHICH reader is the one the scope of the
+/// read asks for: a read addressed at one entity's component is served by the
+/// entity-scoped attribute-value reader, a cross-entity read by the
+/// component-type-scoped one, and either falls back to the time-series reader of
+/// the same scope and then to the plain one
+/// ([`crate::state::ENTITY_ATTRIBUTE_READER_FUNCTIONS`],
+/// [`crate::state::COMPONENT_TYPE_ATTRIBUTE_READER_FUNCTIONS`]).
+///
+/// The connector is resolved through the component type the read addressed — the
+/// one `componentTypeId` names for a cross-entity read, else the type the
+/// addressed component instantiates — because that is the type whose `functions`
+/// declare it.
+fn attribute_reader(
+    workspace: &crate::state::Workspace,
+    query: &Query<'_>,
+    properties: &[String],
+) -> Option<AttributeReader> {
+    let mut definitions: ::std::collections::BTreeMap<
+        String,
+        crate::ops::types::PropertyDefinitionRequest,
+    > = ::std::collections::BTreeMap::new();
+    for property_name in properties {
+        let Some(definition) = definition_in_scope(workspace, query, property_name) else {
+            continue;
+        };
+        if crate::state::property_is_stored_externally(&definition) {
+            definitions.insert(property_name.clone(), definition);
+        }
+    }
+    if definitions.is_empty() {
+        return None;
+    }
+
+    let cross_entity = query.component_type_id().is_some();
+    let component_type_id = match query.component_type_id() {
+        Some(component_type_id) => Some(component_type_id),
+        None => query
+            .components()
+            .first()
+            .and_then(|component| component.component_type_id),
+    };
+    let candidates = match cross_entity {
+        true => crate::state::COMPONENT_TYPE_ATTRIBUTE_READER_FUNCTIONS,
+        false => crate::state::ENTITY_ATTRIBUTE_READER_FUNCTIONS,
+    };
+    let (function_name, lambda_arn) =
+        crate::state::data_connector_lambda(workspace, component_type_id, candidates)?;
+    // The component the invocation is about, as the connector is told it and as
+    // a value it answers without a reference is filled in from. A cross-entity
+    // read names no component: the connector reports which instance each value
+    // came from.
+    let addressed = query.components().first().filter(|_| !cross_entity);
+    Some(AttributeReader {
+        function_name,
+        lambda_arn,
+        served: definitions.keys().cloned().collect(),
+        definitions,
+        component_type_id: component_type_id
+            .map(str::to_string)
+            .filter(|_| cross_entity),
+        entity_id: addressed.map(|component| component.entity_id.to_string()),
+        component_name: addressed.map(|component| component.component_name.to_string()),
+        component_path: addressed
+            .and_then(|component| component.component_path.map(str::to_string)),
+    })
+}
+
+/// The definition `property_name` has in the scope the request addressed: the
+/// one the named component type's own chain declares for a cross-entity read,
+/// else the one that reaches the property in the first component in scope that
+/// has one.
+///
+/// Either way the definition is RESOLVED over every declaration that reaches the
+/// property, nearest first ([`crate::state::refined_property_definition`]), so a
+/// component type that refines an inherited definition — restating only the
+/// members it changes — is read with the inherited values of the rest.
+fn definition_in_scope(
+    workspace: &crate::state::Workspace,
+    query: &Query<'_>,
+    property_name: &str,
+) -> Option<crate::ops::types::PropertyDefinitionRequest> {
+    if let Some(component_type_id) = query.component_type_id() {
+        let chain = workspace.component_type_chain(component_type_id);
+        if let Some(definition) = crate::state::refined_property_definition(
+            chain.iter().filter_map(|component_type| {
+                component_type.property_definitions.get(property_name)
+            }),
+        ) {
+            return Some(definition);
+        }
+    }
+    query.components().iter().find_map(|component| {
+        workspace.effective_property_definition(
+            component.component_type_id,
+            component.properties,
+            property_name,
+        )
+    })
+}
+
+/// The values the connector `reader` serves for the properties among
+/// `properties` that are its to serve, as it answered them — empty for a read
+/// that mentions none of them, which makes no invocation at all.
+///
+/// A connector that could not be invoked, failed, or did not answer within the
+/// deadline is the modelled 424 the operation declares for exactly that
+/// ([`connector_refusal`]): the read is not answered with the values missing,
+/// which would report an external store as holding nothing when nothing asked
+/// it.
+async fn connector_values(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    reader: &AttributeReader,
+    properties: &[String],
+    input: &GetPropertyValueInput,
+) -> Result<Vec<crate::state::ConnectorAttributeValue>, GetPropertyValueError> {
+    let asked: Vec<String> = properties
+        .iter()
+        .filter(|property_name| reader.serves(property_name))
+        .cloned()
+        .collect();
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let payload = attribute_payload(reader, input, &asked);
+    let answered =
+        crate::state::invoke_data_connector(ctx, reader.function_name, &reader.lambda_arn, &payload)
+            .await
+            .map_err(|failure| connector_refusal(reader, failure))?;
+    Ok(crate::state::attribute_answer(
+        &answered,
+        &reader.address(),
+        &asked,
+    ))
+}
+
+/// The event the attribute-value reader is invoked with: the scope of the read,
+/// and the properties it is to serve with their definitions.
+///
+/// The properties asked for are the ones the read MENTIONS, so the invocation is
+/// about exactly what the answer is built from and the page a caller is handed
+/// stays this service's own: the connector is asked for values, not for a page of
+/// them, and no continuation of its crosses the wire.
+fn attribute_payload(
+    reader: &AttributeReader,
+    input: &GetPropertyValueInput,
+    asked: &[String],
+) -> ::serde_json::Value {
+    let mut payload = ::serde_json::Map::new();
+    payload.insert(
+        "workspaceId".to_string(),
+        ::serde_json::Value::from(input.workspace_id.as_str()),
+    );
+    for (member, value) in [
+        ("entityId", &reader.entity_id),
+        ("componentName", &reader.component_name),
+        ("componentPath", &reader.component_path),
+        ("componentTypeId", &reader.component_type_id),
+    ] {
+        if let Some(value) = value {
+            payload.insert(member.to_string(), ::serde_json::Value::from(value.as_str()));
+        }
+    }
+    payload.insert("selectedProperties".to_string(), ::serde_json::json!(asked));
+    let definitions: ::std::collections::BTreeMap<
+        String,
+        crate::ops::types::PropertyDefinitionRequest,
+    > = asked
+        .iter()
+        .filter_map(|property_name| {
+            reader
+                .definitions
+                .get(property_name)
+                .map(|definition| (property_name.clone(), definition.clone()))
+        })
+        .collect();
+    payload.insert(
+        "properties".to_string(),
+        crate::state::connector_properties_json(&definitions),
+    );
+    ::serde_json::Value::Object(payload)
+}
+
+/// The refusal a data connector that served no answer earns: the modelled 424
+/// for a connector that TIMED OUT, else the modelled 424 for one that FAILED —
+/// the two refusals the operation declares because the read goes through a
+/// connector at all.
+fn connector_refusal(
+    reader: &AttributeReader,
+    failure: crate::state::ConnectorFailure,
+) -> GetPropertyValueError {
+    ::tracing::warn!(
+        operation = "GetPropertyValue",
+        connector = %reader.lambda_arn,
+        function = reader.function_name,
+        reason = %failure.reason,
+        "the data connector served no value"
+    );
+    let message = Some(crate::state::clamped_message(
+        failure.reason,
+        crate::state::ERROR_MESSAGE_MAX_CHARS,
+    ));
+    match failure.timed_out {
+        true => {
+            GetPropertyValueErrorModeled::ConnectorTimeoutException(ConnectorTimeoutException {
+                message,
+            })
+        }
+        false => {
+            GetPropertyValueErrorModeled::ConnectorFailureException(ConnectorFailureException {
+                message,
+            })
+        }
+    }
+    .into()
 }
 
 /// One row of a tabular answer, read out of the store and OWNED, so the state
@@ -807,6 +1212,10 @@ fn latest_values_response(
 /// was held, so neither a filter pass nor a sort has to reach back into the
 /// store or walk an inheritance chain again.
 struct TableRow {
+    /// The entity whose component this row is of, and that component, named the
+    /// way a connector-served cell is keyed ([`cell_of`]).
+    entity_id: String,
+    component: String,
     values: ::std::collections::BTreeMap<String, DataValue>,
 }
 
@@ -832,19 +1241,24 @@ struct Table {
     orders: Vec<RowOrder>,
     /// The selected properties, which are the columns a reported row carries.
     selected: Vec<String>,
+    /// Every property the answer mentions — the selected ones, the filtered ones
+    /// and the ordered-by ones — de-duplicated and in name order, which is what
+    /// each row's values were resolved for.
+    mentioned: Vec<String>,
 }
 
 impl Table {
     /// Read the table a tabular request asks for out of the store, and validate
     /// the conditions it is to be sifted with.
     ///
-    /// One row per component in scope — a component none of the SELECTED
-    /// properties reads a value for contributes no row, since the row would
-    /// carry no cell at all. The number of conditions is bounded here
-    /// ([`MAX_FILTERS`], [`MAX_ORDER_KEYS`]) as the number of rows is bounded
-    /// where the scope is resolved ([`MAX_TABLE_ROWS`]), so the sifting below
-    /// is bounded by the product of two declared ceilings rather than by what a
-    /// request asks for.
+    /// One row per component in scope; a component none of the SELECTED
+    /// properties reads a value for contributes no row, which is decided where
+    /// every cell is in hand ([`sift`](Self::sift)) — after the properties a
+    /// data connector serves have been filled in. The number of conditions is
+    /// bounded here ([`MAX_FILTERS`], [`MAX_ORDER_KEYS`]) as the number of rows
+    /// is bounded where the scope is resolved ([`MAX_TABLE_ROWS`]), so the
+    /// sifting below is bounded by the product of two declared ceilings rather
+    /// than by what a request asks for.
     fn read(
         workspace: &crate::state::Workspace,
         query: &Query<'_>,
@@ -871,19 +1285,51 @@ impl Table {
                         .map(|value| (property_name.clone(), value))
                 })
                 .collect();
-            if selected
-                .iter()
-                .any(|property_name| values.contains_key(property_name))
-            {
-                rows.push(TableRow { values });
-            }
+            rows.push(TableRow {
+                entity_id: component.entity_id.to_string(),
+                component: component
+                    .component_path
+                    .unwrap_or(component.component_name)
+                    .to_string(),
+                values,
+            });
         }
         Ok(Self {
             rows,
             filters,
             orders,
             selected,
+            mentioned,
         })
+    }
+
+    /// Fill in the cells of the properties `reader` serves with the values it
+    /// answered.
+    ///
+    /// An externally stored property's cell is what its connector served and
+    /// nothing else, for the reason [`LatestValuesPage::serve`] states: a cell
+    /// the connector served no value for carries nothing, so neither a filter
+    /// nor an ordering key compares a local stand-in for a value that lives
+    /// outside this service.
+    fn serve(
+        &mut self,
+        reader: &AttributeReader,
+        served: &[crate::state::ConnectorAttributeValue],
+    ) {
+        let cells = served_cells(served);
+        for row in &mut self.rows {
+            for property_name in &reader.served {
+                let key = (
+                    row.entity_id.clone(),
+                    row.component.clone(),
+                    property_name.clone(),
+                );
+                match cells.get(&key) {
+                    Some(value) => row.values.insert(property_name.clone(), value.clone()),
+                    None => row.values.remove(property_name),
+                };
+            }
+        }
     }
 
     /// The rows this table reports: the ones every filter selects, in the order
@@ -895,8 +1341,19 @@ impl Table {
     /// nothing a concurrent request is writing.
     fn sift(self) -> Vec<TableRow> {
         let Self {
-            mut rows, filters, orders, ..
+            mut rows,
+            filters,
+            orders,
+            selected,
+            ..
         } = self;
+        // A component none of the selected properties reads a value for
+        // contributes no row, since the row would carry no cell at all.
+        rows.retain(|row| {
+            selected
+                .iter()
+                .any(|property_name| row.values.contains_key(property_name))
+        });
         for filter in &filters {
             // A row whose property reads as nothing, or as a value of another
             // kind than the one compared against, satisfies no filter: the

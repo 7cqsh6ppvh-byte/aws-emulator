@@ -8,7 +8,10 @@
 //! type's `functions` map is where the connector that serves them is named: a
 //! `dataWriter` sets such a property's values and a `dataReader` (at entity
 //! scope `dataReaderByEntity`, at component-type scope
-//! `dataReaderByComponentType`) reads them. Each is "implemented by" an AWS
+//! `dataReaderByComponentType`) reads them; the current value of an ATTRIBUTE
+//! property is read by an `attributePropertyValueReaderByEntity` (at entity
+//! scope) or an `attributePropertyValueReaderByComponentType` (at
+//! component-type scope). Each is "implemented by" an AWS
 //! Lambda function ([`crate::ops::types::DataConnector`]), so the data plane
 //! serves an externally stored property by INVOKING that function and relaying
 //! what it answered — it has no series of its own to read or write for one.
@@ -42,6 +45,15 @@ pub const DATA_READER_BY_ENTITY_FUNCTION: &str = "dataReaderByEntity";
 /// scope a `componentTypeId` read has.
 pub const DATA_READER_BY_COMPONENT_TYPE_FUNCTION: &str = "dataReaderByComponentType";
 
+/// The reader a component type declares for the values of its ATTRIBUTE
+/// properties — the static, non-time-series values of one entity's component,
+/// which is the scope an `entityId` read has.
+pub const ATTRIBUTE_READER_BY_ENTITY_FUNCTION: &str = "attributePropertyValueReaderByEntity";
+/// The reader a component type declares for the ATTRIBUTE values of every
+/// instance of it, which is the scope a `componentTypeId` read has.
+pub const ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION: &str =
+    "attributePropertyValueReaderByComponentType";
+
 /// The readers that serve a read addressed at one entity's component, most
 /// specific first: the reader declared for exactly that scope, else the plain
 /// one.
@@ -51,6 +63,24 @@ pub const ENTITY_READER_FUNCTIONS: &[&str] =
 /// The readers that serve a CROSS-ENTITY read, most specific first.
 pub const COMPONENT_TYPE_READER_FUNCTIONS: &[&str] =
     &[DATA_READER_BY_COMPONENT_TYPE_FUNCTION, DATA_READER_FUNCTION];
+
+/// The readers that serve the CURRENT value of one entity's component's
+/// properties, most specific first: the attribute-value reader declared for
+/// exactly that scope, then the time-series readers, which own the same
+/// property's values and so serve a current-value read of it as well.
+pub const ENTITY_ATTRIBUTE_READER_FUNCTIONS: &[&str] = &[
+    ATTRIBUTE_READER_BY_ENTITY_FUNCTION,
+    DATA_READER_BY_ENTITY_FUNCTION,
+    DATA_READER_FUNCTION,
+];
+
+/// The readers that serve the CURRENT values of every instance of a component
+/// type, most specific first. See [`ENTITY_ATTRIBUTE_READER_FUNCTIONS`].
+pub const COMPONENT_TYPE_ATTRIBUTE_READER_FUNCTIONS: &[&str] = &[
+    ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION,
+    DATA_READER_BY_COMPONENT_TYPE_FUNCTION,
+    DATA_READER_FUNCTION,
+];
 
 /// How long one data-connector invocation is given to answer before the read
 /// that made it is refused as a connector that TIMED OUT.
@@ -116,8 +146,19 @@ pub struct ConnectorFailure {
     /// Whether the function had not answered in time, as opposed to answering a
     /// failure or not being reached at all.
     pub timed_out: bool,
-    /// What went wrong, in this service's own words, naming the connector and
-    /// what the invocation came to.
+    /// What went wrong: the AWS Lambda function the invocation was of, named by
+    /// its ARN, and what that invocation came to.
+    ///
+    /// A connector failure is reported against the Lambda function that failed,
+    /// named first and in full, because the function is what the caller has to
+    /// go and look at: a function that RAISED is reported in the service's own
+    /// words for exactly that, which send the caller to the function's logs,
+    /// since the exception itself is not this service's to relay. The other
+    /// three — a function that was not invoked at all, one that had not answered
+    /// in time and one that answered something other than a JSON document — are
+    /// this service's own wording in the same register, each naming the
+    /// connector the function implements, since that is the declaration a caller
+    /// would change.
     pub reason: String,
 }
 
@@ -156,8 +197,8 @@ pub async fn invoke_data_connector(
             return Err(ConnectorFailure {
                 timed_out: true,
                 reason: format!(
-                    "the {function_name} connector {lambda_arn} had not answered {} seconds \
-                     after it was invoked",
+                    "Lambda function {lambda_arn} timed out after {} seconds. Please check your \
+                     lambda logs for detailed information.",
                     CONNECTOR_DEADLINE.as_secs()
                 ),
             })
@@ -174,7 +215,8 @@ pub async fn invoke_data_connector(
             return Err(ConnectorFailure {
                 timed_out: false,
                 reason: format!(
-                    "the {function_name} connector {lambda_arn} was not invoked: {detail}"
+                    "Lambda function {lambda_arn}, which implements the {function_name} \
+                     connector, could not be invoked: {detail}"
                 ),
             });
         }
@@ -186,7 +228,10 @@ pub async fn invoke_data_connector(
     {
         return Err(ConnectorFailure {
             timed_out: false,
-            reason: format!("the {function_name} connector {lambda_arn} failed"),
+            reason: format!(
+                "Lambda function {lambda_arn} throws exception. Please check your lambda logs \
+                 for detailed information."
+            ),
         });
     }
     let bytes = output
@@ -199,7 +244,8 @@ pub async fn invoke_data_connector(
     ::serde_json::from_slice(&bytes).map_err(|error| ConnectorFailure {
         timed_out: false,
         reason: format!(
-            "the {function_name} connector {lambda_arn} answered no JSON document: {error}"
+            "Lambda function {lambda_arn}, which implements the {function_name} connector, \
+             answered no JSON document: {error}"
         ),
     })
 }
@@ -528,6 +574,114 @@ pub fn reader_answer(
             .filter(|token| !token.is_empty())
             .map(str::to_string),
     }
+}
+
+/// One CURRENT value a data connector answered with: the property of the
+/// component the value belongs to, and the value itself.
+#[derive(Debug)]
+pub struct ConnectorAttributeValue {
+    /// The reference the connector named the value by, filled in from the scope
+    /// the invocation was about where the connector left a member out.
+    pub reference: crate::ops::types::EntityPropertyReference,
+    pub value: crate::ops::types::DataValue,
+}
+
+/// The current values inside an ATTRIBUTE-value reader's answer
+/// ([`ATTRIBUTE_READER_BY_ENTITY_FUNCTION`],
+/// [`ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION`]).
+///
+/// `propertyValues` is the member the connector interface answers them in: a MAP
+/// keyed by property name for a reader invoked about ONE component — the
+/// invocation already named the component, so an entry carries only the value —
+/// and a LIST of entries each naming the reference its value is of for a reader
+/// invoked about a component TYPE, whose instances are one component of one
+/// entity each. Both forms are read here, and an entry carries its value either
+/// under `propertyValue` or as the `DataValue` itself.
+///
+/// Every reference member an entry leaves out is filled in from the scope the
+/// invocation was about, exactly as a series' reference is ([`reader_answer`]):
+/// the entity and component the read addressed, and the one selected property
+/// where the invocation named exactly one. An entry naming no property at all is
+/// dropped — a reported value states the property it is of — and so is one
+/// carrying no value at all, since a property the connector served nothing for
+/// has no current value to report.
+///
+/// Bounded by [`MAX_CONNECTOR_VALUES`]: the answer is a function's output, so at
+/// most that many values are materialised.
+pub fn attribute_answer(
+    answered: &Value,
+    address: &crate::ops::types::EntityPropertyReference,
+    selected: &[String],
+) -> Vec<ConnectorAttributeValue> {
+    let listed: Vec<(Option<&str>, &Value)> = match answered.get("propertyValues") {
+        Some(Value::Object(keyed)) => keyed
+            .iter()
+            .map(|(property_name, entry)| (Some(property_name.as_str()), entry))
+            .collect(),
+        Some(Value::Array(entries)) => entries.iter().map(|entry| (None, entry)).collect(),
+        _ => Vec::new(),
+    };
+    let mut values = Vec::new();
+    for (key, entry) in listed.into_iter().take(MAX_CONNECTOR_VALUES) {
+        // The reference an entry names itself by, under either of the two
+        // members the interface writes one in.
+        let named = entry
+            .get("propertyReference")
+            .or_else(|| entry.get("entityPropertyReference"));
+        let member = |member: &str| {
+            named
+                .and_then(|reference| reference.get(member))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        let property_name = member("propertyName")
+            .or_else(|| key.map(str::to_string))
+            .or_else(|| match selected {
+                [only] => Some(only.clone()),
+                _ => None,
+            });
+        let Some(property_name) = property_name else {
+            continue;
+        };
+        let value = data_value(entry.get("propertyValue").unwrap_or(entry), 0);
+        if !carries_a_value(&value) {
+            continue;
+        }
+        values.push(ConnectorAttributeValue {
+            reference: crate::ops::types::EntityPropertyReference {
+                property_name,
+                entity_id: member("entityId").or_else(|| address.entity_id.clone()),
+                component_name: member("componentName")
+                    .or_else(|| address.component_name.clone()),
+                component_path: member("componentPath")
+                    .or_else(|| address.component_path.clone()),
+                // No external id: the reference names the entity and component
+                // the value was read for, not a primary key of the external
+                // system.
+                external_id_property: None,
+            },
+            value,
+        });
+    }
+    values
+}
+
+/// Whether `value` carries a value at all — whether any of the members the
+/// modelled union of a `DataValue` holds one in is set.
+///
+/// A `DataValue` with none of them set states nothing, so it is not a value a
+/// read reports: a property one is answered for reads as having no value, the
+/// same as a property nothing was answered for.
+pub fn carries_a_value(value: &crate::ops::types::DataValue) -> bool {
+    value.boolean_value.is_some()
+        || value.double_value.is_some()
+        || value.integer_value.is_some()
+        || value.long_value.is_some()
+        || value.string_value.is_some()
+        || value.list_value.is_some()
+        || value.map_value.is_some()
+        || value.relationship_value.is_some()
+        || value.expression.is_some()
 }
 
 /// The member a writer connector's payload identifies one entry of the batch

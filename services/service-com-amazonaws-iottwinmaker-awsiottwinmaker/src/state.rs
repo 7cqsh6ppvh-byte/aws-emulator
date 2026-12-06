@@ -2246,15 +2246,18 @@ pub fn component_type_id_required_message(member_path: &str) -> String {
 ///
 /// The map's keys are free-form in the model (`functions` is a
 /// `map<String, FunctionRequest>`), so these are the names the AWS IoT
-/// TwinMaker user guide publishes for a component type's data connectors:
-/// a reader at entity scope, a reader at component-type scope, the plain
-/// reader, and the writer. The schema initializer
-/// ([`SCHEMA_INITIALIZER_FUNCTION`]) is NOT one of them: it initializes the
-/// component type's schema and serves no property's values.
+/// TwinMaker user guide publishes for a component type's data connectors: the
+/// time-series readers (the plain one, one at entity scope and one at
+/// component-type scope), the attribute-value readers that serve a property's
+/// CURRENT value at those same two scopes, and the writer. The schema
+/// initializer ([`SCHEMA_INITIALIZER_FUNCTION`]) is NOT one of them: it
+/// initializes the component type's schema and serves no property's values.
 pub const DATA_CONNECTOR_FUNCTION_NAMES: &[&str] = &[
-    "dataReader",
-    "dataReaderByEntity",
-    "dataReaderByComponentType",
+    DATA_READER_FUNCTION,
+    DATA_READER_BY_ENTITY_FUNCTION,
+    DATA_READER_BY_COMPONENT_TYPE_FUNCTION,
+    ATTRIBUTE_READER_BY_ENTITY_FUNCTION,
+    ATTRIBUTE_READER_BY_COMPONENT_TYPE_FUNCTION,
     DATA_WRITER_FUNCTION,
 ];
 
