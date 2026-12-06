@@ -789,8 +789,13 @@ impl Identifier {
     }
 }
 
-/// `count` identifiers of `group`, each asking for `records_each` record identifiers, and
-/// each carrying `FeatureNames` where `features` says so for its position.
+/// `count` identifiers, EACH naming its own feature group (the row's `group` and the
+/// element's position), asking for `records_each` record identifiers, and carrying
+/// `FeatureNames` where `features` says so for its position.
+///
+/// One feature group per element because every record identifier wanted from one group
+/// belongs to that group's own entry: a list naming one group twice is refused whatever its
+/// length, which would answer these rows before the bound under test does.
 fn identifiers(
     group: &str,
     count: usize,
@@ -799,7 +804,7 @@ fn identifiers(
 ) -> Vec<Identifier> {
     (0..count)
         .map(|index| Identifier {
-            group: group.to_owned(),
+            group: format!("{group}{index}"),
             records: (0..records_each)
                 .map(|slot| format!("id-{index}-{slot}"))
                 .collect(),

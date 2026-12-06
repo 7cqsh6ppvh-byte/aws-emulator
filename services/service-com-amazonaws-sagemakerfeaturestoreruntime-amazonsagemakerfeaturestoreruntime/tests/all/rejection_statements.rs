@@ -310,10 +310,12 @@ async fn a_batch_past_the_modeled_identifier_maximum_is_refused_with_the_constra
     let emulator = Emulator::new();
     emulator.put_record("R1", "2024-01-01T00:00:00Z").await;
 
-    /// One `BatchGetRecordIdentifier` naming the one feature group.
+    /// One `BatchGetRecordIdentifier`, each naming its OWN feature group: every record
+    /// identifier wanted from one group belongs to that group's own entry, so a list that
+    /// names one group twice is refused whatever its length.
     fn identifier(index: usize) -> Value {
         json!({
-            "FeatureGroupName": GROUP,
+            "FeatureGroupName": if index == 0 { GROUP.to_owned() } else { format!("{GROUP}{index}") },
             "RecordIdentifiersValueAsString": [format!("id-{index}")]
         })
     }

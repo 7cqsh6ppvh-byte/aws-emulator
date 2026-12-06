@@ -14,6 +14,10 @@
 //! answer for a record it refused to look for — is unreachable here, and is never the
 //! answer to an unresolvable feature group NAME.
 //!
+//! A `FeatureNames` entry the resolved group's `FeatureDefinitions` do not declare IS a
+//! defect of the request, and is refused with the modelled `ValidationError` (400) rather
+//! than dropped from the projection ([`crate::state::projection_refusal`]).
+//!
 //! Authorization is not emulated, so the modelled `AccessForbidden` is unreachable.
 //!
 //! The two output members are INDEPENDENT: `FeatureNames` restricts `Record` only, so a
@@ -202,6 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if !definition.online_store_enabled {
             return Err(validation(crate::state::no_online_store(&definition.name)));
+        }
+
+        // The projection is held against the SCHEMA the group was created with: a
+        // `FeatureNames` entry outside the group's `FeatureDefinitions` names no column of
+        // that group, so the READ is refused rather than answered with a record quietly
+        // narrowed to the names that do exist. The rule and its wording are the plane's,
+        // shared with the batch read, which reports it per identifier of the entry that
+        // asked for it ([`crate::state::projection_refusal`]).
+        if let Some(refusal) = crate::state::projection_refusal(
+            &definition,
+            &input.feature_group_name,
+            input.feature_names.as_ref(),
+        ) {
+            return Err(validation(refusal));
         }
 
         let identifier = input.record_identifier_value_as_string.clone();

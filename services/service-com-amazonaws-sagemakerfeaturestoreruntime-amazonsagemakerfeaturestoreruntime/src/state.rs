@@ -1245,3 +1245,74 @@ pub fn no_such_feature_group(arn: &str) -> String {
 pub fn no_online_store(group: &str) -> String {
     format!("Validation Error: FeatureGroup {group} has no OnlineStore enabled.")
 }
+
+/// How a READ states `FeatureNames` the feature group it projects does not declare: the
+/// names the request asked for that the group holds no feature under, then the group they
+/// were asked of.
+///
+/// The VARIABLE parts are the undefined names, in the order the request stated them, and
+/// the feature group as the request named it; everything else is fixed text. Stated ONCE,
+/// so the single-record read and the batch read cannot word one absent column two ways:
+/// `GetRecord` carries it in the modelled `ValidationError` (HTTP 400) and `BatchGetRecord`
+/// in the per-element `ErrorMessage` beside [`VALIDATION_ERROR_CODE`].
+pub fn undefined_feature_names(group: &str, names: &[&str]) -> String {
+    format!(
+        "Validation Error: Provided FeatureName(s) [{}] doesn't exist in FeatureGroup \
+         [{group}].",
+        names.join(", ")
+    )
+}
+
+/// The refusal a READ answers for the `FeatureNames` it projects with, held against the
+/// SCHEMA of the feature group it reads ([`undefined_feature_names`]), or `None` when every
+/// name it states is a feature that group declares.
+///
+/// The rule a projection is held to: a feature group serves only the features its
+/// `FeatureDefinitions` declare, so a name outside them names no column of that group and
+/// is a defect of the REQUEST — distinct from a declared feature the stored record carries
+/// no value for, which is simply absent from the record. It is the read-side counterpart of
+/// the rule a WRITE holds a posted record's names to
+/// ([`record_schema::undefined_features`]), read from the same recorded schema.
+///
+/// `group_as_named` is the feature group as the REQUEST spelled it, which is how a reply of
+/// this plane names the group a request asked about.
+///
+/// Where NO schema was recorded for the group there is nothing to hold the names against
+/// (the control plane's own create cannot produce such a group), so every name is served —
+/// the same reading a write takes of an empty schema. The two feature names a group's
+/// definition fixes are features of the group whatever the schema records.
+pub fn projection_refusal(
+    definition: &::service_common::feature_store_groups::FeatureGroupRecord,
+    group_as_named: &str,
+    feature_names: Option<&Vec<String>>,
+) -> Option<String> {
+    let names = feature_names?;
+    let declared = definition.features_by_name();
+    if declared.is_empty() {
+        return None;
+    }
+    let undefined: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            *name != definition.record_identifier_feature_name.as_str()
+                && *name != definition.event_time_feature_name.as_str()
+                && !declared.contains_key(*name)
+        })
+        .collect();
+    (!undefined.is_empty()).then(|| undefined_feature_names(group_as_named, &undefined))
+}
+
+/// How the BATCH read refuses a request whose `Identifiers` name ONE feature group in more
+/// than one element.
+///
+/// Entirely fixed text: the refusal states the defect of the list and the remedy, and names
+/// nothing the request supplied. An entry carries every record identifier wanted from the
+/// group it names ("the list of names of Features to be retrieved, and the corresponding
+/// RecordIdentifier values as strings", `BatchGetRecord$Identifiers`), so a group fanned out
+/// across several entries is a request-building defect rather than a second read: the same
+/// identifiers under ONE entry are served. It is the `FeatureGroupName` the request STATES
+/// that the refusal speaks of, so the list is held to it before any name is resolved.
+pub const DUPLICATE_FEATURE_GROUP_IDENTIFIERS: &str =
+    "Validation Error: identifier list contains at least two identifiers having same \
+     feature group name. Remove duplicates and try again.";

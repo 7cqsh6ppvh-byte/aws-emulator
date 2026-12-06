@@ -3,9 +3,15 @@
 //! @op BatchGetRecord
 //! IMPLEMENTED: this operation fans out over the same OnlineStore `GetRecord` reads
 //! ([`crate::state`]): every identifier present in its feature group comes back in
-//! `Records`, every identifier of an entry whose `FeatureGroupName` resolves to no
-//! feature group comes back in `Errors` with the [`crate::state::VALIDATION_ERROR_CODE`] error code,
+//! `Records`, every identifier of an entry the batch cannot serve comes back in `Errors`
+//! with the [`crate::state::VALIDATION_ERROR_CODE`] error code — an entry whose
+//! `FeatureGroupName` resolves to no feature group, and an entry whose `FeatureNames`
+//! name a feature that group does not declare ([`crate::state::projection_refusal`]) —
 //! and an identifier absent from a group that resolves is simply omitted.
+//!
+//! The one defect of the REQUEST this operation refuses whole, before any record is read,
+//! is an `Identifiers` list naming one feature group in more than one element
+//! ([`crate::state::DUPLICATE_FEATURE_GROUP_IDENTIFIERS`]).
 //!
 //! Authorization is not emulated, so the modelled `AccessForbidden` is unreachable.
 //!
@@ -163,6 +169,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::expiration_time_enabled(input.expiration_time_response.as_deref())
                 .map_err(validation)?;
 
+        // Every record identifier wanted from one feature group belongs to that group's
+        // OWN entry, so an `Identifiers` list naming one feature group more than once is a
+        // defect of the request itself: the whole call is refused before any record is
+        // read. The check is on the `FeatureGroupName` the request STATES — the name the
+        // refusal is worded about — and so it is read before any name is resolved, which is
+        // why an entry naming a group that does not exist is refused here too.
+        let mut named_groups: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if input
+            .identifiers
+            .iter()
+            .any(|wanted| !named_groups.insert(wanted.feature_group_name.as_str()))
+        {
+            return Err(validation(crate::state::DUPLICATE_FEATURE_GROUP_IDENTIFIERS));
+        }
+
         let mut records: Vec<BatchGetRecordResultDetail> = Vec::new();
         let mut errors: Vec<BatchGetRecordError2> = Vec::new();
         // A feature group an identifier names is reported by its ARN, which carries the
@@ -209,12 +230,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // rather than failing the whole batch, so the refusal an unresolvable
             // `FeatureGroupName` gets elsewhere (`ValidationError`) is the per-entry
             // `ErrorCode` here. It is never `ResourceNotFound`, which would say the record
-            // is missing from a feature group that exists. A group that resolves but has
-            // no `OnlineStore` holds nothing this read could serve, and is reported the
-            // same way.
+            // is missing from a feature group that exists. Three things make an entry one
+            // this read cannot serve — a name that resolves to no feature group, a group
+            // with no `OnlineStore` to read, and a projection naming a feature the group
+            // does not declare — and all three are reported the same way: one `Errors` row
+            // per record identifier of the entry they concern, with NONE of that entry's
+            // records served.
             let refusal = match resolved {
-                Ok(definition) => (!definition.online_store_enabled)
-                    .then(|| crate::state::no_online_store(&definition.name)),
+                Ok(definition) if !definition.online_store_enabled => {
+                    Some(crate::state::no_online_store(&definition.name))
+                }
+                // The projection is held against the SCHEMA the group was created with,
+                // the rule every read of this plane holds it to
+                // ([`crate::state::projection_refusal`]).
+                Ok(definition) => crate::state::projection_refusal(
+                    definition,
+                    &group_name,
+                    wanted.feature_names.as_ref(),
+                ),
                 Err(message) => Some(message.clone()),
             };
             if let Some(message) = refusal {
@@ -248,11 +281,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let projected = record.project(wanted.feature_names.as_deref());
                 if projected.is_empty() {
                     // `Record` is modelled `len 1..`, so a projection that matched
-                    // nothing contributes no detail. A `FeatureNames` entry the record
-                    // does not carry is not an error here: the runtime API carries no
-                    // feature-group definition, so a feature the group declares but
-                    // this record never set cannot be told apart from a name the group
-                    // does not declare.
+                    // nothing contributes no detail. A name the group DECLARES that this
+                    // record carries no value for is not an error: the feature exists in
+                    // the group and is simply absent from the record. A name the group
+                    // does not declare never reaches here — the entry was refused above.
                     continue;
                 }
                 records.push(BatchGetRecordResultDetail {

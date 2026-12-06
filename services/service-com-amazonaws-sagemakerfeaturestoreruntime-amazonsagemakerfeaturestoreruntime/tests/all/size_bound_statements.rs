@@ -231,6 +231,21 @@ fn batch_entry(count: usize) -> Value {
     })
 }
 
+/// `count` `BatchGetRecordIdentifier` entries, EACH naming its own feature group: every
+/// record identifier wanted from one group belongs to that group's own entry, so a list
+/// naming one group twice is refused whatever its length — which would answer a row about
+/// the list's own bound before that bound does.
+fn batch_entries(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|index| {
+            json!({
+                "FeatureGroupName": format!("{GROUP}{index}"),
+                "RecordIdentifiersValueAsString": [RECORD]
+            })
+        })
+        .collect()
+}
+
 /// A `BatchWriteRecordEntry` for the one feature group.
 fn write_entry() -> Value {
     json!({ "FeatureGroupName": GROUP, "Record": a_record() })
@@ -285,7 +300,7 @@ fn rows() -> Vec<Row> {
             case: "BatchGetRecord with 101 identifiers (the recorded case)",
             method: "POST",
             uri: "/BatchGetRecord".to_string(),
-            body: Some(json!({ "Identifiers": vec![batch_entry(1); 101] })),
+            body: Some(json!({ "Identifiers": batch_entries(101) })),
             path: "identifiers",
             expect: Expect::Outside("Member must have length less than or equal to 100"),
         },
@@ -293,7 +308,7 @@ fn rows() -> Vec<Row> {
             case: "BatchGetRecord two and a half times past the identifier maximum",
             method: "POST",
             uri: "/BatchGetRecord".to_string(),
-            body: Some(json!({ "Identifiers": vec![batch_entry(1); 250] })),
+            body: Some(json!({ "Identifiers": batch_entries(250) })),
             path: "identifiers",
             expect: Expect::Outside("Member must have length less than or equal to 100"),
         },
@@ -301,7 +316,7 @@ fn rows() -> Vec<Row> {
             case: "BatchGetRecord with exactly the identifier maximum",
             method: "POST",
             uri: "/BatchGetRecord".to_string(),
-            body: Some(json!({ "Identifiers": vec![batch_entry(1); 100] })),
+            body: Some(json!({ "Identifiers": batch_entries(100) })),
             path: "identifiers",
             expect: Expect::Inside(200, ""),
         },
