@@ -13,17 +13,18 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the adverse-event, AI-component and compliance-driven requirements below), and
-//! where it quotes a statement's opening only, that opening is verbatim and the clauses
-//! after it continue in this pack's voice (no statement of this pack is quoted that way any
-//! longer). The statements the corpus has not quoted are written in this pack's published voice — a workload-design
-//! statement opening "Workloads should be designed to ...", "Workloads that ... should ..."
-//! or "Workload architectures should ...", the enumerated specifics it includes, and a
-//! closing clause stating what the design should ensure — because that is the form every
-//! quoted statement of this pack is published in. The `domain`, `evaluation` and
-//! `remediation` beside each statement are written to the structure of the framework
-//! function the requirement belongs to, not recorded. A later recording of the exact
-//! wording replaces what is here rather than being judged equal to it.
+//! string (the adverse-event, AI-component, compliance-driven and comprehensive-logging
+//! requirements below), and where it quotes a statement's opening only, that opening is
+//! verbatim and the clauses after it continue in this pack's voice (no statement of this
+//! pack is quoted that way any longer). The statements the corpus has not quoted are
+//! written in this pack's published voice — a workload-design statement opening "Workloads
+//! should be designed to ...", "Workloads that ... should ..." or "Workload architectures
+//! should ...", the enumerated specifics it includes, and a closing clause stating what the
+//! design should ensure — because that is the form every quoted statement of this pack is
+//! published in. The `domain`, `evaluation` and `remediation` beside each statement are
+//! written to the structure of the framework function the requirement belongs to, not
+//! recorded. A later recording of the exact wording replaces what is here rather than being
+//! judged equal to it.
 
 use super::AwsManagedRequirement;
 
@@ -110,22 +111,28 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
     },
     AwsManagedRequirement {
         name: "comprehensive-logging-and-continuous-monitoring-coverage",
-        description: "Workloads should be designed to produce a complete and continuous \
-                      record of security-relevant activity across every layer they are \
-                      built from. This includes enumerating the log sources of the \
-                      compute, storage, network, identity, and application layers, \
-                      collecting each source without gaps, and stating the retention each \
-                      record is held for. The design should ensure that coverage is \
-                      monitored in its own right, so that the absence of expected \
-                      telemetry is detected as readily as its content.",
+        description: "Workloads should generate structured log records across all \
+                      relevant components — including application logic, network traffic, \
+                      runtime environments, and integrations with external service \
+                      providers — and make those logs continuously available to monitoring \
+                      and detection systems. Without deliberate design of logging coverage \
+                      and monitoring pipelines, the workload creates blind spots that delay \
+                      or prevent detection of attacks, compromises, and anomalous \
+                      behavior. The architecture should establish persistent visibility \
+                      into the workload's environment, enabling timely discovery of \
+                      indicators of compromise and adverse events that support effective \
+                      incident response.",
         domain: "Detect",
-        evaluation: "Check that every layer's log sources are enumerated and collected, \
-                     that retention is stated for each, and that missing telemetry raises \
-                     a finding of its own.",
+        evaluation: "Check that every relevant component — application logic, network \
+                     traffic, runtime environments and external service provider \
+                     integrations — emits structured log records, and that those records \
+                     are continuously available to the monitoring and detection systems \
+                     that discover indicators of compromise and adverse events.",
         remediation: Some(
-            "Enumerate and collect the log sources of each layer, set the retention each \
-             requires, and alert on the absence of expected telemetry as well as on its \
-             content.",
+            "Design the logging coverage and the monitoring pipeline together: emit \
+             structured records from every relevant component and stream them to the \
+             detection systems, so the workload keeps persistent visibility instead of \
+             blind spots.",
         ),
     },
     AwsManagedRequirement {

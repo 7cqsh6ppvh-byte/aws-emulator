@@ -13,10 +13,10 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the authenticated-network, automated-certificate-management and
-//! credential-governance requirements below), and where it quotes a statement's opening
-//! only, that opening is verbatim and the clauses after it continue in this pack's voice
-//! (no statement of this pack is quoted that way any longer).
+//! string (the authenticated-network, automated-certificate-management,
+//! credential-governance and automated-data-classification requirements below), and where
+//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
+//! continue in this pack's voice (no statement of this pack is quoted that way any longer).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ...", followed by what the design must specify, what the architecture must demonstrate
@@ -112,20 +112,28 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-data-classification-architecture",
-        description: "Architecture documents must define how data is classified \
-                      automatically as it enters and moves through the workload. The design \
-                      must specify the mechanism that inspects or infers the sensitivity of \
-                      incoming data and the classification metadata it records. The \
-                      architecture must demonstrate that the classification follows the \
-                      data into downstream stores. The design must show how a store \
-                      holding data above its permitted classification is detected.",
+        description: "Architecture documents must define how data processed or stored by \
+                      the workload is classified to determine appropriate protection \
+                      controls. The design must specify the data classification approach \
+                      used to identify sensitive data types (PII, PHI, financial data, \
+                      confidential business data) and distinguish them from non-sensitive \
+                      data. The architecture must demonstrate how data classification is \
+                      performed, whether through automated scanning, manual tagging, or \
+                      hybrid approaches. The design must show how classification results \
+                      drive protection decisions, ensuring sensitive data receives \
+                      appropriate controls (encryption, access restrictions, logging, \
+                      retention policies) based on its sensitivity level.",
         domain: "DataProtection",
-        evaluation: "Check that incoming data is classified automatically, that the \
-                     classification follows it downstream, and that a store holding data \
-                     above its permitted level is detected.",
+        evaluation: "Check that the classification approach identifying sensitive data \
+                     types — PII, PHI, financial data, confidential business data — is \
+                     specified, that the document states how classification is performed \
+                     (automated scanning, manual tagging or a hybrid), and that the \
+                     classification result drives the encryption, access restriction, \
+                     logging and retention controls applied at each sensitivity level.",
         remediation: Some(
-            "Classify data automatically on entry, propagate the classification to \
-             downstream stores, and alert on a store holding data above its level.",
+            "State the data classification approach the workload uses, how each sensitive \
+             data type is identified and distinguished from non-sensitive data, and which \
+             protection controls a given sensitivity level receives.",
         ),
     },
     AwsManagedRequirement {
