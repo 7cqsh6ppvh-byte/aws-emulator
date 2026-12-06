@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateWirelessDeviceFromThing
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateWirelessDeviceFromThing`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateWirelessDeviceFromThing::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Releasing a wireless device's AWS IoT thing association: the device is resolved against
+//! this service's own records and the association it carries is cleared, so its reader stops
+//! reporting a thing and no longer resolves the device by that thing name.
 //!
 //! ## Shape of an operation
 //!
@@ -142,20 +137,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateWirelessDeviceFromThing` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateWirelessDeviceFromThingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateWirelessDeviceFromThing"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateWirelessDeviceFromThingError::from(
+                DisassociateWirelessDeviceFromThingErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device being updated: an
+        // id the account holds no device under is the modelled 404, worded by the one helper
+        // every device-addressing operation refuses through.
+        let mut store = state.lock();
+        let device = store.wireless_devices.get_mut(&input.id).ok_or_else(|| {
+            DisassociateWirelessDeviceFromThingError::from(
+                DisassociateWirelessDeviceFromThingErrorModeled::ResourceNotFoundException(
+                    crate::state::wireless_device_not_found(&input.id),
+                ),
+            )
+        })?;
+
+        // The association is released: both members the device reported for its thing are
+        // cleared together, because they are the two halves of ONE association — the ARN the
+        // request named and the name it spells — so no reader can report half of a released
+        // one. A device that carries no thing is already in the state this call asks for, so
+        // the same empty success is reported again rather than a refusal: the operation
+        // disassociates the device from "its currently associated thing", and a device with
+        // none is left with none.
+        device.thing_arn = None;
+        device.thing_name = None;
+
+        Ok(DisassociateWirelessDeviceFromThingOutput {})
     }
 }

@@ -717,6 +717,11 @@ pub mod iot_job_executions;
 pub mod iot_job_rollout;
 pub mod iot_jobs;
 pub mod iot_mqtt_broker;
+/// The ONE question put to the AWS IoT control plane about a caller-supplied `ThingArn` —
+/// what thing it names, and whether that plane ANSWERED that it holds no such record — for
+/// every service whose API takes a thing it does not own and refuses a request naming one
+/// that does not exist.
+pub mod iot_thing_registry;
 /// The ONE construction of the in-process Kinesis client a service DELIVERS a data record
 /// through, so that hop — and the fact that it opens no socket — is configured once rather
 /// than per service.

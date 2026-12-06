@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateWirelessDeviceWithThing
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateWirelessDeviceWithThing`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateWirelessDeviceWithThing::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associating a wireless device with an AWS IoT thing: the device is resolved against this
+//! service's own records, the thing against the plane that OWNS thing records, and the pair
+//! is stored on the device so its reader reports it and `GetWirelessDevice` resolves the
+//! device by that thing name.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +142,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateWirelessDeviceWithThing` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateWirelessDeviceWithThingErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            AssociateWirelessDeviceWithThingError::from(
+                AssociateWirelessDeviceWithThingErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // `Id` is this operation's `@httpLabel`, so it ADDRESSES the device being updated: an
+        // id the account holds no device under is the modelled 404, worded by the one helper
+        // every device-addressing operation refuses through. Read under the guard and the
+        // guard then dropped, because the thing question below is AWAITED: nothing of this
+        // store is held while it is in flight.
+        if !state.lock().wireless_devices.contains_key(&input.id) {
+            return Err(device_not_found(&input.id));
+        }
+
+        // The thing is the OTHER end of the association, and it belongs to the AWS IoT
+        // control plane rather than to this service — so whether it exists is asked of that
+        // plane, and an association naming one it holds nothing under is refused rather than
+        // stored against a resource this account does not hold.
+        let region = crate::state::request_region(ctx.parts());
+        let thing_name = crate::state::resolve_thing_name(ctx, &region, &input.thing_arn)
+            .await
+            .map_err(|refusal| {
+                AssociateWirelessDeviceWithThingError::from(
+                    AssociateWirelessDeviceWithThingErrorModeled::ResourceNotFoundException(
+                        refusal,
+                    ),
+                )
+            })?;
+
+        // The association is written onto the device: the thing's ARN as the request named it
+        // and the name that ARN spells, which is what `GetWirelessDevice` reports as
+        // `ThingArn`/`ThingName` and what its `ThingName` identifier kind resolves the device
+        // by. The device is resolved again, because the store was not held across the
+        // question above: one deleted meanwhile is the same 404.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateWirelessDeviceWithThing"))
+        // A device's thing association is single-valued — one `ThingArn` and one `ThingName`
+        // per device — and this operation UPDATES the device (`Id` is "the ID of the resource
+        // to update"), so associating it with another thing re-points the association, and
+        // asking for the one that already holds is the same success again.
+        let mut store = state.lock();
+        let device = store
+            .wireless_devices
+            .get_mut(&input.id)
+            .ok_or_else(|| device_not_found(&input.id))?;
+        device.thing_arn = Some(input.thing_arn.clone());
+        device.thing_name = Some(thing_name);
+
+        Ok(AssociateWirelessDeviceWithThingOutput {})
     }
+}
+
+/// The modelled 404 for an `Id` this account holds no wireless device under.
+fn device_not_found(id: &str) -> AssociateWirelessDeviceWithThingError {
+    AssociateWirelessDeviceWithThingErrorModeled::ResourceNotFoundException(
+        crate::state::wireless_device_not_found(id),
+    )
+    .into()
 }

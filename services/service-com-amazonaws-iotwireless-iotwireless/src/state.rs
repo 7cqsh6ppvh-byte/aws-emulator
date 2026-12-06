@@ -30,6 +30,11 @@ mod sessions;
 /// when it cannot. One concern, and the only part of this store that asks another service
 /// anything.
 mod firmware_image;
+/// The AWS IoT thing a wireless resource is associated with: what a request's `ThingArn`
+/// resolves to and the refusal of one the plane that owns those records does not hold. One
+/// concern, and the only other part of this store that asks another service anything.
+mod things;
+pub use things::*;
 /// The instants this service stamps a resource with, and the form it renders one in.
 mod instants;
 /// The form an identifier this service mints has, and the refusal of a request that
@@ -1027,8 +1032,9 @@ pub struct WirelessDevice {
     /// status its create or a later update named, or
     /// [`DEFAULT_POSITIONING_CONFIG_STATUS`] — so every reader reports it.
     pub positioning: String,
-    /// Set by `AssociateWirelessDeviceWithThing`, which is still scaffolded, so a
-    /// device created today carries none.
+    /// Set by `AssociateWirelessDeviceWithThing`, so a device created today carries none
+    /// until an association is accepted. `GetWirelessDevice` reports both members, and its
+    /// `ThingName` identifier kind resolves the device by the name.
     pub thing_name: Option<String>,
     pub thing_arn: Option<String>,
     /// The FUOTA task this device belongs to, set by `AssociateWirelessDeviceWithFuotaTask`
@@ -1542,6 +1548,28 @@ pub fn wireless_device_not_found(identifier: &str) -> ResourceNotFoundException 
         message: Some(WIRELESS_DEVICE_NOT_FOUND_MESSAGE.to_string()),
         resource_id: Some(identifier.to_string()),
         resource_type: Some(WIRELESS_DEVICE_RESOURCE_TYPE.to_string()),
+    }
+}
+
+/// The sentence this service's 404 carries when the AWS IoT THING a request's `ThingArn`
+/// names is not one that registry holds: fixed text naming the member at fault, with no
+/// part of it taken from the request.
+///
+/// RECORDED: associating a wireless device with a thing the registry holds nothing under is
+/// answered `ResourceNotFoundException` with exactly this text.
+pub const THING_NOT_FOUND_MESSAGE: &str = "ThingName doesn't exist";
+
+/// The `ResourceNotFoundException` body for an AWS IoT thing that registry does not hold.
+///
+/// The sentence is [`THING_NOT_FOUND_MESSAGE`] and the two optional members carry nothing:
+/// the resource is one ANOTHER plane owns, so this service reports no id or type for it, and
+/// the sentence already says which member of the request did not resolve. One function, so
+/// every operation that resolves a thing refuses an absent one with the same body.
+pub fn thing_not_found() -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(THING_NOT_FOUND_MESSAGE.to_string()),
+        resource_id: None,
+        resource_type: None,
     }
 }
 

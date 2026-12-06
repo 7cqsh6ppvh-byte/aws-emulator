@@ -20,12 +20,13 @@
 //! plane addresses), an answer this service could not read, and an assembly with no IoT
 //! mounted to ask. That asymmetry is deliberate, and the same one
 //! `service_common::iam_role` takes for a role: a refusal has to be grounded in what the
-//! owning plane said, never in this service's silence.
+//! owning plane said, never in this service's silence. It is read through the workspace's
+//! ONE reading of that plane's answer ([`::service_common::iot_thing_registry`]), so what
+//! grounds a refusal cannot differ between the services that ask.
 //!
 //! Nothing here reads or writes this service's own store, and the only value of the request
 //! that reaches the question is the target's resource type and name (the Region is held to
-//! the ARN grammar's own label form before it can land in an authority); the request itself
-//! is put through this crate's one in-process caller ([`super::in_process_calls`]).
+//! the ARN grammar's own label form before it can land in an authority).
 
 use ::smithy_server_runtime::OperationContext;
 
@@ -47,15 +48,6 @@ const THINGS_SPACE: &str = "/things";
 /// The URI space it binds its thing-group readers under (`DescribeThingGroup`:
 /// `GET /thing-groups/{thingGroupName}`).
 const THING_GROUPS_SPACE: &str = "/thing-groups";
-
-/// The status that plane answers for a name it holds no such record under: both readers
-/// model `ResourceNotFoundException` with `httpError` 404.
-const NOT_FOUND_STATUS: u16 = 404;
-
-/// The error SHAPE that refusal names, which is what separates it from any other 404 the
-/// in-process hop may answer (the router's own `UnknownService`, say, which is what an
-/// assembly with no IoT mounted answers).
-const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The IoT record a `TargetARN` names: one device, or a group of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,40 +133,12 @@ pub async fn target_is_absent(
 /// router's own `404 UnknownService`, which is a statement about the services mounted here
 /// rather than about the record.
 ///
-/// The request is put through this crate's one in-process caller
-/// ([`super::in_process_calls::signed_get`]), which is what signs it.
+/// The question is PUT and its answer READ by the workspace's one reading of that plane
+/// ([`::service_common::iot_thing_registry::record_is_absent`]), which is also what signs
+/// the request; the path is this module's own, built from the reader the IoT model binds for
+/// the target's form and a name already held to that member's grammar.
 async fn answers_no_such_record(ctx: &OperationContext<'_>, region: &str, path: &str) -> bool {
-    let Some(answer) = super::in_process_calls::signed_get(ctx, IOT, region, path).await else {
-        return false;
-    };
-    answer.status().as_u16() == NOT_FOUND_STATUS
-        && named_error_shape(&answer).as_deref() == Some(RESOURCE_NOT_FOUND)
-}
-
-/// The error SHAPE a rendered failure names, read from the two places a JSON failure
-/// carries it — the header a REST client resolves the shape from, and the body's own
-/// discriminator — through the crate's one reading of them
-/// (`service_common::error_type_locator`).
-///
-/// The header may carry the shape followed by `:<url>`, and either place may carry it
-/// namespaced; neither the suffix nor the namespace is part of the shape's name, and no
-/// SDK reads them as one.
-fn named_error_shape(answer: &::aws_smithy_runtime_api::http::Response) -> Option<String> {
-    let raw = match answer
-        .headers()
-        .get(::service_common::error_type_locator::ERROR_TYPE_HEADER)
-    {
-        Some(header) => header.to_string(),
-        None => ::serde_json::from_slice::<::serde_json::Value>(answer.body().bytes()?)
-            .ok()?
-            .get(::service_common::error_type_locator::SHAPE_DISCRIMINATOR)?
-            .as_str()?
-            .to_string(),
-    };
-    let without_suffix = raw.split(':').next().unwrap_or(&raw);
-    Some(
-        ::service_common::error_type_locator::shape_named(without_suffix).to_string(),
-    )
+    ::service_common::iot_thing_registry::record_is_absent(ctx.callback(), region, path).await
 }
 
 #[cfg(test)]
