@@ -196,7 +196,11 @@ async fn launch(emulator: &Emulator, row: &HostRow) -> Answer {
 /// back through `DescribeEnvironmentResources` — the inventory the environment is
 /// MADE of, which is what decides which form its `EndpointURL` takes. `None` for
 /// an environment with no load balancer in front of it.
-async fn load_balancer_of(
+///
+/// `pub(crate)` for the sibling suite in this same binary that asks the same
+/// question of the same inventory (`published_pair_across_mutations.rs`), so one
+/// reading of it serves both.
+pub(crate) async fn load_balancer_of(
     emulator: &Emulator,
     case: &str,
     region: &str,
@@ -217,7 +221,15 @@ async fn load_balancer_of(
 /// Hold the published `EndpointURL` `endpoint` to the form the environment's own
 /// inventory puts it in: the host of the load balancer `load_balancer` where the
 /// environment has one, and the address of an instance where it has none.
-fn assert_endpoint_form(case: &str, endpoint: &str, region: &str, load_balancer: Option<&str>) {
+///
+/// `pub(crate)` for the same reason as [`load_balancer_of`]: the sibling suite
+/// holds the value to this one form rather than to a second statement of it.
+pub(crate) fn assert_endpoint_form(
+    case: &str,
+    endpoint: &str,
+    region: &str,
+    load_balancer: Option<&str>,
+) {
     assert_published_host(case, "EndpointURL", endpoint);
     match load_balancer {
         Some(name) => {
