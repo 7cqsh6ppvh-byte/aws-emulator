@@ -83,6 +83,17 @@
 #[path = "patient_insights_runtime_refusals/deleted_domain_account_scoped_refusal.rs"]
 mod deleted_domain_account_scoped_refusal;
 
+/// Rule 1 asserted over the other dimension the rows above leave fixed: the REQUEST's own
+/// values, on the path that would start a job — the order the endpoint asks its two questions
+/// in, which is observable only through a request that would fail both.
+///
+/// A suite of its own for the same reasons as the sibling above, and declared the same way:
+/// it shares this file's refusal readers, its job census and its purge poller, and
+/// `tests/all.rs` is this crate's declaration list, which the merge gate refuses a fix that
+/// edits.
+#[path = "patient_insights_runtime_refusals/unreachable_domain_precedes_request_values.rs"]
+mod unreachable_domain_precedes_request_values;
+
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
