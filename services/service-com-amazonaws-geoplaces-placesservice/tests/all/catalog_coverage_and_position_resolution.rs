@@ -24,7 +24,10 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_success, items, place_ids, position, text, Call, Emulator};
+use crate::places_catalog::{
+    assert_success, error_message, items, place_ids, position, text, Call, Emulator,
+    VALIDATION_EXCEPTION,
+};
 use crate::result_item_composition::{address, titles};
 
 /// A nested string member of a result item's address, e.g. `Country`/`Code3`.
@@ -41,13 +44,6 @@ fn map_view(item: &Value) -> Vec<f64> {
         .and_then(Value::as_array)
         .map(|values| values.iter().filter_map(Value::as_f64).collect())
         .unwrap_or_default()
-}
-
-/// The message a refusal carries. `ValidationException$Message` is bound to the
-/// JSON member `message` (`jsonName`), which is also where a refusal the framework
-/// made before any handler ran puts it.
-fn message(call: &Call) -> String {
-    text(&call.json(), "message")
 }
 
 // ---------------------------------------------------------------------------
@@ -1226,12 +1222,12 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
             call.error_code()
         );
         assert_eq!(
-            message(&call),
+            error_message(&call),
             row.expected,
             "case {}: expected the message {:?}, got {:?}",
             row.case,
             row.expected,
-            message(&call)
+            error_message(&call)
         );
     }
 
@@ -1249,11 +1245,6 @@ async fn a_refusal_names_the_member_at_fault_and_the_rule_it_broke() {
 // ---------------------------------------------------------------------------
 // 6. The `ValidationException` envelope every refusal carries
 // ---------------------------------------------------------------------------
-
-/// The error code every refusal this service serves is named by, in the body's
-/// `__type` and in the `x-amzn-errortype` header restJson1 resolves the error
-/// shape from: its own modeled `ValidationException` (`@httpError 400`).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// `ValidationExceptionReason` values, from the model's enum of the same name
 /// (its value set is the crate's generated `VALIDATION_EXCEPTION_REASON_VALUES`).
@@ -1320,10 +1311,10 @@ pub(crate) fn assert_refusal(
         call.error_code()
     );
     assert_eq!(
-        message(call),
+        error_message(call),
         expected_message,
         "case {case}: expected the message {expected_message:?}, got {:?}",
-        message(call)
+        error_message(call)
     );
     assert_eq!(
         reason(call),

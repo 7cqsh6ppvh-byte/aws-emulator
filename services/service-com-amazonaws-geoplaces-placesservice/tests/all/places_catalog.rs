@@ -213,6 +213,87 @@ pub(crate) fn assert_success(case: &str, call: &Call) {
     );
 }
 
+/// The error code every refusal this service serves carries
+/// (`ValidationException`, `@httpError 400`).
+pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// `ValidationException$Message`, bound to the JSON member `message`.
+pub(crate) fn error_message(call: &Call) -> String {
+    text(&call.json(), "message")
+}
+
+/// `ValidationException$FieldList` as `(name, message)` pairs, in the order the
+/// response serves them. Each entry carries a rule of its own
+/// (`ValidationExceptionField$Message`), so what it STATES is part of the contract
+/// as much as which member it names.
+pub(crate) fn field_entries(call: &Call) -> Vec<(String, String)> {
+    call.json()
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|field| (text(field, "name"), text(field, "message")))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `ValidationException$FieldList` names alone, in the order the response serves
+/// them — for a rule whose subject is WHICH members a refusal points at.
+pub(crate) fn field_names(call: &Call) -> Vec<String> {
+    field_entries(call)
+        .into_iter()
+        .map(|(name, _message)| name)
+        .collect()
+}
+
+/// The sentence this service words the COORDINATE rule with for `member`: the
+/// single-quoted member at fault followed by the range it had to be in.
+///
+/// The bounds are the World Geodetic System (WGS 84) ones every coordinate this
+/// model carries is documented in — a `Position` as "[longitude, latitude]"
+/// (`FilterCircle$Center`), a `BoundingBox` as two such corners
+/// (`AutocompleteFilter$BoundingBox`).
+pub(crate) fn coordinate_rule(member: &str) -> String {
+    format!(
+        "'{member}' must be in World Geodetic System (WGS 84) format: longitude \
+         within [-180, 180] and latitude within [-90, 90]"
+    )
+}
+
+/// Assert one member-named refusal: HTTP 400, the modelled error code, `rule` as
+/// the message, and ONE `FieldList` entry that names `member` and states that same
+/// rule.
+pub(crate) fn assert_member_refusal(case: &str, call: &Call, member: &str, rule: &str) {
+    assert_eq!(
+        call.status,
+        400,
+        "case {case}: expected the request to be refused with HTTP 400, got {} with {}",
+        call.status,
+        String::from_utf8_lossy(&call.body)
+    );
+    assert_eq!(
+        call.error_code(),
+        VALIDATION_EXCEPTION,
+        "case {case}: expected the modelled ValidationException, got {:?}",
+        call.error_code()
+    );
+    assert_eq!(
+        error_message(call),
+        rule,
+        "case {case}: expected the rule {rule:?}, got {:?}",
+        error_message(call)
+    );
+    assert_eq!(
+        field_entries(call),
+        vec![(member.to_string(), rule.to_string())],
+        "case {case}: expected one field entry naming {member} and stating {rule:?}, \
+         got {:?}",
+        field_entries(call)
+    );
+}
+
 /// `ResultItems` of a search response.
 pub(crate) fn items(body: &Value) -> Vec<Value> {
     body.get("ResultItems")

@@ -17,16 +17,14 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_success, items, text, Call, Emulator};
+use crate::places_catalog::{
+    assert_success, field_names, items, text, Call, Emulator, VALIDATION_EXCEPTION,
+};
 
 const GEOCODE: &str = "/v2/geocode";
 const SEARCH_TEXT: &str = "/v2/search-text";
 const AUTOCOMPLETE: &str = "/v2/autocomplete";
 const SUGGEST: &str = "/v2/suggest";
-
-/// The error code every refusal this service serves carries (`ValidationException`,
-/// `@httpError 400`).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// `ValidationExceptionReason$MISSING` — "The required input is missing"
 /// (smithy_query shape=ValidationExceptionReason).
@@ -43,16 +41,6 @@ const WORDLESS: [(&str, &str); 6] = [
     ("comma-and-dash", ", -"),
     ("spaces-around-punctuation", "  ,  "),
 ];
-
-/// `ValidationException$FieldList` as `(name, message)` pairs, in the order the
-/// response serves them (bound to the JSON member `fieldList`).
-fn field_names(call: &Call) -> Vec<String> {
-    call.json()
-        .get("fieldList")
-        .and_then(Value::as_array)
-        .map(|fields| fields.iter().map(|field| text(field, "name")).collect())
-        .unwrap_or_default()
-}
 
 /// Assert the modelled refusal, naming the reason and the fields it points at.
 fn assert_refused(case: &str, call: &Call, reason: &str, fields: &[&str]) {

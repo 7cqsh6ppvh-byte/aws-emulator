@@ -20,7 +20,7 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{text, Call, Emulator};
+use crate::places_catalog::{error_message, field_entries, Call, Emulator, VALIDATION_EXCEPTION};
 
 /// A whole-world `Filter.BoundingBox`, so a SearchText row carries the search area
 /// that operation requires and is refused on the member it is here for.
@@ -29,30 +29,6 @@ const WORLD_BOX: [f64; 4] = [-180.0, -90.0, 180.0, 90.0];
 /// A value no enum in this model declares, so an element set to it is outside its
 /// own enumeration whichever list it sits in.
 const OUTSIDE: &str = "NotAValueThisModelDeclares";
-
-/// The error code every refusal this service serves carries (`ValidationException`,
-/// `@httpError 400`).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// `ValidationException$Message`, bound to the JSON member `message` (`jsonName`).
-fn message(call: &Call) -> String {
-    text(&call.json(), "message")
-}
-
-/// `ValidationException$FieldList` as `(name, message)` pairs, in the order the
-/// response serves them. Bound to the JSON member `fieldList` (`jsonName`).
-fn field_list(call: &Call) -> Vec<(String, String)> {
-    call.json()
-        .get("fieldList")
-        .and_then(Value::as_array)
-        .map(|fields| {
-            fields
-                .iter()
-                .map(|field| (text(field, "name"), text(field, "message")))
-                .collect()
-        })
-        .unwrap_or_default()
-}
 
 /// One violation a request must be refused on: the request element the refusal has
 /// to name, and the rule that element broke.
@@ -81,10 +57,10 @@ fn assert_elements_named(case: &str, call: &Call, expected: &[Clause]) {
         call.error_code()
     );
     assert_eq!(
-        field_list(call),
+        field_entries(call),
         expected.to_vec(),
         "case {case}: expected the field list {expected:?}, got {:?}",
-        field_list(call)
+        field_entries(call)
     );
     let expected_message = expected
         .iter()
@@ -92,10 +68,10 @@ fn assert_elements_named(case: &str, call: &Call, expected: &[Clause]) {
         .collect::<Vec<_>>()
         .join("; ");
     assert_eq!(
-        message(call),
+        error_message(call),
         expected_message,
         "case {case}: expected the message {expected_message:?}, got {:?}",
-        message(call)
+        error_message(call)
     );
 }
 

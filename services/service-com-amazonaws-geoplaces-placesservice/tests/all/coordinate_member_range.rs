@@ -20,73 +20,20 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_success, Call, Emulator, WORLD_BOX};
-
-/// The error code every refusal this service serves carries
-/// (`ValidationException`, `@httpError 400`).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// `ValidationException$Message`, bound to the JSON member `message`.
-fn message(call: &Call) -> String {
-    crate::places_catalog::text(&call.json(), "message")
-}
-
-/// `ValidationException$FieldList` names, in the order the response serves them.
-fn field_names(call: &Call) -> Vec<String> {
-    call.json()
-        .get("fieldList")
-        .and_then(Value::as_array)
-        .map(|fields| {
-            fields
-                .iter()
-                .map(|field| crate::places_catalog::text(field, "name"))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The sentence this service words the coordinate rule with for `member`: the
-/// single-quoted member at fault followed by the range it had to be in.
-fn coordinate_rule(member: &str) -> String {
-    format!(
-        "'{member}' must be in World Geodetic System (WGS 84) format: longitude \
-         within [-180, 180] and latitude within [-90, 90]"
-    )
-}
+use crate::places_catalog::{
+    assert_member_refusal, assert_success, coordinate_rule, error_message, Call, Emulator,
+    WORLD_BOX,
+};
 
 /// A `QueryPosition` inside the range, for the operations that require one and are
 /// here to be refused on a different member.
 const SEATTLE: [f64; 2] = [-122.3493, 47.6205];
 
-/// Assert one refusal: HTTP 400, the modelled error code, the rule stated for the
-/// member at fault, and that member named in the `FieldList`.
+/// Assert one refusal: HTTP 400, the modelled error code, and the coordinate rule
+/// stated for the member at fault in the message and in that member's `FieldList`
+/// entry.
 fn assert_refused_on(case: &str, call: &Call, member: &str) {
-    assert_eq!(
-        call.status,
-        400,
-        "case {case}: a coordinate outside the WGS 84 range is client input the \
-         service refuses, got {} with {}",
-        call.status,
-        String::from_utf8_lossy(&call.body)
-    );
-    assert_eq!(
-        call.error_code(),
-        VALIDATION_EXCEPTION,
-        "case {case}: expected the modelled ValidationException, got {:?}",
-        call.error_code()
-    );
-    assert_eq!(
-        message(call),
-        coordinate_rule(member),
-        "case {case}: expected the coordinate rule stated for {member}, got {:?}",
-        message(call)
-    );
-    assert_eq!(
-        field_names(call),
-        vec![member.to_string()],
-        "case {case}: expected the field list to name {member}, got {:?}",
-        field_names(call)
-    );
+    assert_member_refusal(case, call, member, &coordinate_rule(member));
 }
 
 /// Every operation a `Filter.BoundingBox` can arrive at, with `area` as its search
@@ -196,10 +143,10 @@ async fn a_bounding_box_of_the_wrong_length_is_told_the_length_rule() {
                 String::from_utf8_lossy(&call.body)
             );
             assert_eq!(
-                message(&call),
+                error_message(&call),
                 expected,
                 "case {case}: expected the length rule {expected:?}, got {:?}",
-                message(&call)
+                error_message(&call)
             );
         }
     }

@@ -20,6 +20,7 @@ use service_com_amazonaws_geoplaces_placesservice::state::{encode_query_id, QUER
 
 use crate::places_catalog::{
     assert_success, distance, items, position, text, Emulator, PRICING_BUCKET_HEADER,
+    VALIDATION_EXCEPTION,
 };
 
 /// The pricing tier Suggest's responses are charged in: the type-ahead operation
@@ -61,10 +62,6 @@ const MAX_RESULTS_MAX: i64 = 100;
 const MAX_REFINEMENTS_MIN: i64 = 1;
 /// See [`MAX_REFINEMENTS_MIN`].
 const MAX_REFINEMENTS_MAX: i64 = 10;
-
-/// The wire error code of every refusal this operation models for a bad request
-/// (`ValidationException`, HTTP 400).
-const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 // ---------------------------------------------------------------------------
 // Reading a response
