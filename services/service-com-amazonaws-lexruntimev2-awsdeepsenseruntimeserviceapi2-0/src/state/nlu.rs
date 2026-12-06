@@ -15,27 +15,36 @@
 //! The rules it implements, each from the modelled contract:
 //!
 //! 1. An utterance is matched against the sample utterances the locale's intents
-//!    declare; the best match at or above the locale's own
-//!    `nluIntentConfidenceThreshold` is the intent of the turn, and when nothing
-//!    matches the conversation stays on the intent it is already on, or falls
-//!    back to the locale's own fallback intent
+//!    declare — an intent built on a built-in intent of Amazon Lex's answering to
+//!    the utterances AMAZON supplies for it too
+//!    ([`crate::state::built_in_utterances`]) — and the best match at or above
+//!    the locale's own `nluIntentConfidenceThreshold` is the intent of the turn.
+//!    When nothing matches, the conversation stays on the intent whose dialog is
+//!    still being CONDUCTED ([`conducting`]) and otherwise falls back to the
+//!    locale's own fallback intent
 //!    ([`crate::state::bot_model::BotLocaleModel::fallback_intent`]) — with the
 //!    locale's own intents reported beside it at the scores they did reach,
 //!    nought included.
 //! 2. A sample utterance names a slot of its intent in braces, and the words in
 //!    that position are what the user said for the slot; the answer to a slot the
-//!    previous turn elicited is the whole utterance. Either way the words are
-//!    resolved against the slot type's own vocabulary
-//!    ([`crate::state::bot_model::resolve_slot_value`]), and a word that resolves
-//!    to nothing leaves the slot unfilled.
+//!    previous turn elicited is the whole utterance, and while that slot is being
+//!    elicited the input is read as its own value FIRST
+//!    ([`answers_elicited_slot`]). Either way the words are resolved against the
+//!    slot type's own vocabulary
+//!    ([`crate::state::bot_model::resolve_slot_value`]), under the arity the bot
+//!    authored for the slot ([`capture_into`]), and a word that resolves to
+//!    nothing leaves the slot unfilled.
 //! 3. While a required slot of the intent has no value the turn ends on
 //!    `ElicitSlot` for that slot, with the prompt authored on it and the intent
-//!    `InProgress`; once every required slot has one the dialog closes, and the
-//!    intent is `Fulfilled` where the bot completed it itself — it has a closing
-//!    response to convey that it did and no fulfilment code hook to hand the
-//!    intent to
+//!    `InProgress`; once every required slot has one the intent's own
+//!    `intentConfirmationSetting` asks the user to confirm it before it is
+//!    fulfilled; and the dialog then closes, with the intent `Fulfilled` where
+//!    the bot completed it itself — it has a closing response to convey that it
+//!    did and no fulfilment code hook to hand the intent to
 //!    ([`crate::state::bot_model::ModelIntent::bot_completes_fulfillment`]) —
-//!    and `ReadyForFulfillment` where the fulfilment is the caller's. The step
+//!    and `ReadyForFulfillment` where the fulfilment is the caller's. The whole
+//!    of that ordering is [`decide_step`], which is also what settles a turn a
+//!    delegating code hook handed back ([`delegated_step`]). The step
 //!    is the bot's decision, but the members that configure HOW a slot is
 //!    elicited — `DialogAction$slotElicitationStyle` and
 //!    `DialogAction$subSlotToElicit` — are the client's, so an elicitation of
@@ -54,10 +63,10 @@
 //!    for an intent to be selected by Amazon Lex" (`InputContext`), so a gated
 //!    intent is not scored against the utterance and not reported among the
 //!    intents that might have satisfied it either, and a turn whose every
-//!    candidate is gated out falls to the intent the conversation is on or to the
-//!    locale's fallback intent. A context becomes active because something
-//!    activated it — the `outputContexts` of an intent the turn fulfilled
-//!    ([`activated_contexts`]), a code hook's reply, or a caller's own
+//!    candidate is gated out falls to the intent the conversation is conducting
+//!    or to the locale's fallback intent. A context becomes active because
+//!    something activated it — the `outputContexts` of an intent the turn
+//!    fulfilled ([`activated_contexts`]), a code hook's reply, or a caller's own
 //!    `sessionState` — and lives until its time or turn budget is spent
 //!    ([`crate::state::Session::live_contexts`]).
 //! 6. The alternatives a turn reports are the intents that "might satisfy the
@@ -71,6 +80,7 @@
 //!    ([`with_inserted`]).
 
 use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent, ModelSlot};
+use super::bot_definition::DIALOG_ACTION_CONFIRM_INTENT;
 use super::{DIALOG_ACTION_CLOSE, INTERPRETATION_SOURCE, MAX_UTTERANCE_CHARS};
 use crate::ops::types::{
     is_unfilled, ActiveContext, ConfidenceScore, DialogAction, Intent, Interpretation, Message,
@@ -130,30 +140,33 @@ pub const INTENT_STATE_FULFILLED: &str = "Fulfilled";
 /// behind ([`SlotElicitation`]).
 pub const INTENT_STATE_FAILED: &str = "Failed";
 
-/// How far the bot has got asking for ONE slot of ONE intent.
+/// How far the bot has got asking ONE question of ONE intent's dialog.
 ///
-/// A slot's prompt is sent once and then re-sent while the answer does not
-/// resolve, and `PromptSpecification$maxRetries` is "the maximum number of times
-/// the bot tries to elicit a response from the user using this prompt" — a
-/// bound on the asks, which can only be applied by a dialog that remembers how
-/// many it has already made. The count is the bot's own bookkeeping, not part of
-/// the modelled `SessionState`, so it lives on the stored session beside it.
+/// A prompt is sent once and then re-sent while the answer does not resolve, and
+/// `PromptSpecification$maxRetries` is "the maximum number of times the bot tries
+/// to elicit a response from the user using this prompt" — a bound on the asks,
+/// which can only be applied by a dialog that remembers how many it has already
+/// made. The count is the bot's own bookkeeping, not part of the modelled
+/// `SessionState`, so it lives on the stored session beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotElicitation {
-    /// The intent whose slot is being elicited.
+    /// The intent whose question is being asked.
     pub intent: String,
-    /// The slot the prompt asks for, as the intent declares it.
-    pub slot: String,
+    /// The slot the prompt asks for, as the intent declares it, or `None` where
+    /// the question is the intent's own confirmation — "prompts the user to
+    /// confirm the intent" (`IntentConfirmationSetting`) — which asks for no
+    /// slot.
+    pub slot: Option<String>,
     /// How many times that prompt has been sent, the first ask included.
     pub asks: u32,
 }
 
 impl SlotElicitation {
-    /// The asks already made for `slot` of `intent`, which is none at all when
-    /// the dialog was last eliciting something else.
-    fn asks_for(progress: Option<&Self>, intent: &str, slot: &str) -> u32 {
+    /// The asks already made for that question of `intent`, which is none at all
+    /// when the dialog was last asking something else.
+    fn asks_for(progress: Option<&Self>, intent: &str, slot: Option<&str>) -> u32 {
         progress
-            .filter(|held| held.intent == intent && held.slot == slot)
+            .filter(|held| held.intent == intent && held.slot.as_deref() == slot)
             .map_or(0, |held| held.asks)
     }
 }
@@ -169,6 +182,16 @@ pub const MAX_INTERPRETATIONS: usize = 5;
 /// confirmation stage is reported with this value rather than with the member
 /// left out.
 pub const CONFIRMATION_STATE_NONE: &str = "None";
+
+/// `Confirmed`: the user answered the intent's confirmation question with yes,
+/// so the dialog may go on to fulfil the intent
+/// (`Intent$confirmationState`, whose member set is
+/// `CONFIRMATION_STATE_VALUES`).
+pub const CONFIRMATION_STATE_CONFIRMED: &str = "Confirmed";
+
+/// `Denied`: the user declined the intent at its confirmation question. See
+/// [`CONFIRMATION_STATE_CONFIRMED`].
+pub const CONFIRMATION_STATE_DENIED: &str = "Denied";
 
 /// The intent a DIALOG is on, as this service reports it: the two members every
 /// reported active intent carries beside its name and state are filled in, so a
@@ -247,6 +270,10 @@ pub struct TurnPlan {
     /// for a turn that elicits none: what bounds the asks a prompt may make
     /// ([`SlotElicitation`]).
     pub elicitation: Option<SlotElicitation>,
+    /// The question the conversation was waiting on when this turn opened: what
+    /// says, beside [`TurnPlan::elicitation`], whether this turn ANSWERED that
+    /// question or was asked it again.
+    pub asked: Option<SlotElicitation>,
     /// The contexts this turn ACTIVATES: the output contexts of the intent it
     /// fulfilled, which are "activated when an intent is fulfilled"
     /// (`OutputContext`) and gate the intents a following turn may match
@@ -305,10 +332,15 @@ pub fn interpret(
     sentiment: Option<&SentimentResponse>,
 ) -> TurnPlan {
     let mut plan = plan_turn(model, text, state, elicited);
+    // The question the conversation was waiting on when this turn opened, which
+    // is what the turn either answered or was asked again.
+    plan.asked = elicited.cloned();
     // The intent this turn ACTIVATED, if it activated one: the conversation was
-    // on another intent, or on none at all, before this utterance.
-    plan.opened_intent = state.intent.as_ref().map(|intent| intent.name.as_str())
-        != Some(plan.intent.name.as_str());
+    // on another intent, or on none at all, before this utterance — or the
+    // dialog it held for this one is over, and a turn that starts that intent's
+    // dialog again activates it again ([`conducting`]).
+    plan.opened_intent =
+        conducting(state).map(|intent| intent.name.as_str()) != Some(plan.intent.name.as_str());
     if let Some(sentiment) = sentiment {
         for interpretation in &mut plan.interpretations {
             interpretation.sentiment_response = Some(sentiment.clone());
@@ -392,31 +424,50 @@ fn plan_turn(
     // AMAZON.FallbackIntent": a best match below the locale's own threshold is
     // not a match at all, and neither is one that matched nothing of the
     // utterance, however low the threshold is set.
-    let recognized = scored.first().filter(|(_, matched)| {
-        matched.score > 0.0 && matched.score >= model.nlu_intent_confidence_threshold
-    });
+    //
+    // A turn that ANSWERS the slot the conversation is waiting on is not a
+    // recognition at all: while a slot is being elicited the input is read as
+    // that slot's own value first, so words that name a value the slot's type
+    // declares are that slot's value and the conversation stays on the intent
+    // whose slot it is, whatever intent those words might also match
+    // ([`answers_elicited_slot`]).
+    let recognized = if answers_elicited_slot(model, state, text) {
+        None
+    } else {
+        scored.first().filter(|(_, matched)| {
+            matched.score > 0.0 && matched.score >= model.nlu_intent_confidence_threshold
+        })
+    };
 
     // The intent of this turn: the one the utterance recognised, else the one
     // the conversation is already on (an answer to a slot elicitation names no
     // intent of its own), else the fallback intent.
     //
-    // A dialog that has FAILED is over, so the conversation is not "on" its
-    // intent any more: what follows it is not an answer to a prompt that intent
-    // is no longer asking, and with nothing recognised there is nothing left but
-    // the fallback intent.
+    // A dialog that is no longer being CONDUCTED is over, so the conversation is
+    // not "on" its intent any more ([`conducting`]): an utterance that follows it
+    // is not an answer to a prompt that intent is no longer asking but the
+    // opening of a turn of its own, and with nothing recognised there is nothing
+    // left but the fallback intent — the one Amazon Lex invokes "when it can't
+    // determine another intent to invoke".
     let fallback_name = model.fallback_intent_name();
     let (name, captures) = match recognized {
         Some((intent, matched)) => (intent.name.clone(), matched.captures.clone()),
         None => (
-            state
-                .intent
-                .as_ref()
-                .filter(|intent| intent.state.as_deref() != Some(INTENT_STATE_FAILED))
-                .map_or_else(|| fallback_name.clone(), |intent| intent.name.clone()),
+            conducting(state).map_or_else(|| fallback_name.clone(), |intent| intent.name.clone()),
             Vec::new(),
         ),
     };
-    let continued = state.intent.as_ref().filter(|intent| intent.name == name);
+    // Did this utterance RESTATE one of the intent's own sample utterances —
+    // was it that utterance said again, which the pattern accounted for in full?
+    // Such a turn states the intent afresh, so what it says for the intent's
+    // slots is what its own pattern captured and it answers no question the
+    // dialog was waiting on.
+    let restated = recognized.is_some_and(|(_, matched)| matched.score >= FULL_MATCH);
+
+    // What the conversation holds for the intent this turn is on, which is
+    // nothing at all where this turn OPENED it — the dialog of an intent whose
+    // own is over starts again from nothing.
+    let continued = conducting(state).filter(|intent| intent.name == name);
 
     // The slots the conversation has already filled for this intent survive the
     // turn; a turn that moved to another intent starts from none. They are read
@@ -439,18 +490,21 @@ fn plan_turn(
         // put in the slot's position.
         for (slot_name, words) in &captures {
             if let Some(slot) = authored.slot(slot_name) {
-                if let Some(value) = resolve_slot_value(slot, words) {
-                    slots.insert(slot.name.clone(), filled(value));
-                }
+                capture_into(&mut slots, slot, words);
             }
         }
-        // Rule 2, from the dialog: an utterance that named no intent of its own
-        // is the answer to the slot the previous turn asked for, so the whole of
-        // it is what the user said for that slot.
-        if recognized.is_none() {
+        // Rule 2, from the dialog: an utterance the conversation went ON with is
+        // the answer to the slot the previous turn asked for, so the whole of it
+        // is what the user said for that slot. A turn that RESTATED one of the
+        // intent's own sample utterances is that utterance being said again, and
+        // what it says for the intent's slots is what its own pattern captured,
+        // so it answers no open prompt; a turn that moved to another intent is
+        // not answering this one's prompt either, and a slot the pattern filled
+        // is not being asked about any more.
+        if continued.is_some() && !restated {
             if let Some(slot) = eliciting(state).and_then(|slot| authored.slot(&slot)) {
-                if let Some(value) = resolve_slot_value(slot, text) {
-                    slots.insert(slot.name.clone(), filled(value));
+                if !has_value(&slots, &slot.name) {
+                    capture_into(&mut slots, slot, text);
                 }
             }
         }
@@ -473,7 +527,7 @@ fn plan_turn(
         authored
             .and_then(|authored| next_unfilled(authored, &slots))
             .filter(|slot| {
-                SlotElicitation::asks_for(elicited, &name, &slot.name) >= slot.asks_allowed()
+                SlotElicitation::asks_for(elicited, &name, Some(&slot.name)) >= slot.asks_allowed()
             }),
     ) {
         let failed = active_intent(Intent {
@@ -485,51 +539,27 @@ fn plan_turn(
         return failed_dialog(model, failed, spent, &scored);
     }
 
-    // Rule 3: the dialog step this turn ends on.
-    let mut messages = Vec::new();
-    let mut elicitation = None;
-    let (intent_state, dialog_action) = match authored {
-        Some(authored) => match next_unfilled(authored, &slots) {
-            Some(unfilled) => {
-                messages = unfilled.prompt_messages.clone();
-                // One more ask for that slot, counted so the bound above can be
-                // applied to the next turn's answer.
-                elicitation = Some(SlotElicitation {
-                    intent: name.clone(),
-                    slot: unfilled.name.clone(),
-                    asks: SlotElicitation::asks_for(elicited, &name, &unfilled.name) + 1,
-                });
-                (
-                    Some(INTENT_STATE_IN_PROGRESS.to_string()),
-                    elicit_slot(&unfilled.name, state),
-                )
-            }
-            None => {
-                messages = authored.closing_messages.clone();
-                // Nothing is left to elicit. The bot has COMPLETED the intent
-                // where it has a closing response to convey that it has and no
-                // fulfilment code hook to hand the intent to, and is ready for
-                // the client to fulfil it in every other case.
-                let state = if authored.bot_completes_fulfillment() {
-                    INTENT_STATE_FULFILLED
-                } else {
-                    INTENT_STATE_READY_FOR_FULFILLMENT
-                };
-                (Some(state.to_string()), close())
-            }
-        },
-        // An intent the locale does not declare — a name a caller put in the
-        // session itself — has no slots here to elicit, so this turn elicits
-        // nothing, the dialog closes, and the state the session carries for it
-        // stands; with none carried, there is nothing left to elicit for it
-        // either.
-        None => (
-            continued
-                .and_then(|intent| intent.state.clone())
-                .or_else(|| Some(INTENT_STATE_READY_FOR_FULFILLMENT.to_string())),
-            close(),
-        ),
-    };
+    // Rule 3: the dialog step this turn ends on, decided over the slots it
+    // leaves filled — the same decision a turn re-opened by a delegating code
+    // hook is settled by ([`decide_step`]).
+    let decided = decide_step(
+        authored,
+        &name,
+        &slots,
+        continued.and_then(|intent| intent.confirmation_state.clone()),
+        continued.and_then(|intent| intent.state.clone()),
+        state,
+        elicited,
+        // The answer to the intent's own confirmation question, where that is
+        // the step the conversation was waiting on.
+        confirming(state)
+            .then_some(text)
+            .filter(|_| continued.is_some() && !restated),
+    );
+    let (intent_state, dialog_action) = (decided.intent_state, decided.dialog_action);
+    let messages = decided.messages;
+    let elicitation = decided.elicitation;
+    let confirmation_state = decided.confirmation_state;
 
     // Rule 4: the map names every slot the intent declares, each carrying what
     // the conversation has filled for it or nothing at all. An intent the locale
@@ -555,7 +585,7 @@ fn plan_turn(
         name,
         slots: Some(slots),
         state: intent_state,
-        confirmation_state: continued.and_then(|intent| intent.confirmation_state.clone()),
+        confirmation_state,
     });
 
     // The fallback intent is one of the alternatives Amazon Lex V2 reports:
@@ -601,7 +631,30 @@ fn plan_turn(
         interpretations,
         inserted_fallback,
         elicitation,
+        // Set by [`interpret`], where the question the conversation was waiting
+        // on is in hand.
+        asked: None,
     }
+}
+
+/// Does this input ANSWER the slot the conversation is waiting on?
+///
+/// While a slot is being elicited the input is read as that slot's own value
+/// first: words that are a value of the slot's own TYPE are the answer to the
+/// prompt, so the conversation stays on the intent whose slot it is rather than
+/// being matched against the locale's intents again
+/// ([`crate::state::bot_model::ModelSlot::reads_as_its_own_value`]).
+///
+/// A dialog that is no longer being conducted is asking for nothing, so nothing
+/// answers it ([`conducting`]).
+fn answers_elicited_slot(model: &BotLocaleModel, state: &SessionState, text: &str) -> bool {
+    let Some(intent) = conducting(state).and_then(|intent| model.intent(&intent.name)) else {
+        return false;
+    };
+    let Some(slot) = eliciting(state).and_then(|slot| intent.slot(&slot)) else {
+        return false;
+    };
+    slot.reads_as_its_own_value(text)
 }
 
 /// The slot a turn asks for next: the first required slot of `authored` the
@@ -616,6 +669,514 @@ fn next_unfilled<'a>(
         .iter()
         .find(|slot| slot.required && !has_value(slots, &slot.name))
 }
+
+/// The step one turn of a dialog ends on, and everything the turn reports about
+/// it.
+#[derive(Debug, Clone)]
+pub struct DecidedStep {
+    /// The state the intent is in once this step is taken (`Intent$state`).
+    pub intent_state: Option<String>,
+    /// What the dialog has recorded of the intent's confirmation
+    /// (`Intent$confirmationState`).
+    pub confirmation_state: Option<String>,
+    /// What the bot does next (`SessionState$dialogAction`).
+    pub dialog_action: DialogAction,
+    /// The messages the step sends: a prompt, a confirmation question, a
+    /// declination or the intent's closing response.
+    pub messages: Vec<Message>,
+    /// How far the bot has got asking the question this step asks, or `None` for
+    /// a step that asks none.
+    pub elicitation: Option<SlotElicitation>,
+}
+
+/// The step a dialog takes next, read off the intent the turn is on and the
+/// slots it has filled — the ONE place the ordering of the bot's steps lives.
+///
+/// The order is the bot's own: while a required slot has no value the dialog
+/// elicits it; once they all have one the intent's `intentConfirmationSetting`
+/// asks the user to confirm the intent ("provides a prompt for making sure that
+/// the user is ready for the intent to be fulfilled"); and only a confirmed — or
+/// unconfirmed, for an intent that asks nothing — intent reaches its fulfilment.
+///
+/// `answer` is the utterance, where this turn ANSWERED the question the dialog
+/// was waiting on; `elicited` is how far that question had already been asked,
+/// which is what bounds its retries. `carried_state` is the state the session
+/// holds for an intent the locale does not declare, the one case this decision
+/// cannot be made from the bot.
+#[allow(clippy::too_many_arguments)]
+fn decide_step(
+    authored: Option<&ModelIntent>,
+    name: &str,
+    slots: &HashMap<String, Slot>,
+    held_confirmation: Option<String>,
+    carried_state: Option<String>,
+    seed: &SessionState,
+    elicited: Option<&SlotElicitation>,
+    answer: Option<&str>,
+) -> DecidedStep {
+    // An intent the locale does not declare — a name a caller put in the session
+    // itself — has no step authored anywhere: this turn elicits nothing, the
+    // dialog closes, and the state the session carries for it stands, except for
+    // one the dialog already ENDED in, since a later utterance is a turn of its
+    // own and not the one that ended it. With nothing carried, there is nothing
+    // left to elicit for it either.
+    let Some(authored) = authored else {
+        return DecidedStep {
+            intent_state: carried_state
+                .filter(|state| !ended_dialog(state))
+                .or_else(|| Some(INTENT_STATE_READY_FOR_FULFILLMENT.to_string())),
+            confirmation_state: held_confirmation,
+            dialog_action: close(),
+            messages: Vec::new(),
+            elicitation: None,
+        };
+    };
+
+    // The slot the dialog asks for next, with one more ask counted for it so the
+    // bound on its prompt can be applied to the next turn's answer.
+    if let Some(unfilled) = next_unfilled(authored, slots) {
+        return DecidedStep {
+            intent_state: Some(INTENT_STATE_IN_PROGRESS.to_string()),
+            confirmation_state: held_confirmation,
+            dialog_action: elicit_slot(&unfilled.name, seed),
+            messages: unfilled.prompt_messages.clone(),
+            elicitation: Some(SlotElicitation {
+                intent: name.to_string(),
+                slot: Some(unfilled.name.clone()),
+                asks: SlotElicitation::asks_for(elicited, name, Some(&unfilled.name)) + 1,
+            }),
+        };
+    }
+
+    // Every required slot has a value, so the intent's own CONFIRMATION is due
+    // before its fulfilment. `ConfirmationState` is "Confirmed, Denied, or None
+    // if the confirmation stage has not yet been reached" (`Intent`), so the
+    // dialog asks the question while it holds neither answer.
+    let Some(confirmation) = authored.confirmation_step() else {
+        return fulfilment_step(authored, held_confirmation);
+    };
+    match held_confirmation.as_deref() {
+        Some(CONFIRMATION_STATE_CONFIRMED) => {
+            return fulfilment_step(
+                authored,
+                Some(CONFIRMATION_STATE_CONFIRMED.to_string()),
+            )
+        }
+        // A declined intent is not fulfilled: the declination response that
+        // acknowledges "that the intent was canceled" is the bot's last word on
+        // the dialog that asked.
+        Some(CONFIRMATION_STATE_DENIED) => {
+            return DecidedStep {
+                intent_state: Some(INTENT_STATE_FAILED.to_string()),
+                confirmation_state: Some(CONFIRMATION_STATE_DENIED.to_string()),
+                dialog_action: close(),
+                messages: confirmation.declination_messages.clone(),
+                elicitation: None,
+            }
+        }
+        _ => {}
+    }
+    match answer.and_then(confirmation_answer) {
+        // "Confirmed": the user is ready for the intent to be fulfilled, so the
+        // dialog goes on to its fulfilment.
+        Some(ConfirmationAnswer::Confirmed) => {
+            fulfilment_step(authored, Some(CONFIRMATION_STATE_CONFIRMED.to_string()))
+        }
+        // "Denied": the declination response acknowledges "that the intent was
+        // canceled", and the dialog ends there rather than being fulfilled.
+        Some(ConfirmationAnswer::Denied) => DecidedStep {
+            intent_state: Some(INTENT_STATE_FAILED.to_string()),
+            confirmation_state: Some(CONFIRMATION_STATE_DENIED.to_string()),
+            dialog_action: close(),
+            messages: confirmation.declination_messages.clone(),
+            elicitation: None,
+        },
+        None => {
+            let asked = SlotElicitation::asks_for(elicited, name, None);
+            // The question is asked again for an answer that is neither — but
+            // only while its own `maxRetries` allows another ask. A question that
+            // has been asked all it may ends the dialog with the response the bot
+            // authored for a confirmation that failed.
+            if answer.is_some() && asked >= confirmation.asks_allowed() {
+                return DecidedStep {
+                    intent_state: Some(INTENT_STATE_FAILED.to_string()),
+                    confirmation_state: Some(CONFIRMATION_STATE_NONE.to_string()),
+                    dialog_action: close(),
+                    messages: confirmation.failure_messages.clone(),
+                    elicitation: None,
+                };
+            }
+            DecidedStep {
+                intent_state: Some(INTENT_STATE_IN_PROGRESS.to_string()),
+                confirmation_state: Some(CONFIRMATION_STATE_NONE.to_string()),
+                dialog_action: confirm_intent(),
+                messages: confirmation.prompt_messages.clone(),
+                elicitation: Some(SlotElicitation {
+                    intent: name.to_string(),
+                    slot: None,
+                    asks: asked + 1,
+                }),
+            }
+        }
+    }
+}
+
+/// The FULFILMENT step: nothing is left to ask, so the dialog closes on the
+/// intent's own closing response.
+///
+/// The bot has COMPLETED the intent where it has a closing response to convey
+/// that it has and no fulfilment code hook to hand the intent to, and is ready
+/// for the client to fulfil it in every other case. What the intent's
+/// `postFulfillmentStatusSpecification` plays for the outcome is applied once the
+/// fulfilment itself has run ([`crate::state::code_hook`]), which is where that
+/// outcome is known.
+fn fulfilment_step(authored: &ModelIntent, confirmation_state: Option<String>) -> DecidedStep {
+    let intent_state = if authored.bot_completes_fulfillment() {
+        INTENT_STATE_FULFILLED
+    } else {
+        INTENT_STATE_READY_FOR_FULFILLMENT
+    };
+    DecidedStep {
+        intent_state: Some(intent_state.to_string()),
+        confirmation_state,
+        dialog_action: close(),
+        messages: authored.closing_messages.clone(),
+        elicitation: None,
+    }
+}
+
+/// Is the conversation still ON the intent its dialog state names — is that
+/// dialog still being conducted?
+///
+/// A dialog that CLOSED is over: "`Close`: indicates that there will not be a
+/// response from the user" (`DialogAction$type`), so the bot is waiting for
+/// nothing, and the two states a dialog ENDS in say the same of the intent
+/// ([`ended_dialog`]). What follows one is the opening of a turn of its own: the
+/// utterance is matched afresh against the locale's intents, it answers no prompt
+/// that intent is no longer asking, and the intent it reaches is ACTIVATED again,
+/// whichever intent that is.
+fn conducting(state: &SessionState) -> Option<&Intent> {
+    let intent = state.intent.as_ref()?;
+    if intent.state.as_deref().is_some_and(ended_dialog) {
+        return None;
+    }
+    let closed = state
+        .dialog_action
+        .as_ref()
+        .is_some_and(|action| action.r#type == DIALOG_ACTION_CLOSE);
+    (!closed).then_some(intent)
+}
+
+/// Has a dialog that reached this state ENDED? "The bot has completed
+/// fulfillment of the intent" and "the bot failed to fulfill the intent"
+/// (`Intent$state`) are both the end of one dialog, so a later utterance is a
+/// turn of its own rather than the turn that ended it.
+pub(crate) fn ended_dialog(intent_state: &str) -> bool {
+    intent_state == INTENT_STATE_FULFILLED || intent_state == INTENT_STATE_FAILED
+}
+
+/// RE-DECIDE the step of a turn whose code hook handed the next one back to
+/// Amazon Lex V2 — "`Delegate`: the next action is determined by Amazon Lex V2"
+/// (`DialogAction$type`).
+///
+/// The utterance is not interpreted again: what the function answered is the
+/// dialog state the turn now stands in, so the step is decided over the intent
+/// and the slots that state holds, exactly as [`decide_step`] decides the step of
+/// a turn the engine planned alone. A state naming no intent proposes no step,
+/// since there is no dialog to continue.
+pub fn delegated_step(
+    model: &BotLocaleModel,
+    state: &SessionState,
+    elicited: Option<&SlotElicitation>,
+) -> Option<DecidedStep> {
+    let intent = state.intent.as_ref()?;
+    // A function that ENDED the dialog delegated nothing: "the bot has completed
+    // fulfillment of the intent" and "the bot failed to fulfill the intent"
+    // (`Intent$state`) are both the end of it, so there is no next step for the
+    // engine to decide and what the function left stands.
+    if intent.state.as_deref().is_some_and(ended_dialog) {
+        return None;
+    }
+    let authored = model.intent(&intent.name);
+    let slots = intent.slots.clone().unwrap_or_default();
+    let slots = match authored {
+        Some(authored) => declared_slots(authored, &slots),
+        None => slots,
+    };
+    Some(decide_step(
+        authored,
+        &intent.name,
+        &slots,
+        intent.confirmation_state.clone(),
+        intent.state.clone(),
+        state,
+        elicited,
+        // The function's answer is not an utterance, so it answers no question
+        // the dialog was waiting on.
+        None,
+    ))
+}
+
+/// What a user's answer to an intent's confirmation question says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmationAnswer {
+    /// The user is ready for the intent to be fulfilled.
+    Confirmed,
+    /// The user declined it.
+    Denied,
+}
+
+/// The affirmations a yes-or-no question is answered with, folded to lower case.
+///
+/// The question an intent's confirmation asks "should have a yes or no answer"
+/// (`IntentConfirmationSetting$promptSpecification`) and the answer it records is
+/// one of `Confirmed`, `Denied` or `None` (`Intent$confirmationState`, whose
+/// member set is `CONFIRMATION_STATE_VALUES`), so what the dialog reads out of
+/// the words is which of the two the user said — these being the plain forms of
+/// yes and of no themselves, since nothing in the bot authors them.
+const AFFIRMATIONS: [&str; 12] = [
+    "yes",
+    "yeah",
+    "yep",
+    "yup",
+    "yea",
+    "sure",
+    "ok",
+    "okay",
+    "correct",
+    "right",
+    "affirmative",
+    "confirm",
+];
+
+/// The denials of the same question. See [`AFFIRMATIONS`].
+const DENIALS: [&str; 8] = [
+    "no",
+    "nope",
+    "nah",
+    "negative",
+    "incorrect",
+    "wrong",
+    "cancel",
+    "never",
+];
+
+/// Which answer `said` gives the confirmation question, or `None` for words that
+/// are neither — in which case Amazon Lex V2 has not read an answer and the
+/// question is asked again.
+///
+/// The words are read in the order they were said, so the first of them that is
+/// an answer is the answer: "no thanks" declines and "yes please" confirms.
+fn confirmation_answer(said: &str) -> Option<ConfirmationAnswer> {
+    tokens(said).into_iter().find_map(|token| {
+        if AFFIRMATIONS.contains(&token.folded.as_str()) {
+            return Some(ConfirmationAnswer::Confirmed);
+        }
+        if DENIALS.contains(&token.folded.as_str()) {
+            return Some(ConfirmationAnswer::Denied);
+        }
+        None
+    })
+}
+
+/// Is the conversation waiting for an answer to the intent's confirmation
+/// question — is `ConfirmIntent` the step the dialog state is on?
+fn confirming(state: &SessionState) -> bool {
+    state
+        .dialog_action
+        .as_ref()
+        .is_some_and(|action| action.r#type == DIALOG_ACTION_CONFIRM_INTENT)
+}
+
+/// `ConfirmIntent`, the dialog action of a turn that asks the user to confirm
+/// the intent: it names no slot, since the question is about the intent itself.
+fn confirm_intent() -> DialogAction {
+    DialogAction {
+        r#type: DIALOG_ACTION_CONFIRM_INTENT.to_string(),
+        slot_to_elicit: None,
+        slot_elicitation_style: None,
+        sub_slot_to_elicit: None,
+    }
+}
+
+/// CAPTURE what the user said for `slot` into the turn's slot map, under the
+/// arity the bot authored for that slot.
+///
+/// A single-valued slot holds the one value the words resolve to. A slot whose
+/// `multipleValuesSetting.allowMultipleValues` is on "may return more than one
+/// value in a response": the words are read as the several values they name
+/// ([`heard_values`]), each resolved on its own, and they JOIN the values the
+/// conversation has already heard for that slot rather than replacing them —
+/// `Slot$values` being "a list of one or more values that the user provided for
+/// the slot" — up to [`MAX_SLOT_VALUES`] of them.
+///
+/// Words that resolve to nothing leave the slot exactly as it was, filled or not.
+fn capture_into(slots: &mut HashMap<String, Slot>, slot: &ModelSlot, words: &str) {
+    if !slot.allow_multiple_values {
+        if let Some(value) = resolve_slot_value(slot, words) {
+            slots.insert(slot.name.clone(), filled(value));
+        }
+        return;
+    }
+    // The values the conversation already holds for the slot, which this turn's
+    // join on ([`MAX_SLOT_VALUES`]).
+    let mut values: Vec<Value> = value_of(slots, &slot.name)
+        .map(scalar_values)
+        .unwrap_or_default();
+    values.truncate(MAX_SLOT_VALUES);
+    let room = MAX_SLOT_VALUES - values.len();
+
+    // The parts of this utterance that are resolved, and so the vocabulary scans
+    // it costs, are bounded by the room the slot has left for values: words past
+    // the last value it can hold name nothing it could keep.
+    let mut heard: Vec<Value> = heard_values(words)
+        .iter()
+        .take(room)
+        .filter_map(|said| resolve_slot_value(slot, said))
+        .collect();
+    if heard.is_empty() {
+        // The words name no value of this slot one by one; they may still name
+        // one value together, which is what a slot holding a single value heard
+        // for it reports.
+        heard.extend(resolve_slot_value(slot, words));
+    }
+    if heard.is_empty() {
+        return;
+    }
+    // The slot's OWN value is what the user said for the slot: the one value
+    // where the words named one, and the words themselves where they named
+    // several, since no single value of the slot is what was said then.
+    let own = match heard.as_slice() {
+        [only] => only.clone(),
+        _ => as_said(words),
+    };
+    for value in heard {
+        if values.len() >= MAX_SLOT_VALUES {
+            break;
+        }
+        if !values
+            .iter()
+            .any(|held| held.interpreted_value == value.interpreted_value)
+        {
+            values.push(value);
+        }
+    }
+    slots.insert(slot.name.clone(), filled_list(own, values));
+}
+
+/// The most values ONE multi-valued slot of a conversation holds.
+///
+/// A resource bound, not a modelled quota: the values of such a slot accumulate
+/// over the turns of a conversation and every value is words a caller chose, so
+/// without a cap one client can grow a single session until the emulator runs out
+/// of memory — the same reason [`crate::state::MAX_ATTRIBUTE_BYTES`] bounds the
+/// attributes a conversation accumulates. It bounds what ONE turn costs too: the
+/// parts of an utterance a multi-valued slot resolves, each of them a scan of the
+/// slot type's vocabulary, are only ever the values the slot still has room for.
+/// Values past the cap are not kept, which leaves the slot holding the ones the
+/// conversation heard first.
+pub const MAX_SLOT_VALUES: usize = 100;
+
+/// The value a slot holds for words that resolve to no declared value of it: what
+/// the user said, standing as its own interpretation.
+///
+/// It is what the slot's own value is for a multi-valued slot, whose words name
+/// several values and so resolve to no single one of them ([`capture_into`]).
+fn as_said(words: &str) -> Value {
+    Value {
+        original_value: Some(words.to_string()),
+        interpreted_value: words.to_string(),
+        resolved_values: None,
+    }
+}
+
+/// The several values one utterance names for a multi-valued slot.
+///
+/// A user naming more than one value for a slot says them as a list — "the user
+/// can specify multiple values for a slot" — so the words are divided where a
+/// list divides them: at a comma and at the conjunction that joins the last two.
+/// A part that is empty names nothing and is left out.
+fn heard_values(words: &str) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    for part in words.split(',') {
+        let mut said: Vec<&str> = Vec::new();
+        for word in part.split_whitespace() {
+            if word.eq_ignore_ascii_case(VALUE_CONJUNCTION) {
+                values.push(said.join(" "));
+                said.clear();
+                continue;
+            }
+            said.push(word);
+        }
+        values.push(said.join(" "));
+    }
+    values
+        .into_iter()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+/// The word that joins the last two values a user names for a multi-valued slot
+/// ("olives and mushrooms"), which divides them as a comma does
+/// ([`heard_values`]).
+const VALUE_CONJUNCTION: &str = "and";
+
+/// The values a slot holds, one per `Scalar` entry: the entries of a `List`
+/// slot, or the one value of a slot holding a single one.
+fn scalar_values(slot: &Slot) -> Vec<Value> {
+    if let Some(values) = slot.values.as_ref() {
+        return values
+            .iter()
+            .filter_map(|entry| entry.value.clone())
+            .collect();
+    }
+    slot.value.clone().into_iter().collect()
+}
+
+/// One slot, held under the ARITY the bot authored for it.
+///
+/// A single-valued slot holds the ONE value it was given: "when false, the slot
+/// returns only a single value" (`MultipleValuesSetting$allowMultipleValues`), so
+/// a slot shaped as a list of values keeps the first value of that list and is
+/// the single value it may hold, with no shape or list of several beside it. A
+/// multi-valued slot holds the values it was given as the list it is, every one
+/// of them a value of its own ([`filled_list`]).
+pub(crate) fn under_arity(authored: &ModelSlot, slot: Slot) -> Slot {
+    let mut values = scalar_values(&slot);
+    if authored.allow_multiple_values {
+        if values.is_empty() {
+            return slot;
+        }
+        // A slot of a conversation holds no more values than it may
+        // ([`MAX_SLOT_VALUES`]), whoever wrote them.
+        values.truncate(MAX_SLOT_VALUES);
+        // The slot's own value is the one the reply gave it, where it gave one at
+        // all; else the first of the values it holds.
+        let own = slot
+            .value
+            .clone()
+            .or_else(|| values.first().cloned())
+            .unwrap_or_default();
+        return filled_list(own, values);
+    }
+    match values.into_iter().next() {
+        Some(value) => Slot {
+            value: Some(value),
+            shape: None,
+            values: None,
+            sub_slots: slot.sub_slots,
+        },
+        // A slot whose value is a composite's sub slots holds no value of its
+        // own to keep, so it stands as it was given.
+        None => slot,
+    }
+}
+
+/// The score a sample utterance reaches when the words ARE that utterance: the
+/// top of the modelled range, "ranges between 0.00 and 1.00"
+/// (`ConfidenceScore$score`).
+const FULL_MATCH: f64 = 1.0;
 
 /// The turn a SPENT elicitation leaves: the dialog the bot could not carry ends
 /// here, with its intent `Failed` and nothing left to elicit.
@@ -715,6 +1276,8 @@ fn failed_dialog(
         // The elicitation is over, so the next turn of this conversation starts
         // its own count.
         elicitation: None,
+        // See [`interpret`].
+        asked: None,
     }
 }
 
@@ -834,8 +1397,30 @@ fn filled(value: Value) -> Slot {
     }
 }
 
+/// A slot holding the values heard for a MULTI-VALUED slot: "when the value is
+/// `List`, the `values` field contains a list of `Value` objects" (`Slot$shape`),
+/// each of them one value the user provided for the slot and so a `Scalar` of its
+/// own, with the slot's own value — what the user said for the slot as a whole —
+/// beside them.
+///
+/// A multi-valued slot reports this shape for every number of values it holds,
+/// one included: the shape is the ARITY the bot authored for the slot, not a
+/// count of what has been heard for it.
+fn filled_list(own: Value, values: Vec<Value>) -> Slot {
+    Slot {
+        value: Some(own),
+        shape: Some(SHAPE_LIST.to_string()),
+        values: Some(values.into_iter().map(filled).collect()),
+        sub_slots: None,
+    }
+}
+
 /// `Scalar`, from the modelled `Shape` enum (`SHAPE_VALUES`).
-const SHAPE_SCALAR: &str = "Scalar";
+pub(crate) const SHAPE_SCALAR: &str = "Scalar";
+
+/// `List`, from the modelled `Shape` enum (`SHAPE_VALUES`): the shape of a slot
+/// that may hold more than one value.
+pub(crate) const SHAPE_LIST: &str = "List";
 
 /// Does the session hold a value for that slot? A slot the map names without a
 /// value is not filled: "if a slot has not been filled, the value is null"

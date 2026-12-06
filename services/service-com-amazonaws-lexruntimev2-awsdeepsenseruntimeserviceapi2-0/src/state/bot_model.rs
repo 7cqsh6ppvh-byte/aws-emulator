@@ -31,6 +31,10 @@ use crate::ops::types::{
     ActiveContext, ActiveContextTimeToLive, Button, ImageResponseCard, Message, Value,
 };
 use crate::state::built_in_slot_types;
+use crate::state::built_in_utterances::built_in_utterances;
+use crate::state::nlu::{
+    INTENT_STATE_FAILED, INTENT_STATE_FULFILLED, INTENT_STATE_READY_FOR_FULFILLMENT,
+};
 use crate::state::FALLBACK_INTENT;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 
@@ -142,18 +146,17 @@ pub struct ModelIntent {
     pub sample_utterances: Vec<String>,
     /// The slots of the intent, in the order `slotPriorities` elicits them.
     pub slots: Vec<ModelSlot>,
-    /// The messages the intent's `intentConfirmationSetting` prompt asks the
-    /// user to confirm it with; empty when none is authored.
-    pub confirmation_messages: Vec<Message>,
+    /// The intent's `intentConfirmationSetting`: the step that asks the user to
+    /// confirm the intent before it is fulfilled, or `None` for an intent that
+    /// authors none and is therefore fulfilled without being confirmed.
+    pub confirmation: Option<ModelConfirmation>,
     /// The messages the intent's `intentClosingSetting` closing response sends
     /// once the intent is ready to be fulfilled; empty when none is authored or
     /// when the setting is not `active`.
     pub closing_messages: Vec<Message>,
-    /// Is the intent's fulfilment somebody else's work — an ACTIVE, enabled
-    /// `fulfillmentCodeHook`, the Lambda function Amazon Lex V2 "invokes … when
-    /// the intent is ready for fulfillment"? An intent that names no such hook
-    /// is fulfilled by the bot itself.
-    pub fulfillment_by_code_hook: bool,
+    /// The intent's `fulfillmentCodeHook`, or `None` for an intent that names
+    /// none and is therefore fulfilled without one.
+    pub fulfillment: Option<ModelFulfillment>,
     /// Is a Lambda function invoked while the DIALOG of this intent is being
     /// conducted — an enabled `dialogCodeHook`, which "determines whether Amazon
     /// Lex V2 invokes a Lambda function during each turn of a conversation"? The
@@ -187,6 +190,54 @@ impl ModelIntent {
         self.parent_intent_signature.as_deref() == Some(lexmodels::state::FALLBACK_INTENT_SIGNATURE)
     }
 
+    /// Is the intent's fulfilment somebody else's work — an ACTIVE, enabled
+    /// `fulfillmentCodeHook`, the Lambda function Amazon Lex V2 "invokes … when
+    /// the intent is ready for fulfillment"? An intent that names no such hook,
+    /// or whose hook is turned off, is fulfilled without one.
+    pub fn fulfillment_by_code_hook(&self) -> bool {
+        self.fulfillment
+            .as_ref()
+            .is_some_and(|fulfillment| fulfillment.enabled)
+    }
+
+    /// The CONFIRMATION step this intent takes before it is fulfilled, or `None`
+    /// where it takes none.
+    ///
+    /// "Prompts the user to confirm the intent. This question should have a yes
+    /// or no answer" (`IntentConfirmationSetting$promptSpecification`), beside
+    /// `active`, which "specifies whether the intent's confirmation is sent to
+    /// the user": a setting that is not active asks nothing, and a setting with
+    /// no prompt has no question to ask, so neither confirms the intent.
+    pub fn confirmation_step(&self) -> Option<&ModelConfirmation> {
+        self.confirmation
+            .as_ref()
+            .filter(|setting| setting.active && !setting.prompt_messages.is_empty())
+    }
+
+    /// The messages the intent's `postFulfillmentStatusSpecification` plays for
+    /// an intent whose fulfilment ENDED in `intent_state`.
+    ///
+    /// "If the optional post-fulfillment response is specified, the messages are
+    /// returned as follows. Success message - Returned if the Lambda function
+    /// completes successfully and the intent state is fulfilled or ready
+    /// fulfillment … Failed message - The failed message is returned if the
+    /// Lambda function throws an exception or if the Lambda function returns a
+    /// failed intent state" (`RecognizeText`'s own documentation) — so which of
+    /// the two plays is read off the state the intent ended the turn in, and a
+    /// dialog that has not reached fulfilment plays neither.
+    pub fn post_fulfillment_messages(&self, intent_state: Option<&str>) -> Vec<Message> {
+        let Some(fulfillment) = self.fulfillment.as_ref() else {
+            return Vec::new();
+        };
+        match intent_state {
+            Some(INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT) => {
+                fulfillment.success_messages.clone()
+            }
+            Some(INTENT_STATE_FAILED) => fulfillment.failure_messages.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Does the BOT complete this intent itself, rather than leaving its
     /// fulfilment to its caller?
     ///
@@ -196,7 +247,7 @@ impl ModelIntent {
     /// or that has nothing authored to close on, is fulfilled by whoever called
     /// the runtime.
     pub fn bot_completes_fulfillment(&self) -> bool {
-        !self.closing_messages.is_empty() && !self.fulfillment_by_code_hook
+        !self.closing_messages.is_empty() && !self.fulfillment_by_code_hook()
     }
 
     /// Is this intent ELIGIBLE while `active` are the contexts of the session?
@@ -247,6 +298,13 @@ pub struct ModelSlot {
     /// when the slot authored none, and then the turn has no response of its own
     /// to end on.
     pub failure_messages: Vec<Message>,
+    /// The slot's `multipleValuesSetting.allowMultipleValues`: "indicates
+    /// whether a slot can return multiple values. When true, the slot may return
+    /// more than one value in a response. When false, the slot returns only a
+    /// single value" (`MultipleValuesSetting$allowMultipleValues`) — so the
+    /// values heard for such a slot are held as a list and the slot's own shape
+    /// is `List`, while a single-valued slot holds one `Scalar` value.
+    pub allow_multiple_values: bool,
     /// The custom slot type the slot elicits values for, or `None` for a slot
     /// whose type is one Amazon Lex supplies (`AMAZON.*`) or that names none.
     pub slot_type: Option<ModelSlotType>,
@@ -274,6 +332,78 @@ pub struct ModelSlot {
     /// turn that re-asks for this slot is taken at. `None` for a slot that
     /// configures none, which labels nothing and disables nothing.
     pub elicitation_code_hook: Option<CodeHookStep>,
+    /// The code-hook invocation the slot's
+    /// `valueElicitationSetting.slotCaptureSetting.codeHook` configures: "code
+    /// hook called after Amazon Lex successfully captures a slot value"
+    /// (`SlotCaptureSetting$codeHook`), which is the step a turn that CAPTURED
+    /// this slot is taken at. `None` for a slot that configures none, which
+    /// labels nothing and disables nothing.
+    pub capture_code_hook: Option<CodeHookStep>,
+}
+
+/// The CONFIRMATION step of one intent: the question Amazon Lex V2 asks before
+/// it fulfils the intent, and what it says for each answer.
+///
+/// "Provides a prompt for making sure that the user is ready for the intent to be
+/// fulfilled" (`CreateIntent$intentConfirmationSetting`): the step is reached
+/// once every required slot has a value, and the user's answer decides whether
+/// the intent goes on to be fulfilled (`Confirmed`), is declined (`Denied`), or
+/// is asked again.
+#[derive(Debug, Clone)]
+pub struct ModelConfirmation {
+    /// `active`: "specifies whether the intent's confirmation is sent to the
+    /// user. When this field is false, confirmation and declination responses
+    /// aren't sent". The member is optional, so a setting that omits it is used.
+    pub active: bool,
+    /// The messages the setting's `promptSpecification` asks the question with;
+    /// empty when none is authored, and then the intent confirms nothing.
+    pub prompt_messages: Vec<Message>,
+    /// That prompt's `maxRetries`, which bounds how many times the question is
+    /// asked ([`ModelSlot::max_retries`] bounds a slot's prompt the same way).
+    pub max_retries: i32,
+    /// The messages the setting's `declinationResponse` sends: "when the user
+    /// answers no to the question defined in `promptSpecification`, Amazon Lex
+    /// responds with this response to acknowledge that the intent was canceled".
+    pub declination_messages: Vec<Message>,
+    /// The messages the setting's `failureResponse` sends, which is where a
+    /// confirmation that used up its asks ends.
+    pub failure_messages: Vec<Message>,
+    /// The code-hook invocation the setting's `codeHook` configures: the step a
+    /// turn that ANSWERS the confirmation is taken at, as the slot's own
+    /// `slotCaptureSetting.codeHook` is the step a turn that captures it is
+    /// taken at.
+    pub code_hook: Option<CodeHookStep>,
+    /// The code-hook invocation the setting's `elicitationCodeHook` configures:
+    /// the step a turn whose answer the confirmation could not read is taken at,
+    /// as a slot's own `elicitationCodeHook` is the step a re-ask is taken at.
+    pub elicitation_code_hook: Option<CodeHookStep>,
+}
+
+impl ModelConfirmation {
+    /// How many times this confirmation's question may be asked: the first ask
+    /// plus the retries its `maxRetries` allows.
+    pub fn asks_allowed(&self) -> u32 {
+        1 + u32::try_from(self.max_retries).unwrap_or(0)
+    }
+}
+
+/// The FULFILMENT step of one intent: whether a Lambda function performs it, and
+/// what the bot says once it is done.
+#[derive(Debug, Clone)]
+pub struct ModelFulfillment {
+    /// Is the fulfilment a function's — "indicates whether a Lambda function
+    /// should be invoked to fulfill a specific intent"
+    /// (`FulfillmentCodeHookSettings$enabled`), beside the `active` flag that
+    /// "determines whether the fulfillment code hook is used"? A hook the bot
+    /// turned off invokes nothing, and the fulfilment is then performed without
+    /// one.
+    pub enabled: bool,
+    /// The messages the `postFulfillmentStatusSpecification.successResponse`
+    /// plays once the intent's fulfilment has succeeded; empty when none is
+    /// authored.
+    pub success_messages: Vec<Message>,
+    /// The messages its `failureResponse` plays when the fulfilment failed.
+    pub failure_messages: Vec<Message>,
 }
 
 /// What the bot authored for the code hook of ONE step of the dialog.
@@ -288,6 +418,66 @@ pub struct ModelSlot {
 pub struct CodeHookStep {
     pub enabled: bool,
     pub invocation_label: Option<String>,
+    /// The messages the step's
+    /// `postCodeHookSpecification.successResponse` plays once the function's run
+    /// at this step has left the intent fulfilled; empty when the bot authored
+    /// none, and for a step whose setting carries no such specification at all.
+    pub success_messages: Vec<Message>,
+    /// The messages its `failureResponse` plays when that run left the intent
+    /// failed. See [`CodeHookStep::success_messages`].
+    pub failure_messages: Vec<Message>,
+}
+
+impl CodeHookStep {
+    /// A step the bot configured with no response of its own to play — an
+    /// elicitation code hook, whose setting carries only whether it is invoked
+    /// and the label it reports.
+    fn unanswered(enabled: bool, invocation_label: Option<String>) -> Self {
+        Self {
+            enabled,
+            invocation_label,
+            success_messages: Vec::new(),
+            failure_messages: Vec::new(),
+        }
+    }
+
+    /// The messages this step plays for an intent its function's run left in
+    /// `intent_state` — the same reading of an outcome
+    /// [`ModelIntent::post_fulfillment_messages`] makes of the fulfilment's.
+    pub fn outcome_messages(&self, intent_state: Option<&str>) -> Vec<Message> {
+        match intent_state {
+            Some(INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT) => {
+                self.success_messages.clone()
+            }
+            Some(INTENT_STATE_FAILED) => self.failure_messages.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The step a `DialogCodeHookInvocationSetting` configures: whether a function is
+/// invoked there, the label it reports, and what the bot plays for the outcome of
+/// that run.
+fn dialog_code_hook_step(hook: &authored::DialogCodeHookInvocationSetting) -> CodeHookStep {
+    let specification = &hook.post_code_hook_specification;
+    CodeHookStep {
+        // Two flags, both required of the setting and both about whether the
+        // function runs at this step: "indicates whether a Lambda function should
+        // be invoked for the dialog" (`enableCodeHookInvocation`) and "determines
+        // whether a dialog code hook is used" (`active`).
+        enabled: hook.enable_code_hook_invocation && hook.active,
+        invocation_label: hook.invocation_label.clone(),
+        success_messages: specification
+            .success_response
+            .as_ref()
+            .map(|response| response_messages(&response.message_groups))
+            .unwrap_or_default(),
+        failure_messages: specification
+            .failure_response
+            .as_ref()
+            .map(|response| response_messages(&response.message_groups))
+            .unwrap_or_default(),
+    }
 }
 
 impl ModelSlot {
@@ -307,6 +497,28 @@ impl ModelSlot {
             .iter()
             .find(|sub_slot| sub_slot.eq_ignore_ascii_case(name))
             .map(String::as_str)
+    }
+
+    /// Are these words a value of this slot's OWN type — words its type can tell
+    /// from any others?
+    ///
+    /// A type that can REFUSE words is what makes this answerable: a type the bot
+    /// declares the values of answers to a value it declares, said alone or
+    /// inside a sentence ([`ModelSlotType::canonical_within`]), and a built-in
+    /// type that normalizes its values answers to words it can read
+    /// ([`super::built_in_slot_types`]). A type whose values are the words
+    /// themselves — and a slot that names no type at all — tells nothing from
+    /// anything, so no words are more its value than any others and this is
+    /// false for every input.
+    pub fn reads_as_its_own_value(&self, said: &str) -> bool {
+        if let Some(built_in) = self.built_in_slot_type.as_deref() {
+            if built_in_slot_types::normalizes(built_in) {
+                return built_in_slot_types::interpret(built_in, said).is_some();
+            }
+        }
+        self.slot_type.as_ref().is_some_and(|slot_type| {
+            slot_type.canonical(said).is_some() || slot_type.canonical_within(said).is_some()
+        })
     }
 }
 
@@ -331,21 +543,97 @@ pub struct ModelSlotTypeValue {
 
 impl ModelSlotType {
     /// The declared value `said` names: its own `sampleValue` or one of that
-    /// value's `synonyms`, compared without regard to case, since what the user
-    /// typed is prose. `None` when the slot type declares neither.
+    /// value's `synonyms`, compared without regard to case or to the punctuation
+    /// around a word ([`folded`]), since what the user typed is prose. `None`
+    /// when the slot type declares neither.
     pub fn canonical(&self, said: &str) -> Option<&str> {
-        let said = said.trim();
+        let said = folded(said);
+        if said.is_empty() {
+            return None;
+        }
         self.values
             .iter()
             .find(|value| {
-                value.value.eq_ignore_ascii_case(said)
+                folded(&value.value) == said
                     || value
                         .synonyms
                         .iter()
-                        .any(|synonym| synonym.eq_ignore_ascii_case(said))
+                        .any(|synonym| folded(synonym) == said)
             })
             .map(|value| value.value.as_str())
     }
+
+    /// The declared value `said` names SOMEWHERE in it, with the words that named
+    /// it: the value, or a synonym of one, said as a run of the words — which is
+    /// how a value arrives inside a sentence ("make it a large one") rather than
+    /// alone.
+    ///
+    /// The longest such run wins, so a declared value of several words is read as
+    /// the one value it is rather than as a word of it. `None` when nothing the
+    /// slot type declares was said at all.
+    ///
+    /// The search is over what the slot type DECLARES, one spelling at a time,
+    /// so the work it costs is the bot's own vocabulary times the words of the
+    /// utterance — both bounded before this is reached — and not the runs of
+    /// those words, of which there are a square.
+    pub fn canonical_within(&self, said: &str) -> Option<(&str, String)> {
+        // The words as they were said, each beside the form words are compared
+        // in; a token that is punctuation alone said no word at all.
+        let said: Vec<(&str, String)> = said
+            .split_whitespace()
+            .map(|word| (word, folded(word)))
+            .filter(|(_, folded)| !folded.is_empty())
+            .collect();
+        let compared: Vec<&str> = said.iter().map(|(_, folded)| folded.as_str()).collect();
+        let mut best: Option<(&str, String)> = None;
+        for value in &self.values {
+            for spelling in std::iter::once(&value.value).chain(value.synonyms.iter()) {
+                let wanted: Vec<String> = spelling
+                    .split_whitespace()
+                    .map(folded)
+                    .filter(|word| !word.is_empty())
+                    .collect();
+                let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+                if wanted.is_empty() || wanted.len() > compared.len() {
+                    continue;
+                }
+                let longer = best
+                    .as_ref()
+                    .is_none_or(|(_, held)| held.split_whitespace().count() < wanted.len());
+                if !longer {
+                    continue;
+                }
+                if let Some(at) = compared
+                    .windows(wanted.len())
+                    .position(|run| run == wanted.as_slice())
+                {
+                    let original = said[at..at + wanted.len()]
+                        .iter()
+                        .map(|(word, _)| *word)
+                        .collect::<Vec<&str>>()
+                        .join(" ");
+                    best = Some((value.value.as_str(), original));
+                }
+            }
+        }
+        best
+    }
+}
+
+/// What the words `text` says, in the form two of them are COMPARED in: lower
+/// case, with the punctuation around each word dropped.
+///
+/// Neither the case of a word nor the punctuation around it changes what was
+/// said — the same reading the dialog makes of the words of an utterance
+/// ([`crate::state::nlu`]) — so a value a user typed with a full stop after it,
+/// or in capitals, is the value the slot type declares.
+fn folded(text: &str) -> String {
+    text.split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 /// The value a slot holds for what the user said, or `None` when nothing
@@ -401,9 +689,16 @@ pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
         slot_type.resolution_strategy == RESOLUTION_STRATEGY_TOP_RESOLUTION
     });
     if top_resolution {
-        let canonical = canonical?;
+        // What the user said is the value, where the whole of it names one; else
+        // the value NAMED IN IT, with the words that named it, since a value is
+        // said inside a sentence as readily as on its own
+        // ([`ModelSlotType::canonical_within`]).
+        let (canonical, original) = match canonical {
+            Some(canonical) => (canonical, said.to_string()),
+            None => slot_type.and_then(|slot_type| slot_type.canonical_within(said))?,
+        };
         return Some(Value {
-            original_value: Some(said.to_string()),
+            original_value: Some(original),
             interpreted_value: canonical.to_string(),
             resolved_values: Some(vec![canonical.to_string()]),
         });
@@ -519,14 +814,51 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .iter()
                 .flatten()
                 .map(|sample| sample.utterance.clone())
+                // An intent built on a built-in intent of Amazon Lex's answers to
+                // the utterances AMAZON supplies for that intent beside the ones
+                // the bot authored on it ([`crate::state::built_in_utterances`]).
+                .chain(
+                    built_in_utterances(intent.parent_intent_signature.as_deref())
+                        .iter()
+                        .map(|utterance| (*utterance).to_string()),
+                )
                 .collect(),
             slots: elicitation_order(&control_plane, intent, bot_id, &bot_version, locale_id),
-            confirmation_messages: intent
+            confirmation: intent
                 .intent_confirmation_setting
                 .as_ref()
-                .and_then(|setting| setting.prompt_specification.as_ref())
-                .map(|prompt| response_messages(&prompt.message_groups))
-                .unwrap_or_default(),
+                .map(|setting| ModelConfirmation {
+                    // "active — Specifies whether the intent's confirmation is
+                    // sent to the user": the member is optional, so an authored
+                    // setting that omits it is used.
+                    active: setting.active.unwrap_or(true),
+                    prompt_messages: setting
+                        .prompt_specification
+                        .as_ref()
+                        .map(|prompt| response_messages(&prompt.message_groups))
+                        .unwrap_or_default(),
+                    max_retries: setting
+                        .prompt_specification
+                        .as_ref()
+                        .map_or(0, |prompt| prompt.max_retries),
+                    declination_messages: setting
+                        .declination_response
+                        .as_ref()
+                        .map(|response| response_messages(&response.message_groups))
+                        .unwrap_or_default(),
+                    failure_messages: setting
+                        .failure_response
+                        .as_ref()
+                        .map(|response| response_messages(&response.message_groups))
+                        .unwrap_or_default(),
+                    code_hook: setting.code_hook.as_ref().map(dialog_code_hook_step),
+                    elicitation_code_hook: setting.elicitation_code_hook.as_ref().map(|hook| {
+                        CodeHookStep::unanswered(
+                            hook.enable_code_hook_invocation,
+                            hook.invocation_label.clone(),
+                        )
+                    }),
+                }),
             closing_messages: intent
                 .intent_closing_setting
                 .as_ref()
@@ -540,11 +872,26 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .unwrap_or_default(),
             // "enabled — Indicates whether a Lambda function should be invoked
             // to fulfill a specific intent", beside the same `active` flag the
-            // closing setting carries.
-            fulfillment_by_code_hook: intent
+            // closing setting carries. The responses the step plays belong to
+            // the intent whether or not that function runs.
+            fulfillment: intent
                 .fulfillment_code_hook
                 .as_ref()
-                .is_some_and(|hook| hook.enabled && hook.active.unwrap_or(true)),
+                .map(|hook| ModelFulfillment {
+                    enabled: hook.enabled && hook.active.unwrap_or(true),
+                    success_messages: hook
+                        .post_fulfillment_status_specification
+                        .as_ref()
+                        .and_then(|specification| specification.success_response.as_ref())
+                        .map(|response| response_messages(&response.message_groups))
+                        .unwrap_or_default(),
+                    failure_messages: hook
+                        .post_fulfillment_status_specification
+                        .as_ref()
+                        .and_then(|specification| specification.failure_response.as_ref())
+                        .map(|response| response_messages(&response.message_groups))
+                        .unwrap_or_default(),
+                }),
             // "enabled — Enables the dialog code hook so that it processes user
             // requests" (`DialogCodeHookSettings`), the only member that shape
             // carries.
@@ -556,16 +903,7 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .initial_response_setting
                 .as_ref()
                 .and_then(|setting| setting.code_hook.as_ref())
-                .map(|hook| CodeHookStep {
-                    // Two flags, both required of the setting and both about
-                    // whether the function runs at this step: "indicates whether
-                    // a Lambda function should be invoked for the dialog"
-                    // (`enableCodeHookInvocation`) and "determines whether a
-                    // dialog code hook is used when the intent is activated"
-                    // (`active`).
-                    enabled: hook.enable_code_hook_invocation && hook.active,
-                    invocation_label: hook.invocation_label.clone(),
-                }),
+                .map(dialog_code_hook_step),
             input_contexts: intent
                 .input_contexts
                 .iter()
@@ -744,6 +1082,10 @@ fn elicitation_order(
                     control_plane.slot_type(bot_id, bot_version, locale_id, slot_type_id)
                 })
                 .map(slot_type_model),
+            allow_multiple_values: slot
+                .multiple_values_setting
+                .as_ref()
+                .is_some_and(|setting| setting.allow_multiple_values),
             built_in_slot_type: slot
                 .slot_type_id
                 .as_deref()
@@ -761,10 +1103,18 @@ fn elicitation_order(
                 .slot_capture_setting
                 .as_ref()
                 .and_then(|setting| setting.elicitation_code_hook.as_ref())
-                .map(|hook| CodeHookStep {
-                    enabled: hook.enable_code_hook_invocation,
-                    invocation_label: hook.invocation_label.clone(),
+                .map(|hook| {
+                    CodeHookStep::unanswered(
+                        hook.enable_code_hook_invocation,
+                        hook.invocation_label.clone(),
+                    )
                 }),
+            capture_code_hook: slot
+                .value_elicitation_setting
+                .slot_capture_setting
+                .as_ref()
+                .and_then(|setting| setting.code_hook.as_ref())
+                .map(dialog_code_hook_step),
         })
         .collect()
 }

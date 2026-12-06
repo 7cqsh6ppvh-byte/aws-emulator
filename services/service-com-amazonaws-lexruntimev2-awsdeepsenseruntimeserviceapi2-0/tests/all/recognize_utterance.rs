@@ -320,9 +320,15 @@ async fn an_utterance_advances_the_session_exactly_as_the_same_text_does() {
         let actual_messages = utterance
             .lex_header("x-amz-lex-messages")
             .unwrap_or_else(|| json!([]));
+        // As with the attributes below: an empty collection has no header form
+        // here, and its JSON-bodied sibling leaves the member out of a turn that
+        // sent no message, so both spell "no messages" as nothing at all.
+        let expected_messages = expected
+            .get("messages")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         assert_eq!(
-            Some(&actual_messages),
-            expected.get("messages"),
+            actual_messages, expected_messages,
             "case {:?}: the messages must agree, got {actual_messages:?}",
             case.name
         );

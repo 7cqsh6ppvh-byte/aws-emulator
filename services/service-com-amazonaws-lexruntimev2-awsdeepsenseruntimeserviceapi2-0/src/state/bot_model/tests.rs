@@ -38,3 +38,107 @@ fn an_unresolved_pair_is_stated_as_the_pair_the_request_carried() {
         );
     }
 }
+
+/// The slot the reading below resolves against: a slot type of two declared
+/// values, one of them spelled in more than one way and one of several words.
+fn slot(resolution_strategy: &str) -> ModelSlot {
+    ModelSlot {
+        name: "Size".to_string(),
+        required: true,
+        prompt_messages: Vec::new(),
+        max_retries: 2,
+        failure_messages: Vec::new(),
+        slot_type: Some(ModelSlotType {
+            resolution_strategy: resolution_strategy.to_string(),
+            values: vec![
+                ModelSlotTypeValue {
+                    value: "large".to_string(),
+                    synonyms: vec!["big".to_string(), "extra large".to_string()],
+                },
+                ModelSlotTypeValue {
+                    value: "small".to_string(),
+                    synonyms: Vec::new(),
+                },
+            ],
+        }),
+        allow_multiple_values: false,
+        built_in_slot_type: None,
+        obfuscated: false,
+        sub_slots: Vec::new(),
+        elicitation_code_hook: None,
+        capture_code_hook: None,
+    }
+}
+
+/// RULE: what a user said resolves to the value the slot type declares for it,
+/// compared without regard to case or to the punctuation around a word, and
+/// taken from inside a sentence as readily as from words said alone — while
+/// words the slot type declares nowhere resolve to nothing under
+/// `TopResolution` and stand as said under the strategy that "returns the value
+/// entered by the user".
+#[test]
+fn what_was_said_resolves_to_the_value_the_slot_type_declares_for_it() {
+    // (case, what was said, the interpreted value under TopResolution, the
+    // original value it reports)
+    //
+    // The rows span what the rule generalises over: the declared value itself, a
+    // synonym of it, a synonym of several words, the case it was typed in, the
+    // punctuation around it, a value said inside a sentence, and words the slot
+    // type declares nowhere.
+    /// One row: the case, what was said, and the value/original pair it resolves
+    /// to under `TopResolution`, or `None` where it resolves to nothing.
+    type Row = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+    let rows: [Row; 8] = [
+        ("the declared value itself", "large", Some(("large", "large"))),
+        ("a synonym of it", "big", Some(("large", "big"))),
+        (
+            "a synonym of several words",
+            "extra large",
+            Some(("large", "extra large")),
+        ),
+        ("the value in capitals", "LARGE", Some(("large", "LARGE"))),
+        (
+            "the value with punctuation around it",
+            "large!",
+            Some(("large", "large!")),
+        ),
+        (
+            "the value said inside a sentence",
+            "make it a large one please",
+            Some(("large", "large")),
+        ),
+        (
+            // Not cited by any one case: the longest declared spelling wins, so a
+            // synonym of several words is read as the one value it is.
+            "a sentence naming the longer synonym",
+            "I would like an extra large one",
+            Some(("large", "extra large")),
+        ),
+        ("words the slot type declares nowhere", "enormous", None),
+    ];
+
+    for (case, said, expected) in rows {
+        let top_resolution =
+            resolve_slot_value(&slot(RESOLUTION_STRATEGY_TOP_RESOLUTION), said);
+        let reported = top_resolution.as_ref().map(|value| {
+            (
+                value.interpreted_value.as_str(),
+                value.original_value.as_deref().unwrap_or_default(),
+            )
+        });
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected {expected:?} under TopResolution, got {top_resolution:?}"
+        );
+
+        // The other strategy "returns the value entered by the user", so the
+        // words stand whatever the slot type declares — and the canonical value,
+        // where the words ARE one, is reported beside them as the resolution.
+        let original_value = resolve_slot_value(&slot("OriginalValue"), said)
+            .unwrap_or_else(|| panic!("case {case:?}: the words entered stand as the value"));
+        assert_eq!(
+            original_value.interpreted_value, said,
+            "case {case:?}: expected the words entered, got {original_value:?}"
+        );
+    }
+}

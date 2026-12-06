@@ -16,11 +16,14 @@
 //! [`bot_definition`], what that bot says about a dialog state a caller seeds,
 //! [`code_hook`], the Lambda function the addressed alias runs for a turn,
 //! [`sentiment`], the reading Amazon Comprehend makes of an utterance when that
-//! alias asks for one, and [`nlu`], the interpretation and dialog of one turn.
+//! alias asks for one, [`built_in_utterances`], the utterances Amazon Lex itself
+//! supplies for an intent built on one of its built-in intents, and [`nlu`], the
+//! interpretation and dialog of one turn.
 
 pub mod bot_definition;
 pub mod bot_model;
 pub mod built_in_slot_types;
+pub mod built_in_utterances;
 pub mod code_hook;
 pub mod conversation_log;
 pub mod headers;
@@ -682,6 +685,7 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
             // bot's dialog a code hook is invoked for
             // ([`code_hook::run_code_hooks`]).
             elicitation: plan.elicitation,
+            asked: plan.asked,
             opened_intent: plan.opened_intent,
         };
         self.sessions.insert(key, session);
@@ -1196,6 +1200,11 @@ pub struct Turn {
     /// dialog the turn reached, which is what a code hook is invoked for
     /// ([`code_hook`]).
     pub elicitation: Option<nlu::SlotElicitation>,
+    /// The question the conversation was WAITING ON when this turn opened, or
+    /// `None` where it was waiting on none: beside [`Turn::elicitation`] it is
+    /// what says whether this turn answered that question or was asked it again,
+    /// which is the step a code hook is invoked for ([`code_hook`]).
+    pub asked: Option<nlu::SlotElicitation>,
     /// Did this turn ACTIVATE its intent? The other half of which step the turn
     /// reached ([`nlu::TurnPlan::opened_intent`]).
     pub opened_intent: bool,

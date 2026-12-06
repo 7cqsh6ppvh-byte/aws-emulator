@@ -515,9 +515,10 @@ async fn recognize_text_starts_a_session_and_interprets_the_intent_in_it() {
             "case {name:?}: nothing was elicited, so the dialog closes, got {body:?}",
         );
         assert_eq!(
-            body.get("messages").and_then(Value::as_array).map(Vec::len),
-            Some(0),
-            "case {name:?}: no message has been set for this session, got {body:?}",
+            body.get("messages"),
+            None,
+            "case {name:?}: this turn sent no message, so the member is left out rather than \
+             reported as an empty list, got {body:?}",
         );
 
         // The implicitly started session is readable, and carries the turn.

@@ -498,9 +498,10 @@ async fn a_turn_invokes_the_function_the_addressed_alias_names() {
                  attribute, got {turn}"
             );
             assert_eq!(
-                turn["messages"].as_array().map(Vec::len),
-                Some(0),
-                "case {case:?}: the bot authored no message for this step, got {turn}"
+                turn["messages"],
+                Value::Null,
+                "case {case:?}: the bot authored no message for this step, so the member is \
+                 left out altogether, got {turn}"
             );
             continue;
         }

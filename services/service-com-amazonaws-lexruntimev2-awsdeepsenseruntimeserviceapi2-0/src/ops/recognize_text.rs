@@ -424,7 +424,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
 
         Ok(RecognizeTextOutput {
-            messages: Some(turn.messages),
+            // "A list of messages last sent to the user" (`messages`, an
+            // optional list the model bounds at `len 0..10`): the ones THIS turn
+            // sent. RECORDED behaviour: a turn that sent none — the step the
+            // dialog reached has no message authored for it and no function
+            // returned one — is answered with no such member at all rather than
+            // with an empty list, so a client testing whether the turn said
+            // anything reads the member's absence.
+            messages: (!turn.messages.is_empty()).then_some(turn.messages),
             session_state: Some(turn.session_state),
             interpretations: Some(turn.interpretations),
             // "The attributes sent in the request" (`requestAttributes`): the

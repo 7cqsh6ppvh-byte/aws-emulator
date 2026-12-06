@@ -33,13 +33,13 @@ use crate::caller_supplied_session_state::{deliver, Door, DOORS, UTTERANCE};
 use crate::harness::{Emulator, Reply, INTENT, SLOT, SLOT_PROMPT};
 use crate::recognize_text_nlu::messages;
 
-/// Two members of the modelled `DialogActionType` enum
+/// Three members of the modelled `DialogActionType` enum
 /// (`smithy_query(query="shape",shape="DialogActionType")`: Close,
-/// ConfirmIntent, Delegate, ElicitIntent, ElicitSlot, None) — the two steps a
-/// turn of this dialog ends on.
+/// ConfirmIntent, Delegate, ElicitIntent, ElicitSlot, None) — the steps a turn
+/// of this dialog ends on.
 const ELICIT_SLOT: &str = "ElicitSlot";
 /// See [`ELICIT_SLOT`].
-const CLOSE: &str = "Close";
+const CONFIRM_INTENT: &str = "ConfirmIntent";
 
 /// The header a structured session state travels on, which is how `PutSession`
 /// and `RecognizeUtterance` answer with one.
@@ -251,9 +251,13 @@ async fn a_turn_elicits_exactly_the_slot_it_reports_as_null() {
             .map(str::to_string);
         let played = messages(&body);
         if *carries_value {
+            // The fixture intent authors an `intentConfirmationSetting`, so the
+            // step after its one slot has a value is the question that setting
+            // asks and not the close: what the row is about is that the dialog
+            // is no longer eliciting the slot.
             assert_eq!(
                 (action.as_str(), elicited.as_deref()),
-                (CLOSE, None),
+                (CONFIRM_INTENT, None),
                 "case {case:?}: the slot carries a value, so the dialog has nothing left to \
                  elicit, got {state}"
             );

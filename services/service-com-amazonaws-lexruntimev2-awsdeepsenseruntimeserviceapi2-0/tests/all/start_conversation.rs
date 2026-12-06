@@ -27,7 +27,8 @@ use service_com_amazonaws_lexruntimev2_awsdeepsenseruntimeserviceapi2_0::state::
 };
 
 use crate::harness::{
-    response_content_type_not_accepted, Bot, Emulator, Reply, CLOSING_MESSAGE, INTENT, SLOT,
+    response_content_type_not_accepted, Bot, Emulator, Reply, CLOSING_MESSAGE,
+    CONFIRMATION_PROMPT, INTENT, SLOT,
     SLOT_PROMPT,
 };
 
@@ -400,11 +401,25 @@ async fn every_input_event_of_a_conversation_is_one_turn() {
             vec![("Text", "Close", None, "ReadyForFulfillment", vec![])],
         ),
         (
-            "two utterances: the intent, then the answer that fills its slot",
+            // The fixture intent authors an `intentConfirmationSetting`, so the
+            // step after its slot is filled is the question that setting asks,
+            // and the answer to that question closes the dialog.
+            "three utterances: the intent, the answer that fills its slot, the confirmation",
             Some(TEXT_MODE),
-            vec![text_input(ORDERS_A_PIZZA), text_input("large")],
+            vec![
+                text_input(ORDERS_A_PIZZA),
+                text_input("large"),
+                text_input("yes"),
+            ],
             vec![
                 ("Text", "ElicitSlot", Some(SLOT), "InProgress", vec![SLOT_PROMPT]),
+                (
+                    "Text",
+                    "ConfirmIntent",
+                    None,
+                    "InProgress",
+                    vec![CONFIRMATION_PROMPT],
+                ),
                 ("Text", "Close", None, "Fulfilled", vec![CLOSING_MESSAGE]),
             ],
         ),
@@ -428,7 +443,13 @@ async fn every_input_event_of_a_conversation_is_one_turn() {
             ],
             vec![
                 ("Text", "ElicitSlot", Some(SLOT), "InProgress", vec![SLOT_PROMPT]),
-                ("DTMF", "Close", None, "Fulfilled", vec![CLOSING_MESSAGE]),
+                (
+                    "DTMF",
+                    "ConfirmIntent",
+                    None,
+                    "InProgress",
+                    vec![CONFIRMATION_PROMPT],
+                ),
             ],
         ),
         (

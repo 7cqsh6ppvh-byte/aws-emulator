@@ -295,7 +295,11 @@ impl BotLocaleModel {
                 .and_then(|name| intent.slot(name))
                 .map(|slot| slot.prompt_messages.clone())
                 .unwrap_or_default(),
-            DIALOG_ACTION_CONFIRM_INTENT => intent.confirmation_messages.clone(),
+            DIALOG_ACTION_CONFIRM_INTENT => intent
+                .confirmation
+                .as_ref()
+                .map(|setting| setting.prompt_messages.clone())
+                .unwrap_or_default(),
             DIALOG_ACTION_CLOSE => intent.closing_messages.clone(),
             _ => Vec::new(),
         }
@@ -366,10 +370,12 @@ mod tests {
                         max_retries: 2,
                         failure_messages: Vec::new(),
                         slot_type: None,
+                        allow_multiple_values: false,
                         built_in_slot_type: None,
                         obfuscated: false,
                         sub_slots: Vec::new(),
                         elicitation_code_hook: None,
+                        capture_code_hook: None,
                     },
                     ModelSlot {
                         name: "Pickup".to_string(),
@@ -378,15 +384,25 @@ mod tests {
                         max_retries: 2,
                         failure_messages: Vec::new(),
                         slot_type: None,
+                        allow_multiple_values: false,
                         built_in_slot_type: None,
                         obfuscated: false,
                         sub_slots: vec!["Date".to_string(), "Time".to_string()],
                         elicitation_code_hook: None,
+                        capture_code_hook: None,
                     },
                 ],
-                confirmation_messages: vec![plain("Shall I order it?")],
+                confirmation: Some(crate::state::bot_model::ModelConfirmation {
+                    active: true,
+                    prompt_messages: vec![plain("Shall I order it?")],
+                    max_retries: 2,
+                    declination_messages: Vec::new(),
+                    failure_messages: Vec::new(),
+                    code_hook: None,
+                    elicitation_code_hook: None,
+                }),
                 closing_messages: vec![plain("Your order is placed")],
-                fulfillment_by_code_hook: false,
+                fulfillment: None,
                 dialog_by_code_hook: false,
                 initial_response_code_hook: None,
                 input_contexts: Vec::new(),

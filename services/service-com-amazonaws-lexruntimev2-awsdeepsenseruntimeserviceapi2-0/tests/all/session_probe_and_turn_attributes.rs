@@ -295,9 +295,19 @@ fn conversations() -> Vec<(&'static str, Vec<Turn>)> {
                     intent_state: "InProgress",
                 },
                 Turn {
-                    case: "the turn that answers the elicited slot and closes the intent",
+                    // The fixture intent authors an `intentConfirmationSetting`,
+                    // so a filled slot leaves the bot asking the user to confirm
+                    // the intent before it is fulfilled.
+                    case: "the turn that answers the elicited slot and reaches the confirmation",
                     text: "large",
                     attributes: Some(json!({})),
+                    step: "ConfirmIntent",
+                    intent_state: "InProgress",
+                },
+                Turn {
+                    case: "the turn that confirms the intent and closes the dialog",
+                    text: "yes",
+                    attributes: Some(json!({"channel": "web"})),
                     step: "Close",
                     intent_state: "Fulfilled",
                 },

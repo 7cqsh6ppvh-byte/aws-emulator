@@ -211,9 +211,18 @@ fn interpreted(turn: &Value) -> Vec<String> {
 }
 
 /// One row of the table: the case, the conversation it is said in, the
-/// utterance, the intent the turn must report, the state it must report, and the
-/// contexts it must report as active.
-type Row = (&'static str, &'static str, &'static str, &'static str, &'static str, Vec<&'static str>);
+/// utterance, the intent the turn must report, the state it must report, the
+/// contexts it must report as active, and the GATED intents that were eligible
+/// for that turn — the ones its interpretations may name.
+type Row = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Vec<&'static str>,
+    Vec<&'static str>,
+);
 
 /// RULE: an intent is eligible only while every context it declares as an
 /// `inputContext` is active, and a context is activated by the intent that
@@ -225,12 +234,12 @@ async fn an_intent_is_matched_only_while_its_input_contexts_are_active() {
 
     // (case, the conversation it is said in, the utterance, the intent the turn
     // must report, the state it must report, the contexts the turn must report as
-    // active)
+    // active, the gated intents that were eligible for it)
     //
     // The conversations are separate where the question is what an utterance
-    // MATCHES: an utterance that matches nothing leaves the conversation on the
-    // intent it was already on, so a fresh conversation is what shows a gated
-    // intent falling to the locale's fallback intent.
+    // MATCHES: a turn whose dialog has closed is over, so an utterance that
+    // matches nothing after one falls to the locale's fallback intent, and a
+    // fresh conversation is what shows a gated intent doing the same.
     let rows: Vec<Row> = vec![
         (
             "the intent gated on one context, before anything activated it",
@@ -238,6 +247,7 @@ async fn an_intent_is_matched_only_while_its_input_contexts_are_active() {
             PRINT_LABEL_UTTERANCE,
             FALLBACK_INTENT,
             READY_FOR_FULFILLMENT,
+            vec![],
             vec![],
         ),
         (
@@ -247,14 +257,18 @@ async fn an_intent_is_matched_only_while_its_input_contexts_are_active() {
             FALLBACK_INTENT,
             READY_FOR_FULFILLMENT,
             vec![],
+            vec![],
         ),
         (
+            // The context this turn activates is activated BY its fulfilment, so
+            // nothing gated on it was eligible while this utterance was matched.
             "the intent gated on nothing, which activates the context it declares",
             "open",
             OPEN_RETURN_UTTERANCE,
             OPEN_RETURN,
             FULFILLED,
             vec![RETURN_OPEN],
+            vec![],
         ),
         (
             "the same gated utterance once its one context is active",
@@ -263,21 +277,27 @@ async fn an_intent_is_matched_only_while_its_input_contexts_are_active() {
             PRINT_LABEL,
             READY_FOR_FULFILLMENT,
             vec![RETURN_OPEN],
+            vec![PRINT_LABEL],
         ),
         (
             // One of its two gates is still shut, so the utterance matches no
-            // intent of the locale at all and the conversation stays on the one
-            // it was already on.
+            // intent of the locale at all. The dialog the turn before it closed,
+            // so this turn opens one of its own and there is nothing left but the
+            // locale's fallback intent — beside the intent whose one gate IS open,
+            // which was considered and scored nothing.
             "the intent gated on two contexts, with only one of them active",
             "open",
             VOID_LABEL_UTTERANCE,
-            PRINT_LABEL,
+            FALLBACK_INTENT,
             READY_FOR_FULFILLMENT,
             vec![RETURN_OPEN],
+            vec![PRINT_LABEL],
         ),
     ];
 
-    for (case, session, utterance, expected_intent, expected_state, expected_contexts) in &rows {
+    for (case, session, utterance, expected_intent, expected_state, expected_contexts, eligible) in
+        &rows
+    {
         let turn = say(&emulator, &bot, session, utterance).await;
         assert_eq!(
             (
@@ -293,17 +313,18 @@ async fn an_intent_is_matched_only_while_its_input_contexts_are_active() {
             "case {case:?}: the contexts the turn reports as active, got {turn:?}"
         );
         // An intent gated OUT was not considered at all, so it is not reported
-        // among the intents that might have satisfied the utterance either. The
-        // gated intent the turn is ON is reported, as every turn reports its own
+        // among the intents that might have satisfied the utterance either; one
+        // every context of which IS active was considered, whatever it scored.
+        // The intent the turn is ON is reported, as every turn reports its own
         // interpretation first.
         let reported = interpreted(&turn);
         for gated in [PRINT_LABEL, VOID_LABEL] {
-            let eligible = gated == *expected_intent;
+            let considered = gated == *expected_intent || eligible.contains(&gated);
             assert_eq!(
                 reported.iter().any(|name| name == gated),
-                eligible,
+                considered,
                 "case {case:?}: {gated} is {} eligible here, got the interpretations {reported:?}",
-                if eligible { "" } else { "not" }
+                if considered { "" } else { "not" }
             );
         }
 
