@@ -439,6 +439,119 @@ async fn every_list_operation_refuses_a_forged_cursor_the_same_way() {
     }
 }
 
+/// `token` with the hex letters `selects` picks — by their position among the
+/// token's letters — upper-cased. A spelling no cursor of this service is ever
+/// issued in, since the one mint writes lower-case hex only.
+fn upper_cased_letters(token: &str, selects: impl Fn(usize) -> bool) -> String {
+    let mut letters = 0usize;
+    token
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphabetic() {
+                let at = letters;
+                letters += 1;
+                if selects(at) {
+                    return c.to_ascii_uppercase();
+                }
+            }
+            c
+        })
+        .collect()
+}
+
+/// Every way this suite RE-SPELLS a cursor the service issued: the same position,
+/// written as a string the service did not hand out. Rows differ along WHICH
+/// spelling — all of the token's hex letters upper-cased, only its first, only
+/// its last, every other one, the token prefixed with the `0x` a hex literal
+/// carries, padded with a trailing `=`, and one hex digit shorter. Each still
+/// satisfies `NextToken`'s modelled `^[A-Za-z0-9-_=+/\.]*$`, which the walk below
+/// asserts, so the boundary validator admits it and it is the cursor gate that
+/// answers.
+///
+/// Every row leaves the token's hex DIGIT PAIRS — the bytes a cursor carries —
+/// alone, because rewriting one would name another position rather than respell
+/// this one: which positions a listing accepts is the neighbouring tables' rule,
+/// and this one is about the spelling of a position it does accept.
+fn respellings(minted: &str) -> Vec<(String, String)> {
+    let letters = minted.chars().filter(char::is_ascii_alphabetic).count();
+    let mut rows = vec![
+        (
+            "every hex letter upper-cased".to_string(),
+            minted.to_uppercase(),
+        ),
+        (
+            "the first hex letter upper-cased".to_string(),
+            upper_cased_letters(minted, |at| at == 0),
+        ),
+        (
+            "the last hex letter upper-cased".to_string(),
+            upper_cased_letters(minted, |at| at + 1 == letters),
+        ),
+        (
+            "every other hex letter upper-cased".to_string(),
+            upper_cased_letters(minted, |at| at.is_multiple_of(2)),
+        ),
+        ("prefixed with 0x".to_string(), format!("0x{minted}")),
+        ("padded with =".to_string(), format!("{minted}=")),
+    ];
+    if let Some(shorter) = minted.get(..minted.len() - 1) {
+        rows.push(("one hex digit shorter".to_string(), shorter.to_string()));
+    }
+    rows
+}
+
+/// A cursor is OPAQUE: the service issues exactly one string per position, so a
+/// `nextToken` spelled any other way is a cursor it never issued — refused the
+/// same way as any other forged cursor, whatever bytes a lenient decoder could
+/// read out of it. The spelling the service did issue still resumes the walk, so
+/// each refusal is about the spelling and not about the position it names.
+#[tokio::test]
+async fn every_list_operation_refuses_every_spelling_but_the_one_it_issued() {
+    let router = super::harness::router();
+    let listings = seeded_listings(&router).await;
+
+    for listing in &listings {
+        let operation = listing.operation;
+        let minted = minted_cursor(&router, listing).await;
+        assert!(
+            minted
+                .chars()
+                .all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+            "case {operation:?}: an issued cursor is lower-case hex, got {minted:?}"
+        );
+        assert!(
+            minted.chars().any(|c| c.is_ascii_alphabetic()),
+            "case {operation:?}: the rows below re-spell hex letters, and this cursor \
+             carries none: {minted:?}"
+        );
+
+        for (how, variant) in respellings(&minted) {
+            let case = format!("{operation}: {how}");
+            assert_ne!(
+                variant, minted,
+                "case {case:?}: a re-spelling must differ from the issued cursor"
+            );
+            assert!(
+                variant
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_=+/.".contains(c)),
+                "case {case:?}: the row must satisfy ^[A-Za-z0-9-_=+/\\.]*$ to reach the \
+                 cursor gate, got {variant:?}"
+            );
+            assert_cursor_refused(&router, listing, &variant, &case).await;
+        }
+
+        let case = format!("{operation}: the spelling it issued");
+        let body = page(&router, listing, Some(1), Some(&minted)).await;
+        let ids = ids_of(&case, listing, &body);
+        assert_eq!(
+            ids.len(),
+            1,
+            "case {case:?}: the issued spelling must resume the walk, got {ids:?}"
+        );
+    }
+}
+
 /// A cursor belongs to the LISTING that minted it — the operation that issued it
 /// and, for an operation that enumerates one policy store, that store — so every
 /// other listing refuses it, and only the one that minted it resumes with it.

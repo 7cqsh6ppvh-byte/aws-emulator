@@ -1713,16 +1713,24 @@ pub fn encode_page_token(scope: &str, next_key: &str) -> String {
 
 /// The key a cursor minted for the listing `scope` resumes at. `None` when
 /// `token` is not one [`encode_page_token`] produced for THAT listing — a token
-/// that is not hex, whose bytes are not text, that carries no listing at all, or
-/// that carries another one — which the caller refuses as invalid.
+/// that is not hex, that is not SPELLED the way the mint spells it, whose bytes
+/// are not text, that carries no listing at all, or that carries another one —
+/// which the caller refuses as invalid.
 ///
 /// Total over its input: every caller-supplied string either resumes the walk it
-/// was minted for or is refused, so one can never silently narrow a page.
+/// was minted for or is refused, so one can never silently narrow a page. A
+/// cursor is opaque, so it is honoured only when it is BYTE-IDENTICAL to what
+/// [`encode_page_token`] writes for the listing and key it carries, which is
+/// what re-encoding it checks: decoding alone admits spellings the one mint can
+/// never have written (`hex::decode` reads upper-case digits, `hex::encode`
+/// writes only lower-case ones), and a string this service never issued is a bad
+/// request however near it comes to one it did.
 pub fn decode_page_token(scope: &str, token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     let (token_scope, next_key) = decoded.split_once(PAGE_TOKEN_SEPARATOR)?;
-    (token_scope == scope).then(|| next_key.to_string())
+    (token_scope == scope && encode_page_token(scope, next_key) == token)
+        .then(|| next_key.to_string())
 }
 
 /// The ARN of a policy store alias, in `region`.
