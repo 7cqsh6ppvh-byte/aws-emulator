@@ -29,7 +29,11 @@ use super::*;
 /// `sigv4Name: appflow`), which speaks `restJson1` — so its calls ride on
 /// [`call_rest_json_named`], each on the URI its own operation's `@http` binding declares,
 /// naming the operation so a refusal is reported the way that service's own SDK raises it.
-const APPFLOW_SIGNING_NAME: &str = "appflow";
+///
+/// Visible to this file's siblings because more than one of them provisions a resource of that
+/// service — the FLOW an `AWS::AppFlow::Flow` declares is the other
+/// ([`super::appflow_flows`]) — and the two have to address the same service the same way.
+pub(super) const APPFLOW_SIGNING_NAME: &str = "appflow";
 
 /// The `AWS::<Namespace>::<Resource>` type of an Amazon AppFlow CONNECTOR PROFILE, as the "AWS
 /// resource and property types reference" publishes it.
@@ -61,7 +65,10 @@ pub(super) const APPFLOW_CONNECTOR_SERVER_EXCEPTION: &str = "ConnectorServerExce
 /// modelled 404 of `UpdateConnectorProfile` and `DeleteConnectorProfile`
 /// (`smithy_query(query="operation", operation="UpdateConnectorProfile,DeleteConnectorProfile")`).
 /// Judged on the CODE and never on a message, which carries the request's own name.
-const APPFLOW_NOT_FOUND: &str = "ResourceNotFoundException";
+///
+/// Visible to this file's siblings for the reason [`APPFLOW_SIGNING_NAME`] is: it is the code
+/// that service answers for a FLOW it does not hold too.
+pub(super) const APPFLOW_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The members a call of that service carries the profile's identity and configuration in, as
 /// its own model names them.

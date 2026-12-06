@@ -2075,6 +2075,13 @@ pub(super) enum Provisioner {
     /// ARN that service minted and the handle it holds the profile's credentials under — are
     /// read off its own report of the profile ([`appflow_connector_profiles`]).
     AppFlowConnectorProfile,
+    /// `AWS::AppFlow::Flow`: the data transfer Amazon AppFlow's own `CreateFlow` defines under
+    /// the name the template states, `UpdateFlow` re-defines, `StartFlow` and `StopFlow` move
+    /// the status of and `DeleteFlow` removes. That name IS the handle every call of that
+    /// service on a flow takes, so it is the physical id the naming rules already compute for
+    /// the type, and the one value the type publishes — the ARN that service minted for the
+    /// flow — is read off its own answer ([`appflow_flows`]).
+    AppFlowFlow,
     /// `AWS::BackupGateway::Hypervisor`: the on-premises hypervisor Backup Gateway's own
     /// `ImportHypervisorConfiguration` connects to, `UpdateHypervisor` reconfigures and
     /// `DeleteHypervisor` removes. That service MINTS the `HypervisorArn` — the import takes no
@@ -2574,6 +2581,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         REDSHIFT_SERVERLESS_WORKGROUP => Some(Provisioner::RedshiftServerlessWorkgroup),
         REDSHIFT_SERVERLESS_SNAPSHOT => Some(Provisioner::RedshiftServerlessSnapshot),
         APPFLOW_CONNECTOR_PROFILE => Some(Provisioner::AppFlowConnectorProfile),
+        APPFLOW_FLOW => Some(Provisioner::AppFlowFlow),
         APPINTEGRATIONS_DATA_INTEGRATION => Some(Provisioner::AppIntegrationsDataIntegration),
         RBIN_RULE => Some(Provisioner::RbinRule),
         // Each Kinesis Video Streams resource names which of the two it is, so the one set of
@@ -3967,6 +3975,11 @@ impl Provisioner {
             Self::AppFlowConnectorProfile => {
                 Box::pin(delete_appflow_connector_profile(ctx, region, physical_resource_id)).await
             }
+            // The delete addresses the flow by the NAME it was created under, which is this
+            // resource's physical id. BOXED for the reason the arm above is.
+            Self::AppFlowFlow => {
+                Box::pin(delete_appflow_flow(ctx, region, physical_resource_id)).await
+            }
             // The delete addresses the hypervisor by the ARN Backup Gateway minted for it,
             // which is this resource's physical id.
             Self::BackupGatewayHypervisor => {
@@ -4240,6 +4253,12 @@ pub(in crate::state) mod redshift_serverless;
 /// the attributes it publishes live here, beside the arms that provision it.
 pub(in crate::state) mod appflow_connector_profiles;
 use appflow_connector_profiles::*;
+/// The Amazon AppFlow FLOW arms: the data transfer an `AWS::AppFlow::Flow` declares, created in
+/// the service that owns it so a client's own `DescribeFlow` resolves the name the stack
+/// publishes and the flow can be run. Visible to the rest of this service's state because the
+/// type's own NAME and the attribute it publishes live here, beside the arms that provision it.
+pub(in crate::state) mod appflow_flows;
+use appflow_flows::*;
 /// The Amazon AppIntegrations DATA INTEGRATION arms: the integration an
 /// `AWS::AppIntegrations::DataIntegration` declares, created in the service that owns it so a
 /// client's own `GetDataIntegration` and `ListDataIntegrations` resolve the identity the stack

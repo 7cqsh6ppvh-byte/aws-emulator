@@ -1027,6 +1027,15 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateFlow` re-defines the flow the stack created, by the name Amazon AppFlow
+            // holds it under, taking the whole definition and a new description — so a changed
+            // declaration of one of those is applied to that flow rather than replacing it, and
+            // the status the declaration asks for is applied with that service's own `StartFlow`
+            // and `StopFlow`. (Its tags travel separately, through [`Self::retag`].) BOXED for
+            // the reason the arm above is.
+            Self::AppFlowFlow => Box::pin(update_appflow_flow(ctx, region, resource, declared))
+                .await
+                .map(Some),
             // `UpdateDataIntegration` renames and re-describes the data integration the stack
             // created, by the `Identifier` Amazon AppIntegrations knows it by — so a changed
             // name or description is applied to that integration rather than replacing it.
@@ -1471,6 +1480,14 @@ impl Provisioner {
             Self::AppIntegrationsDataIntegration => {
                 retag_appintegrations_data_integration(ctx, region, resource, declared, propagated)
                     .await
+            }
+            // A flow's tags are Amazon AppFlow's own `TagResource` and `UntagResource`:
+            // `CreateFlow`'s `tags` map applies to the flow that call creates, and `UpdateFlow`
+            // carries no tags at all, so this is where the set a flow is to end up carrying is
+            // reconciled. BOXED, for the reason the heavy arms of this file's other matches are:
+            // the calls' futures are the owning service's whole handlers.
+            Self::AppFlowFlow => {
+                Box::pin(retag_appflow_flow(ctx, region, resource, declared, propagated)).await
             }
             // A retention rule's tags are Recycle Bin's own `TagResource` and `UntagResource`:
             // `CreateRule`'s `Tags` member applies to the rule that call creates, and

@@ -79,6 +79,7 @@
 //! template is admitted, and its resources are recorded as declared.
 
 use super::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE;
+use super::provisioner::appflow_flows::APPFLOW_FLOW;
 use super::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION;
 use super::provisioner::arc_zonal_shift::{
     ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
@@ -331,11 +332,11 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::AppConfig::ExtensionAssociation",
     "AWS::AppConfig::HostedConfigurationVersion",
     // Amazon AppFlow. The CONNECTOR PROFILE is the instance of a connector a flow reads from
-    // or writes to, and it is created in the owning service (`super::provisioner`):
-    // `CreateConnectorProfile` POST /create-connector-profile. The namespace's other published
-    // type has no entry yet — a catalogued type with no provisioner deploys as declared-only,
-    // which would report a stack resource nothing created.
+    // or writes to, and the FLOW is the transfer itself; both are created in the owning service
+    // (`super::provisioner`): `CreateConnectorProfile` POST /create-connector-profile and
+    // `CreateFlow` POST /create-flow.
     APPFLOW_CONNECTOR_PROFILE, // CreateConnectorProfile
+    APPFLOW_FLOW,              // CreateFlow
     // Amazon AppIntegrations. The DATA INTEGRATION is the record of a source an application
     // pulls data from, and it is created in the owning service (`super::provisioner`):
     // `CreateDataIntegration` POST /dataIntegrations. The namespace's other published types

@@ -724,6 +724,14 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             rules(256, Characters::AsGenerated)
         }
+        // Amazon AppFlow `CreateFlow.flowName`: `FlowName`, `@length(min: 0, max: 256)` with
+        // pattern `^[a-zA-Z0-9][\w!@#.-]+$` (that service's own Smithy model), which requires a
+        // leading letter or digit — which a generated name, opening with the stack name, already
+        // has — and admits no character a generated name carries beyond letters, digits, the
+        // underscore and the hyphen, but may be shorter than one.
+        crate::state::provisioner::appflow_flows::APPFLOW_FLOW => {
+            rules(256, Characters::AsGenerated)
+        }
         // Amazon AppIntegrations `CreateDataIntegration.Name`: `Name`,
         // `@length(min: 1, max: 255)` with pattern `^[a-zA-Z0-9\/\._\-]+$` (that service's own
         // Smithy model), which a generated name is already inside — letters, digits and the

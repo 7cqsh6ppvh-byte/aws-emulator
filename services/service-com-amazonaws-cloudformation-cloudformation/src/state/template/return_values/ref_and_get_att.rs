@@ -3853,6 +3853,25 @@ pub(crate) fn return_values(
             }
             (name.to_string(), attributes)
         }
+        // The same service's FLOW, which an `AWS::AppFlow::Flow` declares. "Ref returns the flow
+        // name", which is the handle every call of that service on a flow takes, so the physical
+        // id is that name; `Fn::GetAtt FlowArn` reads the ARN AppFlow minted for the flow. That
+        // ARN is `flow/<name>` under that service's own ARN namespace — the same ARN it mints
+        // (`flow_arn` in its own state module), since both are built from the one account id
+        // this emulator mints and the flow's name — and `super::provisioning` re-points it at
+        // what that service really answered
+        // ([`super::provisioner::Provisioner::AppFlowFlow`]).
+        appflow_flows::APPFLOW_FLOW => {
+            attributes.insert(
+                appflow_flows::FLOW_ARN_ATTRIBUTE.to_string(),
+                ::emulator_server::emulator_arn(
+                    appflow_flows::APPFLOW_ARN_NAMESPACE,
+                    region,
+                    &format!("{}/{name}", appflow_flows::FLOW_ARN_PATH),
+                ),
+            );
+            (name.to_string(), attributes)
+        }
         // Amazon AppIntegrations' own control plane: the data integration an
         // `AWS::AppIntegrations::DataIntegration` declares. "Ref returns the DataIntegration Id"
         // — the type's primary identifier — and `Fn::GetAtt` reads the ARN built around that id

@@ -48,6 +48,10 @@ pub(super) use crate::state::provisioner::redshift_serverless;
 // ([`crate::state::provisioner::appflow_connector_profiles`]), for the same reason.
 pub(super) use crate::state::provisioner::appflow_connector_profiles;
 
+// The Amazon AppFlow FLOW: its own NAME and the attribute it publishes live beside the arms
+// that provision it ([`crate::state::provisioner::appflow_flows`]), for the same reason.
+pub(super) use crate::state::provisioner::appflow_flows;
+
 // The Amazon AppIntegrations data integration: its own NAME and the attributes it publishes
 // live beside the arms that provision it
 // ([`crate::state::provisioner::appintegrations_data_integrations`]), for the same reason.
@@ -796,6 +800,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             appflow_connector_profiles::CONNECTOR_PROFILE_ATTRIBUTE_NAMES
         }
+        // An Amazon AppFlow FLOW publishes the one value its own "Return values" section names:
+        // the ARN that service minted for it, the catalogue living beside the arms that read it
+        // off that service's own answer.
+        appflow_flows::APPFLOW_FLOW => appflow_flows::FLOW_ATTRIBUTE_NAMES,
         // An Amazon AppIntegrations data integration publishes the ARN that service built
         // around the id it minted and that id itself, the catalogue living beside the arms
         // that read both off that service's own answer.

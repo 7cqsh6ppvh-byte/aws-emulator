@@ -1647,6 +1647,12 @@ impl Provisioner {
             Self::AppFlowConnectorProfile => {
                 Box::pin(create_appflow_connector_profile(ctx, region, resource)).await
             }
+            // `AWS::AppFlow::Flow` DOES publish `Tags`, and `CreateFlow` takes a `tags` map of
+            // its own, so a flow a stack creates carries the tags CloudFormation gives it beside
+            // the ones the declaration asks for. BOXED for the reason the arm above is.
+            Self::AppFlowFlow => {
+                Box::pin(create_appflow_flow(ctx, region, resource, propagated)).await
+            }
             // `AWS::Rekognition::Dataset` publishes `Tags`, which `CreateDataset` takes as a
             // `TagMap` of its own, so a dataset a stack creates carries the tags
             // CloudFormation gives it beside the ones the declaration asks for.

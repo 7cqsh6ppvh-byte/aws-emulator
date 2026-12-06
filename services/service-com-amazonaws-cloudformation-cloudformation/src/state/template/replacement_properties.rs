@@ -737,6 +737,14 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::appflow_connector_profiles::APPFLOW_CONNECTOR_PROFILE => {
             &["ConnectorType", "ConnectorLabel", "KMSArn"]
         }
+        // An Amazon AppFlow FLOW keeps the key its data is encrypted with: `kmsArn` is a member
+        // of `CreateFlow` and of no member of `UpdateFlow` (which takes the whole definition and
+        // a new description), so a declaration restating it asks for a different flow. (Its NAME
+        // is create-only through [`name_is_create_only`]: no call of that service renames a
+        // flow. Its `Tags` are not here — that service holds a flow's tags through its own
+        // `TagResource`, which is where a changed set is applied — and neither is its
+        // `FlowStatus`, which `StartFlow` and `StopFlow` move on a flow that exists.)
+        crate::state::provisioner::appflow_flows::APPFLOW_FLOW => &["KMSArn"],
         // An Amazon AppIntegrations DATA INTEGRATION keeps everything it was created with but
         // its name and its description: `KmsKey`, `SourceURI`, `ScheduleConfig`,
         // `FileConfiguration` and `ObjectConfiguration` are members of
