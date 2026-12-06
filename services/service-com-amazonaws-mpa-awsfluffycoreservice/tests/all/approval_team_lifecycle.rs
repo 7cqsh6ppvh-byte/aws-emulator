@@ -881,6 +881,165 @@ async fn m_of_n_must_not_exceed_the_approver_count() {
     }
 }
 
+/// An approver as an `Approvers` entry of a request body.
+fn approver_entry(n: usize) -> Value {
+    let (id, source) = approver(n);
+    json!({ "PrimaryIdentityId": id, "PrimaryIdentitySourceArn": source })
+}
+
+/// The unsatisfiable `MofN` combination is ONE rule with ONE sentence, whichever write
+/// path produced it.
+///
+/// `CreateApprovalTeam` and `UpdateApprovalTeam` both decide it through the single
+/// predicate `state::unsatisfiable_m_of_n`, so for the same (M, N) the two answer the same
+/// 400 `ValidationException` with a byte-identical message — and the message names the M
+/// and the N of the request that earned it, whether each was carried by the request or
+/// read off the stored team. The rows span the class the rule generalises over: how far M
+/// is above N, where M comes from (the request's strategy, the team's own) and where N
+/// comes from (the request's `Approvers`, the team's own).
+#[tokio::test]
+async fn one_sentence_refuses_an_unsatisfiable_m_of_n_on_both_write_paths() {
+    // (N the team would hold, M asked for). `Approvers` is `length(1..20)`, while
+    // `MofNApprovalStrategy$MinApprovalsRequired` is `@range(min: 1)` with NO maximum, so
+    // an M far above the approver count is a value the model itself accepts.
+    let rows: &[(usize, i64)] = &[
+        (1, 2),
+        (1, 21),
+        (1, 1000),
+        (2, 3),
+        (3, 20),
+        (19, 20),
+        (20, 21),
+    ];
+
+    for (index, &(approver_count, min_approvals)) in rows.iter().enumerate() {
+        let harness = Harness::new();
+        let label = format!("{min_approvals} of {approver_count}");
+
+        // The sentence the rule states, with M and N taken from the request and the
+        // store, not from any one recorded call.
+        let expected = format!(
+            "ApprovalStrategy.MofN.MinApprovalsRequired ({min_approvals}) must not exceed \
+             the number of Approvers ({approver_count})."
+        );
+
+        // Path 1 — the create, which carries both M and N.
+        let refused = TeamCase {
+            case: label.clone(),
+            name: format!("one-rule-create-{index}"),
+            description: "one rule".to_string(),
+            min_approvals,
+            approvers: (1..=approver_count).map(approver).collect(),
+            policies: vec![policy_arn(1)],
+            tags: Vec::new(),
+        };
+        let (status, body) = harness.create(&create_body(&refused, None)).await;
+        assert_eq!(
+            status, 400,
+            "case {label}: create must refuse an unsatisfiable strategy, got {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {label}: wrong error code from create, got {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            expected,
+            "case {label}: create worded the rule differently"
+        );
+
+        // A team the same N approvers CAN satisfy, so the updates below are refused for
+        // the strategy and for nothing else.
+        let satisfiable = TeamCase {
+            case: label.clone(),
+            name: format!("one-rule-update-{index}"),
+            description: "one rule".to_string(),
+            min_approvals: 1,
+            approvers: (1..=approver_count).map(approver).collect(),
+            policies: vec![policy_arn(1)],
+            tags: Vec::new(),
+        };
+        let (status, created) = harness.create(&create_body(&satisfiable, None)).await;
+        assert_eq!(status, 200, "case {label}: create returned {created:?}");
+        let arn = text(&created, "Arn");
+
+        // Path 2 — the update, with M from the request and N read off the stored team.
+        let (status, body) = harness
+            .update(
+                &arn,
+                &json!({ "ApprovalStrategy": { "MofN": { "MinApprovalsRequired": min_approvals } } }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {label}: update must refuse an unsatisfiable strategy, got {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {label}: wrong error code from update, got {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            expected,
+            "case {label}: update worded the rule differently from create"
+        );
+
+        // Path 3 — the update, with M and N both named by the request.
+        let (status, body) = harness
+            .update(
+                &arn,
+                &json!({
+                    "ApprovalStrategy": { "MofN": { "MinApprovalsRequired": min_approvals } },
+                    "Approvers": (1..=approver_count).map(approver_entry).collect::<Vec<_>>(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {label}: update naming its own approvers must refuse, got {body:?}"
+        );
+        assert_eq!(
+            text(&body, "Message"),
+            expected,
+            "case {label}: update naming its own approvers worded the rule differently"
+        );
+
+        // Path 4 — the update that CUTS N below the M the team already runs with: M comes
+        // from the store and N from the request, the one combination the rows above leave.
+        if approver_count > 1 {
+            let equal = TeamCase {
+                case: label.clone(),
+                name: format!("one-rule-cut-{index}"),
+                description: "one rule".to_string(),
+                min_approvals: i64::try_from(approver_count).expect("a small approver count"),
+                approvers: (1..=approver_count).map(approver).collect(),
+                policies: vec![policy_arn(1)],
+                tags: Vec::new(),
+            };
+            let (status, created) = harness.create(&create_body(&equal, None)).await;
+            assert_eq!(status, 200, "case {label}: create returned {created:?}");
+            let cut_arn = text(&created, "Arn");
+            let (status, body) = harness
+                .update(&cut_arn, &json!({ "Approvers": [approver_entry(1)] }))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {label}: cutting N below the team's own M must refuse, got {body:?}"
+            );
+            assert_eq!(
+                text(&body, "Message"),
+                format!(
+                    "ApprovalStrategy.MofN.MinApprovalsRequired ({approver_count}) must not \
+                     exceed the number of Approvers (1)."
+                ),
+                "case {label}: cutting N below M worded the rule differently"
+            );
+        }
+    }
+}
+
 /// A well-formed ARN no stored team carries is a 404, never a 501 and never an empty 200.
 #[tokio::test]
 async fn an_arn_no_team_carries_is_not_found() {

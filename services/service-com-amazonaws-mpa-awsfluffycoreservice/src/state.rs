@@ -4233,6 +4233,42 @@ where
         .then(invalid_arn)
 }
 
+/// The refusal a strategy earns when it asks for more approvals (M) than the team it
+/// governs would have approvers (N), or `None` when the two can be satisfied together.
+///
+/// A team approves a request once M of its N approvers have approved it, so a strategy
+/// asking for more approvals than the team has approvers can never be satisfied: no
+/// session it governs could ever reach approval, and the team would be left in a
+/// configuration that approves nothing. `MofNApprovalStrategy$MinApprovalsRequired` is
+/// `@range(min: 1)` with no maximum
+/// (`smithy_query(query="shape",shape="MofNApprovalStrategy")`), so a value above the
+/// approver count is one the model itself accepts and the handler that takes it has to
+/// refuse.
+///
+/// Both write paths that set a team's strategy raise this ONE refusal — the create, which
+/// brings M and the whole approver list with it, and the update, measured against the set
+/// the change PRODUCES — so neither can word it, or compare, differently. Only the ERROR
+/// stays per operation, the way the model fixes it: each caller lifts this exception into
+/// the `ValidationException` IT declares, exactly as both paths already lift
+/// [`repeated_identity`].
+///
+/// `approver_count` is a count of the list in memory, so it is held to the `i32` the
+/// members it is compared and reported against are modelled as.
+#[must_use]
+pub fn unsatisfiable_m_of_n(
+    strategy: StoredApprovalStrategy,
+    approver_count: usize,
+) -> Option<ValidationException> {
+    let approver_count = i32::try_from(approver_count).unwrap_or(i32::MAX);
+    let min_approvals_required = strategy.min_approvals_required();
+    (min_approvals_required > approver_count).then(|| ValidationException {
+        message: format!(
+            "ApprovalStrategy.MofN.MinApprovalsRequired ({min_approvals_required}) must not \
+             exceed the number of Approvers ({approver_count})."
+        ),
+    })
+}
+
 /// ARN of an approval team, in the form `ApprovalTeamArn`'s pattern fixes:
 /// `arn:aws:mpa:<region>:<account>:approval-team/<name>`.
 #[must_use]

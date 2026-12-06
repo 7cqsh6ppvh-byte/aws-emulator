@@ -314,22 +314,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The strategy the team would be stored with, read off the request: a create
         // brings every approver with it, so M and N are both the request's own and the
-        // comparison between them is settled without the store.
+        // comparison between them is settled without the store. The comparison itself —
+        // and the sentence it is refused with — is the one `crate::state` states for every
+        // path that sets a team's strategy, so this create and the update cannot word, or
+        // make, one rule two ways.
         let approval_strategy = match &input.approval_strategy {
             ApprovalStrategy::MofN(strategy) => crate::state::StoredApprovalStrategy::MofN {
                 min_approvals_required: strategy.min_approvals_required,
             },
         };
-        let approver_count = i32::try_from(input.approvers.len()).unwrap_or(i32::MAX);
-        if approval_strategy.min_approvals_required() > approver_count {
-            return Err(CreateApprovalTeamErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "ApprovalStrategy.MofN.MinApprovalsRequired ({}) must not exceed the number \
-                     of Approvers ({approver_count}).",
-                    approval_strategy.min_approvals_required()
-                ),
-            })
-            .into());
+        if let Some(unsatisfiable) =
+            crate::state::unsatisfiable_m_of_n(approval_strategy, input.approvers.len())
+        {
+            return Err(
+                CreateApprovalTeamErrorModeled::ValidationException(unsatisfiable).into()
+            );
         }
 
         // The two rules every path that writes tags holds a request to are decided in ONE

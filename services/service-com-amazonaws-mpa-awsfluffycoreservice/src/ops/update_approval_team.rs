@@ -374,18 +374,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // omits `ApprovalStrategy` keeps its own strategy, so this comparison reads the
         // STORED team and is therefore decided here, with the other refusals the store
         // decides — unlike the approver rules above, which the request settles on its own.
-        let resulting_count = i32::try_from(requested_approver_count).unwrap_or(i32::MAX);
-        let resulting_min = new_strategy
-            .unwrap_or(current_strategy)
-            .min_approvals_required();
-        if resulting_min > resulting_count {
-            return Err(UpdateApprovalTeamErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "ApprovalStrategy.MofN.MinApprovalsRequired ({resulting_min}) must not exceed \
-                     the number of Approvers ({resulting_count})."
-                ),
-            })
-            .into());
+        // WHICH combinations are unsatisfiable, and the sentence they are refused with,
+        // are `crate::state`'s one statement of the rule, shared with the create that
+        // first sets a team's strategy.
+        if let Some(unsatisfiable) = crate::state::unsatisfiable_m_of_n(
+            new_strategy.unwrap_or(current_strategy),
+            requested_approver_count,
+        ) {
+            return Err(
+                UpdateApprovalTeamErrorModeled::ValidationException(unsatisfiable).into()
+            );
         }
 
         // Each requested action is applied to the team this update PRODUCES, so an
