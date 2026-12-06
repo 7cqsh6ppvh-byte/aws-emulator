@@ -1618,38 +1618,112 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 /// them: what a node type costs to reserve and what its parameters are are two
 /// different questions, and a node type a cluster may RUN reports its
 /// parameters whether or not that catalog stocks a reservation for it.
-pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 27] = [
+///
+/// So the NAMES below are every cache node type this service publishes —
+/// `crate::ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES`, the
+/// one statement of which node types exist, read off `CacheNodeType`'s own
+/// catalogue (`smithy_query(query="doc", shape="CreateCacheClusterMessage",
+/// member="CacheNodeType")`): every family it names, general purpose, compute
+/// optimized and memory optimized, in both generations, at each size that
+/// family names. A node type a request may persist is one a parameter read can
+/// report the capacity of, so this table holds a row for each of that
+/// catalogue's families, and the test suite asserts the two cannot drift apart.
+///
+/// The data-tiering family the catalogue holds APART (`cache.r6gd`, reachable
+/// only through `DataTieringEnabled` on a replication group rather than among
+/// the families a cluster is created and scaled across) is not among them: its
+/// capacity is the memory tier together with the solid-state tier behind it,
+/// which the published tables state for that family alone, and this crate has
+/// not transcribed it. So a cluster of that family reports no node-type-scoped
+/// parameter value and gets no per-node sizing in the data plane — the one node
+/// type family of the catalogue for which that gap is still open.
+pub const NODE_TYPE_CAPACITIES: [(&str, i64, i64); 78] = [
+    ("cache.c1.xlarge", 6_501_171_200, 8),
+    ("cache.m1.small", 943_718_400, 1),
+    ("cache.m1.medium", 3_093_299_200, 1),
+    ("cache.m1.large", 7_025_459_200, 2),
+    ("cache.m1.xlarge", 14_889_779_200, 4),
+    ("cache.m2.xlarge", 17_091_301_376, 2),
+    ("cache.m2.2xlarge", 35_022_438_400, 4),
+    ("cache.m2.4xlarge", 70_883_737_600, 8),
     ("cache.m3.medium", 2_988_441_600, 1),
+    ("cache.m3.large", 6_501_171_200, 2),
+    ("cache.m3.xlarge", 14_275_128_320, 4),
+    ("cache.m3.2xlarge", 29_989_371_904, 8),
     // The published capacity in BYTES, which is what every value derived from it
     // is a share of: the mebibyte figure the Memcached row reports is derived
     // from this number and not the other way round, so a byte capacity rounded
     // to a whole mebibyte would lose the bytes the other rows are shares of.
     ("cache.m4.large", 6_892_593_152, 2),
-    ("cache.m4.xlarge", 14_281_408_512, 4),
-    ("cache.m4.2xlarge", 29_061_842_534, 8),
-    ("cache.m4.4xlarge", 60_532_555_776, 16),
+    ("cache.m4.xlarge", 15_328_501_760, 4),
+    ("cache.m4.2xlarge", 31_889_126_359, 8),
+    ("cache.m4.4xlarge", 65_257_290_629, 16),
     ("cache.m4.10xlarge", 166_047_252_480, 40),
     ("cache.m5.large", 6_854_542_745, 2),
     ("cache.m5.xlarge", 13_891_534_134, 4),
     ("cache.m5.2xlarge", 27_966_763_008, 8),
+    ("cache.m5.4xlarge", 56_513_323_008, 16),
+    ("cache.m5.12xlarge", 170_314_407_936, 48),
+    ("cache.m5.24xlarge", 337_499_914_240, 96),
+    // The Graviton general-purpose families carry the memory of the M5 size
+    // they correspond to, which is why their rows repeat those capacities.
     ("cache.m6g.large", 6_854_542_745, 2),
     ("cache.m6g.xlarge", 13_891_534_134, 4),
+    ("cache.m6g.2xlarge", 27_966_763_008, 8),
+    ("cache.m6g.4xlarge", 56_513_323_008, 16),
+    ("cache.m6g.8xlarge", 112_864_825_344, 32),
+    ("cache.m6g.12xlarge", 170_314_407_936, 48),
+    ("cache.m6g.16xlarge", 225_757_691_904, 64),
     ("cache.m7g.large", 6_854_542_745, 2),
     ("cache.m7g.xlarge", 13_891_534_134, 4),
+    ("cache.m7g.2xlarge", 27_966_763_008, 8),
+    ("cache.m7g.4xlarge", 56_513_323_008, 16),
+    ("cache.m7g.8xlarge", 112_864_825_344, 32),
+    ("cache.m7g.12xlarge", 170_314_407_936, 48),
+    ("cache.m7g.16xlarge", 225_757_691_904, 64),
     ("cache.r3.large", 14_260_633_600, 2),
+    ("cache.r3.xlarge", 30_513_561_600, 4),
+    ("cache.r3.2xlarge", 62_495_129_600, 8),
+    ("cache.r3.4xlarge", 126_458_265_600, 16),
+    ("cache.r3.8xlarge", 254_384_537_600, 32),
     ("cache.r4.large", 13_201_571_840, 2),
     ("cache.r4.xlarge", 26_502_926_336, 4),
+    ("cache.r4.2xlarge", 53_071_048_704, 8),
+    ("cache.r4.4xlarge", 107_139_149_824, 16),
+    ("cache.r4.8xlarge", 214_924_920_422, 32),
     ("cache.r4.16xlarge", 437_021_573_120, 64),
     ("cache.r5.large", 14_037_181_030, 2),
     ("cache.r5.xlarge", 28_261_849_502, 4),
     ("cache.r5.2xlarge", 56_763_875_328, 8),
+    ("cache.r5.4xlarge", 113_818_075_136, 16),
+    ("cache.r5.12xlarge", 341_928_481_587, 48),
+    ("cache.r5.24xlarge", 683_856_963_174, 96),
+    // As with the general-purpose Graviton families, the memory-optimized ones
+    // carry the memory of the R5 size they correspond to.
     ("cache.r6g.large", 14_037_181_030, 2),
+    ("cache.r6g.xlarge", 28_261_849_502, 4),
+    ("cache.r6g.2xlarge", 56_763_875_328, 8),
+    ("cache.r6g.4xlarge", 113_818_075_136, 16),
+    ("cache.r6g.8xlarge", 227_636_150_272, 32),
+    ("cache.r6g.12xlarge", 341_928_481_587, 48),
+    ("cache.r6g.16xlarge", 455_272_300_544, 64),
     ("cache.r7g.large", 14_037_181_030, 2),
+    ("cache.r7g.xlarge", 28_261_849_502, 4),
+    ("cache.r7g.2xlarge", 56_763_875_328, 8),
+    ("cache.r7g.4xlarge", 113_818_075_136, 16),
+    ("cache.r7g.8xlarge", 227_636_150_272, 32),
+    ("cache.r7g.12xlarge", 341_928_481_587, 48),
+    ("cache.r7g.16xlarge", 455_272_300_544, 64),
+    ("cache.t1.micro", 142_606_336, 1),
     ("cache.t2.micro", 581_959_680, 1),
+    ("cache.t2.small", 1_665_138_688, 1),
+    ("cache.t2.medium", 3_461_349_376, 2),
     ("cache.t3.micro", 536_870_912, 2),
     ("cache.t3.small", 1_471_026_299, 2),
     ("cache.t3.medium", 3_317_862_236, 2),
     ("cache.t4g.micro", 536_870_912, 2),
+    ("cache.t4g.small", 1_471_026_299, 2),
+    ("cache.t4g.medium", 3_317_862_236, 2),
 ];
 
 /// The memory (bytes) and vCPU count of `cache_node_type`, or `None` when the

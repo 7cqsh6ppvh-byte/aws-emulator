@@ -138,3 +138,47 @@ Model evidence (smithy_query, model_path services/service-com-amazonaws-elastica
 11. Cause 9: replay task#18 ('8.0.0'); compare CacheNodeTypeSpecificParameters (4 entries expected, c8gn node types present) and Parameters[25..66]. task#19 is in the same cluster.
 12. Cause 10: replay task#20 ('9.0.0'); compare CacheNodeTypeSpecificParameters (4 entries expected) and Parameters[3..67]. task#21 is in the same cluster.
 13. Every step above answers HTTP 200 in both the recording and the emulator; the divergence is entirely in the body — CacheNodeTypeSpecificParameters is never emitted for any family, and the Parameters inventory served is the emulator's own.
+
+## Resolution
+
+The `CacheNodeTypeSpecificParameters` member itself is served, and has been since 20261121T135312Z:
+a parameter whose value the cache node type fixes is reported there, with one
+`CacheNodeTypeSpecificValue` per cache node type, and the metadata the recording pins for those
+entries — `AllowedValues` `1-100000` / `0-`, the `MinimumEngineVersion` each family's line floor
+gives an older setting — is what each family reports.
+
+What this change fixes is WHICH cache node types those entries carry a value for. The rule the
+crate states but did not apply everywhere: **a parameter whose value the cache node type fixes
+reports one pair per cache node type the service PUBLISHES** — and the service's published node
+types are the families of its own node-type catalogue (`CacheNodeType`'s documentation, read into
+`ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES`, the one list every node-type
+validation and the scale lists answer from), in both generations, at each size that family names.
+The per-node-type capacity table behind the parameter catalogs held 27 of those 78 names: whole
+families (C1, M1, M2, T1) and every size above the second or third of M4, M5, M6g, M7g, R3, R4, R5,
+R6g, R7g, T2 and T4g were absent, so a client sizing a cluster read no value for the node type it
+was about to create — including `cache.m5.24xlarge`, one of the pairs cause 1 quotes. The table now
+holds every published node type, and three M4 sizes that reported a capacity below the published
+one (`cache.m4.xlarge`, `.2xlarge`, `.4xlarge` — the Memcached row reported 13620 MiB for the
+xlarge where the published table makes it 14618) report the published capacity. Both reads that
+carry the list — `DescribeCacheParameters` and `DescribeEngineDefaultParameters` — and the data
+plane's own per-node sizing (`CONFIG GET` on a cluster whose node type had no capacity reported no
+node-type-scoped value at all) follow from the one table.
+
+Declined residual, so it is not lost, for all ten causes: the per-family `Parameters` INVENTORY —
+its row set, its length and its per-row `Description` text. That dataset is recorded behavior only
+(nothing in the model enumerates a catalog's contents), the recording is not readable from here, and
+the rows this crate has not transcribed the published wording for say so where they stand
+(`state::ParameterRow`: a row is finished by transcribing the published wording, never by composing
+a sentence about the parameter) — so filling the gap by authoring prose would add more
+emulator-authored text, which is the defect itself. It is the same residue the resolved
+20261129T101236Z reports carry, and the trace sweep re-files it under its own replay key
+(`$...Parameters.Parameter[*]`) for as long as it stands. The `cache.c7gn.*`, `cache.c8gn.*` and
+`cache.caspianr1g.*` generations the recorded value lists additionally carry stay declined on the
+ground 20261121T135312Z recorded: the model's own node-type vocabulary
+(`CreateCacheClusterMessage$CacheNodeType`) does not name them.
+
+One node type family of the catalogue is still not covered and now says so where it stands: the
+data-tiering family (`cache.r6gd`), whose published capacity is the memory tier together with the
+solid-state tier behind it. It reports no node-type-scoped value and gets no per-node data-plane
+sizing, as the capacity table's documentation records.
+

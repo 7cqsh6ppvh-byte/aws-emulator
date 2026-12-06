@@ -7,11 +7,13 @@
 //! reported in `CacheNodeTypeSpecificParameters` — never among the plain
 //! `Parameters`, which carry one value each — with one
 //! `CacheNodeType`/`Value` pair for EVERY cache node type this service
-//! publishes a capacity for, each pair computed from that node type's published
-//! capacity. Two catalogs that name a subset of those node types do not gate
-//! the list: the reserved-cache-node offering catalog prices some of them, and
-//! the parameter's own `AllowedValues` bounds what a customer may SET it to, so
-//! a node type whose published capacity sits above that range still reports it.
+//! publishes, each pair computed from that node type's published capacity. The
+//! node types are the ones the published node-type catalogue names (see
+//! [`published_node_types`]). Two catalogs that name a subset of those node
+//! types do not gate the list: the reserved-cache-node offering catalog prices
+//! some of them, and the parameter's own `AllowedValues` bounds what a customer
+//! may SET it to, so a node type whose published capacity sits above that range
+//! still reports it.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`] and the response
@@ -27,6 +29,7 @@
 
 use std::collections::BTreeSet;
 
+use service_com_amazonaws_elasticache_amazonelasticachev9::ops::list_allowed_node_type_modifications as catalogue;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::describe_cache_parameters::{create_group, describe_ok, numeric_terms, one, reported};
@@ -121,12 +124,31 @@ fn family_of(parameter: &str) -> &'static str {
     }
 }
 
-/// Every cache node type this service publishes a capacity for — the list a
-/// node-type-scoped parameter must carry a value for.
-fn published_node_types() -> BTreeSet<&'static str> {
-    state::NODE_TYPE_CAPACITIES
+/// Every cache node type this service publishes — the list a node-type-scoped
+/// parameter must carry a value for.
+///
+/// Read off the node-type CATALOGUE (`catalogue::NODE_TYPE_FAMILIES`, which
+/// `CacheNodeType`'s own documentation is transcribed into and which every
+/// operation that persists a node type is validated against) rather than off
+/// the capacity table the reader projects, so a capacity table naming fewer
+/// node types than the service publishes fails here instead of agreeing with
+/// itself. The data-tiering family the catalogue holds apart is not among them:
+/// it is published through `DataTieringEnabled` on a replication group rather
+/// than among the families a cluster is created and scaled across.
+///
+/// `pub(crate)` for the reason the response scanners are: the suite that
+/// asserts this list against the published capacities
+/// ([`crate::published_node_type_capacities`]) needs the same list, and a
+/// second copy of it would be a second thing to keep correct.
+pub(crate) fn published_node_types() -> BTreeSet<String> {
+    catalogue::NODE_TYPE_FAMILIES
         .iter()
-        .map(|(node_type, _, _)| *node_type)
+        .flat_map(|family| {
+            family
+                .sizes
+                .iter()
+                .map(move |size| format!("{}.{size}", family.prefix))
+        })
         .collect()
 }
 
@@ -173,9 +195,9 @@ async fn every_published_node_type_carries_a_value_in_every_node_type_scoped_par
                      node-type-specific list, got {row:?}"
                 );
                 let reported_pairs = row.node_type_values();
-                let node_types: BTreeSet<&str> = reported_pairs
+                let node_types: BTreeSet<String> = reported_pairs
                     .iter()
-                    .map(|(node_type, _)| node_type.as_str())
+                    .map(|(node_type, _)| node_type.clone())
                     .collect();
                 assert_eq!(
                     node_types,
