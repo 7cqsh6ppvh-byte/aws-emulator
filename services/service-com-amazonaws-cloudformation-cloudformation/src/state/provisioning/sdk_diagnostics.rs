@@ -1716,7 +1716,13 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     // `cloudformation__iam__lambda__secretsmanager.deploy-secretsmanager-rotationschedule-\
     // missing-invoke-permission-rejected`, whose reason reads `Resource handler returned
     // message: "<the service's sentence> (Service: SecretsManager, Status Code: 400, Request ID:
-    // …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: AccessDenied)`). The cancel
+    // …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: AccessDenied)`), and
+    // confirmed by a second reason of the same provider over another refusal of the same call —
+    // a declaration whose `RotationRules` state a rotation frequency and a schedule expression
+    // together (check `cloudformation__secretsmanager.deploy-secretsmanager-rotationschedule-\
+    // conflicting-rules-rejected-and-rolled-back`, whose reason carries the same count under
+    // `HandlerErrorCode: InvalidRequest`), so the shape belongs to the provider rather than to
+    // the class its refusal fell in. The cancel
     // beside the rotation is the same provider's other call — the one its removal makes, which no
     // other provider of this service makes — and it words the shape that provider words; a
     // recording of it is what would correct it. The stabilisation and drift READ this provider

@@ -744,7 +744,8 @@ pub(super) const SECRETSMANAGER_TARGET_PREFIX: &str = "secretsmanager";
 /// The operation is STATED to the call rather than read back off the target, because it is what
 /// says which of this service's providers made it: the rotation schedule's own provider words
 /// another diagnostic shape than the rest (the per-provider table in [`sdk_diagnostics`]), and
-/// that table is keyed by the operation the refused call named.
+/// that table is keyed by the operation the refused call named. Every caller here already names
+/// the operation it is making, so nothing is invented for it.
 pub(super) async fn call_secretsmanager(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

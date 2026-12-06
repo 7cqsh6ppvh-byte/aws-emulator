@@ -615,6 +615,22 @@ const RATE_UNITS: &[(&str, u64)] = &[
 /// refused with it.
 pub const INVALID_SCHEDULE_EXPRESSION_MESSAGE: &str = "Invalid schedule expression.";
 
+/// What rules naming BOTH ways of stating a rotation schedule are refused with.
+///
+/// "In RotateSecret, you can set the rotation schedule in RotationRules with
+/// AutomaticallyAfterDays or ScheduleExpression, but not both."
+/// (`RotationRulesType$AutomaticallyAfterDays`, this service's Smithy model) — the two
+/// members are two ways of stating ONE schedule, so rules stating both state two and
+/// neither is applied.
+///
+/// The CLASS, the status and the SENTENCE are AWS's (`InvalidParameterException`, HTTP 400),
+/// as a recorded refusal of such rules shows. It is one fixed sentence with no variable
+/// part: it names the two things that were stated together — a rotation frequency and a
+/// schedule expression — and interpolates neither member's value, so every pair of values
+/// is refused with it.
+pub const CONFLICTING_ROTATION_SCHEDULE_MESSAGE: &str =
+    "You cannot specify both rotation frequency and schedule expression together.";
+
 /// What a rotation `Duration` with no schedule to start it from is refused with.
 ///
 /// "The window starts according to the `ScheduleExpression`."
@@ -683,9 +699,7 @@ pub fn parse_rotation_rules(
     // "In RotateSecret, you can set the rotation schedule in RotationRules with
     // AutomaticallyAfterDays or ScheduleExpression, but not both."
     if rules.automatically_after_days.is_some() && rules.schedule_expression.is_some() {
-        return Err("You can specify either AutomaticallyAfterDays or ScheduleExpression in \
-                    RotationRules, but not both."
-            .to_string());
+        return Err(CONFLICTING_ROTATION_SCHEDULE_MESSAGE.to_string());
     }
     // A window needs a start, and the schedule is what states one.
     if rules.duration.is_some()
