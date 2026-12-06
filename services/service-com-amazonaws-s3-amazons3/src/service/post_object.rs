@@ -2136,6 +2136,16 @@ mod tests {
             encoded,
         )
         .expect("the derivation takes this key");
+        // A signature that is NOT the derived one, whatever the derivation came out as: the
+        // first character is replaced by a DIFFERENT base64 character, read off the derived
+        // signature itself, so the tamper is a tamper for every secret this process could
+        // have published rather than only for the ones whose signature starts elsewhere.
+        let tampered = {
+            let mut tampered = signature.clone();
+            let replacement = if tampered.starts_with('A') { "B" } else { "A" };
+            tampered.replace_range(0..1, replacement);
+            tampered
+        };
 
         // (case, the key id the form names, the signature it carries, the verdict)
         let rows: Vec<(&str, &str, String, SignatureVerdict)> = vec![
@@ -2148,7 +2158,7 @@ mod tests {
             (
                 "a tampered signature",
                 published.access_key_id.as_str(),
-                format!("A{}", &signature[1..]),
+                tampered,
                 SignatureVerdict::Mismatched,
             ),
             (
