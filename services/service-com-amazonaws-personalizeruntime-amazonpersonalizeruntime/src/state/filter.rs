@@ -36,11 +36,13 @@
 //!   over it holds when ANY of that user's interactions with the entry satisfies it, so
 //!   an entry the user never interacted with satisfies no such clause.
 //!
-//! [`parse`] accepts those four dataset names and no others, and [`bind`] pairs each
-//! clause with the entity it is applied to: the Items entity admits `Items` and
+//! [`parse`] accepts those four dataset names and no others, and pairs every clause with
+//! the entity the expression's own subject selects: the Items entity admits `Items` and
 //! `Interactions` clauses, the Actions entity `Actions` and `Action_Interactions` ones,
-//! and a clause over the other entity's datasets describes nothing this operation
-//! recommends.
+//! and a clause over the other entity's datasets describes nothing the expression
+//! selects, so it is refused where the filter is CREATED ([`applicable_dataset`]).
+//! [`bind`] pairs the clauses of a stored expression with the entity the operation
+//! applying it recommends, for the same reason.
 //!
 //! The expression's SUBJECT states which of the two entities the expression selects —
 //! `ItemID` for Items entries, `ActionID` for Actions ones — so [`parse`] accepts those
@@ -546,8 +548,8 @@ impl Parser {
         }
     }
 
-    /// One clause.
-    fn clause(&mut self) -> Result<Clause, String> {
+    /// One clause of an expression whose subject selects `subject`.
+    fn clause(&mut self, subject: Entity) -> Result<Clause, String> {
         let qualified = self.word("a <Dataset>.<COLUMN> reference")?;
         let (dataset, column) = qualified.split_once('.').ok_or_else(|| {
             format!("filter expression expected a <Dataset>.<COLUMN> reference, found '{qualified}'")
@@ -559,6 +561,7 @@ impl Parser {
                 CLAUSE_DATASETS.join(", ")
             ));
         }
+        applicable_dataset(subject, dataset)?;
         if column.is_empty() {
             return Err(format!(
                 "filter expression reference '{qualified}' names no column"
@@ -732,6 +735,30 @@ fn orderable(dataset: &str, column: &str, predicate: &Predicate) -> Result<(), S
     }
 }
 
+/// `Err` when a clause reads `dataset`, which describes neither the entries an
+/// expression selecting `subject` picks from nor the interactions recorded for them.
+///
+/// The two datasets a clause of such an expression may read are the subject's own
+/// ([`Entity::dataset`], [`Entity::interaction_dataset`]) — the pairing [`bind`] applies
+/// to the entity the operation recommends. The subject is part of the expression, so the
+/// pairing is decidable from the expression alone and is checked where the expression is
+/// parsed: an expression crossing the two entities describes nothing it selects, and is
+/// refused when the filter is CREATED rather than stored as a clause no operation could
+/// ever apply.
+fn applicable_dataset(subject: Entity, dataset: &str) -> Result<(), String> {
+    if dataset == subject.dataset() || dataset == subject.interaction_dataset() {
+        return Ok(());
+    }
+    Err(format!(
+        "filter expression selects {} and references the {dataset} dataset; an expression \
+         selecting {} reads the {}, {} datasets",
+        subject.subject(),
+        subject.subject(),
+        subject.dataset(),
+        subject.interaction_dataset()
+    ))
+}
+
 /// Parse a `filterExpression`.
 ///
 /// `Err` carries a message naming what was wrong, for the caller that registered the
@@ -741,7 +768,10 @@ fn orderable(dataset: &str, column: &str, predicate: &Predicate) -> Result<(), S
 /// language defines and nothing else, so a stored expression always names the entity it
 /// selects — and so is the `$placeholder` slot, which admits the parameter names a
 /// request's `filterValues` can bind and nothing else ([`bindable_parameter`]), so a
-/// stored expression is one some request can satisfy.
+/// stored expression is one some request can satisfy — and so is each clause's DATASET,
+/// which admits only the datasets describing the entity the expression's own subject
+/// selects ([`applicable_dataset`]), so a stored expression is one an operation
+/// recommending that entity can apply.
 pub fn parse(expression: &str) -> Result<FilterExpression, String> {
     let mut parser = Parser {
         tokens: tokenize(expression)?,
@@ -767,7 +797,7 @@ pub fn parse(expression: &str) -> Result<FilterExpression, String> {
     })?;
     parser.keyword("WHERE")?;
 
-    let mut clauses = vec![(Combinator::And, parser.clause()?)];
+    let mut clauses = vec![(Combinator::And, parser.clause(subject)?)];
     while let Some(token) = parser.peek().cloned() {
         let Token::Word(word) = token else {
             return Err(format!(
@@ -785,7 +815,7 @@ pub fn parse(expression: &str) -> Result<FilterExpression, String> {
             ));
         };
         parser.at += 1;
-        clauses.push((combinator, parser.clause()?));
+        clauses.push((combinator, parser.clause(subject)?));
     }
 
     Ok(FilterExpression {
@@ -899,8 +929,10 @@ impl<'a> EntryFacts<'a> {
 ///
 /// A filter whose SUBJECT names the other entity does not select what this operation
 /// recommends, and a clause over a dataset that describes neither this entity nor its
-/// interactions cannot be evaluated for it at all; either is an error for either kind: the
-/// caller applied an Items filter to action recommendations, or the reverse. So is a value the request DID
+/// interactions cannot be evaluated for it at all — the pairing [`parse`] already holds
+/// every clause to the expression's own subject, so for a STORED expression the second
+/// refusal follows the first; either is an error for either kind: the caller applied an
+/// Items filter to action recommendations, or the reverse. So is a value the request DID
 /// supply that the clause cannot compare — an ordering operator against text: the
 /// asymmetry above is about a value the request OMITS, and a supplied value the clause
 /// cannot apply is reported here rather than filtering nothing.

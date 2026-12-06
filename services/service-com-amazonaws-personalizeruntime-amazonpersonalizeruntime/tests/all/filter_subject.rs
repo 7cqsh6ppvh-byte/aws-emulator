@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The SUBJECT of a filter expression — the identifier between `INCLUDE`/`EXCLUDE` and
-//! `WHERE` — states which catalog the filter selects, so two rules follow, and each is
+//! `WHERE` — states which catalog the filter selects, so three rules follow, and each is
 //! asserted over a table rather than one expression:
 //!
 //! 1. The subject slot admits the two identifiers the expression language defines and
 //!    nothing else, checked where the filter is created, so a stored filter always
 //!    names the entity it selects.
-//! 2. A stored filter is applicable only to recommendations made of the entity its
+//! 2. A clause of the expression reads the datasets describing the entity its own subject
+//!    selects — that entity's own dataset or its interaction dataset — so an expression
+//!    whose clause crosses to the other entity's datasets is refused where the filter is
+//!    created (`filter_clause_entity` asserts that rule over every combination).
+//! 3. A stored filter is applicable only to recommendations made of the entity its
 //!    subject names: a request naming one whose subject names the other entity is
 //!    refused (HTTP 400 `InvalidInputException`), for either filter kind and over
 //!    every operation that takes a `filterArn`.
 //!
-//! The rows of rule 2 are every (operation, subject, clause dataset) combination, so
-//! the agreeing combinations are asserted to be served as well as the disagreeing ones
-//! refused.
+//! The rows of rule 3 are every (operation, subject) combination, so the agreeing
+//! combinations are asserted to be served as well as the disagreeing ones refused.
 
 use serde_json::{json, Value};
 
@@ -276,40 +279,37 @@ async fn a_filter_applies_only_to_recommendations_of_the_entity_its_subject_name
     let emulator = seeded();
     let engine = &*emulator.engine;
 
-    // One filter per (subject, clause dataset) combination, in both kinds: the subject
-    // and the dataset vary independently, which is what makes the subject's own rule
-    // observable.
-    let mut registered: Vec<(Entity, Entity, &str, String)> = Vec::new();
+    // One filter per (subject, kind) combination, each with a clause over its own
+    // subject's dataset: an expression whose clause crosses to the other entity's
+    // datasets is refused where the filter is created, so what varies here is the
+    // subject alone.
+    let mut registered: Vec<(Entity, &str, String)> = Vec::new();
     for subject in [Entity::Items, Entity::Actions] {
-        for clause_entity in [Entity::Items, Entity::Actions] {
-            for kind in ["INCLUDE", "EXCLUDE"] {
-                let clause = match clause_entity {
-                    Entity::Items => format!("Items.{COLUMN_GENRE} IN (\"{}\")", selected_genre()),
-                    Entity::Actions => format!("Actions.CHANNEL IN (\"{}\")", selected_channel()),
-                };
-                let expression = format!("{kind} {} WHERE {clause}", subject.subject());
-                let arn = format!(
-                    "arn:aws:personalize:us-east-1:000000000000:filter/{kind}-{}-{}",
-                    subject.subject(),
-                    clause_entity.dataset()
-                );
-                assert_eq!(
-                    registry::register_filter(engine, &arn, expression.clone()),
-                    Ok(true),
-                    "case {expression:?}: the expression is well formed and must be stored"
-                );
-                registered.push((subject, clause_entity, kind, arn));
-            }
+        for kind in ["INCLUDE", "EXCLUDE"] {
+            let clause = match subject {
+                Entity::Items => format!("Items.{COLUMN_GENRE} IN (\"{}\")", selected_genre()),
+                Entity::Actions => format!("Actions.CHANNEL IN (\"{}\")", selected_channel()),
+            };
+            let expression = format!("{kind} {} WHERE {clause}", subject.subject());
+            let arn = format!(
+                "arn:aws:personalize:us-east-1:000000000000:filter/{kind}-{}",
+                subject.subject()
+            );
+            assert_eq!(
+                registry::register_filter(engine, &arn, expression.clone()),
+                Ok(true),
+                "case {expression:?}: the expression is well formed and must be stored"
+            );
+            registered.push((subject, kind, arn));
         }
     }
 
     for operation in operations() {
-        for (subject, clause_entity, kind, arn) in &registered {
+        for (subject, kind, arn) in &registered {
             let case = format!(
-                "{} with a {kind} filter selecting {} over {}",
+                "{} with a {kind} filter selecting {}",
                 operation.route,
-                subject.subject(),
-                clause_entity.dataset()
+                subject.subject()
             );
             let body = request(&operation, arn);
 
@@ -335,26 +335,8 @@ async fn a_filter_applies_only_to_recommendations_of_the_entity_its_subject_name
                 continue;
             }
 
-            if *clause_entity != operation.entity {
-                // The subject agrees, so the refusal is the one the clause's dataset
-                // earns: it cannot be evaluated against this entity's attributes.
-                let refusal = emulator.refusal(operation.route, body).await;
-                assert_eq!(
-                    (refusal.status, refusal.code.as_str()),
-                    (400, "InvalidInputException"),
-                    "case {case}: expected 400 InvalidInputException, got {refusal:?}"
-                );
-                assert!(
-                    refusal.message.contains(clause_entity.dataset()),
-                    "case {case}: expected the refusal to name the {} dataset, got {:?}",
-                    clause_entity.dataset(),
-                    refusal.message
-                );
-                continue;
-            }
-
-            // Subject and clause both name what this operation recommends, so the
-            // filter is applied: every reported entity is one the expression keeps.
+            // The subject names what this operation recommends, so the filter is
+            // applied: every reported entity is one the expression keeps.
             let response = emulator.ok(operation.route, body).await;
             let returned = ids(&response, operation.list_member, operation.id_member);
             let selected = selected_ids(operation.entity);

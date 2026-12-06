@@ -94,10 +94,12 @@ const FILTER_EXCLUDE_TAKEN: &str =
 const FILTER_INCLUDE_TAKEN: &str =
     "arn:aws:personalize:us-east-1:000000000000:filter/include-taken";
 /// `EXCLUDE ItemID WHERE Action_Interactions.EVENT_TYPE IN ("Taken")` — an interaction
-/// dataset that describes actions, not the items this filter selects.
+/// dataset that describes actions, not the items this expression selects, so the filter
+/// is refused where it is CREATED and this ARN names no stored filter.
 const FILTER_ITEMS_OVER_ACTION_INTERACTIONS: &str =
     "arn:aws:personalize:us-east-1:000000000000:filter/items-over-action-interactions";
-/// `EXCLUDE ActionID WHERE Interactions.EVENT_TYPE IN ("purchase")` — the reverse.
+/// `EXCLUDE ActionID WHERE Interactions.EVENT_TYPE IN ("purchase")` — the reverse,
+/// refused for the same reason.
 const FILTER_ACTIONS_OVER_INTERACTIONS: &str =
     "arn:aws:personalize:us-east-1:000000000000:filter/actions-over-interactions";
 
@@ -296,14 +298,6 @@ fn seeded() -> Emulator {
         (
             FILTER_INCLUDE_TAKEN,
             "INCLUDE ActionID WHERE Action_Interactions.EVENT_TYPE IN (\"Taken\")",
-        ),
-        (
-            FILTER_ITEMS_OVER_ACTION_INTERACTIONS,
-            "EXCLUDE ItemID WHERE Action_Interactions.EVENT_TYPE IN (\"Taken\")",
-        ),
-        (
-            FILTER_ACTIONS_OVER_INTERACTIONS,
-            "EXCLUDE ActionID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
         ),
     ];
     for (arn, expression) in filters {
@@ -634,38 +628,35 @@ async fn an_action_interaction_filter_removes_the_actions_this_user_took() {
     }
 }
 
-#[tokio::test]
-async fn a_filter_over_the_other_entity_s_interaction_dataset_is_refused() {
+#[test]
+fn a_filter_over_the_other_entity_s_interaction_dataset_is_refused_where_it_is_created() {
     let emulator = seeded();
-    record_seed_events(&emulator).await;
+    let engine = &*emulator.engine;
 
-    let rows: [(&str, &str, Value); 2] = [
+    let rows: [(&str, &str, &str); 2] = [
         (
             "an Items filter reading the Action interactions dataset",
-            RECOMMENDATIONS,
-            json!({
-                "campaignArn": CAMPAIGN_USER,
-                "userId": "user-1",
-                "filterArn": FILTER_ITEMS_OVER_ACTION_INTERACTIONS,
-            }),
+            FILTER_ITEMS_OVER_ACTION_INTERACTIONS,
+            "EXCLUDE ItemID WHERE Action_Interactions.EVENT_TYPE IN (\"Taken\")",
         ),
         (
             "an Actions filter reading the Item interactions dataset",
-            ACTION_RECOMMENDATIONS,
-            json!({
-                "campaignArn": CAMPAIGN_ACTIONS,
-                "userId": "user-1",
-                "filterArn": FILTER_ACTIONS_OVER_INTERACTIONS,
-            }),
+            FILTER_ACTIONS_OVER_INTERACTIONS,
+            "EXCLUDE ActionID WHERE Interactions.EVENT_TYPE IN (\"purchase\")",
         ),
     ];
 
-    for (case, route, body) in rows {
-        let (status, code) = emulator.err(route, body).await;
-        assert_eq!(
-            (status, code.as_str()),
-            (400, "InvalidInputException"),
-            "case {case:?}: expected 400 InvalidInputException, got {status} {code}"
+    for (case, arn, expression) in rows {
+        let outcome = registry::register_filter(engine, arn, expression);
+        assert!(
+            outcome.is_err(),
+            "case {case:?}: {expression:?} reads a dataset describing neither the entity it \
+             selects nor that entity's interactions, so the create must be refused, got \
+             {outcome:?}"
+        );
+        assert!(
+            registry::stored_filter(engine, arn).is_none(),
+            "case {case:?}: a refused expression must store no filter"
         );
     }
 }
