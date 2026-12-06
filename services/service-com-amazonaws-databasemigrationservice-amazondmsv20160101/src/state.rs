@@ -74,7 +74,7 @@ pub use instance_profiles::{
 pub use migration_projects::{
     data_provider_absent_message, data_provider_in_use_message, instance_profile_absent_message,
     migration_project_name_in_use_message, DataProviderDescriptorRecord, MigrationProjectRecord,
-    MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE,
+    MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
 };
 pub use replication_configs::{
     compute_config_refusal, replication_config_not_found_message, resolve_compute_config,

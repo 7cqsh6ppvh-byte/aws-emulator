@@ -145,6 +145,18 @@ pub fn migration_project_name_in_use_message(name: &str, existing_arn: &str) -> 
     format!("migration project {name} already exists as {existing_arn}")
 }
 
+/// What DMS answers a `DescribeMigrationProjects` whose `Filters` select no migration
+/// project of the account.
+///
+/// Fixed text, with no variable part: the filters the request carried are not quoted back,
+/// and neither is the identifier one of them named. The same verdict about the other
+/// resources this service reports is worded per resource — a data provider's is
+/// [`super::NO_DATA_PROVIDER_MATCHES_MESSAGE`] — so this one belongs beside the resource it
+/// is about.
+pub const NO_MIGRATION_PROJECT_MATCHES_MESSAGE: &str =
+    "DMS can't find migration project that match the provided filters. Change the filter \
+     values, and try again.";
+
 /// DMS's sentence for an `InstanceProfileIdentifier` that names no instance profile the
 /// account holds, naming the value as the CALLER sent it.
 ///

@@ -3,7 +3,8 @@
 //! @op DescribeMigrationProjects
 //! IMPLEMENTED: reports the migration projects [`crate::state`] holds, narrowed by the
 //! filter names the `Filters` member doc publishes and paged by `MaxRecords` and `Marker`,
-//! so a created project reads back exactly as its create answered. The notes below are the
+//! so a created project reads back exactly as its create answered. `Filters` that narrow the
+//! answer to nothing raise `ResourceNotFoundFault`. The notes below are the
 //! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
@@ -185,9 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|record| matches_filters(&store, record, &filters))
             .collect();
 
-        // Narrowing to nothing is an EMPTY answer, not a refusal: the projects the account
-        // holds that the filters select — none of them, here — is the whole answer, and the
-        // modelled `ResourceNotFoundFault` is not raised for it.
+        // A filtered describe that narrows to nothing is a migration project DMS could not
+        // find, not an empty answer: it raises the one error this operation models for it
+        // rather than reporting an empty list, so a client probing for a project before the
+        // operation that needs it, or confirming that one is gone, learns from the refusal.
+        // An UNFILTERED describe reports what the account holds, which may legitimately be
+        // nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(DescribeMigrationProjectsErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(
+                        crate::state::NO_MIGRATION_PROJECT_MATCHES_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         let (page, marker) =
             crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
                 record.arn.as_str()

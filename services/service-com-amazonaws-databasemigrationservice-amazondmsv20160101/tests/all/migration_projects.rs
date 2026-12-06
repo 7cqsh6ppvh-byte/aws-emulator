@@ -28,6 +28,10 @@
 //! request carries (none of them, one at a time, all at once), whether the project and the
 //! profile are named at all, and how many projects the account holds (fewer and more than
 //! one page).
+//!
+//! A describe whose `Filters` select NO project is refused rather than answered with an empty
+//! listing; that rule is `tests/all/migration_project_filter_not_found.rs`, so every filter
+//! row here is one that selects at least one project.
 
 use std::collections::BTreeSet;
 
@@ -997,18 +1001,6 @@ async fn filters_narrow_a_describe_to_the_projects_the_documented_names_select()
             "target-data-provider-identifier",
             fixture.target_arn.clone(),
             vec![first.clone()],
-        ),
-        (
-            "a source filter naming a provider only used as a target",
-            "source-data-provider-identifier",
-            fixture.target.clone(),
-            Vec::new(),
-        ),
-        (
-            "a value naming no resource at all",
-            "data-provider-identifier",
-            "mp-nobody-holds".to_string(),
-            Vec::new(),
         ),
     ];
 
