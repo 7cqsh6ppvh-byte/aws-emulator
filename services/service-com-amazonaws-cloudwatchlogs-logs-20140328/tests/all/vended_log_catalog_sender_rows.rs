@@ -18,8 +18,9 @@
 //!   the sender's own default partitions by — a variable merely OFFERED in
 //!   `allowedSuffixPathFields` is not one the default writes;
 //! * `allowedOutputFormats` is narrowed by the record: a record one of whose fields is a nested
-//!   document is on offer as a structured document alone, and then no field delimiter applies to
-//!   it at all.
+//!   document is on offer as a structured document alone, and the delimiters a caller may choose
+//!   between are published for it all the same, because they belong to the delivery
+//!   configuration its destination accepts.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so what is
@@ -64,9 +65,9 @@ const STREAM_FORMATS: [&str; 3] = ["plain", "json", "raw"];
 /// destination could otherwise store.
 const STRUCTURED_FORMATS: [&str; 1] = ["json"];
 
-/// The field delimiters a template publishes where a delimited rendering is on offer, and the
-/// one it defaults to: `FieldDelimiter` is modelled `@length 0..5`, so NO delimiter is a value in
-/// its own right.
+/// The field delimiters a template publishes wherever its destination receives a RECORD, and
+/// the one it defaults to: `FieldDelimiter` is modelled `@length 0..5`, so NO delimiter is a
+/// value in its own right.
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
 
@@ -188,7 +189,8 @@ const AIDEVOPS_RECORD_FIELDS: &[&str] = &[
     "optional_details",
 ];
 
-/// The record of an EKS cluster or of a capability of one.
+/// The record of an EKS CLUSTER: the controller and reconciliation dimensions a cluster
+/// controller logs under.
 const EKS_FIELDS: &[(&str, bool)] = &[
     ("resource_arn", true),
     ("event_timestamp", true),
@@ -223,6 +225,32 @@ const EKS_RECORD_FIELDS: &[&str] = &[
     "attempt",
     "delay",
     "totalItems",
+];
+
+/// The record of an EKS CAPABILITY: the capability's own structured line, which is not the
+/// cluster controller's reconciliation dimensions.
+const EKS_CAPABILITY_FIELDS: &[(&str, bool)] = &[
+    ("resource_arn", true),
+    ("event_timestamp", true),
+    ("stream", false),
+    ("level", false),
+    ("message", false),
+    ("error", false),
+    ("version", false),
+    ("component", false),
+    ("duration", false),
+];
+
+const EKS_CAPABILITY_RECORD_FIELDS: &[&str] = &[
+    "resource_arn",
+    "event_timestamp",
+    "stream",
+    "level",
+    "message",
+    "error",
+    "version",
+    "component",
+    "duration",
 ];
 
 const ROWS: &[Row] = &[
@@ -449,8 +477,8 @@ const ROWS: &[Row] = &[
         service: "eks",
         resource_type: "argocd",
         log_type: "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
-        fields: EKS_FIELDS,
-        record_fields: EKS_RECORD_FIELDS,
+        fields: EKS_CAPABILITY_FIELDS,
+        record_fields: EKS_CAPABILITY_RECORD_FIELDS,
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         suffix_path: HOURLY_SUFFIX_PATH,
         object_formats: &OBJECT_FORMATS,
@@ -461,8 +489,8 @@ const ROWS: &[Row] = &[
         service: "eks",
         resource_type: "kro",
         log_type: "EKS_CAPABILITY_KRO_LOGS",
-        fields: EKS_FIELDS,
-        record_fields: EKS_RECORD_FIELDS,
+        fields: EKS_CAPABILITY_FIELDS,
+        record_fields: EKS_CAPABILITY_RECORD_FIELDS,
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         suffix_path: HOURLY_SUFFIX_PATH,
         object_formats: &OBJECT_FORMATS,
@@ -663,9 +691,10 @@ const ROWS: &[Row] = &[
             ("leaf_client_cert_validity", true),
             ("leaf_client_cert_serial_number", true),
             ("tls_verify_status", true),
-            ("choosen_cert_serial", true),
-            ("choosen_cert_arn", true),
             ("conn_trace_id", true),
+            ("tls_keyexchange", true),
+            ("elb", true),
+            ("ip_address", true),
         ],
         record_fields: &[
             "time",
@@ -679,9 +708,10 @@ const ROWS: &[Row] = &[
             "leaf_client_cert_validity",
             "leaf_client_cert_serial_number",
             "tls_verify_status",
-            "choosen_cert_serial",
-            "choosen_cert_arn",
             "conn_trace_id",
+            "tls_keyexchange",
+            "elb",
+            "ip_address",
         ],
         suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
         suffix_path: DAILY_SUFFIX_PATH,
@@ -852,16 +882,16 @@ async fn each_published_row_carries_its_senders_own_data() {
                 "case {case}: expected the renderings {expected_formats:?}, got {formats:?}"
             );
 
-            // The delimiters and the default delimiter: published exactly where one of the
-            // delimited renderings is on offer.
-            let delimited = !narrowed;
+            // The delimiters and the default delimiter: published wherever the destination
+            // receives a RECORD — a delimiter belongs to the delivery configuration such a
+            // destination accepts rather than to any one rendering of the record.
             let delimiters = strings(template, "allowedFieldDelimiters");
-            let expected_delimiters: Option<Vec<String>> = delimited.then(|| {
+            let expected_delimiters: Option<Vec<String>> = Some(
                 FIELD_DELIMITERS
                     .iter()
                     .map(|delimiter| (*delimiter).to_string())
-                    .collect()
-            });
+                    .collect(),
+            );
             assert_eq!(
                 delimiters, expected_delimiters,
                 "case {case}: expected the delimiters {expected_delimiters:?}, got {delimiters:?}"
@@ -872,9 +902,9 @@ async fn each_published_row_carries_its_senders_own_data() {
                 .map(ToString::to_string);
             assert_eq!(
                 default_delimiter.as_deref(),
-                delimited.then_some(DEFAULT_FIELD_DELIMITER),
-                "case {case}: expected the default delimiter {DEFAULT_FIELD_DELIMITER:?} exactly \
-                 where a delimited rendering is published, got {default_delimiter:?}"
+                Some(DEFAULT_FIELD_DELIMITER),
+                "case {case}: expected the default delimiter {DEFAULT_FIELD_DELIMITER:?} wherever \
+                 the destination receives a record, got {default_delimiter:?}"
             );
 
             // The object layout: the variables this sender offers and the default it partitions

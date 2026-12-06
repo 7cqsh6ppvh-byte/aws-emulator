@@ -49,10 +49,10 @@ const GET_DELIVERY: &str = "GetDelivery";
 const MAX_LIMIT: usize = 50;
 
 /// The `DeliveryDestinationType`s the model's enum names, in the order it DECLARES them
-/// (`smithy_query(query="shape",shape="DeliveryDestinationType")`), the one that receives traces
-/// rather than a record of fields — which the catalogue publishes no template for — the one that
-/// receives a stream of records, the one that writes objects, and the one that stores each
-/// record as its own item.
+/// (`smithy_query(query="shape",shape="DeliveryDestinationType")`), the one that receives the
+/// TRACES a sender vends rather than a record of fields — which the log type vended as traces,
+/// and no other, publishes a template for — the one that receives a stream of records, the one
+/// that writes objects, and the one that stores each record as its own item.
 const DESTINATION_TYPE_ORDER: [&str; 3] = ["S3", "CWL", "FH"];
 const TRACE_DESTINATION_TYPE: &str = "XRAY";
 const STREAM_DESTINATION_TYPE: &str = "FH";
@@ -354,6 +354,20 @@ async fn row(logs: &Logs, service: &str, resource_type: &str) -> Vec<Value> {
     .await
 }
 
+/// The destination types one log type's templates are published for, in the order the model's
+/// enum declares them: the three that receive a record, plus the X-Ray trace destination for the
+/// log type a sender vends AS TRACES, which is what that destination receives.
+fn destination_types_of(log_type: &str) -> Vec<String> {
+    let mut published: Vec<String> = DESTINATION_TYPE_ORDER
+        .iter()
+        .map(|destination_type| (*destination_type).to_string())
+        .collect();
+    if log_type == TRACE_LOG_TYPE {
+        published.push(TRACE_DESTINATION_TYPE.to_string());
+    }
+    published
+}
+
 /// A sender publishes templates for the log types that kind of resource sends, and for no
 /// others — at every delivery destination type, the trace destination included.
 #[tokio::test]
@@ -386,26 +400,24 @@ async fn a_sender_publishes_the_log_types_that_kind_of_resource_sends_and_no_oth
         );
 
         // Each log type is published for every destination type that receives a record, in the
-        // order the model's enum declares them; the trace destination is published none.
+        // order the model's enum declares them; the log type vended AS TRACES is published for
+        // the trace destination beside them.
         for log_type in &published {
             let reported: Vec<String> = templates
                 .iter()
                 .filter(|template| member(template, "logType") == *log_type)
                 .map(|template| member(template, "deliveryDestinationType"))
                 .collect();
-            let expected: Vec<String> = DESTINATION_TYPE_ORDER
-                .iter()
-                .map(|destination_type| (*destination_type).to_string())
-                .collect();
+            let expected = destination_types_of(log_type);
             assert_eq!(
                 reported, expected,
                 "case {case}|{log_type}: expected the destination types {expected:?}, got {reported:?}"
             );
         }
 
-        // The trace destination is published no template of this sender's, whichever log types
-        // it sends — traces included: a template states the valid and default values of a
-        // RECORD delivery, and a trace delivery carries no record of fields.
+        // The trace destination is published a template of this sender's exactly where it vends
+        // a log type AS TRACES: that destination receives the traces, so a sender that vends
+        // none is offered no trace delivery.
         let traced = walk(
             &logs,
             &json!({
@@ -415,10 +427,20 @@ async fn a_sender_publishes_the_log_types_that_kind_of_resource_sends_and_no_oth
             }),
         )
         .await;
-        assert!(
-            traced.is_empty(),
-            "case {case}: the trace destination is published no template, got {traced:?}"
+        let vends_traces = sender.sends.contains(&TRACE_LOG_TYPE);
+        assert_eq!(
+            !traced.is_empty(),
+            vends_traces,
+            "case {case}: the trace destination is published a template exactly where the sender \
+             vends traces, got {traced:?}"
         );
+        for template in &traced {
+            assert_eq!(
+                member(template, "logType"),
+                TRACE_LOG_TYPE,
+                "case {case}: a trace template belongs to the log type vended as traces, got {template}"
+            );
+        }
 
         // A log type this sender does not send has no template of its own, at any destination
         // type: neither under the sender's own filter nor under the trace destination's.
@@ -524,13 +546,23 @@ async fn only_a_stream_destination_publishes_the_record_as_the_sender_sent_it() 
         streamed > 0,
         "the catalogue publishes the raw record somewhere, got no template that does"
     );
-    // And no template anywhere is published for the trace destination.
+    // And every template published for the trace destination belongs to the log type vended AS
+    // TRACES, and is on offer in no rendering of a record at all.
     for template in &catalogue {
         let case = key_of(template);
-        assert_ne!(
-            member(template, "deliveryDestinationType"),
-            TRACE_DESTINATION_TYPE,
-            "case {case}: the trace destination is published no template"
+        if member(template, "deliveryDestinationType") != TRACE_DESTINATION_TYPE {
+            continue;
+        }
+        assert_eq!(
+            member(template, "logType"),
+            TRACE_LOG_TYPE,
+            "case {case}: the trace destination is published for the traces log type alone"
+        );
+        let formats = strings(template, "allowedOutputFormats")
+            .unwrap_or_else(|| panic!("case {case}: a template carries allowedOutputFormats"));
+        assert!(
+            formats.is_empty(),
+            "case {case}: a trace delivery carries the trace, so no rendering of a record is on offer, got {formats:?}"
         );
     }
 }
@@ -672,9 +704,10 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
                 ("leaf_client_cert_validity", true),
                 ("leaf_client_cert_serial_number", true),
                 ("tls_verify_status", true),
-                ("choosen_cert_serial", true),
-                ("choosen_cert_arn", true),
                 ("conn_trace_id", true),
+                ("tls_keyexchange", true),
+                ("elb", true),
+                ("ip_address", true),
             ],
             &[
                 "time",
@@ -688,9 +721,10 @@ async fn a_senders_own_record_and_object_layout_are_reported_as_it_publishes_the
                 "leaf_client_cert_validity",
                 "leaf_client_cert_serial_number",
                 "tls_verify_status",
-                "choosen_cert_serial",
-                "choosen_cert_arn",
                 "conn_trace_id",
+                "tls_keyexchange",
+                "elb",
+                "ip_address",
             ],
             &[
                 PLAIN_FORMAT,

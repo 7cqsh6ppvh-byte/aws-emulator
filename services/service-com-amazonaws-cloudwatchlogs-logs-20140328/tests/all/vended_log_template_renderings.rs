@@ -12,10 +12,11 @@
 //!   that receives a stream of records takes those plus the record as the sender sent it, a
 //!   delivery that writes objects takes the per-record renderings plus the two file layouts (the
 //!   headed text file and the columnar one, both properties of a file rather than of a record),
-//!   and a log type whose record IS one document is on offer as that document alone.
-//!   `allowedFieldDelimiters` — "the valid values that a caller can use as field
-//!   delimiters" — and `defaultDeliveryConfigValues.fieldDelimiter` are published exactly where
-//!   one of the delimited renderings is.
+//!   and a log type whose record IS one document is on offer as that document alone, while a
+//!   delivery to the trace destination carries the trace itself and is on offer in no rendering
+//!   of a record at all. `allowedFieldDelimiters` — "the valid values that a caller can use as
+//!   field delimiters" — and `defaultDeliveryConfigValues.fieldDelimiter` are published wherever
+//!   the destination receives a RECORD, whatever renderings that record is on offer in.
 //! * `mandatory` says "the record field must be present in the recordFields parameter", which is
 //!   a statement about the record: the vended-log envelope a sender attributes its records with
 //!   (the record's own ingestion timestamp, the resource the record came from and the instant of
@@ -56,20 +57,18 @@ const OBJECT_DESTINATION_TYPE: &str = "S3";
 
 /// The `OutputFormat`s the model's enum names
 /// (`smithy_query(query="shape",shape="OutputFormat")`), the two that are PER-RECORD renderings,
-/// the two that are FILE layouts, the one that carries the record as the sender sent it, and the
-/// ones that write a record as a delimited line.
+/// the two that are FILE layouts, and the one that carries the record as the sender sent it.
 const PER_RECORD_FORMATS: [&str; 2] = ["plain", "json"];
 const FILE_FORMATS: [&str; 2] = ["w3c", "parquet"];
 const RAW_FORMAT: &str = "raw";
-const DELIMITED_FORMATS: [&str; 3] = ["plain", "raw", "w3c"];
 
 /// The destination type that receives a STREAM of records, as the model's enum spells it: the
 /// one that forwards what it receives, so a delivery to it can also be written as the raw
 /// record.
 const STREAM_DESTINATION_TYPE: &str = "FH";
 
-/// What the operation publishes for a delivery that can be written in a delimited rendering, and
-/// the delimiter such a delivery is given when it names none: `FieldDelimiter` is modelled
+/// What the operation publishes for a delivery whose destination receives a RECORD, and the
+/// delimiter such a delivery is given when it names none: `FieldDelimiter` is modelled
 /// `@length 0..5`, so NO delimiter is a value in its own right.
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
@@ -242,7 +241,11 @@ async fn a_templates_renderings_are_its_destinations_narrowed_by_its_record() {
             let formats = strings(template, "allowedOutputFormats")
                 .unwrap_or_else(|| panic!("case {case}: a template carries allowedOutputFormats"));
 
-            let expected: Vec<String> = if document_record {
+            let expected: Vec<String> = if destination_type == TRACE_DESTINATION_TYPE {
+                // A trace delivery carries the trace the sender produced, which this service
+                // renders in no format of a record at all.
+                Vec::new()
+            } else if document_record {
                 vec![PER_RECORD_FORMATS[0].to_string()]
             } else if destination_type == OBJECT_DESTINATION_TYPE {
                 PER_RECORD_FORMATS
@@ -267,18 +270,18 @@ async fn a_templates_renderings_are_its_destinations_narrowed_by_its_record() {
                 "case {case}: expected the renderings {expected:?}, got {formats:?}"
             );
 
-            // The delimiters: published exactly where a delimited rendering is, and the default
-            // is published with them — no delimiter at all.
-            let delimited = formats
-                .iter()
-                .any(|format| DELIMITED_FORMATS.contains(&format.as_str()));
+            // The delimiters: published wherever the destination receives a RECORD, with the
+            // default published beside them — no delimiter at all. A delimiter is part of the
+            // delivery configuration such a destination accepts rather than of any one
+            // rendering, so a record on offer in a single rendering publishes the same set.
+            let receives_records = destination_type != TRACE_DESTINATION_TYPE;
             let delimiters = strings(template, "allowedFieldDelimiters");
             let default_delimiter = template
                 .get("defaultDeliveryConfigValues")
                 .and_then(|defaults| defaults.get("fieldDelimiter"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            let published: Option<Vec<String>> = delimited.then(|| {
+            let published: Option<Vec<String>> = receives_records.then(|| {
                 FIELD_DELIMITERS
                     .iter()
                     .map(|delimiter| (*delimiter).to_string())
@@ -290,9 +293,9 @@ async fn a_templates_renderings_are_its_destinations_narrowed_by_its_record() {
             );
             assert_eq!(
                 default_delimiter.as_deref(),
-                delimited.then_some(DEFAULT_FIELD_DELIMITER),
+                receives_records.then_some(DEFAULT_FIELD_DELIMITER),
                 "case {case}: expected the default delimiter {DEFAULT_FIELD_DELIMITER:?} exactly \
-                 where a delimited rendering is published, got {default_delimiter:?}"
+                 where the destination receives a record, got {default_delimiter:?}"
             );
         }
     }
@@ -309,9 +312,18 @@ async fn every_destination_type_publishes_the_renderings_it_can_store() {
         let templates = walk(&logs, &json!({"deliveryDestinationTypes": [destination_type]})).await;
         if destination_type == TRACE_DESTINATION_TYPE {
             assert!(
-                templates.is_empty(),
-                "case {destination_type}: the trace destination is published no template, got {templates:?}"
+                !templates.is_empty(),
+                "case {destination_type}: the trace destination is published templates, got none"
             );
+            for template in &templates {
+                let case = key_of(template);
+                let formats = strings(template, "allowedOutputFormats")
+                    .unwrap_or_else(|| panic!("case {case}: a template carries allowedOutputFormats"));
+                assert!(
+                    formats.is_empty(),
+                    "case {case}: a trace delivery carries the trace, so it is on offer in no rendering of a record, got {formats:?}"
+                );
+            }
             continue;
         }
         assert!(
@@ -471,6 +483,12 @@ async fn the_envelope_fields_a_delivery_may_not_drop_are_published_per_sender() 
     );
     let mut published: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     for template in &catalogue {
+        // A delivery to the trace destination carries the TRACE, which that destination decides
+        // rather than the sender, so its record is not the sender's envelope and is left out of
+        // this comparison.
+        if member(template, "deliveryDestinationType") == TRACE_DESTINATION_TYPE {
+            continue;
+        }
         let source = [
             member(template, "service"),
             member(template, "logType"),

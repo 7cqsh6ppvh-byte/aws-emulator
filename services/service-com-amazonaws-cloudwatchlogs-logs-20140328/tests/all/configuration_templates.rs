@@ -36,12 +36,12 @@ const VALIDATION: &str = "ValidationException";
 
 /// The `DeliveryDestinationType`s the model's enum names
 /// (`smithy_query(query="shape",shape="DeliveryDestinationType")`), the one of them that
-/// receives traces rather than log records — which the catalogue publishes no template for,
-/// because a template states the valid and default values of a RECORD delivery — and the order
-/// the enum DECLARES the rest in, which is the order one log type's templates are published in.
+/// receives the TRACES a sender vends rather than a record of fields — which the log type vended
+/// as traces, and no other, publishes a template for — and the order the enum DECLARES them in,
+/// which is the order one log type's templates are published in.
 const DESTINATION_TYPES: [&str; 4] = ["CWL", "FH", "S3", "XRAY"];
 const TRACE_DESTINATION_TYPE: &str = "XRAY";
-const DESTINATION_TYPE_ORDER: [&str; 3] = ["S3", "CWL", "FH"];
+const DESTINATION_TYPE_ORDER: [&str; 4] = ["S3", "CWL", "FH", "XRAY"];
 
 /// The `OutputFormat`s the model's enum names
 /// (`smithy_query(query="shape",shape="OutputFormat")`).
@@ -64,8 +64,8 @@ const STRUCTURED_RECORD_FORMAT: &str = "json";
 /// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`).
 const TRACE_LOG_TYPE: &str = "TRACES";
 
-/// What the operation must publish for a delivery that can be written in a delimited format,
-/// and the delimiter it defaults to: `FieldDelimiter` is modelled `@length 0..5`, so NO
+/// What the operation must publish for a delivery whose destination receives a RECORD, and the
+/// delimiter it defaults to: `FieldDelimiter` is modelled `@length 0..5`, so NO
 /// delimiter is a value in its own right and it is the default a template publishes.
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
@@ -86,10 +86,16 @@ const SUFFIX_PATH_TIME_FIELDS: [&str; 4] = ["yyyy", "MM", "dd", "HH"];
 /// Which of its fields a sender leaves out is published per log source, so a sender that
 /// publishes a list of its own is named beside it: the CodeWhisperer customization sender leaves
 /// out the identifier of the customization, the variable it also publishes for an S3 suffix
-/// path, and the Bedrock agent alias sender leaves out the bare identifiers of the agent and of
-/// the alias, which the ARNs beside them already name.
+/// path, the Bedrock agent alias sender leaves out the bare identifiers of the agent and of
+/// the alias, which the ARNs beside them already name, and the WorkMail access-control sender
+/// leaves out the bare id of the organization, which the organization ARN beside it names.
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
+
+/// The same statement for a delivery to the TRACE destination, which carries the trace rather
+/// than the sender's record: the two fields the trace is attributed by are allowed without being
+/// delivered when the delivery names none, so such a delivery carries the trace alone.
+const TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resourceArn"];
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 3] = [
     (
         "codewhisperer",
         "EVENT_LOGS",
@@ -99,6 +105,11 @@ const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
         "bedrock",
         "APPLICATION_LOGS",
         &["timestamp", "resource_id", "agent_id", "agent_alias_id"],
+    ),
+    (
+        "workmail",
+        "ACCESS_CONTROL_LOGS",
+        &["timestamp", "organization_id"],
     ),
 ];
 
@@ -119,14 +130,18 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// to S3, a WorkMail access-control log delivered to a log group, an Application Load
 /// Balancer access log delivered to Firehose, an AgentCore trace delivered to a stream, a
 /// Security Hub finding log delivered to a LOG GROUP from each of the two hub resources that
-/// send one — the only kind of destination that sender delivers to — and an Amazon Q Business
-/// event log delivered to a log group.
-const CATALOGUE_TEMPLATES: usize = 185;
-const PINNED_TEMPLATES: [&str; 9] = [
+/// send one — the only kind of destination that sender delivers to — an Amazon Q Business
+/// event log delivered to a log group, and the TRACES of two resources whose logs are vended as
+/// traces alone, delivered to the X-Ray trace destination.
+const CATALOGUE_TEMPLATES: usize = 194;
+const PINNED_TEMPLATES: [&str; 12] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",
     "elasticloadbalancing|ALB_ACCESS_LOGS|loadbalancer|FH",
     "bedrock-agentcore|TRACES|runtime|FH",
+    "bedrock-agentcore|TRACES|runtime|XRAY",
+    "bedrock|TRACES|agentic-retrieve-stream|XRAY",
+    "events|TRACES|event-busv2|XRAY",
     "apigateway|EXECUTION_LOGS|stages|S3",
     "eks|AUTO_MODE_LOAD_BALANCING_LOGS|cluster|FH",
     "securityhub|SECURITY_FINDING_LOGS|hub|CWL",
@@ -177,18 +192,16 @@ fn key_of(template: &Value) -> String {
 /// DERIVED here from the catalogue data (`CONFIGURATION_TEMPLATE_SOURCES`, whose service and
 /// log-type pairings come from the `logType` member of `PutDeliverySourceRequest`) by the rule
 /// under test: one template per log type per delivery destination type the SENDER delivers that
-/// log type to — the set each log type publishes, a subset of the destination types that
-/// receive a record — taken in the order the model's enum declares those destination types. The
-/// X-Ray trace destination is published no template at all, because a template states the valid
-/// and default values of a record delivery.
+/// log type to — the set each log type publishes, taken in the order the model's enum declares
+/// those destination types. The X-Ray trace destination is among the set of the log type vended
+/// AS TRACES and of no other, because it receives the traces a sender vends rather than a record.
 fn catalogue() -> Vec<(String, String)> {
     assert!(
         DESTINATION_TYPE_ORDER
             .iter()
-            .all(|destination_type| DESTINATION_TYPES.contains(destination_type)
-                && *destination_type != TRACE_DESTINATION_TYPE)
-            && DESTINATION_TYPE_ORDER.len() + 1 == DESTINATION_TYPES.len(),
-        "the published order names every destination type the model does but the trace one, got {DESTINATION_TYPE_ORDER:?}"
+            .all(|destination_type| DESTINATION_TYPES.contains(destination_type))
+            && DESTINATION_TYPE_ORDER.len() == DESTINATION_TYPES.len(),
+        "the published order names every destination type the model does, got {DESTINATION_TYPE_ORDER:?}"
     );
     let mut templates: Vec<(String, String)> = Vec::new();
     for source in CONFIGURATION_TEMPLATE_SOURCES {
@@ -203,8 +216,16 @@ fn catalogue() -> Vec<(String, String)> {
                         .eq(DESTINATION_TYPE_ORDER
                             .iter()
                             .filter(|order| published.contains(order))),
-                "{}|{}: a log type publishes a non-empty set of record-receiving destination \
+                "{}|{}: a log type publishes a non-empty set of the model's destination \
                  types in the model's order, got {published:?}",
+                source.service,
+                log_type.log_type
+            );
+            assert_eq!(
+                published.contains(&TRACE_DESTINATION_TYPE),
+                log_type.log_type == TRACE_LOG_TYPE,
+                "{}|{}: the trace destination is published for the log type vended as traces \
+                 and for no other, got {published:?}",
                 source.service,
                 log_type.log_type
             );
@@ -393,8 +414,8 @@ async fn each_filter_selects_what_it_names_and_several_filters_narrow() {
         );
     }
 
-    // Each destination type that receives a record selects the templates that can be delivered
-    // to it; the trace destination is published no template at all.
+    // Each destination type selects the templates that can be delivered to it; the trace
+    // destination's are the templates of the log type vended AS TRACES.
     for destination_type in DESTINATION_TYPES {
         let case = format!("destination type {destination_type}");
         let reported = walk(
@@ -404,16 +425,9 @@ async fn each_filter_selects_what_it_names_and_several_filters_narrow() {
             Some(MAX_LIMIT),
         )
         .await;
-        if destination_type == TRACE_DESTINATION_TYPE {
-            assert!(
-                reported.is_empty(),
-                "case {case}: the trace destination is published no template, got {reported:?}"
-            );
-            continue;
-        }
         assert!(
             !reported.is_empty(),
-            "case {case}: every destination type that receives a record has templates, got none"
+            "case {case}: every destination type the model names has templates, got none"
         );
         for template in &reported {
             let key = key_of(template);
@@ -422,6 +436,13 @@ async fn each_filter_selects_what_it_names_and_several_filters_narrow() {
                 destination_type,
                 "case {case}: every selected template is for that destination type, got {key}"
             );
+            if destination_type == TRACE_DESTINATION_TYPE {
+                assert_eq!(
+                    field(&key, 1),
+                    TRACE_LOG_TYPE,
+                    "case {case}: the trace destination's templates are the traces log type's, got {key}"
+                );
+            }
         }
     }
 }
@@ -465,20 +486,28 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
         // The formats: every one the model names is allowed where the destination can store it
         // and the record says something in it — the file layouts apply only where the delivery
         // writes objects and its sender publishes them, and a record that IS one document is on
-        // offer as that document alone.
+        // offer as that document alone. A delivery to the trace destination carries the trace
+        // itself, which this service renders in no format at all.
         let formats = strings(template, "allowedOutputFormats", &case);
         assert!(
-            !formats.is_empty() && formats.iter().all(|format| OUTPUT_FORMATS.contains(&format.as_str())),
-            "case {case}: the allowed formats are a non-empty subset of {OUTPUT_FORMATS:?}, got {formats:?}"
+            formats.iter().all(|format| OUTPUT_FORMATS.contains(&format.as_str())),
+            "case {case}: the allowed formats are a subset of {OUTPUT_FORMATS:?}, got {formats:?}"
         );
-        assert_ne!(
-            destination_type, TRACE_DESTINATION_TYPE,
-            "case {case}: the trace destination is published no template at all"
-        );
+        let receives_records = destination_type != TRACE_DESTINATION_TYPE;
         let document_record = DOCUMENT_RECORD_SOURCES.contains(&(service.as_str(), field(&case, 1)));
         let structured_record =
             STRUCTURED_RECORD_SOURCES.contains(&(service.as_str(), field(&case, 1)));
-        if document_record {
+        if !receives_records {
+            assert_eq!(
+                field(&case, 1),
+                TRACE_LOG_TYPE,
+                "case {case}: the trace destination is published for the log type vended as traces alone"
+            );
+            assert!(
+                formats.is_empty(),
+                "case {case}: a trace delivery carries the trace, so no rendering of a record is on offer, got {formats:?}"
+            );
+        } else if document_record {
             assert_eq!(
                 formats,
                 vec![DOCUMENT_RECORD_FORMAT.to_string()],
@@ -506,19 +535,17 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
             );
         }
 
-        // The delimiter: the delimiters a caller MAY choose apply exactly where a delimited
-        // format is allowed, while the DEFAULT every template publishes is the same one — none
-        // at all.
-        let delimited = formats
-            .iter()
-            .any(|format| ["plain", "raw", "w3c"].contains(&format.as_str()));
+        // The delimiter: the delimiters a caller MAY choose apply exactly where the destination
+        // receives a RECORD — a delimiter is part of the delivery configuration such a
+        // destination accepts rather than of any one rendering of the record — while the DEFAULT
+        // every one of those templates publishes is the same one: none at all.
         let delimiters = template
             .get("allowedFieldDelimiters")
             .map(|_| strings(template, "allowedFieldDelimiters", &case));
         assert_eq!(
             delimiters.is_some(),
-            delimited,
-            "case {case}: delimiters are published exactly where a delimited format is allowed, got {delimiters:?}"
+            receives_records,
+            "case {case}: delimiters are published exactly where the destination receives a record, got {delimiters:?}"
         );
         let defaults = template.get("defaultDeliveryConfigValues").unwrap_or_else(|| {
             panic!("case {case}: a template carries defaultDeliveryConfigValues, got {template}")
@@ -643,13 +670,19 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
         }
         let default_fields = strings(defaults, "recordFields", &case);
         // The fields this sender leaves out of its default list: the ones every sender does,
-        // unless it publishes a list of its own.
-        let undelivered: &[&str] = SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS
-            .iter()
-            .find(|(sender, log_type, _fields)| {
-                *sender == service.as_str() && *log_type == field(&case, 1)
-            })
-            .map_or(&FIELDS_NOT_DELIVERED_BY_DEFAULT, |(_, _, fields)| *fields);
+        // unless it publishes a list of its own. A delivery to the trace destination carries the
+        // trace rather than the sender's record, so it leaves out the two the trace is
+        // attributed by.
+        let undelivered: &[&str] = if receives_records {
+            SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS
+                .iter()
+                .find(|(sender, log_type, _fields)| {
+                    *sender == service.as_str() && *log_type == field(&case, 1)
+                })
+                .map_or(&FIELDS_NOT_DELIVERED_BY_DEFAULT, |(_, _, fields)| *fields)
+        } else {
+            &TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT
+        };
         let expected_defaults: Vec<String> = allowed_fields
             .iter()
             .filter(|field| {

@@ -67,9 +67,9 @@
 //! pagination cursor resume at a position that does not move.
 
 use super::{
-    COLUMNAR_OUTPUT_FORMAT, CWL_DELIVERY_DESTINATION_TYPE, DELIMITED_OUTPUT_FORMATS,
-    S3_DELIVERY_DESTINATION_TYPE, STREAM_DELIVERY_DESTINATION_TYPE, STRUCTURED_OUTPUT_FORMAT,
-    TRACE_DELIVERY_DESTINATION_TYPE, TRACE_LOG_TYPE,
+    COLUMNAR_OUTPUT_FORMAT, CWL_DELIVERY_DESTINATION_TYPE, S3_DELIVERY_DESTINATION_TYPE,
+    STREAM_DELIVERY_DESTINATION_TYPE, STRUCTURED_OUTPUT_FORMAT, TRACE_DELIVERY_DESTINATION_TYPE,
+    TRACE_LOG_TYPE,
 };
 
 /// The IAM action a caller needs on a resource "to be able to successfully create a delivery
@@ -79,14 +79,20 @@ use super::{
 /// template names the action as `<service>:<this>`.
 pub const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 
-/// The field delimiters a delivery that delivers in a delimited format may be configured
+/// The field delimiters a delivery to a destination that receives RECORDS may be configured
 /// with.
 ///
 /// `FieldDelimiter` is modelled only as a string of up to 5 characters and AWS publishes the
 /// permitted set through this operation alone: a tab, a space and a comma.
+///
+/// The set is published for EVERY template whose destination receives a record — a delimiter is
+/// part of the delivery configuration such a destination accepts, not of any one rendering of
+/// the record, so a log type on offer in a single rendering publishes the same set as one on
+/// offer in all of them. A delivery to the X-Ray trace destination carries the trace itself, so
+/// no delimiter applies to it and none is published.
 pub const CONFIGURATION_TEMPLATE_FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 
-/// The field delimiter a delivery that delivers in a delimited format is given when the
+/// The field delimiter a delivery to a destination that receives RECORDS is given when the
 /// request names none: NO delimiter.
 ///
 /// `FieldDelimiter` is modelled `@length 0..5`, so the empty string is a delimiter value in its
@@ -137,7 +143,8 @@ pub const CONFIGURATION_TEMPLATE_DEFAULT_HIVE_COMPATIBLE_PATH: bool = false;
 /// separated by the delivery's field delimiter — and the one that renders a whole FILE of such
 /// lines under a field list written once as the file's header.
 ///
-/// Both are delimited renderings ([`DELIMITED_OUTPUT_FORMATS`]). The second names its fields in
+/// Both are delimited renderings ([`super::DELIMITED_OUTPUT_FORMATS`]). The second names its
+/// fields in
 /// a header that belongs to the FILE it opens, so it is a file layout rather than a per-record
 /// one.
 const PLAIN_OUTPUT_FORMAT: &str = "plain";
@@ -176,9 +183,35 @@ const OBJECT_OUTPUT_FORMATS: [&str; 4] = [
     COLUMNAR_OUTPUT_FORMAT,
 ];
 
-/// The `OutputFormat`s a delivery to the X-Ray trace destination can be written in: that
-/// destination receives SPANS, which are structured documents rather than lines of fields.
-const TRACE_OUTPUT_FORMATS: [&str; 1] = [STRUCTURED_OUTPUT_FORMAT];
+/// The `OutputFormat`s a delivery to the X-Ray trace destination can be written in: NONE.
+///
+/// That destination receives the TRACE the sender produced, not a record this service renders
+/// into a line, a document or a file, so no rendering is on offer and the published list is
+/// empty — an empty list being a statement in its own right, the way the empty default field
+/// delimiter is ([`CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER`]).
+const TRACE_OUTPUT_FORMATS: [&str; 0] = [];
+
+/// The record schema of a delivery to the X-Ray trace destination: the TRACE itself, which such
+/// a delivery may not drop, around the two fields a trace record is attributed by — the record's
+/// own ingestion timestamp and the ARN of the resource the trace came from.
+///
+/// A template states "the valid and default values that are used when creating [...] deliveries"
+/// of one log type to one kind of destination, and what a delivery to the trace destination
+/// carries is decided by THAT destination rather than by the sender's own record: whichever
+/// service sends them, the traces are what is delivered. So this one schema is published for
+/// every sender's trace templates, instead of the row of named fields the same sender's records
+/// are delivered as to a destination that receives records.
+const TRACE_RECORD_FIELDS: &[TemplateField] = &[
+    ("timestamp", false),
+    ("resourceArn", false),
+    ("trace", true),
+];
+
+/// The allowed fields of a trace delivery that one created WITHOUT a record field list does not
+/// carry: the two the trace is attributed by, so a delivery that names none carries the trace
+/// alone ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`] is the same statement for a record of named
+/// fields).
+const TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["timestamp", "resourceArn"];
 
 /// One record field of a log type's schema: the name a caller names it by in `recordFields`,
 /// and whether a delivery MUST carry it (`RecordField$mandatory` — "the record field must be
@@ -313,6 +346,10 @@ const APIGATEWAY_EXECUTION_FIELDS: &[TemplateField] = &[
 /// ([`ACCOUNT_SUFFIX_PATH_FIELDS`]), and so publishes no bare `resource_id` field either: the
 /// two are the same identifier, and a sender that identifies the sending resource by its ARN
 /// alone publishes neither of them.
+///
+/// EVERY field of this record is published as optional, the logged line included: a delivery
+/// that restates any part of it is still delivering these logs, so there is no field it "must
+/// [...] be present in the recordFields parameter" for.
 const AUTOLOOP_FIELDS: &[TemplateField] = &[
     ("timestamp", false),
     ("resource_arn", false),
@@ -322,7 +359,7 @@ const AUTOLOOP_FIELDS: &[TemplateField] = &[
     ("object_identifier", false),
     ("event_identifier", false),
     ("trace_identifier", false),
-    ("log_message", true),
+    ("log_message", false),
 ];
 
 /// The record schema of a Bedrock AGENT ALIAS's application logs: the alias the record came
@@ -452,6 +489,28 @@ const EKS_FIELDS: &[TemplateField] = &[
     ("totalItems", false),
 ];
 
+/// The record schema of an EKS CAPABILITY's logs: the resource the records came from and the
+/// instant of the event, both MANDATORY because this sender attributes every record it sends
+/// with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), then the structured line the capability's own
+/// components write — the stream it was written on, its severity, the line and the error it
+/// reports, and the version, component and duration it reports them for.
+///
+/// A capability's records are the CAPABILITY'S, not the cluster controller's
+/// ([`EKS_FIELDS`]): the controller and work-queue dimensions a cluster controller logs under
+/// say nothing about a capability's components, so a sender publishes this schema for the
+/// capability log types and that one for the cluster's own.
+const EKS_CAPABILITY_FIELDS: &[TemplateField] = &[
+    ("resource_arn", true),
+    ("event_timestamp", true),
+    ("stream", false),
+    ("level", false),
+    ("message", false),
+    ("error", false),
+    ("version", false),
+    ("component", false),
+    ("duration", false),
+];
+
 /// The record schema of a VPC route server peer's event logs: the resource the record came from
 /// and the instant of the event, both MANDATORY because this sender attributes every record it
 /// sends with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), the kind of event, which a delivery of
@@ -569,8 +628,9 @@ const ALB_ACCESS_FIELDS: &[TemplateField] = &[
 /// The record schema of an Application Load Balancer's connection logs: the TLS handshake of
 /// one client connection, every field mandatory for the same reason as the access log — the
 /// instant of the handshake, the client it came from, the listener it reached, the TLS
-/// parameters negotiated, the client certificate presented and how it verified, the certificate
-/// the load balancer chose, and the connection the handshake belongs to.
+/// parameters negotiated, the client certificate presented and how it verified, the connection
+/// the handshake belongs to, the key exchange it agreed on, and the load balancer and the
+/// address it arrived at.
 ///
 /// The fields and their order are the connection-log entry format the load balancer writes
 /// (Elastic Load Balancing's published connection-log entry fields), which is what a delivery of
@@ -589,9 +649,10 @@ const ALB_CONNECTION_FIELDS: &[TemplateField] = &[
     ("leaf_client_cert_validity", true),
     ("leaf_client_cert_serial_number", true),
     ("tls_verify_status", true),
-    ("choosen_cert_serial", true),
-    ("choosen_cert_arn", true),
     ("conn_trace_id", true),
+    ("tls_keyexchange", true),
+    ("elb", true),
+    ("ip_address", true),
 ];
 
 /// The record schema of an Application Load Balancer's health-check logs: one health check of
@@ -899,6 +960,14 @@ const WORKMAIL_ACCESS_CONTROL_FIELDS: &[TemplateField] = &[
     ("access_granted", true),
 ];
 
+/// The allowed fields a WorkMail organization's access-control log does NOT deliver when a
+/// delivery names none: the record's own ingestion timestamp, and the bare id of the
+/// organization, which the organization ARN beside it already names — the same statement
+/// [`FIELDS_NOT_DELIVERED_BY_DEFAULT`] makes for a sender that names the sending resource by the
+/// generic `resource_id`, in this sender's own name for its resource.
+const WORKMAIL_ACCESS_CONTROL_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] =
+    &["timestamp", "organization_id"];
+
 /// The record schema of a WorkMail organization's authentication logs: one authentication
 /// attempt and its result. The organization and the instant of the event are mandatory, as they
 /// are for every log type this sender sends.
@@ -1066,11 +1135,12 @@ impl ConfigurationTemplateSource {
     /// ([`ConfigurationTemplateLogType::delivery_destination_types`]).
     ///
     /// The X-Ray trace destination ([`TRACE_DELIVERY_DESTINATION_TYPE`], the kind
-    /// `PutDeliveryDestination` documents as needing no destination configuration) receives
-    /// spans rather than a record of fields, and the catalogue publishes no template for it:
-    /// `allowedFields`, `allowedOutputFormats` and the rest of a template are the valid and
-    /// default values of a RECORD delivery, so there is nothing published to configure a trace
-    /// delivery with.
+    /// `PutDeliveryDestination` documents as needing no destination configuration) receives the
+    /// TRACES a sender vends rather than a record of fields, so it is among the destination types
+    /// a log type vended as traces publishes ([`TRACE_DELIVERY_DESTINATION_TYPES`]) and among no
+    /// other log type's: what such a delivery carries is the trace
+    /// ([`TRACE_RECORD_FIELDS`]), and no rendering of a record applies to it
+    /// ([`TRACE_OUTPUT_FORMATS`]).
     pub fn delivery_destination_types(log_type: &ConfigurationTemplateLogType) -> Vec<String> {
         log_type
             .delivery_destination_types
@@ -1098,7 +1168,9 @@ impl ConfigurationTemplateSource {
     ///
     /// The record — `allowedFields`, and the `recordFields` default naming those of them a
     /// delivery carries when it names none — comes from the LOG TYPE, whose sending service
-    /// decides what a record carries. The packaging is DERIVED from the two together: what
+    /// decides what a record carries, except where the destination decides it instead: a
+    /// delivery to the X-Ray trace destination carries the trace
+    /// ([`TRACE_RECORD_FIELDS`]). The packaging is DERIVED from the two together: what
     /// receives the delivery decides which renderings it can store and whether an S3 object
     /// layout applies, and the log type decides which of those renderings say anything about
     /// its record ([`ConfigurationTemplateLogType::document_record`]).
@@ -1113,9 +1185,9 @@ impl ConfigurationTemplateSource {
             .filter(|format| !log_type.structured_record || format == STRUCTURED_OUTPUT_FORMAT)
             .filter(|format| log_type.columnar_objects || format != COLUMNAR_OUTPUT_FORMAT)
             .collect();
-        let is_delimited = output_formats
-            .iter()
-            .any(|format| DELIMITED_OUTPUT_FORMATS.contains(&format.as_str()));
+        // Whether this destination receives a RECORD the delivery writes field by field, as
+        // against the trace destination, which receives the trace the sender produced.
+        let receives_records = destination_type != TRACE_DELIVERY_DESTINATION_TYPE;
         let writes_objects = destination_type == S3_DELIVERY_DESTINATION_TYPE;
         let s3_delivery_configuration =
             writes_objects.then(|| crate::ops::types::S3DeliveryConfiguration {
@@ -1123,7 +1195,14 @@ impl ConfigurationTemplateSource {
                 enable_hive_compatible_path: Some(CONFIGURATION_TEMPLATE_DEFAULT_HIVE_COMPATIBLE_PATH),
             });
         let field_delimiter =
-            is_delimited.then(|| CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER.to_string());
+            receives_records.then(|| CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER.to_string());
+        // What the delivery carries: the SENDER's record where the destination receives one,
+        // and the trace itself where it receives traces.
+        let (fields, fields_not_delivered_by_default) = if receives_records {
+            (log_type.fields, log_type.fields_not_delivered_by_default)
+        } else {
+            (TRACE_RECORD_FIELDS, TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT)
+        };
         crate::ops::types::ConfigurationTemplate {
             service: Some(self.service.to_string()),
             log_type: Some(log_type.log_type.to_string()),
@@ -1136,26 +1215,23 @@ impl ConfigurationTemplateSource {
                     // are allowed without being delivered by default
                     // ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`]).
                     record_fields: Some(
-                        log_type
-                            .fields
+                        fields
                             .iter()
                             .filter(|(field, mandatory)| {
-                                *mandatory
-                                    || !log_type.fields_not_delivered_by_default.contains(field)
+                                *mandatory || !fields_not_delivered_by_default.contains(field)
                             })
                             .map(|(field, _mandatory)| (*field).to_string())
                             .collect(),
                     ),
                     // The delimiter a delivery is given when the request names none, published
-                    // for a template whose delivery is written in a delimited format
-                    // ([`CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER`]).
+                    // wherever a delimiter applies at all
+                    // ([`CONFIGURATION_TEMPLATE_FIELD_DELIMITERS`]).
                     field_delimiter,
                     s3_delivery_configuration,
                 },
             ),
             allowed_fields: Some(
-                log_type
-                    .fields
+                fields
                     .iter()
                     .map(|(field, mandatory)| crate::ops::types::RecordField {
                         name: Some((*field).to_string()),
@@ -1168,7 +1244,7 @@ impl ConfigurationTemplateSource {
                 "{}:{VENDED_LOGS_DELIVERY_ACTION}",
                 self.service
             )),
-            allowed_field_delimiters: is_delimited.then(|| {
+            allowed_field_delimiters: receives_records.then(|| {
                 CONFIGURATION_TEMPLATE_FIELD_DELIMITERS
                     .iter()
                     .map(|delimiter| (*delimiter).to_string())
@@ -1201,8 +1277,9 @@ impl ConfigurationTemplateSource {
 /// its own item takes the per-record renderings ([`RECORD_OUTPUT_FORMATS`]), one that receives a
 /// STREAM of records takes those plus the record as the sender sent it
 /// ([`STREAM_OUTPUT_FORMATS`]), a delivery that writes objects takes the per-record renderings
-/// plus the file layouts ([`OBJECT_OUTPUT_FORMATS`]), and the trace destination receives spans as
-/// structured documents ([`TRACE_OUTPUT_FORMATS`]).
+/// plus the file layouts ([`OBJECT_OUTPUT_FORMATS`]), and the trace destination receives the
+/// traces themselves, which this service renders in no format at all
+/// ([`TRACE_OUTPUT_FORMATS`]).
 pub fn configuration_template_output_formats(destination_type: &str) -> Vec<String> {
     let published: &[&str] = if destination_type == TRACE_DELIVERY_DESTINATION_TYPE {
         &TRACE_OUTPUT_FORMATS
@@ -1354,8 +1431,9 @@ const DAILY_SUFFIX_PATH: &str = "{region}/{yyyy}/{MM}/{dd}/";
 /// The destination types here are the ones that RECEIVE A RECORD a delivery carries — the
 /// bucket that writes objects, the log group that stores each record and the stream that
 /// forwards them. The trace destination ([`TRACE_DELIVERY_DESTINATION_TYPE`]) is the fourth
-/// value the enum declares and no template is published for it: see
-/// [`ConfigurationTemplateSource::delivery_destination_types`].
+/// value the enum declares and receives the TRACES a sender vends rather than a record, so it is
+/// published a template by the log type that is vended as traces and by no other
+/// ([`TRACE_DELIVERY_DESTINATION_TYPES`]).
 ///
 /// Every value is one the model names
 /// ([`crate::ops::types::DELIVERY_DESTINATION_TYPE_VALUES`]), never a string typed here.
@@ -1365,11 +1443,51 @@ const DELIVERY_DESTINATION_TYPE_ORDER: [&str; 3] = [
     STREAM_DELIVERY_DESTINATION_TYPE,
 ];
 
+/// The destination types a log type a sender vends AS TRACES publishes a template for: the three
+/// that receive a record of fields, and the X-Ray trace destination that receives the traces
+/// themselves, in the order the model's enum declares them.
+///
+/// A trace delivery is a delivery like any other — `PutDeliveryDestination` names this
+/// destination type for "a delivery destination that will receive [...] traces" — so a caller
+/// enumerating where it may deliver a sender's traces is offered it, and reads off that template
+/// what such a delivery carries ([`TRACE_RECORD_FIELDS`]).
+const TRACE_DELIVERY_DESTINATION_TYPES: [&str; 4] = [
+    S3_DELIVERY_DESTINATION_TYPE,
+    CWL_DELIVERY_DESTINATION_TYPE,
+    STREAM_DELIVERY_DESTINATION_TYPE,
+    TRACE_DELIVERY_DESTINATION_TYPE,
+];
+
+/// The destination types a sender that vends a log type TO THE TRACE DESTINATION ALONE publishes
+/// a template for: a resource whose only vended output is its traces is offered no destination
+/// that receives records ([`ConfigurationTemplateLogType::delivery_destination_types`]).
+const TRACE_DELIVERY_ONLY: [&str; 1] = [TRACE_DELIVERY_DESTINATION_TYPE];
+
 /// The destination types a log type its sender delivers to CloudWatch Logs ALONE publishes a
 /// template for: the log group that stores each delivered record, and neither of the two
 /// destinations that sender does not write to
 /// ([`ConfigurationTemplateLogType::delivery_destination_types`]).
 const LOG_GROUP_DELIVERY_ONLY: [&str; 1] = [CWL_DELIVERY_DESTINATION_TYPE];
+
+/// The log type a sender vends AS TRACES, published for every destination its traces can be
+/// delivered to ([`TRACE_DELIVERY_DESTINATION_TYPES`]). `fields` is the sender's own record,
+/// which is what a destination that receives RECORDS gets; the trace destination gets the trace
+/// ([`TRACE_RECORD_FIELDS`]).
+const fn trace_log_type(fields: &'static [TemplateField]) -> ConfigurationTemplateLogType {
+    log_type_delivered_to(
+        log_type(TRACE_LOG_TYPE, fields),
+        &TRACE_DELIVERY_DESTINATION_TYPES,
+    )
+}
+
+/// The log type of a kind of resource whose logs are vended AS TRACES AND NOTHING ELSE, so the
+/// one template published for it is the trace destination's ([`TRACE_DELIVERY_ONLY`]).
+const fn trace_only_log_type() -> ConfigurationTemplateLogType {
+    log_type_delivered_to(
+        log_type(TRACE_LOG_TYPE, TRACE_RECORD_FIELDS),
+        &TRACE_DELIVERY_ONLY,
+    )
+}
 
 /// The resources that can send vended logs, the log types each of them sends and the record
 /// schema of each — the catalogue `DescribeConfigurationTemplates` reports templates from.
@@ -1425,9 +1543,10 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // Amazon Bedrock Agents sends the logs of an AGENT ALIAS, and the `logType` member's own
     // catalogue names the types it sends ("For Amazon Bedrock Agents, the valid values are
     // APPLICATION_LOGS and EVENT_LOGS",
-    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`) — so this
-    // sender sends no TRACES, and the catalogue publishes no trace template for it, to any
-    // destination type. The event log is published FIRST, as this sender publishes it.
+    // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`) — so the
+    // ALIAS sends no TRACES, and the catalogue publishes no trace template for that kind of
+    // resource, to any destination type. The event log is published FIRST, as this sender
+    // publishes it.
     ConfigurationTemplateSource {
         service: "bedrock",
         resource_type: "agent-alias",
@@ -1444,6 +1563,17 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             ),
         ],
     },
+    // Amazon Bedrock also vends the TRACES of its agentic streaming resources, and those are
+    // delivered to the trace destination ALONE ([`trace_only_log_type`]): such a resource's only
+    // vended output is the trace it produces, so a caller enumerating this service finds its
+    // trace template between the agent alias's log types and the knowledge base's.
+    ConfigurationTemplateSource {
+        service: "bedrock",
+        resource_type: "agentic-retrieve-stream",
+        suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[trace_only_log_type()],
+    },
     ConfigurationTemplateSource {
         service: "bedrock",
         resource_type: "knowledge-base",
@@ -1451,7 +1581,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", BEDROCK_EVENT_FIELDS),
-            log_type(TRACE_LOG_TYPE, BEDROCK_EVENT_FIELDS),
+            trace_log_type(BEDROCK_EVENT_FIELDS),
         ],
     },
     // Amazon Bedrock AgentCore sends logs from each kind of resource the `logType` member's own
@@ -1473,7 +1603,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1491,7 +1621,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1509,7 +1639,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1519,7 +1649,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1538,7 +1668,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
             log_type("USAGE_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1549,7 +1679,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         log_types: &[
             log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
             log_type("USAGE_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            trace_log_type(AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1633,24 +1763,42 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         // delivery was made in: the cluster the logs came from is a variable a caller MAY write
         // into a suffix path of its own rather than part of the default this sender publishes.
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        // The Auto Mode load-balancing log is published FIRST, as this sender publishes it.
-        log_types: &[log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS)],
+        // The CLUSTER's own Auto Mode log types, the load-balancing one first, as this sender
+        // publishes them — all of them before the log types its capabilities send.
+        log_types: &[
+            log_type("AUTO_MODE_LOAD_BALANCING_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS),
+            log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS),
+        ],
     },
     // The EKS CAPABILITY logs are sent by the capability that writes them rather than by the
     // cluster itself, so each of them is a row of its own kind of resource — the capability —
-    // and the catalogue publishes them interleaved with the cluster's own log types, in the
-    // position this sender publishes each (see this module's own documentation on ordering).
+    // and the catalogue publishes those rows after the cluster's own log types, in the position
+    // this sender publishes each (see this module's own documentation on ordering).
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "argocd",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS", EKS_FIELDS),
-            log_type("EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS", EKS_FIELDS),
-            log_type("EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS", EKS_FIELDS),
-            log_type("EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS", EKS_FIELDS),
-            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_FIELDS),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_APPLICATION_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_APPLICATIONSET_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type(
+                "EKS_CAPABILITY_ARGOCD_REPOSERVER_LOGS",
+                EKS_CAPABILITY_FIELDS,
+            ),
+            log_type("EKS_CAPABILITY_ARGOCD_SERVER_LOGS", EKS_CAPABILITY_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -1658,25 +1806,14 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         resource_type: "ack",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("EKS_CAPABILITY_ACK_LOGS", EKS_FIELDS)],
+        log_types: &[log_type("EKS_CAPABILITY_ACK_LOGS", EKS_CAPABILITY_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "kro",
         suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[log_type("EKS_CAPABILITY_KRO_LOGS", EKS_FIELDS)],
-    },
-    ConfigurationTemplateSource {
-        service: "eks",
-        resource_type: "cluster",
-        suffix_path_fields: EKS_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
-        log_types: &[
-            log_type("AUTO_MODE_BLOCK_STORAGE_LOGS", EKS_FIELDS),
-            log_type("AUTO_MODE_COMPUTE_LOGS", EKS_FIELDS),
-            log_type("AUTO_MODE_IPAM_LOGS", EKS_FIELDS),
-        ],
+        log_types: &[log_type("EKS_CAPABILITY_KRO_LOGS", EKS_CAPABILITY_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "elasticloadbalancing",
@@ -1741,6 +1878,24 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         ],
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("ERROR_LOGS", EVENTS_EVENT_BUS_FIELDS)],
+    },
+    // EventBridge also vends the TRACES of its newer event-bus resource, delivered to the trace
+    // destination ALONE ([`trace_only_log_type`]), so a caller enumerating this service
+    // discovers that trace delivery exists for it.
+    ConfigurationTemplateSource {
+        service: "events",
+        resource_type: "event-busv2",
+        suffix_path_fields: &[
+            "accountid",
+            "event_bus_name",
+            "region",
+            "yyyy",
+            "MM",
+            "dd",
+            "HH",
+        ],
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[trace_only_log_type()],
     },
     ConfigurationTemplateSource {
         service: "events",
@@ -1869,7 +2024,10 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         // delivery was made in.
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("ACCESS_CONTROL_LOGS", WORKMAIL_ACCESS_CONTROL_FIELDS),
+            log_type_keeping_back(
+                log_type("ACCESS_CONTROL_LOGS", WORKMAIL_ACCESS_CONTROL_FIELDS),
+                WORKMAIL_ACCESS_CONTROL_FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            ),
             log_type("AUTHENTICATION_LOGS", WORKMAIL_AUTHENTICATION_FIELDS),
             log_type(
                 "WORKMAIL_AVAILABILITY_PROVIDER_LOGS",

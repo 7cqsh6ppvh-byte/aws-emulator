@@ -76,3 +76,44 @@ No per-run value is asserted here: the divergences are in catalog membership and
    - Cause 10: service=workmail (task#30)
 3. Each returns 200, so compare bodies: check that every template AWS returns is present with the same service/logType/resourceType/deliveryDestinationType identity, and that for each one allowedFields (names AND mandatory flags), defaultDeliveryConfigValues.recordFields (and their order), fieldDelimiter, allowedFieldDelimiters, allowedOutputFormats, allowedSuffixPathFields and s3TablesIntegration match. Causes 3 and 8 additionally need the XRAY/TRACES templates to exist at all — filter deliveryDestinationTypes=[XRAY] for bedrock and events and confirm a non-empty result.
 4. Re-replay fixture `logs-catalog-describe-configuration-templates` and confirm steps task#1, task#3, task#4, task#5, task#9, task#10, task#11, task#14, task#18 and task#30 (and every other step in their clusters) all pass before closing.
+
+## Resolution (what was fixed, and the residue that was not)
+
+Everything this report states about AWS's published content is now what the catalogue
+(`src/state/vended_log_templates.rs`) publishes, stated as RULES over the whole catalogue rather
+than as rows fitted to the cited filters:
+
+* the delimiters a caller may choose between (`allowedFieldDelimiters`) and the delimiter a
+  delivery that names none is given (`defaultDeliveryConfigValues.fieldDelimiter`, the empty one)
+  are published for EVERY template whose destination receives a RECORD — a delimiter belongs to the
+  delivery configuration such a destination accepts, not to any one rendering of the record — so a
+  log type on offer in a single rendering publishes the same set as one on offer in all of them
+  (cause 5, and every other json-only log type);
+* the log type a sender vends AS TRACES publishes a template for the X-Ray trace destination
+  beside the three that receive records, and what THAT delivery carries is the trace itself: one
+  mandatory `trace` field around the two the trace is attributed by, delivered alone by default,
+  with no rendering of a record and no delimiter on offer. A kind of resource whose logs are vended
+  as traces ALONE publishes that one template (causes 3 and 8; it is also what makes the AgentCore
+  slice the recorded 48 templates rather than 42);
+* a log type's record is its SENDER's published data: the AutoLoop subscription publishes every
+  field of its record as optional, an EKS CAPABILITY publishes the capability's own structured line
+  rather than the cluster controller's reconciliation dimensions, the Application Load Balancer's
+  connection log publishes the 15 columns of the published connection-log entry format, and the
+  WorkMail access-control log allows the bare organization id without delivering it when a delivery
+  names no record fields (causes 2, 6, 7 and 10);
+* a sender publishes its own resource's log types before the log types of its capabilities (the EKS
+  slice).
+
+Residue, still diverging on replay (the key
+`logs|DescribeConfigurationTemplates|2xx->2xx|$.configurationTemplates[*]`): recorded catalogue
+content that neither the model, nor this report, nor the replay states — the replay withholds every
+recorded value of a 200/200 body mismatch — so no row, field name or ordering was invented to reach
+it:
+
+* the ROW COUNTS the report gives without naming the rows: the AutoLoop slice's 21 templates (the
+  report names one of its seven published log types), the Bedrock slice's 17 (it names one of the
+  agentic trace resources), and the kinds of resource behind the DevOps Agent slice's six;
+* the record schemas the report gives only a prefix, a count or an example of: the tail of the
+  MediaTailor ad-insertion record and the records of its other two log types, the ELB access,
+  health-check and NLB records, the AgentCore mandatory flags, and the EKS capability rows beyond
+  the Argo CD commit-server one the report states.

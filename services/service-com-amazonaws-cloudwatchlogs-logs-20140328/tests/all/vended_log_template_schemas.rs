@@ -64,17 +64,11 @@ const OBJECT_DESTINATION_TYPE: &str = "S3";
 const SOURCES_WITHOUT_COLUMNAR_OBJECTS: [(&str, &str); 1] = [("codewhisperer", "EVENT_LOGS")];
 const COLUMNAR_FORMAT: &str = "parquet";
 
-/// The field delimiters the operation publishes for a delivery that delivers in a delimited
-/// format, and the one a template defaults to: `FieldDelimiter` is modelled `@length 0..5`, so
+/// The field delimiters the operation publishes for a delivery whose destination receives a
+/// RECORD, and the one a template defaults to: `FieldDelimiter` is modelled `@length 0..5`, so
 /// NO delimiter is a value in its own right and it is the published default.
 const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
-
-/// The `OutputFormat`s a field delimiter applies to: `allowedFieldDelimiters` is "the valid
-/// values that a caller can use as field delimiters [...] on a delivery that delivers in Plain,
-/// W3C, or Raw format", so a template none of whose renderings is one of those publishes no
-/// delimiter and defaults to none.
-const FIELD_DELIMITED_FORMATS: [&str; 3] = ["plain", "raw", "w3c"];
 
 /// The log sources whose record is the SENDING SERVICE'S OWN DOCUMENT, published as the one
 /// field that carries it — (service, log type) — and the one rendering such a record is on offer
@@ -84,8 +78,8 @@ const DOCUMENT_RECORD_FORMAT: &str = "plain";
 
 /// The log sources whose record carries a NESTED DOCUMENT among its named fields — (service,
 /// log type) — and the one rendering such a record is on offer in: the record as a structured
-/// document. A delivery of them is written in no delimited rendering, so no delimiter applies to
-/// it either.
+/// document. The delimiters a caller may choose between are published for it all the same,
+/// because they belong to the delivery configuration its destination accepts.
 const STRUCTURED_RECORD_SOURCES: [(&str, &str); 1] = [("ecs", "ACTION_LOGS")];
 const STRUCTURED_RECORD_FORMAT: &str = "json";
 
@@ -105,13 +99,22 @@ type Schema = &'static [(&'static str, bool)];
 ///
 /// Which of its fields a sender leaves out is published per log source, so a sender that
 /// publishes a list of its own is named beside it: the CodeWhisperer customization sender leaves
-/// out the identifier of the customization, the variable it also publishes for an S3 suffix path.
+/// out the identifier of the customization, the variable it also publishes for an S3 suffix
+/// path, and the WorkMail access-control sender leaves out the bare id of the organization,
+/// which the organization ARN beside it already names.
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 1] = [(
-    "codewhisperer",
-    "EVENT_LOGS",
-    &["timestamp", "customization_id"],
-)];
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
+    (
+        "codewhisperer",
+        "EVENT_LOGS",
+        &["timestamp", "customization_id"],
+    ),
+    (
+        "workmail",
+        "ACCESS_CONTROL_LOGS",
+        &["timestamp", "organization_id"],
+    ),
+];
 
 /// The fields a log source leaves out of its default record field list: the ones every sender
 /// does, unless that sender publishes a list of its own.
@@ -227,7 +230,7 @@ const ROWS: &[Row] = &[
             ("object_identifier", false),
             ("event_identifier", false),
             ("trace_identifier", false),
-            ("log_message", true),
+            ("log_message", false),
         ],
     },
     // A sender that carries no record-ingestion timestamp and no bare resource id at all: its
@@ -346,9 +349,10 @@ const ROWS: &[Row] = &[
             ("leaf_client_cert_validity", true),
             ("leaf_client_cert_serial_number", true),
             ("tls_verify_status", true),
-            ("choosen_cert_serial", true),
-            ("choosen_cert_arn", true),
             ("conn_trace_id", true),
+            ("tls_keyexchange", true),
+            ("elb", true),
+            ("ip_address", true),
         ],
     },
     // Service-specific families: a sender that publishes its OWN event document marks mandatory
@@ -575,7 +579,7 @@ async fn no_template_advertises_an_ingested_events_generated_fields() {
 }
 
 /// What a delivery may be PACKAGED as follows from the destination type alone: the published
-/// output formats, the delimiters that apply exactly where a delimited format does and the
+/// output formats, the delimiters published wherever the destination receives a record, and the
 /// default taken from them.
 #[tokio::test]
 async fn the_packaging_a_template_publishes_follows_from_its_destination_type() {
@@ -591,9 +595,29 @@ async fn the_packaging_a_template_publishes_follows_from_its_destination_type() 
             .clone();
         if destination_type == TRACE_DESTINATION_TYPE {
             assert!(
-                page.is_empty(),
-                "case {destination_type}: the trace destination is published no template, got {page:?}"
+                !page.is_empty(),
+                "case {destination_type}: the trace destination is published templates, got none"
             );
+            for template in &page {
+                let case = format!("{destination_type} template {template}");
+                let formats = strings(template, "allowedOutputFormats", &case);
+                assert!(
+                    formats.is_empty(),
+                    "case {case}: a trace delivery carries the trace, so it is on offer in no rendering of a record, got {formats:?}"
+                );
+                assert_eq!(
+                    template.get("allowedFieldDelimiters"),
+                    None,
+                    "case {case}: no field delimiter applies to a trace delivery"
+                );
+                assert_eq!(
+                    template
+                        .get("defaultDeliveryConfigValues")
+                        .and_then(|defaults| defaults.get("fieldDelimiter")),
+                    None,
+                    "case {case}: no default delimiter is published for a trace delivery"
+                );
+            }
             continue;
         }
         assert!(
@@ -676,24 +700,10 @@ async fn the_packaging_a_template_publishes_follows_from_its_destination_type() 
                 .and_then(|defaults| defaults.get("fieldDelimiter"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string);
-            // A delimited rendering is on offer at every destination that receives records and
-            // at the one that writes objects, so the delimiters to choose from are published
-            // there too — and nowhere a delimited rendering is not on offer at all, because a
-            // delimiter says nothing about a record no delimited rendering can carry.
-            let delimited = expected_formats
-                .iter()
-                .any(|format| FIELD_DELIMITED_FORMATS.contains(&format.as_str()));
-            if !delimited {
-                assert_eq!(
-                    delimiters, None,
-                    "case {case}: a template whose renderings take no delimiter publishes none, got {delimiters:?}"
-                );
-                assert_eq!(
-                    default_delimiter, None,
-                    "case {case}: a template whose renderings take no delimiter defaults to none, got {default_delimiter:?}"
-                );
-                continue;
-            }
+            // A delimiter is part of the delivery configuration a destination that receives
+            // RECORDS accepts rather than of any one rendering of the record, so the delimiters
+            // to choose from are published for every such template — a log type on offer in a
+            // single rendering included.
             assert_eq!(
                 delimiters.as_deref(),
                 Some(expected_delimiters.as_slice()),

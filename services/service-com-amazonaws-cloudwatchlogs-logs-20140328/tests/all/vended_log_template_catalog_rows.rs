@@ -58,16 +58,24 @@ const MAX_LIMIT: usize = 50;
 
 /// The `DeliveryDestinationType`s the model's enum names, in the order it DECLARES them
 /// (`smithy_query(query="shape",shape="DeliveryDestinationType")`), the one of them that
-/// receives traces — which the catalogue publishes no template for — and the `logType` of a
+/// receives the TRACES a sender vends — which the log type vended as traces, and no other,
+/// publishes a template for — and the `logType` of a
 /// source that sends traces as the `logType` member's own catalogue spells it
 /// (`smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`).
 const TRACE_DESTINATION_TYPE: &str = "XRAY";
 const TRACE_LOG_TYPE: &str = "TRACES";
 
 /// The destination types that receive log RECORDS: every one the model names but the trace
-/// destination, in the order the enum declares them — the destination types the catalogue
-/// publishes a template for.
+/// destination, in the order the enum declares them.
 const RECORD_DESTINATION_TYPES: [&str; 3] = ["S3", "CWL", "FH"];
+
+/// The destination types the log type a sender vends AS TRACES is published for: the three that
+/// receive a record, and the trace destination that receives the traces themselves.
+const TRACE_DELIVERY_DESTINATION_TYPES: [&str; 4] = ["S3", "CWL", "FH", "XRAY"];
+
+/// The destination types a kind of resource whose logs are vended AS TRACES ALONE is published
+/// for: the trace destination and nothing else.
+const TRACE_DELIVERY_ONLY: [&str; 1] = ["XRAY"];
 
 /// The destination types a log type delivered to CloudWatch Logs ALONE is published for: the
 /// log group that stores each delivered record, and neither of the two its sender does not
@@ -143,9 +151,9 @@ fn destination_types(templates: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// One log type contributes one template per destination type that receives a record, in the
+/// One log type contributes one template per destination type its sender delivers it to, in the
 /// order the model's enum declares them — and over the whole catalogue the trace destination is
-/// published no template.
+/// published for the log type vended as traces alone.
 #[tokio::test]
 async fn a_log_types_templates_are_published_in_the_models_destination_type_order() {
     let logs = Logs::new();
@@ -183,19 +191,20 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
             &RECORD_DESTINATION_TYPES,
         ),
         ("mediatailor", "TRANSCODE_LOGS", "playbackConfiguration", &RECORD_DESTINATION_TYPES),
-        // A source that sends traces: its records are published for the same destinations, and
-        // the trace destination is published no template for them either.
+        // A source that sends traces: its records are published for the destinations that
+        // receive them, and the trace destination is published beside them, because that is
+        // where the traces themselves go.
         (
             "bedrock-agentcore",
             TRACE_LOG_TYPE,
             "runtime",
-            &RECORD_DESTINATION_TYPES,
+            &TRACE_DELIVERY_DESTINATION_TYPES,
         ),
         (
             "bedrock",
             TRACE_LOG_TYPE,
             "knowledge-base",
-            &RECORD_DESTINATION_TYPES,
+            &TRACE_DELIVERY_DESTINATION_TYPES,
         ),
         // A sender that delivers its log type to a LOG GROUP alone: one template, and no object
         // or stream template beside it.
@@ -224,8 +233,9 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
         );
     }
 
-    // The same rule over the WHOLE catalogue: the trace destination receives traces alone, and
-    // every log type reaches each destination that receives records.
+    // The same rule over the WHOLE catalogue: the trace destination is published for the log
+    // type vended as traces alone, and every log type reaches each destination that receives
+    // records.
     let catalogue = walk(&logs, &json!({})).await;
     assert!(
         catalogue.len() > MAX_LIMIT,
@@ -241,13 +251,16 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
         );
         let destination_type = member(template, "deliveryDestinationType");
         assert!(
-            RECORD_DESTINATION_TYPES.contains(&destination_type.as_str()),
-            "case {case}: a template names a destination type that receives a record, got {destination_type:?}"
+            TRACE_DELIVERY_DESTINATION_TYPES.contains(&destination_type.as_str()),
+            "case {case}: a template names a destination type the model declares, got {destination_type:?}"
         );
-        assert_ne!(
-            destination_type, TRACE_DESTINATION_TYPE,
-            "case {case}: the trace destination is published no template"
-        );
+        if destination_type == TRACE_DESTINATION_TYPE {
+            assert_eq!(
+                member(template, "logType"),
+                TRACE_LOG_TYPE,
+                "case {case}: the trace destination is published for the traces log type alone"
+            );
+        }
     }
     // Each destination that receives records serves the log types whose sender delivers them
     // there, and one log type's templates are published in the enum's order — asserted over the
@@ -274,7 +287,7 @@ async fn a_log_types_templates_are_published_in_the_models_destination_type_orde
             .filter(|template| &group_of(template) == group)
             .map(|template| member(template, "deliveryDestinationType"))
             .collect();
-        let in_enum_order: Vec<String> = RECORD_DESTINATION_TYPES
+        let in_enum_order: Vec<String> = TRACE_DELIVERY_DESTINATION_TYPES
             .iter()
             .filter(|destination_type| published.iter().any(|named| named == *destination_type))
             .map(|destination_type| (*destination_type).to_string())
@@ -379,7 +392,6 @@ async fn the_default_record_fields_are_the_allowed_fields_a_delivery_carries_by_
             "organization",
             &[
                 "organization_arn",
-                "organization_id",
                 "event_timestamp",
                 "request_id",
                 "user_id",
@@ -659,38 +671,107 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
     // names the senders one kind at a time — "For Amazon Bedrock AgentCore Gateway, the valid
     // values are APPLICATION_LOGS and TRACES. [...] For Amazon Bedrock AgentCore Runtime, the
     // valid values are APPLICATION_LOGS, USAGE_LOGS, and TRACES."
-    /// One kind of resource a service sends logs from, and the log types it sends.
-    type ResourceRow = (&'static str, &'static [&'static str]);
+    /// One kind of resource a service sends logs from: the log types it sends, each with the
+    /// destination types its sender delivers that log type to.
+    type ResourceRow = (&'static str, &'static [(&'static str, &'static [&'static str])]);
     let cases: [(&str, &[ResourceRow]); 3] = [
         (
             "bedrock-agentcore",
             &[
-                ("gateway", &["APPLICATION_LOGS", TRACE_LOG_TYPE]),
-                ("memory", &["APPLICATION_LOGS", TRACE_LOG_TYPE]),
-                ("payments", &["APPLICATION_LOGS", TRACE_LOG_TYPE]),
+                (
+                    "gateway",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "memory",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "payments",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
                 (
                     "runtime",
-                    &["APPLICATION_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE],
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        ("USAGE_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
                 ),
-                ("tools", &["APPLICATION_LOGS", "USAGE_LOGS", TRACE_LOG_TYPE]),
-                ("workload-identity", &["APPLICATION_LOGS", TRACE_LOG_TYPE]),
+                (
+                    "tools",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        ("USAGE_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "workload-identity",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
             ],
         ),
         (
             "bedrock",
             &[
                 // "For Amazon Bedrock Agents, the valid values are APPLICATION_LOGS and
-                // EVENT_LOGS" — this sender sends no traces, so no trace template is published
-                // for it; its knowledge base sends traces instead of event logs.
-                ("agent-alias", &["EVENT_LOGS", "APPLICATION_LOGS"]),
-                ("knowledge-base", &["APPLICATION_LOGS", TRACE_LOG_TYPE]),
+                // EVENT_LOGS" — the ALIAS sends no traces, so no trace template is published
+                // for it; its knowledge base sends traces instead of event logs, and its
+                // agentic streaming resource sends traces ALONE.
+                (
+                    "agent-alias",
+                    &[
+                        ("EVENT_LOGS", &RECORD_DESTINATION_TYPES),
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "agentic-retrieve-stream",
+                    &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
+                ),
+                (
+                    "knowledge-base",
+                    &[
+                        ("APPLICATION_LOGS", &RECORD_DESTINATION_TYPES),
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_DESTINATION_TYPES),
+                    ],
+                ),
             ],
         ),
         (
             "events",
             &[
-                ("subscriber", &["ERROR_LOGS", "INFO_LOGS"]),
-                ("event-bus", &["ERROR_LOGS", "INFO_LOGS"]),
+                (
+                    "subscriber",
+                    &[
+                        ("ERROR_LOGS", &RECORD_DESTINATION_TYPES),
+                        ("INFO_LOGS", &RECORD_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "event-bus",
+                    &[
+                        ("ERROR_LOGS", &RECORD_DESTINATION_TYPES),
+                        ("INFO_LOGS", &RECORD_DESTINATION_TYPES),
+                    ],
+                ),
+                (
+                    "event-busv2",
+                    &[(TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY)],
+                ),
             ],
         ),
     ];
@@ -709,9 +790,9 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
         let mut expected: Vec<String> = Vec::new();
         let mut published = 0usize;
         for (resource_type, log_types) in rows {
-            for log_type in *log_types {
+            for (log_type, destination_types) in *log_types {
                 expected.push(format!("{resource_type}|{log_type}"));
-                published += RECORD_DESTINATION_TYPES.len();
+                published += destination_types.len();
             }
         }
         expected.sort_unstable();

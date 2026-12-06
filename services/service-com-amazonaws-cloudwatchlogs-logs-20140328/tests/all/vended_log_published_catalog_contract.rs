@@ -40,6 +40,10 @@ const MAX_LIMIT: usize = 50;
 /// `[S3, CWL, FH, XRAY]`); the trace destination receives spans rather than a record, so the
 /// catalogue publishes no template for it.
 const RECORD_DESTINATION_TYPES: [&str; 3] = ["S3", "CWL", "FH"];
+
+/// The destination types a kind of resource whose logs are vended AS TRACES ALONE publishes a
+/// template for: the X-Ray trace destination, which receives the traces themselves.
+const TRACE_DELIVERY_ONLY: [&str; 1] = ["XRAY"];
 const OBJECT_DESTINATION_TYPE: &str = "S3";
 
 /// The renderings a delivery that writes objects can be written in, the ones a destination that
@@ -243,19 +247,13 @@ const RECORDS: &[Record] = &[
         fields: &[
             ("resource_arn", true),
             ("event_timestamp", true),
-            ("level", false),
             ("stream", false),
+            ("level", false),
             ("message", false),
-            ("err", false),
             ("error", false),
-            ("controller", false),
-            ("controllerGroup", false),
-            ("controllerKind", false),
-            ("reconcileID", false),
-            ("worker-count", false),
-            ("attempt", false),
-            ("delay", false),
-            ("totalItems", false),
+            ("version", false),
+            ("component", false),
+            ("duration", false),
         ],
     },
     // A sender that publishes its whole envelope as OPTIONAL: an EventBridge event bus can
@@ -325,9 +323,10 @@ const RECORDS: &[Record] = &[
             ("leaf_client_cert_validity", true),
             ("leaf_client_cert_serial_number", true),
             ("tls_verify_status", true),
-            ("choosen_cert_serial", true),
-            ("choosen_cert_arn", true),
             ("conn_trace_id", true),
+            ("tls_keyexchange", true),
+            ("elb", true),
+            ("ip_address", true),
         ],
     },
 ];
@@ -343,8 +342,15 @@ async fn a_log_sources_record_is_reported_as_its_sender_publishes_it() {
     // The two allowed fields a delivery that names none does not carry: the record's own
     // ingestion timestamp, and the bare id of the sending resource the ARN beside it already
     // names. A mandatory field is carried whatever this says, because it "must be present in the
-    // recordFields parameter".
+    // recordFields parameter". A sender that publishes a list of its own is named beside it: the
+    // WorkMail access-control sender leaves out the bare id of the organization, which the
+    // organization ARN beside it already names.
     const NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
+    const SENDERS_WITH_THEIR_OWN: [(&str, &str, &[&str]); 1] = [(
+        "workmail",
+        "ACCESS_CONTROL_LOGS",
+        &["timestamp", "organization_id"],
+    )];
 
     for record in RECORDS {
         let filter = json!({
@@ -374,10 +380,16 @@ async fn a_log_sources_record_is_reported_as_its_sender_publishes_it() {
             .iter()
             .map(|(name, mandatory)| ((*name).to_string(), *mandatory))
             .collect();
+        let undelivered: &[&str] = SENDERS_WITH_THEIR_OWN
+            .iter()
+            .find(|(service, log_type, _fields)| {
+                *service == record.service && *log_type == record.log_type
+            })
+            .map_or(&NOT_DELIVERED_BY_DEFAULT, |(_, _, fields)| *fields);
         let expected_defaults: Vec<String> = record
             .fields
             .iter()
-            .filter(|(name, mandatory)| *mandatory || !NOT_DELIVERED_BY_DEFAULT.contains(name))
+            .filter(|(name, mandatory)| *mandatory || !undelivered.contains(name))
             .map(|(name, _)| (*name).to_string())
             .collect();
         for template in &templates {
@@ -498,19 +510,22 @@ async fn one_senders_templates_are_published_in_the_order_the_sender_publishes_t
 
     // EventBridge vends the two log types the `logType` member's catalogue names from either of
     // two kinds of resource, and publishes the error logs of each kind before the info logs of
-    // either: (log type, resource type) in published order.
-    const PUBLISHED_ORDER: [(&str, &str); 4] = [
-        ("ERROR_LOGS", "subscriber"),
-        ("ERROR_LOGS", "event-bus"),
-        ("INFO_LOGS", "subscriber"),
-        ("INFO_LOGS", "event-bus"),
+    // either; between them it publishes the TRACES of its newer event-bus resource, which are
+    // delivered to the trace destination alone: (log type, resource type, destination types) in
+    // published order.
+    const PUBLISHED_ORDER: [(&str, &str, &[&str]); 5] = [
+        ("ERROR_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
+        ("ERROR_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
+        ("TRACES", "event-busv2", &TRACE_DELIVERY_ONLY),
+        ("INFO_LOGS", "subscriber", &RECORD_DESTINATION_TYPES),
+        ("INFO_LOGS", "event-bus", &RECORD_DESTINATION_TYPES),
     ];
     const SERVICE: &str = "events";
 
     let expected: Vec<String> = PUBLISHED_ORDER
         .iter()
-        .flat_map(|(log_type, resource_type)| {
-            RECORD_DESTINATION_TYPES
+        .flat_map(|(log_type, resource_type, destination_types)| {
+            destination_types
                 .iter()
                 .map(move |destination_type| {
                     format!("{SERVICE}|{log_type}|{resource_type}|{destination_type}")
