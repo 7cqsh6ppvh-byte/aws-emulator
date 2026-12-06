@@ -10,7 +10,8 @@
 //! request names, with nothing decided ahead of it: a `PolicyId` naming no
 //! stored policy is the modelled not-found, whether or not this account/Region
 //! holds a Firewall Manager administrator association. Which accounts the policy
-//! applies to is the stored policy's own scope
+//! applies to is the stored policy's own scope as the administrative scope in
+//! force narrows it
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::policy_scope_accounts`]),
 //! and each account's evaluation is the violations recorded against it in the
 //! store's violation inventory

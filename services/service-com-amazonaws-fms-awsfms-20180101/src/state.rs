@@ -1974,11 +1974,34 @@ impl ComAmazonawsFmsAwsfms20180101State {
     /// guessed at, and a policy scoped only to OUs applies to no account this
     /// store can name.
     ///
+    /// The ADMINISTRATIVE scope in force narrows that set. An `AccountScope`
+    /// "configures the accounts within the administrator's Organizations
+    /// organization that the specified Firewall Manager administrator can apply
+    /// policies to" (`AccountScope`), so an account that scope does not cover
+    /// ([`admin_scope_manages_account`]) is an account this administrator's
+    /// policies are not applied to: the policy was never evaluated against it,
+    /// whatever its own maps name. That is the account half of `AdminScope` read
+    /// on a policy exactly as its policy-type and Region halves already are
+    /// ([`Self::policy_status`]), and through the same one helper that answers
+    /// "may this scope apply policies to this account?" for
+    /// [`Self::managing_admin_accounts`], so no two readers of one scope can
+    /// disagree. With no scope in force ([`Self::governing_admin_scope`]) the
+    /// caller administers the organisation as its default administrator, whose
+    /// scope covers every account in it ([`default_admin_scope`]) and which
+    /// nothing can narrow, so the policy's own scope stands as it is.
+    ///
+    /// The scope in force is the READER's own, which is what
+    /// [`Self::governing_admin_scope`] answers: a [`PolicyRecord`] records no
+    /// administrator that owns it, so the only administrative scope a policy can
+    /// be resolved against is the calling account's — the same scope
+    /// [`Self::policy_status`] derives from.
+    ///
     /// A `BTreeSet` so the order is total and an account named twice is one
     /// account: a page boundary over the scope is then a key, not a cursor.
     ///
     /// It takes `now` because "all accounts" is read through
-    /// [`Self::member_accounts`], which is clock-derived: one request decides
+    /// [`Self::member_accounts`] and the scope in force through
+    /// [`Self::governing_admin_scope`], both clock-derived: one request decides
     /// from ONE reading of a clock that is not monotonic.
     pub fn policy_scope_accounts(&self, policy: &Policy, now: SystemTime) -> BTreeSet<String> {
         /// The account ids a scope map names, or none when it names no account.
@@ -2004,13 +2027,25 @@ impl ComAmazonawsFmsAwsfms20180101State {
             .include_map
             .as_ref()
             .is_some_and(|map| map.values().any(|ids| !ids.is_empty()));
-        if included {
-            return scoped_accounts(policy.include_map.as_ref());
-        }
-        let excluded = scoped_accounts(policy.exclude_map.as_ref());
-        self.member_accounts(now)
+        let policy_scope: BTreeSet<String> = if included {
+            scoped_accounts(policy.include_map.as_ref())
+        } else {
+            let excluded = scoped_accounts(policy.exclude_map.as_ref());
+            self.member_accounts(now)
+                .into_iter()
+                .filter(|account| !excluded.contains(account))
+                .collect()
+        };
+        // The accounts the administrator in force "can apply policies to" are
+        // the only ones its policies are applied to, so the policy's own scope
+        // is intersected with its `AccountScope`. With none in force the default
+        // administrator's scope governs, and that covers every account.
+        let Some(scope) = self.governing_admin_scope(now) else {
+            return policy_scope;
+        };
+        policy_scope
             .into_iter()
-            .filter(|account| !excluded.contains(account))
+            .filter(|account| admin_scope_manages_account(scope, account))
             .collect()
     }
 
@@ -2018,7 +2053,8 @@ impl ComAmazonawsFmsAwsfms20180101State {
     ///
     /// The ONE resolution every operation that reports about a (policy, member
     /// account) pair uses: Firewall Manager evaluates a policy only against the
-    /// accounts in the policy's own scope ([`Self::policy_scope_accounts`]), so
+    /// accounts that policy applies to ([`Self::policy_scope_accounts`] — the
+    /// policy's own scope as the administrative scope in force narrows it), so
     /// an account outside that scope was never evaluated against this policy and
     /// no surface of the policy holds anything about it — which is the modelled
     /// not-found, not an empty report.

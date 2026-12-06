@@ -17,6 +17,14 @@
 //! scope was never evaluated against the policy and the policy holds no report
 //! of it at all.
 //!
+//! Which accounts that is also depends on the administrative scope in force,
+//! whose `AccountScope` governs the accounts its holder may apply policies to:
+//! that half of the resolution is the child suite
+//! [`governing_account_scope`], which varies it against these same policy
+//! scopes. The rows here hold no narrowed administrative scope, so every row is
+//! read as the organisation's default administrator — whose scope covers every
+//! account in it — and the policy's own scope alone decides.
+//!
 //! The readers the rule covers are the three operations whose input pairs a
 //! `PolicyId` with a member account: `GetProtectionStatus`,
 //! `GetComplianceDetail` and `GetViolationDetails`. They are asserted to agree,
@@ -47,6 +55,16 @@ use crate::administrator_gated_operations::with_store;
 use crate::compliance_status::{associate, error_message, put_roster, ADMIN, ROSTER};
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
 use crate::protection_status::{data_entries, put_scoped_policy};
+
+// The administrative half of the same resolution, which this suite declares
+// because it narrows the set these rows resolve against: this crate roots its
+// one test target at a hand-written `tests/all.rs`, so a suite belonging to an
+// existing one is declared by that suite rather than beside it. The `#[path]`
+// is what points the declaration into this suite's own directory: a module this
+// test target reaches through a `#[path]` of its own resolves its children
+// beside itself, not under its name.
+#[path = "member_account_policy_scope/governing_account_scope.rs"]
+mod governing_account_scope;
 
 /// The security-service type `GetProtectionStatus` reports for ("If you created a
 /// Shield Advanced policy, returns policy-level attack summary information …
