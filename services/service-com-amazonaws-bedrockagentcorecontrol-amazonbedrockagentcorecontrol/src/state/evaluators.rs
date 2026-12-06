@@ -18,9 +18,9 @@ use super::*;
 
 use crate::ops::types::{
     CodeBasedEvaluatorConfig, CreateEvaluatorInput, CreateEvaluatorOutput, DeleteEvaluatorOutput,
-    EvaluatorConfig, EvaluatorReference, GetEvaluatorOutput, LlmAsAJudgeEvaluatorConfig,
-    RatingScale, UpdateEvaluatorInput, UpdateEvaluatorOutput, ValidationException,
-    ValidationExceptionField,
+    EvaluatorConfig, EvaluatorReference, EvaluatorSummary, GetEvaluatorOutput,
+    LlmAsAJudgeEvaluatorConfig, RatingScale, UpdateEvaluatorInput, UpdateEvaluatorOutput,
+    ValidationException, ValidationExceptionField,
 };
 
 /// The ARN resource type an evaluator carries: `CustomEvaluatorArn` ends in
@@ -479,6 +479,30 @@ impl EvaluatorRecord {
             evaluator_type: Some(self.evaluator_type().to_string()),
             provider: Some(EVALUATOR_PROVIDER_CUSTOM.to_string()),
             level: self.level.clone(),
+            status: self.status_at(now).to_string(),
+            created_at: timestamp(self.created_at),
+            updated_at: timestamp(self.updated_at),
+            locked_for_modification: Some(locked_for_modification),
+            kms_key_arn: self.kms_key_arn.clone(),
+        }
+    }
+
+    /// This evaluator as `ListEvaluators` reports it: the members `EvaluatorSummary` declares,
+    /// every one of them off the same record [`Self::get_output`] renders, so the listing and a
+    /// read report one evaluator alike — the status included, which is the clock's and so is
+    /// computed at `now` rather than frozen into the record.
+    ///
+    /// The summary declares no configuration member at all, so the instructions and the rating
+    /// scale a read can be asked to withhold are never reported by a listing.
+    pub fn summary(&self, now: SystemTime, locked_for_modification: bool) -> EvaluatorSummary {
+        EvaluatorSummary {
+            evaluator_arn: self.evaluator_arn.clone(),
+            evaluator_id: self.evaluator_id.clone(),
+            evaluator_name: self.name.clone(),
+            description: self.description.clone(),
+            evaluator_type: self.evaluator_type().to_string(),
+            provider: Some(EVALUATOR_PROVIDER_CUSTOM.to_string()),
+            level: Some(self.level.clone()),
             status: self.status_at(now).to_string(),
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
