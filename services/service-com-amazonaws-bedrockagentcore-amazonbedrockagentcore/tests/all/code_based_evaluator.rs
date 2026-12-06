@@ -625,7 +625,7 @@ async fn a_request_outside_the_evaluators_level_and_an_id_naming_no_evaluator_ar
             "ValidationException",
             "Invalid evaluation reference input at index 1. Span-level reference inputs are \
              not currently supported. Remove the spanId from the context, or use a \
-             session-level or trace-level reference input."
+             session-level or trace-level context."
                 .to_string(),
         ),
         (

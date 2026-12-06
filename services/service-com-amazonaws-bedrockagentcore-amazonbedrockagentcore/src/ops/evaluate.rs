@@ -1340,7 +1340,7 @@ fn check_level(
             format!(
                 "Invalid evaluation reference input at index {at}. Span-level reference inputs \
                  are not currently supported. Remove the spanId from the context, or use a \
-                 session-level or trace-level reference input."
+                 session-level or trace-level context."
             ),
             FIELD_VALIDATION_FAILED,
         ));
