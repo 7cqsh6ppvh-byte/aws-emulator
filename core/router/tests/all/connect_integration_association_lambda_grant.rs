@@ -5,15 +5,17 @@
 //! writes the association, Lambda owns the function and its resource-based policy.
 //!
 //! RULE: **an integration association whose `IntegrationArn` names a Lambda function is
-//! resolved against Lambda when it is WRITTEN — the instance has to invoke that function
-//! for the integration to do anything — so a function Lambda states it does not hold is
-//! refused and nothing is persisted, and a function it does hold is left granted
-//! `lambda:InvokeFunction` for the service principal Amazon Connect invokes as, scoped by
-//! `AWS:SourceArn` to the ARN of the instance the association was created on.** The grant
-//! is one statement of the function's own policy, carrying the association's identifier as
-//! its `Sid`, so it is told apart from any other grant the function holds. An integration
-//! whose target is NOT a function takes no grant at all: no other service states what
-//! associating its resource takes.
+//! resolved against Lambda when it is WRITTEN — the instance has to use that function for
+//! the integration to do anything — so a function Lambda states it does not hold is refused
+//! and nothing is persisted, and a function it does hold is left granted EVERY action the
+//! service takes on an integration's function (`lambda:InvokeFunction` and
+//! `lambda:GetFunctionConfiguration`), one statement each for the service principal Amazon
+//! Connect uses it as, each scoped by BOTH `AWS:SourceAccount` to the account that owns the
+//! instance and `AWS:SourceArn` to that instance's ARN; removing the association takes every
+//! statement of that grant back.** Each statement of the grant carries the association's
+//! identifier in its `Sid`, so it is told apart from any other grant the function holds. An
+//! integration whose target is NOT a function takes no grant at all: no other service states
+//! what associating its resource takes.
 //!
 //! `AddPermission` "grants a principal permission to use a function" and `GetPolicy`
 //! "returns the resource-based IAM policy for a function, version, or alias", so what the
@@ -49,11 +51,42 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/connect-inte
 /// Its content is irrelevant here — only that Lambda accepts it and stores a function.
 const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 
-/// The service principal an Amazon Connect instance invokes an integration's function as,
-/// and the action an invocation performs. Written out here rather than read off the
+/// The service principal an Amazon Connect instance uses an integration's function as, and
+/// the actions it is granted on that function. Written out here rather than read off the
 /// implementation, so the suite pins the values themselves.
 const CONNECT_PRINCIPAL: &str = "connect.amazonaws.com";
 const INVOKE_ACTION: &str = "lambda:InvokeFunction";
+const GET_CONFIGURATION_ACTION: &str = "lambda:GetFunctionConfiguration";
+
+/// The actions the grant carries, in sorted order — one statement each.
+fn granted_actions() -> Vec<Value> {
+    let mut actions = vec![json!(INVOKE_ACTION), json!(GET_CONFIGURATION_ACTION)];
+    actions.sort_by_key(ToString::to_string);
+    actions
+}
+
+/// The `Sid`s the grant written for `association_id` carries, in sorted order: the
+/// association's own identifier and the action the statement grants, which is what tells the
+/// statements of one grant apart and lets each be found again when it is taken back. Written
+/// out here rather than read off the implementation, so the suite pins the form itself.
+fn granted_statement_ids(association_id: &str) -> Vec<String> {
+    let mut ids = vec![
+        format!("{association_id}-InvokeFunction"),
+        format!("{association_id}-GetFunctionConfiguration"),
+    ];
+    ids.sort();
+    ids
+}
+
+/// The `Sid`s of `statements`, in sorted order.
+fn statement_ids(statements: &[Value]) -> Vec<String> {
+    let mut ids: Vec<String> = statements
+        .iter()
+        .map(|statement| statement["Sid"].as_str().unwrap_or_default().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
 
 /// The sentence Amazon Connect's `ResourceNotFoundException` carries for a resource of
 /// ANOTHER service a request referenced — the function an integration points at. Written out
@@ -252,6 +285,34 @@ pub(crate) async fn policy_statements(
     )
 }
 
+/// The statements of `name`'s resource-based policy that were written for the Amazon Connect
+/// service principal, which is where this suite reads the grant: a statement written for any
+/// other principal is not this grant.
+pub(crate) async fn connect_statements(router: &MultiServiceRouter, name: &str) -> Vec<Value> {
+    policy_statements(router, name)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|statement| statement["Principal"]["Service"] == json!(CONNECT_PRINCIPAL))
+        .collect()
+}
+
+/// `DeleteIntegrationAssociation` of `association_id` on `instance_id`.
+pub(crate) async fn delete_association(
+    router: &MultiServiceRouter,
+    instance_id: &str,
+    association_id: &str,
+) -> Answered {
+    call(
+        router,
+        "connect",
+        "DELETE",
+        &format!("/instance/{instance_id}/integration-associations/{association_id}"),
+        None,
+    )
+    .await
+}
+
 /// How many integration associations the Amazon Connect store holds for `instance_id`.
 pub(crate) fn held_associations(engine: &engine::InMemoryEngine, instance_id: &str) -> usize {
     let state = connect_state::service_state(engine)
@@ -263,8 +324,9 @@ pub(crate) fn held_associations(engine: &engine::InMemoryEngine, instance_id: &s
         .map_or(0, |instance| instance.integration_associations.len())
 }
 
-/// RULE: a function Lambda holds is left granted the instance's invocation, in one
-/// statement of its own policy carrying the association's identifier — whichever
+/// RULE: a function Lambda holds is left granted every action the service takes on an
+/// integration's function, one statement of its own policy each, carrying the association's
+/// identifier and scoped to both the owning account and the instance's ARN — whichever
 /// integration type named it — and a target of another kind takes no grant.
 #[tokio::test]
 async fn an_association_grants_the_instance_invoke_on_its_function() {
@@ -298,44 +360,58 @@ async fn an_association_grants_the_instance_invoke_on_its_function() {
             })
             .to_string();
 
-        let statements = policy_statements(&router, name)
-            .await
-            .unwrap_or_else(|| panic!("case {case:?}: the function carries a policy afterwards"));
+        let statements = connect_statements(&router, name).await;
         assert_eq!(
             statements.len(),
-            1,
-            "case {case:?}: the association leaves ONE statement, got {statements:?}"
+            2,
+            "case {case:?}: the association leaves one statement per granted action, got \
+             {statements:?}"
         );
-        let statement = &statements[0];
+        let mut actions: Vec<Value> = statements
+            .iter()
+            .map(|statement| statement["Action"].clone())
+            .collect();
+        actions.sort_by_key(ToString::to_string);
         assert_eq!(
-            statement["Sid"],
-            json!(association_id),
-            "case {case:?}: the statement is the association's, got {statement}"
+            actions,
+            granted_actions(),
+            "case {case:?}: the actions granted, got {statements:?}"
         );
+        // Every statement of the grant says the same thing about who may act and from
+        // where: only the action it grants differs.
+        let expected_condition = json!({
+            "StringEquals": { "AWS:SourceAccount": ACCOUNT },
+            "ArnLike": { "AWS:SourceArn": instance_arn },
+        });
+        for statement in &statements {
+            assert_eq!(
+                statement["Effect"],
+                json!("Allow"),
+                "case {case:?}: Effect, got {statement}"
+            );
+            assert_eq!(
+                statement["Principal"],
+                json!({ "Service": CONNECT_PRINCIPAL }),
+                "case {case:?}: Principal, got {statement}"
+            );
+            assert_eq!(
+                statement["Resource"],
+                json!(function_arn),
+                "case {case:?}: Resource, got {statement}"
+            );
+            assert_eq!(
+                statement["Condition"],
+                expected_condition,
+                "case {case:?}: the grant is scoped to the instance AND its account, got \
+                 {statement}"
+            );
+        }
+        // Each statement is the association's own, told apart by the action it grants, so
+        // neither overwrote the other.
         assert_eq!(
-            statement["Effect"],
-            json!("Allow"),
-            "case {case:?}: Effect, got {statement}"
-        );
-        assert_eq!(
-            statement["Principal"],
-            json!({ "Service": CONNECT_PRINCIPAL }),
-            "case {case:?}: Principal, got {statement}"
-        );
-        assert_eq!(
-            statement["Action"],
-            json!(INVOKE_ACTION),
-            "case {case:?}: Action, got {statement}"
-        );
-        assert_eq!(
-            statement["Resource"],
-            json!(function_arn),
-            "case {case:?}: Resource, got {statement}"
-        );
-        assert_eq!(
-            statement["Condition"]["ArnLike"]["AWS:SourceArn"],
-            json!(instance_arn),
-            "case {case:?}: the grant is scoped to the instance, got {statement}"
+            statement_ids(&statements),
+            granted_statement_ids(&association_id),
+            "case {case:?}: the statement ids of the grant, got {statements:?}"
         );
     }
 
@@ -348,12 +424,10 @@ async fn an_association_grants_the_instance_invoke_on_its_function() {
         created.status, created.body
     );
     for (_, _, name) in rows {
-        let statements = policy_statements(&router, name)
-            .await
-            .unwrap_or_else(|| panic!("{name} still carries its policy"));
+        let statements = connect_statements(&router, name).await;
         assert_eq!(
             statements.len(),
-            1,
+            2,
             "{name}: a target of another kind leaves its policy alone, got {statements:?}"
         );
     }
@@ -433,4 +507,91 @@ async fn an_association_to_an_absent_function_is_refused() {
         1,
         "the served create stored its association"
     );
+}
+
+/// RULE: deleting an association takes back EVERY statement its grant wrote, and only
+/// those — a grant another association holds on the same function is left standing, because
+/// each statement carries the identifier of the association it was written for.
+///
+/// The rows span what the rule generalises over: which of the associations on one function
+/// is removed first, so the removal follows the association rather than the function.
+#[tokio::test]
+async fn deleting_an_association_takes_its_whole_grant_back() {
+    // (case, the integration type deleted first, the type left standing)
+    let rows = [
+        ("the message processor first", "MESSAGE_PROCESSOR", "FILE_SCANNER"),
+        ("the file scanner first", "FILE_SCANNER", "MESSAGE_PROCESSOR"),
+    ];
+    for (case, deleted_type, kept_type) in rows {
+        let (router, _engine) = build_router();
+        let (instance_id, _) = create_instance(&router, "revokes-grant").await;
+        // ONE function associated under two integration types, so the two grants live in the
+        // same policy and a removal has to pick its own statements out of it.
+        let name = "shared-processor";
+        let function_arn = create_function(&router, name).await;
+
+        let mut created_ids = Vec::new();
+        for integration_type in [deleted_type, kept_type] {
+            let created = associate(&router, &instance_id, integration_type, &function_arn).await;
+            assert_eq!(
+                created.status, 200,
+                "case {case:?}: CreateIntegrationAssociation({integration_type}) got {} {}",
+                created.status, created.body
+            );
+            created_ids.push(
+                created.body["IntegrationAssociationId"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("case {case:?}: expected an id, got {}", created.body))
+                    .to_string(),
+            );
+        }
+        let statements = connect_statements(&router, name).await;
+        assert_eq!(
+            statements.len(),
+            4,
+            "case {case:?}: each association leaves one statement per granted action, got \
+             {statements:?}"
+        );
+
+        let removed_id = &created_ids[0];
+        let kept_id = &created_ids[1];
+        let deleted = delete_association(&router, &instance_id, removed_id).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: DeleteIntegrationAssociation got {} {}",
+            deleted.status, deleted.body
+        );
+
+        let left = connect_statements(&router, name).await;
+        let mut actions: Vec<Value> = left
+            .iter()
+            .map(|statement| statement["Action"].clone())
+            .collect();
+        actions.sort_by_key(ToString::to_string);
+        assert_eq!(
+            actions,
+            granted_actions(),
+            "case {case:?}: only the kept association's grant is left, got {left:?}"
+        );
+        assert_eq!(
+            statement_ids(&left),
+            granted_statement_ids(kept_id),
+            "case {case:?}: the statements left are the kept association's {kept_id}, got \
+             {left:?}"
+        );
+
+        // And the second removal leaves the function carrying no grant of this service at
+        // all.
+        let deleted = delete_association(&router, &instance_id, kept_id).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: DeleteIntegrationAssociation({kept_id}) got {} {}",
+            deleted.status, deleted.body
+        );
+        let left = connect_statements(&router, name).await;
+        assert!(
+            left.is_empty(),
+            "case {case:?}: no grant of this service is left, got {left:?}"
+        );
+    }
 }

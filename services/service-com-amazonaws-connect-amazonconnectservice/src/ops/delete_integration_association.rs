@@ -7,10 +7,10 @@
 //! both the service's 404, and the record the call removes is gone from every reader of it
 //! afterwards.
 //!
-//! An association whose target is an AWS Lambda function was granted that function's
-//! invocation when it was written, so removing it TAKES THAT GRANT BACK: the statement the
-//! create left on the function carries the association's identifier, and an association
-//! nothing holds leaves no grant behind. The hop into Lambda lives in this crate's
+//! An association whose target is an AWS Lambda function was granted that function's use
+//! when it was written, so removing it TAKES THAT GRANT BACK: every statement the create
+//! left on the function carries the association's identifier, and an association nothing
+//! holds leaves no grant behind. The hop into Lambda lives in this crate's
 //! `state::integration_target` module, beside the one the create drives.
 //!
 //! ## Shape of an operation
@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The association was what the function's grant was written for, so an association
-        // that is gone leaves no grant on it: the statement the create wrote carries this
+        // that is gone leaves no grant on it: every statement the create wrote carries this
         // association's own identifier, which is what is taken back here. Lambda's answer is
         // not the caller's business — the association is removed either way — so a function
         // Lambda no longer holds does not turn this removal into a failure.

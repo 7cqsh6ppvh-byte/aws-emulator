@@ -10,13 +10,15 @@
 //! here rather than in each operation that stores or reads an association.
 //!
 //! An integration whose target is an AWS Lambda function is the case this hop serves. Such
-//! an integration exists so the INSTANCE can invoke that function, and a function is
-//! invoked only where its own resource-based policy allows it ("grants a principal
-//! permission to use a function", `AddPermission`), so associating one takes two things of
-//! Lambda: the function has to BE there, and the service principal the instance invokes it
-//! as has to be granted `lambda:InvokeFunction` on it, scoped to that instance. Both are
-//! asked over the emulator's IN-PROCESS callback (`ctx.callback()`), so what is read and
-//! written is what Lambda itself holds; nothing here opens a socket or leaves the host.
+//! an integration exists so the INSTANCE can use that function, and a function is used only
+//! where its own resource-based policy allows it ("grants a principal permission to use a
+//! function", `AddPermission`), so associating one takes two things of Lambda: the function
+//! has to BE there, and the service principal the instance uses it as has to be granted
+//! every action the service takes on it ([`INTEGRATION_FUNCTION_ACTIONS`]) — one statement
+//! each, scoped both to the account that owns the instance and to that instance's own ARN.
+//! Both are asked over the emulator's IN-PROCESS callback (`ctx.callback()`), so what is
+//! read and written is what Lambda itself holds; nothing here opens a socket or leaves the
+//! host.
 //!
 //! A target of any other kind is stored as the reference it is: no other service states
 //! what associating its resource takes, and a reference is not a claim that the resource
@@ -30,6 +32,21 @@ pub const CONNECT_SERVICE_PRINCIPAL: &str = "connect.amazonaws.com";
 
 /// The action an invocation of a function performs, as the IAM policy language names it.
 pub const INVOKE_FUNCTION_ACTION: &str = "lambda:InvokeFunction";
+
+/// The action reading a function's configuration performs, as the IAM policy language names
+/// it. An integration's function is not only invoked: the service also reads the function's
+/// configuration — what it is, which Region it lives in, what it takes — before it invokes
+/// it, which is an action of its own and therefore a grant of its own.
+pub const GET_FUNCTION_CONFIGURATION_ACTION: &str = "lambda:GetFunctionConfiguration";
+
+/// Every action the instance needs on an integration's function, so a grant written for one
+/// association is the same set wherever it is written or taken back.
+///
+/// One statement per action, as the policy language expresses a grant: an `AddPermission`
+/// call grants exactly one action ("The action that the principal can use on the function"),
+/// so a grant of two actions is two statements of the function's policy.
+pub const INTEGRATION_FUNCTION_ACTIONS: [&str; 2] =
+    [INVOKE_FUNCTION_ACTION, GET_FUNCTION_CONFIGURATION_ACTION];
 
 /// The ARN vendor field and resource type of an AWS Lambda function. The vendor is reached by
 /// the sibling that reads which Region a function ARN names (`super::processor_region`), so
@@ -124,48 +141,108 @@ pub async fn function_answer(
     }
 }
 
-/// Grant the instance `instance_arn` the invocation of the function `function_arn`, under
-/// the statement id `statement_id`, reporting whether Lambda wrote the grant.
+/// The statement id the grant of `action` for the association `association_id` is written
+/// under: the association's own identifier and the action's own name, which is what lets
+/// each statement of the grant be told from the other and from any other statement the
+/// function carries, and lets the grant be found again when it is taken back.
 ///
-/// One statement, exactly as a client would write it with `AddPermission`: the service
-/// principal Amazon Connect invokes as, the invoke action, and the instance's own ARN as
-/// the `SourceArn` the grant is scoped to — so the function is left invocable by THAT
-/// instance and by nothing else this grant admits. `statement_id` is the association's own
-/// identifier, which is what lets the grant be told from any other statement the function
-/// carries.
+/// The action's name is its policy-language name without its service prefix, so the id stays
+/// inside `StatementId`'s own `^([a-zA-Z0-9-_]+)$` pattern, which admits no colon.
+#[must_use]
+fn grant_statement_id(association_id: &str, action: &str) -> String {
+    let named = action.split_once(':').map_or(action, |(_, name)| name);
+    format!("{association_id}-{named}")
+}
+
+/// The account a grant on an integration's function is scoped to: the account that owns the
+/// instance the grant is written for, read off that instance's own ARN.
+///
+/// `SourceAccount` is "the ID of the Amazon Web Services account that owns the resource",
+/// and the resource this grant admits the call from is the instance, so the account is the
+/// instance's. An ARN whose account field is not an account id names no account, and the
+/// account this emulator holds its resources in stands in.
+#[must_use]
+fn grant_source_account(instance_arn: &str) -> String {
+    ::service_common::arn::parse(instance_arn)
+        .map(|arn| arn.account)
+        .filter(|account| ::service_common::arn::is_account_id(account))
+        .map_or_else(
+            || ::engine::emulator_account_id().to_string(),
+            ToString::to_string,
+        )
+}
+
+/// Grant the instance `instance_arn` what it needs on the function `function_arn` for the
+/// association `association_id`, reporting whether Lambda wrote the whole grant.
+///
+/// One statement per action the instance needs ([`INTEGRATION_FUNCTION_ACTIONS`]), exactly
+/// as a client would write each with `AddPermission`: the service principal Amazon Connect
+/// invokes as, that action, and BOTH narrowings of where the call comes from — the owning
+/// account as the `SourceAccount` and the instance's own ARN as the `SourceArn` — so the
+/// function is left usable by THAT instance of THAT account and by nothing else this grant
+/// admits. Each statement is written under [`grant_statement_id`], so it carries the
+/// association's own identifier.
+///
+/// A grant is the whole set or none of it: a statement Lambda refused leaves the earlier
+/// ones taken back again, so a function is never left carrying half a grant.
 pub async fn grant_instance_invoke(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     function_arn: &str,
-    statement_id: &str,
+    association_id: &str,
     instance_arn: &str,
 ) -> bool {
-    let answered = lambda_client(ctx, region)
-        .add_permission()
-        .function_name(function_arn)
-        .statement_id(statement_id)
-        .action(INVOKE_FUNCTION_ACTION)
-        .principal(CONNECT_SERVICE_PRINCIPAL)
-        .source_arn(instance_arn)
-        .send()
-        .await;
-    match answered {
-        Ok(_) => true,
-        Err(failure) => {
-            unanswered(function_arn, &failure);
-            false
+    let source_account = grant_source_account(instance_arn);
+    let mut written: Vec<String> = Vec::new();
+    for action in INTEGRATION_FUNCTION_ACTIONS {
+        let statement_id = grant_statement_id(association_id, action);
+        let answered = lambda_client(ctx, region)
+            .add_permission()
+            .function_name(function_arn)
+            .statement_id(&statement_id)
+            .action(action)
+            .principal(CONNECT_SERVICE_PRINCIPAL)
+            .source_account(&source_account)
+            .source_arn(instance_arn)
+            .send()
+            .await;
+        match answered {
+            Ok(_) => written.push(statement_id),
+            Err(failure) => {
+                unanswered(function_arn, &failure);
+                for already in &written {
+                    remove_statement(ctx, region, function_arn, already).await;
+                }
+                return false;
+            }
         }
     }
+    true
 }
 
-/// Take back the grant `statement_id` on the function `function_arn`, reporting whether
-/// Lambda removed it.
+/// Take back the whole grant written for the association `association_id` on the function
+/// `function_arn`, reporting whether Lambda removed every statement of it.
 ///
 /// `RemovePermission` "revokes function-use permission from an Amazon Web Services service
-/// or another Amazon Web Services account", which is what a grant written for an
-/// association that was then NOT stored needs: the statement names an association nothing
-/// holds, so it is taken back rather than left on the function.
+/// or another Amazon Web Services account", which is what an association that is gone — or
+/// one whose record was then NOT stored — needs: every statement the grant wrote names an
+/// association nothing holds, so they are all taken back rather than left on the function.
 pub async fn revoke_instance_invoke(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    function_arn: &str,
+    association_id: &str,
+) -> bool {
+    let mut removed = true;
+    for action in INTEGRATION_FUNCTION_ACTIONS {
+        let statement_id = grant_statement_id(association_id, action);
+        removed &= remove_statement(ctx, region, function_arn, &statement_id).await;
+    }
+    removed
+}
+
+/// Take back one statement of a grant, reporting whether Lambda removed it.
+async fn remove_statement(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     function_arn: &str,

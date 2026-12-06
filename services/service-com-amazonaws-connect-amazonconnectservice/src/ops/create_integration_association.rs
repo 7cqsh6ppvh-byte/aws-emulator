@@ -13,9 +13,10 @@
 //! function: a function Lambda states it does not hold is a 404 — in the sentence this
 //! service states for a resource of ANOTHER service a request referenced, not the one it
 //! states for a resource of its own — with nothing persisted, and
-//! a function it does hold is granted `lambda:InvokeFunction` for the service principal
-//! Amazon Connect invokes as, scoped to this instance's ARN, so the instance can really
-//! invoke it afterwards. Both halves of that hop live in this crate's
+//! a function it does hold is granted every action the service takes on it, one statement
+//! each for the service principal Amazon Connect uses it as, scoped both to the account
+//! that owns this instance and to this instance's ARN, so the instance can really use it
+//! afterwards. Both halves of that hop live in this crate's
 //! `state::integration_target` module, beside the reading of what the integration's ARN
 //! points at.
 //!
@@ -288,6 +289,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // with, and nothing is persisted.
                 crate::state::FunctionAnswer::NoSuchFunction => return Err(target_not_found()),
                 crate::state::FunctionAnswer::Held => {
+                    // The whole grant, or none of it: the helper takes back any statement
+                    // it wrote when a later one is refused.
                     if !crate::state::grant_instance_invoke(
                         ctx,
                         &region,

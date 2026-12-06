@@ -74,7 +74,8 @@ pub use integration_associations::{
 mod integration_target;
 pub use integration_target::{
     function_answer, function_region, grant_instance_invoke, integration_function,
-    revoke_instance_invoke, FunctionAnswer, CONNECT_SERVICE_PRINCIPAL, INVOKE_FUNCTION_ACTION,
+    revoke_instance_invoke, FunctionAnswer, CONNECT_SERVICE_PRINCIPAL,
+    GET_FUNCTION_CONFIGURATION_ACTION, INTEGRATION_FUNCTION_ACTIONS, INVOKE_FUNCTION_ACTION,
 };
 
 /// The file scanning an instance holds its chat files to: which integration association scans
