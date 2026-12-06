@@ -11,7 +11,10 @@
 //! Who may add a member is the rule the model states on `CreateChannelRequest`'s `Mode`:
 //! moderators and channel members add members to an UNRESTRICTED channel, and only
 //! moderators to a RESTRICTED one. A member banned from the channel cannot be added back
-//! until `DeleteChannelBan` removes the ban, which `CreateChannelBan` documents.
+//! until `DeleteChannelBan` removes the ban, which `CreateChannelBan` documents. A
+//! `MemberArn` that names no app instance identity this emulator holds is refused with the
+//! modelled 403 ([`crate::state::unregistered_member_refusal`]), because there is no
+//! identity to make a member of the channel.
 //!
 //! On an ELASTIC channel the membership is placed in one of the channel's SUB-CHANNELS —
 //! the emptiest one still under the configured target, a new sub-channel once every one of
@@ -230,6 +233,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The identity directory is read for the whole call, under this service's store:
+        // the lock order (this service's store first, the shared directory second) is the
+        // same on every path, so it cannot invert. It answers both what the member is
+        // CALLED and whether it exists at all.
+        let names = names.lock();
         // An ELASTIC channel places each new membership in one of its sub-channels, and may
         // need a new sub-channel's id to place this one in: minted before the channel is
         // taken for writing, and dropped when the placement reuses a sub-channel the
@@ -265,6 +273,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.r#type == "HIDDEN" && !caller_moderates {
             return Err(forbidden());
         }
+        // A member that names no registered app instance identity is refused before the
+        // membership write: there is no identity to make a member of the channel, so
+        // nothing is written into the roster every later read of the channel pages.
+        if let Some(refusal) = crate::state::unregistered_member_refusal(&names, &input.member_arn)
+        {
+            return Err(membership_refused(refusal));
+        }
         // Membership is a SET: adding a member the channel already holds answers with
         // the membership it already has rather than recording a second one. That rule, the
         // ban that keeps a member out and the sub-channel a new membership is placed in are
@@ -281,7 +296,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(membership_refused)?;
 
-        let names = names.lock();
         Ok(CreateChannelMembershipOutput {
             channel_arn: Some(channel.arn.clone()),
             member: Some(crate::state::identity_of(&input.member_arn, &names)),
@@ -296,9 +310,13 @@ fn membership_refused(refusal: crate::state::MembershipRefusal) -> CreateChannel
     let code = Some(refusal.error_code().to_string());
     let message = Some(refusal.message());
     match refusal {
-        // A banned member stays out until the ban is deleted, and the refusal names the ban
-        // rather than answering with the service's general insufficient-access sentence.
-        crate::state::MembershipRefusal::Banned => {
+        // A member that names no identity this emulator holds, and a banned member, are
+        // both refused with the family's `Forbidden` code: the first because there is no
+        // identity to admit, the second because the ban keeps it out until it is deleted.
+        // Each refusal names its own reason rather than answering with the service's
+        // general insufficient-access sentence.
+        crate::state::MembershipRefusal::UnregisteredMember
+        | crate::state::MembershipRefusal::Banned => {
             CreateChannelMembershipErrorModeled::ForbiddenException(ForbiddenException {
                 code,
                 message,

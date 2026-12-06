@@ -88,7 +88,18 @@ async fn channel(
 
 /// `BatchCreateChannelMembership` on `channel` as `bearer`, with the request body the case
 /// supplies.
+///
+/// Every member the body names is first registered in the family's shared identity
+/// directory, the way Chime SDK Identity registers an `AppInstanceUser` its caller created:
+/// a channel member has to BE an identity, and the rows below are about what the channel
+/// does with members that exist. The suite that pins the answer for a member no identity was
+/// ever created for is `unregistered_channel_members.rs`.
 async fn batch(emulator: &Emulator, bearer: &str, channel: &str, body: &Value) -> Reply {
+    for member_arn in body["MemberArns"].as_array().into_iter().flatten() {
+        if let Some(member_arn) = member_arn.as_str() {
+            emulator.publish_identity(member_arn);
+        }
+    }
     emulator
         .call(
             bearer,
@@ -112,8 +123,10 @@ fn request(members: &[String], membership_type: Option<&str>) -> Value {
 }
 
 /// Add `who` to `channel` as a DEFAULT member through the SINGLE-member add, which is the
-/// other writer of the same membership set.
+/// other writer of the same membership set. `who` is registered as an identity first, for
+/// the reason [`batch`] gives.
 async fn add_member(emulator: &Emulator, bearer: &str, channel: &str, who: &str) -> Reply {
+    emulator.publish_identity(who);
     emulator
         .call(
             bearer,

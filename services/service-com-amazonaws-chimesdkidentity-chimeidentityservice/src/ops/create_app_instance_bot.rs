@@ -353,10 +353,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &arn,
             &fingerprint,
         );
-        // `Name` is optional on a bot, and a bot created without one has no name to
-        // publish: the directory holds what was registered, never a placeholder.
-        if let Some(name) = &input.name {
-            name_directory.lock().register(&arn, name);
+        // Every identity this service creates is published to the family's shared
+        // directory, so a sibling that has to resolve it can tell an identity that EXISTS
+        // from one nothing ever created. `Name` is optional on a bot, and a bot created
+        // without one is published with no name rather than with a placeholder.
+        match &input.name {
+            Some(name) => name_directory.lock().register(&arn, name),
+            None => name_directory.lock().register_unnamed(&arn),
         }
 
         Ok(CreateAppInstanceBotOutput {

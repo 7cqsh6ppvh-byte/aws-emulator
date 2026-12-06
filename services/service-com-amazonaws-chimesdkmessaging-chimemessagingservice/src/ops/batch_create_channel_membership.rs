@@ -13,7 +13,11 @@
 //! back under `BatchChannelMemberships.Members`, and a member the channel would not take
 //! is reported in `Errors`, keyed to that member's ARN with the `ErrorCode` and sentence
 //! its refusal owes ([`crate::state::MembershipRefusal`]) — so one refused member neither
-//! fails the call nor hides the members that were added. What is decided for the REQUEST as
+//! fails the call nor hides the members that were added. A member that names no app
+//! instance identity this emulator holds is one of those refusals
+//! ([`crate::state::unregistered_member_refusal`]): it is reported in `Errors` rather than
+//! admitted, because there is no identity to make a member of the channel. What is decided
+//! for the REQUEST as
 //! a whole, and so fails it, is what does not depend on an individual member: the channel
 //! it names, the `SubChannelId` it carries, the membership type it asks for, and whether
 //! the caller's role on the channel lets it add members at all (the rule the model states
@@ -242,6 +246,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The identity directory is read for the whole call, under this service's store:
+        // the lock order (this service's store first, the shared directory second) is the
+        // same on every path, so it cannot invert. It answers both what each member is
+        // CALLED and whether it exists at all.
+        let names = names.lock();
         // An ELASTIC channel places each new membership in one of its sub-channels, and may
         // need a new sub-channel's id for each member this request adds: minted before the
         // channel is taken for writing, one per member, and dropped wherever the placement
@@ -297,13 +306,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for (member_arn, minted_sub_channel_id) in
             input.member_arns.iter().zip(minted_sub_channel_ids)
         {
-            match channel.add_membership(
-                member_arn,
-                &membership_type,
-                &input.chime_bearer,
-                now,
-                minted_sub_channel_id,
-            ) {
+            // A member that names no registered app instance identity is refused before the
+            // membership write, so it reaches neither this response's `Members` nor the
+            // roster every later read of the channel pages.
+            let outcome = match crate::state::unregistered_member_refusal(&names, member_arn) {
+                Some(refusal) => Err(refusal),
+                None => channel.add_membership(
+                    member_arn,
+                    &membership_type,
+                    &input.chime_bearer,
+                    now,
+                    minted_sub_channel_id,
+                ),
+            };
+            match outcome {
                 Ok(sub_channel_id) => {
                     added.push(member_arn.clone());
                     placed_in = placed_in.or(sub_channel_id);
@@ -317,7 +333,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let channel_arn = channel.arn.clone();
 
-        let names = names.lock();
         Ok(BatchCreateChannelMembershipOutput {
             batch_channel_memberships: Some(BatchChannelMemberships {
                 // The caller the memberships were created by, which is the `InvitedBy` of

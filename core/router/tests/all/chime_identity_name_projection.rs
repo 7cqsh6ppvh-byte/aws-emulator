@@ -7,7 +7,7 @@
 //! member, the member that invited it, a banned member, a moderator, the caller that
 //! created either, a channel's creator, a message's sender — carries the name the
 //! `AppInstanceUser` or `AppInstanceBot` its `Arn` names is registered under in Chime SDK
-//! Identity, and reports no name for an identity nothing registered. A rename through
+//! Identity, and reports no name for an identity registered without one. A rename through
 //! `UpdateAppInstanceUser` is what later reads report, and deleting the identity leaves no
 //! name behind.
 //!
@@ -227,9 +227,39 @@ async fn a_messaging_participants_name_is_the_one_chime_sdk_identity_registered(
         .expect("CreateAppInstanceBot returns an AppInstanceBotArn")
         .to_string();
 
-    // An identity Chime SDK Identity never registered: the row that proves the name is
-    // READ from the registration rather than derived from the ARN.
-    let unregistered = format!("{app_instance}/user/never-registered");
+    // A second `AppInstanceBot`, created with NO `Name` at all — `Name` is optional on
+    // `CreateAppInstanceBot` (`smithy_query(query="operation",
+    // operation="CreateAppInstanceBot")`). The identity EXISTS, so messaging admits it as a
+    // participant, and it has no name to report: the row that proves the name is READ from
+    // the registration rather than derived from the ARN.
+    let nameless = call(
+        &router,
+        IDENTITY_HOST,
+        None,
+        "POST",
+        "/app-instance-bots",
+        Some(json!({
+            "AppInstanceArn": app_instance,
+            "ClientRequestToken": "nameless-bot-token",
+            "Configuration": {
+                "Lex": {
+                    "LexBotAliasArn": "arn:aws:lex:us-east-1:111122223333:bot-alias/AB1CD2EFGH/IJ3KL4MNOP",
+                    "LocaleId": "en_US",
+                    "RespondsTo": "STANDARD_MESSAGES",
+                }
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        nameless.status, 201,
+        "CreateAppInstanceBot with no Name must answer 201, got {} {:?}",
+        nameless.status, nameless.body
+    );
+    let nameless_arn = nameless.body["AppInstanceBotArn"]
+        .as_str()
+        .expect("CreateAppInstanceBot returns an AppInstanceBotArn")
+        .to_string();
 
     // Chime SDK Messaging: a channel created by `creator`, with the other identities added.
     let channel = call(
@@ -275,12 +305,12 @@ async fn a_messaging_participants_name_is_the_one_chime_sdk_identity_registered(
     );
 
     // Each added member's `Member` carries that identity's registered name, and the one
-    // nothing registered carries none.
+    // registered with no name carries none.
     for (case, arn, expected) in [
         ("a user registered with a name", member.clone(), Some(member_name.clone())),
         ("a bot registered with a name", bot_arn.clone(), Some(bot_name.clone())),
         ("a user with a name of non-ASCII text", watcher.clone(), Some(watcher_name.clone())),
-        ("an identity nothing registered", unregistered.clone(), None),
+        ("a bot registered with no name at all", nameless_arn.clone(), None),
     ] {
         let added = call(
             &router,

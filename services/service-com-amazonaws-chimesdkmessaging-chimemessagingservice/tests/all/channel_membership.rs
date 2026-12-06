@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_chimesdkmessaging_chimemessagingservice::EmulatedService;
+use service_common::chime_identity_names::ChimeIdentityNameDirectory;
 use smithy_server_runtime::MultiServiceRouter;
 
 use bytes::Bytes;
@@ -41,6 +42,13 @@ pub(crate) const MEMBER: &str = "arn:aws:chime:us-east-1:111122223333:app-instan
 const OTHER_MEMBER: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/carol";
 /// An identity that belongs to no channel.
 pub(crate) const OUTSIDER: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/user/dave";
+/// The `AppInstanceBot` the suites that read both identity kinds name.
+pub(crate) const BOT: &str = "arn:aws:chime:us-east-1:111122223333:app-instance/ai1/bot/scribe";
+
+/// How many NUMBERED identities of [`APP_INSTANCE`] the shared harness registers
+/// (`…/user/member<n>` and `…/user/batch<n>`), which is above the largest roster the
+/// sub-channel and batch suites build.
+const NUMBERED_IDENTITIES: usize = 64;
 
 /// One response, reduced to the three things the wire contract pins: the HTTP status, the
 /// `x-amzn-errortype` header and the JSON body.
@@ -74,12 +82,36 @@ impl Reply {
     }
 }
 
+/// Register `identity_arns` as identities that EXIST in the family's shared identity
+/// directory — what Chime SDK Identity does when a caller creates an `AppInstanceUser` or
+/// an `AppInstanceBot`.
+///
+/// A channel member, moderator, ban and bearer is an identity of THAT service, so a suite
+/// whose cases are about what a channel does with its members has to register them first:
+/// this crate's own suite can only reach its half of the hand-off (the cross-service suites
+/// under `core/router/tests/all/` drive the other half, where the identity travels from a
+/// real `CreateAppInstanceUser`). Published with no name, because what these cases pin is
+/// the identity's existence; `identity_names.rs` is the suite that pins the names.
+///
+/// `pub(crate)` because every harness in this ONE test binary registers its identities
+/// through it rather than reaching the directory itself.
+pub(crate) fn publish_identities(engine: &engine::InMemoryEngine, identity_arns: &[&str]) {
+    let directory = engine.state::<ChimeIdentityNameDirectory>();
+    let mut directory = directory.lock();
+    for identity_arn in identity_arns {
+        directory.register_unnamed(identity_arn);
+    }
+}
+
 /// The emulator under test: this one service mounted in the production router. Unlike
 /// `channel_messaging.rs`'s harness, every call here carries the bearer the case names,
 /// because the rules under test are about WHO is calling — so it is `pub(crate)` and the
 /// refusal suite drives it too.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the service was mounted on, kept so a case can register an app instance
+    /// identity the way Chime SDK Identity registers one.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -90,8 +122,32 @@ impl Emulator {
         let mut router = MultiServiceRouter::new();
         router
             .set_request_authentication(false)
-            .register_service(EmulatedService::new(engine));
-        Self { router }
+            .register_service(EmulatedService::new(Arc::clone(&engine)));
+        let emulator = Self { router, engine };
+        // The identities the suites that drive this harness name ([`publish_identities`]).
+        // The numbered members are the ones the sub-channel and batch suites name, up to
+        // the largest roster they build.
+        publish_identities(&emulator.engine, &[CREATOR, MEMBER, OTHER_MEMBER, OUTSIDER, BOT]);
+        for index in 0..NUMBERED_IDENTITIES {
+            emulator.publish_identity(&format!("{APP_INSTANCE}/user/member{index}"));
+            emulator.publish_identity(&format!("{APP_INSTANCE}/user/batch{index}"));
+        }
+        emulator
+    }
+
+    /// Register `identity_arn` the way [`publish_identities`] does.
+    pub(crate) fn publish_identity(&self, identity_arn: &str) {
+        publish_identities(&self.engine, &[identity_arn]);
+    }
+
+    /// Drop `identity_arn` from the family's shared identity directory — what Chime SDK
+    /// Identity does when a caller DELETES the identity, so nothing is left for a sibling
+    /// to resolve it by.
+    pub(crate) fn forget_identity(&self, identity_arn: &str) {
+        self.engine
+            .state::<ChimeIdentityNameDirectory>()
+            .lock()
+            .forget(identity_arn);
     }
 
     pub(crate) async fn call(

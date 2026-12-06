@@ -1999,6 +1999,31 @@ pub fn expiration_settings_refusal(
     None
 }
 
+/// The `Message` a request addressing the membership preferences of a member of an ELASTIC
+/// channel is refused with, beside the modelled `BadRequestException` (HTTP 400, `Code`
+/// `BadRequest`) both operations on the sub-resource declare.
+///
+/// Membership preferences are not supported on elastic channels, so the sub-resource is not
+/// there to be read or written for ANY member of one: the call is refused rather than
+/// answered with an empty view, which a caller could not tell from a member that has set
+/// none. Fixed text, with neither the channel nor the member in it.
+pub const ELASTIC_CHANNEL_PREFERENCES_MESSAGE: &str =
+    "Elastic channels do not support membership preferences";
+
+/// The `Message` a request addressing the membership preferences on `channel` is refused
+/// with for a channel that cannot carry them, and `None` when the channel can.
+///
+/// One function, so the GET and the PUT of the sub-resource weigh the same precondition on
+/// the channel, before either of them decides anything about the caller or the membership:
+/// the preferences of a membership of an elastic channel are not the caller's to read or to
+/// write because they do not exist for any member of such a channel.
+#[must_use]
+pub fn channel_preferences_refusal(channel: &ChannelRecord) -> Option<&'static str> {
+    channel
+        .is_elastic()
+        .then_some(ELASTIC_CHANNEL_PREFERENCES_MESSAGE)
+}
+
 /// Why a request addressing a membership's PREFERENCES is refused — the verdict
 /// [`membership_preferences_refusal`] reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2089,6 +2114,11 @@ pub enum SubChannelRefusal {
 /// apart by what the refusal says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MembershipRefusal {
+    /// The member names an app instance identity this emulator holds no registration of,
+    /// so there is no `AppInstanceUser` or `AppInstanceBot` to make a member of anything:
+    /// the family's `Forbidden` code, worded as the service words an input ARN that
+    /// resolves to no identity ([`INVALID_APP_INSTANCE_USER_ARN_MESSAGE`]).
+    UnregisteredMember,
     /// The member is BANNED from the channel, so it stays out until the ban is deleted:
     /// the family's `Forbidden` code, worded for the ban ([`BANNED_MESSAGE`]).
     Banned,
@@ -2108,7 +2138,7 @@ impl MembershipRefusal {
     #[must_use]
     pub fn error_code(&self) -> &'static str {
         match self {
-            Self::Banned => "Forbidden",
+            Self::UnregisteredMember | Self::Banned => "Forbidden",
             Self::ChannelAtCapacity | Self::ElasticChannelAtCapacity(_) => "ResourceLimitExceeded",
         }
     }
@@ -2117,6 +2147,7 @@ impl MembershipRefusal {
     #[must_use]
     pub fn message(&self) -> String {
         match self {
+            Self::UnregisteredMember => INVALID_APP_INSTANCE_USER_ARN_MESSAGE.to_string(),
             Self::Banned => BANNED_MESSAGE.to_string(),
             Self::ChannelAtCapacity => format!(
                 "this emulator holds at most {MAX_MEMBERSHIPS_PER_CHANNEL} memberships per channel"
@@ -2124,6 +2155,31 @@ impl MembershipRefusal {
             Self::ElasticChannelAtCapacity(at_capacity) => at_capacity.message(),
         }
     }
+}
+
+/// The refusal a member that names no identity this emulator holds owes, and `None` for a
+/// member the family's identity directory resolves.
+///
+/// A channel member is an `AppInstanceUser` or an `AppInstanceBot` the Chime SDK Identity
+/// service created, and the record of those is the family's shared identity directory
+/// ([`::service_common::chime_identity_names`]), which that service writes on every create,
+/// rename and delete. So a `MemberArn` inside the identity grammar
+/// ([`names_app_instance_identity`]) that the directory holds no entry for names no identity
+/// at all, and there is nothing to make a member of a channel: it is refused rather than
+/// written into the roster, where every later read — the membership listing, the per-member
+/// reads, the membership counts and the send and privacy rules — would be computed against a
+/// member that does not exist.
+///
+/// One function, so both writers of the membership set decide it the same way: the
+/// single-member add FAILS the request with the modelled error this refusal's class owes,
+/// while a BATCH add reports the member in its own `Errors` list beside the members it did
+/// add ([`MembershipRefusal`]).
+#[must_use]
+pub fn unregistered_member_refusal(
+    names: &IdentityNameDirectory,
+    member_arn: &str,
+) -> Option<MembershipRefusal> {
+    (!names.holds(member_arn)).then_some(MembershipRefusal::UnregisteredMember)
 }
 
 /// An elastic channel with nowhere left to place a member: every one of its

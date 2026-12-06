@@ -10,7 +10,9 @@
 //! Who may write them is the rule the model states on the operation: the preferences of a
 //! membership are its own member's, so every other caller — a moderator and an app-instance
 //! administrator included — is refused, as is a member banned from the channel
-//! ([`crate::state::membership_preferences_refusal`]). A `FilterRule` the service cannot
+//! ([`crate::state::membership_preferences_refusal`]). A channel that carries no
+//! preferences for any member — an ELASTIC one — refuses the sub-resource altogether
+//! ([`crate::state::channel_preferences_refusal`]). A `FilterRule` the service cannot
 //! filter messages with is refused on the input, BEFORE anything is written
 //! ([`crate::state::push_notification_preferences_refusal`]).
 //!
@@ -226,6 +228,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
+        // A property of the CHANNEL, weighed before anything about the caller or the
+        // membership: an elastic channel carries no membership preferences for any member,
+        // so the sub-resource is refused rather than written.
+        if let Some(message) = crate::state::channel_preferences_refusal(channel) {
+            return Err(bad_request(message));
+        }
         // The preferences of a membership are its own member's: the caller has to BE that
         // member and still belong to the channel.
         if let Some(refusal) = crate::state::membership_preferences_refusal(

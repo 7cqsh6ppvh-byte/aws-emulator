@@ -92,6 +92,16 @@ impl Emulator {
             .register(identity_arn, name);
     }
 
+    /// Register `identity_arn` with NO name — what Chime SDK Identity does for an identity
+    /// whose `Name` is optional and was not given (an `AppInstanceBot` created without
+    /// one). The identity exists; it simply has no name to report.
+    fn publish_unnamed_identity(&self, identity_arn: &str) {
+        self.engine
+            .state::<ChimeIdentityNameDirectory>()
+            .lock()
+            .register_unnamed(identity_arn);
+    }
+
     async fn call(&self, bearer: &str, method: &str, path: &str, body: Option<&Value>) -> Reply {
         let bytes = match body {
             Some(value) => Bytes::from(serde_json::to_vec(value).expect("serialize the request")),
@@ -186,10 +196,12 @@ async fn every_membership_ban_and_moderator_identity_reports_the_published_name(
     for (case, name) in name_rows() {
         let emulator = Emulator::new();
         let (creator, member, nameless) = (user("alice"), user("bob"), user("carol"));
-        // The creator and the member have a published name; the third identity has none,
-        // which is the row that proves the name is READ rather than derived from the ARN.
+        // The creator and the member have a published name; the third identity is
+        // registered with none, which is the row that proves the name is READ rather than
+        // derived from the ARN.
         emulator.publish_name(&creator, &format!("{name} (creator)"));
         emulator.publish_name(&member, &name);
+        emulator.publish_unnamed_identity(&nameless);
         let creator_name = format!("{name} (creator)");
 
         let channel = emulator.channel(&creator, "names", "token-1").await;

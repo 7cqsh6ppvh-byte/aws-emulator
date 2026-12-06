@@ -53,7 +53,11 @@ impl Emulator {
         let mut router = MultiServiceRouter::new();
         router
             .set_request_authentication(false)
-            .register_service(EmulatedService::new(engine));
+            .register_service(EmulatedService::new(Arc::clone(&engine)));
+        // The identities these cases name, registered the way Chime SDK Identity registers
+        // an identity its caller created
+        // ([`crate::channel_membership::publish_identities`]).
+        crate::channel_membership::publish_identities(&engine, &[CREATOR, MEMBER]);
         Self { router }
     }
 

@@ -9,7 +9,9 @@
 //!
 //! Who may read them is the same rule the PUT follows: a membership's preferences are its
 //! own member's, so a moderator, an app-instance administrator and a member banned from the
-//! channel are all refused ([`crate::state::membership_preferences_refusal`]). This
+//! channel are all refused ([`crate::state::membership_preferences_refusal`]), and a channel
+//! that carries no preferences for any member — an ELASTIC one — refuses the sub-resource
+//! altogether ([`crate::state::channel_preferences_refusal`]). This
 //! operation REPORTS; it writes nothing.
 //!
 //! ## Shape of an operation
@@ -206,6 +208,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let channel = store
             .resolve_channel(&input.channel_arn)
             .map_err(forbidden)?;
+        // A property of the CHANNEL, weighed before anything about the caller or the
+        // membership: an elastic channel carries no membership preferences for any member,
+        // so the sub-resource is refused rather than served as an empty view.
+        if let Some(message) = crate::state::channel_preferences_refusal(channel) {
+            return Err(bad_request(message));
+        }
         // The same gate the PUT passes: only the member itself reaches its preferences.
         if let Some(refusal) = crate::state::membership_preferences_refusal(
             channel,
@@ -231,6 +239,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|membership| membership.preferences.clone()),
         })
     }
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: &str) -> GetChannelMembershipPreferencesError {
+    GetChannelMembershipPreferencesErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
 }
 
 /// Refuse the caller with the modelled 403 and the sentence the refusal owes: a channel
