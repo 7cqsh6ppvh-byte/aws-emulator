@@ -159,9 +159,13 @@ service_com_amazonaws_apigatewaymanagementapi_apigatewaymanagementapi::state::re
   changes nothing.
 * `LastActiveAt` moves only when data actually flows to the connection — a successful
   `PostToConnection`. `GetConnection` reports and never writes.
-* `state::connection(&*engine, id)` is the read side of the seam: it returns the stored
-  record, including a BOUNDED window of the `Data` payloads `PostToConnection`
-  delivered, which no modelled operation exposes. Retention is capped by
+* `state::connection(&*engine, id)` is the read side of the seam: it returns an
+  OBSERVATION of the stored record (`state::ConnectionObservation`) — a copy of what the
+  record reports, including a BOUNDED window of the `Data` payloads `PostToConnection`
+  delivered, which no modelled operation exposes. It never copies the record itself,
+  because the record owns the one sender of a live connection's push channel
+  (`state::LiveSocket`, which is not `Clone`) and dropping that sender is what closes the
+  client's socket when the connection is deleted. Retention is capped by
   `state::MAX_RETAINED_MESSAGES` and `state::MAX_RETAINED_BYTES` (emulator bounds, not
   AWS limits — AWS retains nothing a caller can read back), so a caller cannot grow
   shared state without limit; `delivered_count` / `delivered_bytes` stay exact across

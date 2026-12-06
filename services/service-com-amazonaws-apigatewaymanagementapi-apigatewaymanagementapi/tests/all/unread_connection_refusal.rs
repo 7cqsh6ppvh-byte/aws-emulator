@@ -24,12 +24,24 @@
 //! > `smithy_query(query="digest")`). A client that is merely not reading has NOT ended its
 //! > connection, which is the 429 above.
 //!
+//! > **`DeleteConnection` ends the channel the task serving the client's socket reads,
+//! > whatever any caller has READ about the connection first.** What a read of the registry
+//! > answers is a copy of what the record reports, never the record itself, so the registry
+//! > keeps the one sender of the connection's push channel: the delete drops it, the serving
+//! > task sees its channel end and writes the close frame, and a reader holding what it read
+//! > cannot defer that. "Delete the connection with the provided id"
+//! > (`smithy_query(query="operation", operation="DeleteConnection")`) is the whole of what
+//! > the call does, and for a connection carried on a socket that includes closing it.
+//!
 //! The rows differ along what the rules generalise over: the size of the payload the refused
 //! delivery carried (one byte, a kilobyte, and the modelled maximum); whether the client is
 //! reading at all, which is what decides refusal rather than how many payloads were sent;
-//! which operation addresses an ended connection FIRST, over every order of the three; and
-//! how the client side of a connection that is still open is present — reading its socket,
-//! holding it without reading, or a connection carried on no socket at all.
+//! which operation addresses an ended connection FIRST, over every order of the three; how
+//! the client side of a connection that is still open is present — reading its socket,
+//! holding it without reading, or a connection carried on no socket at all; and how much of
+//! the connection a caller has read and is still holding when the delete arrives (nothing,
+//! one answer of the read seam, several, and a `GetConnection` served over HTTP first), over
+//! an empty queue and a full one.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -78,7 +90,7 @@ fn live_connection(
             },
             connected_at(),
             None,
-            Some(pushes),
+            Some(mgmt::state::LiveSocket::serving(pushes)),
         ),
         "case {case:?}: the connection must be opened on a live channel"
     );
@@ -462,4 +474,206 @@ async fn reporting_a_connection_that_ended_changes_nothing_a_later_caller_sees()
         "case {case:?}: the record of the ended connection must be gone once an operation \
          that writes the registry has addressed it"
     );
+}
+
+/// How long a row below waits for the serving task's end of a deleted connection's channel to
+/// report that channel ENDED.
+///
+/// A generous ceiling that only an answer which never comes can reach: the channel ends as
+/// soon as the delete drops the record, so this bounds nothing a passing run has to wait for
+/// — it is what makes a row that would otherwise wait forever fail with its own message.
+const CHANNEL_END_DEADLINE: Duration = Duration::from_secs(30);
+
+/// What a caller has READ about a connection, and is still holding, when the delete arrives.
+#[derive(Debug, Clone, Copy)]
+struct ObservedDelete {
+    case: &'static str,
+    /// How many answers of the crate's read seam (`mgmt::state::connection`) are held across
+    /// the delete.
+    observations: usize,
+    /// How many payloads were delivered to the connection and left unread in its queue.
+    queued: usize,
+    /// Whether `GetConnection` reported the connection over HTTP before the delete.
+    reported_first: bool,
+}
+
+/// The rows: nothing read at all, one answer of the read seam held, several held, a held
+/// answer over a queue holding one payload and over one holding a payload per slot, and a
+/// `GetConnection` served over HTTP before the read.
+///
+/// What each varies is how much of the connection a caller is holding when the delete lands —
+/// which is exactly what the close of the client's socket may not depend on.
+const OBSERVED_DELETES: [ObservedDelete; 6] = [
+    ObservedDelete {
+        case: "nothing read before the delete",
+        observations: 0,
+        queued: 0,
+        reported_first: false,
+    },
+    ObservedDelete {
+        case: "one answer of the read seam held across the delete",
+        observations: 1,
+        queued: 0,
+        reported_first: false,
+    },
+    ObservedDelete {
+        case: "three answers of the read seam held across the delete",
+        observations: 3,
+        queued: 0,
+        reported_first: false,
+    },
+    ObservedDelete {
+        case: "an answer held over one queued payload",
+        observations: 1,
+        queued: 1,
+        reported_first: false,
+    },
+    ObservedDelete {
+        case: "an answer held over a queued payload per queue slot",
+        observations: 1,
+        queued: PUSH_DEPTH,
+        reported_first: false,
+    },
+    ObservedDelete {
+        case: "reported over HTTP, then read and held",
+        observations: 2,
+        queued: 2,
+        reported_first: true,
+    },
+];
+
+/// The payload queued at `index` of a row's backlog, so a drained frame names which send it
+/// came from.
+fn queued_payload(index: usize) -> Vec<u8> {
+    format!("queued-{index}").into_bytes()
+}
+
+#[tokio::test]
+async fn the_delete_ends_the_serving_task_s_channel_whatever_a_caller_has_read() {
+    for row in OBSERVED_DELETES {
+        let case = row.case;
+        let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+        // `serving_end` is the task serving the client's socket: it writes what it reads here
+        // and closes that socket when this channel ends.
+        let (connection_id, mut serving_end) = live_connection(&engine, case);
+
+        for index in 0..row.queued {
+            let (status, code, message) =
+                post(&engine, &connection_id, queued_payload(index)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: queued payload {index} must be delivered, got {status} {code} \
+                 {message}"
+            );
+        }
+
+        if row.reported_first {
+            let (status, code, body) = addressed(&engine, "GET", &connection_id, Vec::new()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetConnection must report the open connection, got {status} \
+                 {code} {body}"
+            );
+        }
+
+        // What a caller READS, kept for the whole of the delete below.
+        let mut held = Vec::with_capacity(row.observations);
+        for index in 0..row.observations {
+            let observed = mgmt::state::connection(&*engine, &connection_id).unwrap_or_else(|| {
+                panic!("case {case:?}: read {index} must observe the open connection")
+            });
+            assert_eq!(
+                observed.delivered_count, row.queued as u64,
+                "case {case:?}: read {index} must report the {} deliveries made, got {}",
+                row.queued, observed.delivered_count
+            );
+            assert!(
+                !observed.ended,
+                "case {case:?}: read {index} must observe a connection that has not ended, got \
+                 {observed:?}"
+            );
+            held.push(observed);
+        }
+
+        let (status, code, message) = addressed(&engine, "DELETE", &connection_id, Vec::new()).await;
+        assert_eq!(
+            status, 204,
+            "case {case:?}: DeleteConnection must answer its modelled 204, got {status} {code} \
+             {message}"
+        );
+
+        // The serving task's own end: every payload still queued is there to be written, and
+        // then the channel ENDS — which is what has it write the close frame to the client.
+        let mut drained: Vec<Vec<u8>> = Vec::new();
+        loop {
+            let drained_so_far = drained.len();
+            let next = ::tokio::time::timeout(CHANNEL_END_DEADLINE, serving_end.recv())
+                .await
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "case {case:?}: the delete must end the channel the task serving the \
+                         socket reads, so that task closes the client's socket; after \
+                         {drained_so_far} payload(s) it is still open with {} read answer(s) \
+                         held",
+                        row.observations
+                    )
+                });
+            match next {
+                Some(payload) => drained.push(payload),
+                None => break,
+            }
+        }
+        assert_eq!(
+            drained.len(),
+            row.queued,
+            "case {case:?}: the serving task must still read the {} queued payload(s) before \
+             the channel ends, got {}",
+            row.queued,
+            drained.len()
+        );
+        for (index, payload) in drained.iter().enumerate() {
+            assert_eq!(
+                payload,
+                &queued_payload(index),
+                "case {case:?}: queued payload {index} must reach the serving task as it was \
+                 sent, got {:?}",
+                String::from_utf8_lossy(payload)
+            );
+        }
+
+        // What was read is still readable and still reports what it read: an observation is a
+        // value of the caller's, which is why holding it can hold nothing of the connection
+        // open.
+        for (index, observed) in held.iter().enumerate() {
+            assert_eq!(
+                observed.connection_id, connection_id,
+                "case {case:?}: read {index} must still name the connection it observed, got \
+                 {observed:?}"
+            );
+            assert_eq!(
+                observed.delivered_count, row.queued as u64,
+                "case {case:?}: read {index} must still report the {} deliveries it observed, \
+                 got {}",
+                row.queued, observed.delivered_count
+            );
+        }
+
+        // And the connection is gone: the registry holds nothing for it, and every operation
+        // addressing it answers the modelled 410.
+        assert!(
+            mgmt::state::connection(&*engine, &connection_id).is_none(),
+            "case {case:?}: the deleted connection's record must be gone from the registry"
+        );
+        for method in ["GET", "POST", "DELETE"] {
+            let (status, code, message) =
+                addressed(&engine, method, &connection_id, body_for(method)).await;
+            assert_eq!(
+                status, GONE_STATUS,
+                "case {case:?}: {method} after the delete must answer {GONE_STATUS}, got \
+                 {status} {code} {message}"
+            );
+        }
+
+        drop(held);
+    }
 }

@@ -190,11 +190,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Removing the entry IS the delete: the registry is the only record of the
         // connection, so a second delete of the same id finds nothing. The connection's own
-        // live socket is served by the task that holds the other end of its channel, so
-        // dropping the record is also what closes that socket. A connection that already
-        // ENDED is not one this call deletes — it stopped existing when its socket did, so
-        // the removal answers `false` for it and the 410 below is what every operation
-        // addressing it is told (`crate::state`).
+        // live socket is served by the task that holds the other end of its channel, and the
+        // record owns the ONLY sender of that channel (`crate::state::LiveSocket`, which no
+        // read of a record can copy out), so dropping the record here is also what closes
+        // that socket — whoever is holding what they read about the connection. A connection
+        // that already ENDED is not one this call deletes — it stopped existing when its
+        // socket did, so the removal answers `false` for it and the 410 below is what every
+        // operation addressing it is told (`crate::state`).
         let removed = state
             .lock()
             .remove_connection_at(&input.connection_id, addressed_at.as_deref());

@@ -1383,9 +1383,10 @@ async fn carry_frames<S>(
     // The connection EXISTS from here: it is registered in the registry the `@connections`
     // management API serves, with the ENDPOINT this api is reached at (so a `@connections`
     // call made at another api's endpoint does not address it) and the channel that makes a
-    // `PostToConnection` to it a real delivery over this socket. The registry holds the only
-    // sender, so a `DeleteConnection` that removes the record also ends this loop and closes
-    // the socket.
+    // `PostToConnection` to it a real delivery over this socket. The sender is handed over
+    // rather than kept, and the registry's record is the only holder of it (a read of that
+    // record copies what it reports, never the sender), so a `DeleteConnection` that removes
+    // the record also ends this loop and closes the socket.
     let endpoint = state.lock().websocket_transport.authority(&api_id);
     let registered = connections::open_connection(
         &registry,
@@ -1399,7 +1400,7 @@ async fn carry_frames<S>(
         },
         SystemTime::now(),
         endpoint,
-        Some(pushes),
+        Some(connections::LiveSocket::serving(pushes)),
     );
     if !registered {
         tracing::warn!(%api_id, %connection_id, "a minted ConnectionId was already registered");

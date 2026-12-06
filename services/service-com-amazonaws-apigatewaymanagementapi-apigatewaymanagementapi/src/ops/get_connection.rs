@@ -170,15 +170,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reached; see `crate::state`.
         let addressed_at = crate::state::addressed_at(ctx.parts());
 
-        // Clone the record out under the guard and release the guard before building
-        // the response. Nothing here writes: a report must not change what a later
-        // caller sees — not even to drop the record of a connection that has ended, which
-        // `connection_at` already reports as gone whether or not it is still held.
+        // Copy the three members this report RENDERS out under the guard and release the
+        // guard before building the response — the members, not the record: the record owns
+        // the connection's live socket, and the registry holding the only sender of it is
+        // what closes the client's socket when the connection is deleted, so a report that
+        // copied the whole record would keep a deleted connection's socket open for as long
+        // as it held the copy (`crate::state::Connection::observed`). Nothing here writes
+        // either: a report must not change what a later caller sees — not even to drop the
+        // record of a connection that has ended, which `connection_at` already reports as
+        // gone whether or not it is still held.
         let connection = state
             .lock()
             .connection_at(&input.connection_id, addressed_at.as_deref())
-            .cloned();
-        let Some(connection) = connection else {
+            .map(|connection| {
+                (
+                    connection.connected_at,
+                    connection.last_active_at,
+                    connection.identity.clone(),
+                )
+            });
+        let Some((connected_at, last_active_at, identity)) = connection else {
             // No open connection of that id at this endpoint: the id was never issued, it
             // was deleted, its socket has ended, or it belongs to another api — in each case
             // it "no longer exists" as far as this endpoint is concerned. Which of those it
@@ -189,9 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every member is read back off the stored record; none is generated here.
         Ok(GetConnectionOutput {
-            connected_at: Some(::aws_smithy_types::DateTime::from(connection.connected_at)),
-            last_active_at: Some(::aws_smithy_types::DateTime::from(connection.last_active_at)),
-            identity: Some(connection.identity),
+            connected_at: Some(::aws_smithy_types::DateTime::from(connected_at)),
+            last_active_at: Some(::aws_smithy_types::DateTime::from(last_active_at)),
+            identity: Some(identity),
         })
     }
 }

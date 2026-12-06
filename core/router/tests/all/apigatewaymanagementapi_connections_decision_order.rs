@@ -276,7 +276,7 @@ fn live_connection(
             },
             connected_at(),
             None,
-            Some(pushes),
+            Some(mgmt::state::LiveSocket::serving(pushes)),
         ),
         "case {case:?}: the connection {connection_id} must be opened on a live channel"
     );

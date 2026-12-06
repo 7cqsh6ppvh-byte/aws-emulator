@@ -204,13 +204,86 @@ pub fn addressed_at(parts: &::http::request::Parts) -> Option<String> {
 /// per-payload maximum, [`crate::ops::post_to_connection::MAX_DATA_BYTES`]).
 pub const CONNECTION_PUSH_DEPTH: usize = 64;
 
+/// The one sender of a LIVE connection's push channel: what a payload posted to that
+/// connection is handed to, and what the task serving the client's socket reads the other end
+/// of.
+///
+/// Deliberately NOT `Clone`, and owned by the registry alone. A client's socket is closed by
+/// the END of this channel, which is what the serving task sees when the last sender of it is
+/// dropped — so a second sender held anywhere else would be a connection the registry has
+/// deleted whose client still holds an open socket, and a delete that answered its modelled
+/// 204 without closing anything. A type that cannot be copied is what makes that
+/// unrepresentable: a caller that reads a connection gets an observation of its reportable
+/// fields ([`Connection::observed`]), which carries no way to write to the socket and no way
+/// to keep it open.
+#[derive(Debug)]
+pub struct LiveSocket(Sender<Vec<u8>>);
+
+impl LiveSocket {
+    /// The registry's handle on the socket a task is serving: the sender of the channel that
+    /// task reads, handed over by the data plane that completed the handshake and keeps no
+    /// copy of it ([`open_connection`]).
+    pub fn serving(pushes: Sender<Vec<u8>>) -> Self {
+        Self(pushes)
+    }
+
+    /// Whether the task serving this socket is GONE, so nothing can be written to the client
+    /// any more.
+    fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
+    /// Hand `payload` to the serving task without ever waiting: it is queued for the client,
+    /// or refused because the queue is full or the task is gone.
+    fn try_send(&self, payload: Vec<u8>) -> Result<(), TrySendError<Vec<u8>>> {
+        self.0.try_send(payload)
+    }
+}
+
+/// What an emulator-internal caller OBSERVES about a registered connection: a copy of every
+/// field of the record that reports something about the connection, and nothing that can
+/// write to its socket or keep it open.
+///
+/// The answer of the read seam ([`connection`]), and deliberately not the record itself: the
+/// record owns the one sender of the connection's push channel ([`LiveSocket`]), whose
+/// dropping is what closes the client's socket when the connection is deleted, so a read that
+/// copied the whole record would hand out a second sender and leave a deleted connection's
+/// socket open for as long as the reader kept the value.
+#[derive(Debug, Clone)]
+pub struct ConnectionObservation {
+    /// The `ConnectionId` the observed record is keyed by.
+    pub connection_id: String,
+    /// The observed record's `ConnectedAt`.
+    pub connected_at: SystemTime,
+    /// The observed record's `LastActiveAt`.
+    pub last_active_at: SystemTime,
+    /// The caller identity the connection was registered with.
+    pub identity: Identity,
+    /// The payloads the record retained when it was observed, in send order.
+    pub messages: Vec<Vec<u8>>,
+    /// How many payloads had been delivered to the connection in total.
+    pub delivered_count: u64,
+    /// How many bytes had been delivered to the connection in total.
+    pub delivered_bytes: u64,
+    /// The api ENDPOINT the connection was established at.
+    pub endpoint: Option<String>,
+    /// Whether the connection had already ENDED when it was observed
+    /// ([`Connection::has_ended`]).
+    pub ended: bool,
+}
+
 /// One registered WebSocket connection: everything the three modeled operations
 /// read or write about it.
 ///
 /// `identity` reuses the modeled `Identity` shape (`SourceIp` / `UserAgent`) rather
 /// than a second copy of those two members, so `GetConnection` returns the stored
 /// record instead of rebuilding it.
-#[derive(Debug, Clone)]
+///
+/// Deliberately NOT `Clone`: the record owns the connection's [`LiveSocket`], and that sole
+/// ownership is what the close of the client's socket rests on. A caller that wants to read
+/// what is held for a connection takes an observation of it instead
+/// ([`Connection::observed`]).
+#[derive(Debug)]
 pub struct Connection {
     /// The `ConnectionId` (`@httpLabel`) value this record is keyed by.
     pub connection_id: String,
@@ -260,7 +333,12 @@ pub struct Connection {
     /// this channel is written to the client's socket by the task serving it. Holding the
     /// only sender here is also what closes that socket when the connection is deleted —
     /// dropping the record drops the sender, and the serving task sees its channel end.
-    pub live: Option<Sender<Vec<u8>>>,
+    ///
+    /// That sole holding is an invariant the close rests on, so it is enforced rather than
+    /// stated: the field is private and [`LiveSocket`] is not `Clone`, so no read of a record
+    /// — in this crate or outside it — can copy the sender out and keep a deleted
+    /// connection's socket open.
+    live: Option<LiveSocket>,
 }
 
 /// Why a payload could not be handed to a connection's live socket.
@@ -300,7 +378,28 @@ impl Connection {
     /// emulator-internal registration seam, [`register_connection`]), which nothing is
     /// serving and nothing can therefore have stopped serving.
     pub fn has_ended(&self) -> bool {
-        self.live.as_ref().is_some_and(Sender::is_closed)
+        self.live.as_ref().is_some_and(LiveSocket::is_closed)
+    }
+
+    /// What a caller that READS this connection observes about it: a copy of every reportable
+    /// field, and nothing that writes to the client's socket or keeps it open.
+    ///
+    /// The whole of what leaves the registry on a read ([`connection`]). Its answer is a
+    /// value of its own, so a caller may hold it for as long as it likes: the connection's
+    /// [`LiveSocket`] stays where it belongs, and a `DeleteConnection` that drops the record
+    /// closes the client's socket whoever is holding an observation of it.
+    pub fn observed(&self) -> ConnectionObservation {
+        ConnectionObservation {
+            connection_id: self.connection_id.clone(),
+            connected_at: self.connected_at,
+            last_active_at: self.last_active_at,
+            identity: self.identity.clone(),
+            messages: self.messages.clone(),
+            delivered_count: self.delivered_count,
+            delivered_bytes: self.delivered_bytes,
+            endpoint: self.endpoint.clone(),
+            ended: self.has_ended(),
+        }
     }
 
     /// Hand `payload` to the task serving this connection's LIVE socket, or say why it could
@@ -404,6 +503,12 @@ impl ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState {
     /// A connection that has already ENDED is not one there was to forget: it stopped
     /// existing when its socket did, so this answers `false` for it — `GoneException`, the
     /// same answer every other operation gives for it — and its record goes all the same.
+    ///
+    /// Removing the record is also what CLOSES the client's socket: the record owns the one
+    /// sender of the connection's push channel, so dropping it here ends that channel and the
+    /// task serving the socket writes its close frame. Nothing a reader of the registry holds
+    /// can defer that, because a read copies what a record reports and never the record
+    /// ([`Connection::observed`]).
     pub fn remove_connection_at(
         &mut self,
         connection_id: &str,
@@ -592,7 +697,9 @@ pub fn serve_connections_at(
 /// This is the seam the WEBSOCKET data plane of the api that owns the connection calls when
 /// its handshake completes: it holds the api's records and this registry under the one
 /// shared engine, so it hands the channel over rather than registering an id nothing can
-/// deliver to. `endpoint` and `live` are `None` for the emulator-internal registration
+/// deliver to. Handing it OVER is the whole of it: `live` is a [`LiveSocket`], so the
+/// registry becomes the only holder of the connection's sender and the caller keeps no copy
+/// of it. `endpoint` and `live` are `None` for the emulator-internal registration
 /// ([`register_connection`]).
 ///
 /// Returns `true` when the connection was registered, and `false` without touching anything
@@ -605,7 +712,7 @@ pub fn open_connection(
     identity: Identity,
     connected_at: SystemTime,
     endpoint: Option<String>,
-    live: Option<Sender<Vec<u8>>>,
+    live: Option<LiveSocket>,
 ) -> bool {
     let connection_id = connection_id.into();
     if !is_well_formed_connection_id(&connection_id) {
@@ -655,8 +762,8 @@ pub fn registry<Eng: Send + Sync + 'static>(
     service_state(engine)
 }
 
-/// The registry's record for `connection_id`, cloned, or `None` when no such
-/// connection is registered.
+/// What the registry holds for `connection_id`, as an observation of its reportable fields
+/// ([`Connection::observed`]), or `None` when no such connection is registered.
 ///
 /// The read side of the seam: it is how an emulator-internal caller observes what
 /// `PostToConnection` delivered, since the service models no operation that returns
@@ -664,9 +771,18 @@ pub fn registry<Eng: Send + Sync + 'static>(
 /// the id, where the three modelled operations answer whether the connection EXISTS
 /// (`ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState::connection_at`), so
 /// an internal caller can still read the account of a connection that has since ended.
+///
+/// It copies what the record REPORTS and never the record itself, so holding its answer
+/// observes a connection without owning any part of it: the connection's one
+/// [`LiveSocket`] stays in the registry, which is what lets a `DeleteConnection` close the
+/// client's socket while a reader still holds what it read.
 pub fn connection<Eng: Send + Sync + 'static>(
     engine: &Eng,
     connection_id: &str,
-) -> Option<Connection> {
-    service_state(engine)?.lock().connections.get(connection_id).cloned()
+) -> Option<ConnectionObservation> {
+    service_state(engine)?
+        .lock()
+        .connections
+        .get(connection_id)
+        .map(Connection::observed)
 }
