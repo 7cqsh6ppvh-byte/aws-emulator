@@ -416,8 +416,8 @@ async fn the_flexible_family_publishes_what_its_share_of_the_host_allows() {
             reported_instance_type_list(case, &body, &["processorInfo", "supportedFeatures"]);
         assert_eq!(
             reported,
-            vec!["nested-virtualization"],
-            "case {case:?}: expected the processor feature the family publishes, got {reported:?}"
+            vec!["nested-virtualization", "metal-compatibility"],
+            "case {case:?}: expected the processor features the family publishes, got {reported:?}"
         );
         let reported = number(
             case,

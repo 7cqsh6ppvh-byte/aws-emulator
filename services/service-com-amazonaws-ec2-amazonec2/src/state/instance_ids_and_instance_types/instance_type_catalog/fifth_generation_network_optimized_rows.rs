@@ -281,7 +281,15 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     // takes the eight interfaces of thirty private addresses its own row of the "IP addresses
     // per network interface per instance type" table publishes rather than the four of fifteen
     // its step of the size ladder gives, and the sizes that hold the whole host take fifteen of
-    // fifty. The Elastic Fabric Adapter is offered on those whole-host sizes, which carry the
+    // fifty. The column of a size that shares the host is a burst CEILING, and what one card of
+    // such a size sustains under it is the published baseline of that size's own row — 3, 5, 10
+    // and 15 Gbps, the three widest of them 1.25 Gbps for each of the size's vCPUs and the
+    // narrowest published above that line, which no share of the host's 100 Gigabit over its 48
+    // vCPUs gives. Each
+    // interface of the three narrowest sizes is given the eight ENA queues this family's adapter
+    // publishes for a size that shares its host, and from the `3xlarge` up the adapter's full
+    // thirty-two. The Elastic Fabric Adapter is offered on those whole-host sizes, which carry
+    // the
     // family's whole network share, and on no size below them. The published hibernation
     // prerequisites name the general purpose families WITHOUT this capability letter, so no size
     // of this one is offered On-Demand hibernation whatever its memory. The published core
@@ -294,25 +302,33 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
     PublishedInstanceTypeFacts::of("m5zn.large")
         .ebs(800, 3_333, 3_170, 13_333)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(3.0, 25.0)
+        .ena_queues(M5ZN_NARROW_ENA_QUEUES)
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("m5zn.xlarge")
         // The sustained figure of this size is its share of the host's 19,000 Mbps and 80,000
         // IOPS, the integer bandwidth member reporting the whole Mbps of it.
-        .ebs(1_583, 6_667, 3_170, 13_333)
+        .ebs(1_564, 6_667, 3_170, 13_333)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(5.0, 25.0)
+        .ena_queues(M5ZN_NARROW_ENA_QUEUES)
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("m5zn.2xlarge")
         .cores_in_steps_of(2)
         .ebs(3_170, 13_333, 3_170, 13_333)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(10.0, 25.0)
+        .ena_queues(M5ZN_NARROW_ENA_QUEUES)
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("m5zn.3xlarge")
         .cores_in_steps_of(2)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(15.0, 25.0)
+        .ena_queues(M5ZN_FULL_ENA_QUEUES)
         .interfaces(8)
         .ipv4_per_interface(30)
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
@@ -321,6 +337,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .cores_in_steps_of(2)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .network("50 Gigabit")
+        .ena_queues(M5ZN_FULL_ENA_QUEUES)
         .processor("Intel", M5ZN_SUSTAINED_GHZ)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("m5zn.12xlarge")
@@ -330,6 +347,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .cores_all_at_once()
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network("100 Gigabit")
+        .ena_queues(M5ZN_FULL_ENA_QUEUES)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(1)
@@ -339,6 +357,7 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
         .ebs(19_000, 80_000, 19_000, 80_000)
         .ebs_attachments(31)
         .network("100 Gigabit")
+        .ena_queues(M5ZN_FULL_ENA_QUEUES)
         .interfaces(15)
         .ipv4_per_interface(50)
         .efa(1)
@@ -353,3 +372,14 @@ pub(super) static FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS:
 /// all-core turbo its specification page publishes, which is what
 /// `ProcessorInfo$SustainedClockSpeedInGhz` reports for every size of the family.
 const M5ZN_SUSTAINED_GHZ: f64 = 4.5;
+
+/// The ENA queues each interface of one of the three narrowest sizes of that family is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the published count of this
+/// family's adapter for a size that SHARES its host's network, which is the same count at each
+/// of those three sizes rather than a per-vCPU share.
+const M5ZN_NARROW_ENA_QUEUES: i32 = 8;
+
+/// And the count from the `3xlarge` up: the full queue count of that adapter, which the sizes
+/// holding a dedicated share of the host are given, and the bare metal size whose guest drives
+/// the adapter directly with them.
+const M5ZN_FULL_ENA_QUEUES: i32 = 32;

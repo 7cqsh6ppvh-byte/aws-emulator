@@ -33,6 +33,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .no_instance_store()
         .ipv4_per_interface(20)
         .network("Up to 12.5 Gigabit")
+        // The share of the host this size SUSTAINS under that ceiling: its vCPUs at the rate the
+        // family's first dedicated size publishes — 15 Gigabit across the 32 vCPUs of the
+        // `8xlarge` — truncated to the three decimals the published column carries, which the
+        // `Up to` of its own column does not name.
+        .network_bandwidth(0.937, 12.5)
         // Three interfaces of two queues each, and the two vCPUs of the size as the most one
         // interface may be given.
         .ena_queue_limits(6, 2)
@@ -51,6 +56,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .no_instance_store()
         .ipv4_per_interface(30)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.875, 12.5)
         .ena_queue_limits(16, 4)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -67,6 +73,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .no_instance_store()
         .ipv4_per_interface(30)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, 15.0)
         .ena_queue_limits(32, 8)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
@@ -83,6 +90,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_COMPUTE_INSTANCE_TYPE_FACTS: &[Publish
         .no_instance_store()
         .ipv4_per_interface(50)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, 15.0)
         .ena_queue_limits(64, 16)
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
