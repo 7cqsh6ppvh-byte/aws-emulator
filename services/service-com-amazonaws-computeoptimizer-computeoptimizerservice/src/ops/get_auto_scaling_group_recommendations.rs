@@ -280,21 +280,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `cpuVendorArchitectures` selects which candidate configurations are reported:
         // "when you specify AWS_ARM64 with a GetAutoScalingGroupRecommendations request,
         // Compute Optimizer returns recommendations that consist of Graviton instance
-        // types only".
+        // types only". A value outside the model's own `CpuVendorArchitecture` vocabulary is
+        // refused by the request walk before this handler runs, so what reaches here is a
+        // list of architectures.
         let requested_architectures: Vec<String> = input
             .recommendation_preferences
             .as_ref()
             .and_then(|preferences| preferences.cpu_vendor_architectures.clone())
             .unwrap_or_default();
-        if let Some(architecture) = requested_architectures
-            .iter()
-            .find(|value| !CPU_VENDOR_ARCHITECTURE_VALUES.contains(&value.as_str()))
-        {
-            return Err(invalid_parameter(format!(
-                "The value supplied for parameter recommendationPreferences is not valid: \
-                 {architecture} is not a CPU vendor architecture.",
-            )));
-        }
 
         // A page token names a boundary of the walk that minted it and of no other: it
         // carries the fingerprint of THIS operation and of the members that select this

@@ -27,6 +27,13 @@
 //! service that takes an identifier list, each with the identifier form its member
 //! documents, crossed with list lengths either side of the ceiling.
 //!
+//! The last suite of all is the other side of the same policy: the vocabulary of a modelled
+//! enum member is enforced ONCE, by the walk over this service's input schema, so no handler
+//! judges it a second time. It takes `RecommendationPreferences$cpuVendorArchitectures` — the
+//! one enum member several operations of this service read — and crosses every operation that
+//! carries it with the forms an undeclared value can take, and with each value the model does
+//! declare.
+//!
 //! The ceiling is a property of the REQUEST, not of what its entries turn out to name, so
 //! those suites also cross every reader with the FORMS its entries can take — well-formed
 //! identifiers, one identifier repeated, values of no identifier's form, identifiers of
@@ -37,6 +44,7 @@
 //! replacing it.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::CPU_VENDOR_ARCHITECTURE_VALUES;
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::MAX_REQUESTED_IDENTIFIERS;
 
 use crate::harness::{
@@ -583,6 +591,185 @@ async fn a_within_bound_list_is_still_judged_on_its_entries() {
              {body}"
         );
     }
+}
+
+/// One operation of this service that carries `recommendationPreferences`, with a request that
+/// is otherwise well-formed — every member its input declares `required` present and inside its
+/// own constraints — so the only thing a row varies is the architectures asked for. From the
+/// model: `RecommendationPreferences` is the input member of this service's three
+/// recommendation readers, its two projected-metrics readers and its three exports.
+fn architecture_surfaces() -> Vec<(&'static str, Value)> {
+    // Any well-formed window, since the refusal under test is decided before one is read.
+    let window = (1_700_000_000_i64, 1_700_086_400_i64);
+    let destination = json!({"bucket": "a-destination-bucket"});
+    vec![
+        ("GetAutoScalingGroupRecommendations", json!({})),
+        ("GetEC2InstanceRecommendations", json!({})),
+        ("GetRDSDatabaseRecommendations", json!({})),
+        (
+            "GetEC2RecommendationProjectedMetrics",
+            json!({
+                "instanceArn": nth_instance_arn(1),
+                "stat": "Maximum",
+                "period": 3_600,
+                "startTime": window.0,
+                "endTime": window.1,
+            }),
+        ),
+        (
+            "GetRDSDatabaseRecommendationProjectedMetrics",
+            json!({
+                "resourceArn": nth_database_arn(1),
+                "stat": "Maximum",
+                "period": 3_600,
+                "startTime": window.0,
+                "endTime": window.1,
+            }),
+        ),
+        (
+            "ExportAutoScalingGroupRecommendations",
+            json!({"s3DestinationConfig": destination}),
+        ),
+        (
+            "ExportEC2InstanceRecommendations",
+            json!({"s3DestinationConfig": destination}),
+        ),
+        (
+            "ExportRDSDatabaseRecommendations",
+            json!({"s3DestinationConfig": destination}),
+        ),
+    ]
+}
+
+/// `base` asking for `architectures` under `recommendationPreferences`.
+fn asking_for(base: &Value, architectures: &[&str]) -> Value {
+    let mut request = base.clone();
+    request["recommendationPreferences"] = json!({"cpuVendorArchitectures": architectures});
+    request
+}
+
+/// How this service states a refusal of a value outside this member's vocabulary: it names the
+/// input parameter at fault, as every refusal above does.
+const CPU_VENDOR_ARCHITECTURE_REFUSAL: &str = "Invalid Cpu Vendor Architectures.";
+
+/// A CPU vendor architecture the model does not declare is refused at the request boundary —
+/// same status, same class, same sentence — on every operation that carries the member, and a
+/// value the model DOES declare gets past it on every one of them. The vocabulary is therefore
+/// enforced in exactly one place: no handler re-checks it, and none can drift from the schema
+/// if the model's enum gains a value.
+#[tokio::test]
+async fn the_cpu_vendor_architecture_vocabulary_is_enforced_once_for_every_surface() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    let declared = CPU_VENDOR_ARCHITECTURE_VALUES
+        .first()
+        .copied()
+        .expect("the model declares at least one CPU vendor architecture");
+    // The forms a value outside the model's `CpuVendorArchitecture` enum takes — including one
+    // sitting AFTER a declared value, which is a list whose first entry is fine.
+    let undeclared: Vec<(&str, Vec<&str>)> = vec![
+        ("a near miss of a declared value", vec!["AWS_ARM32"]),
+        ("a declared value in the wrong case", vec!["aws_arm64"]),
+        ("a word of no vocabulary", vec!["Bicycle"]),
+        ("the empty string", vec![""]),
+        (
+            "an undeclared value after a declared one",
+            vec![declared, "Bicycle"],
+        ),
+    ];
+    // Each declared value on its own, and the whole vocabulary at once.
+    let mut declared_sets: Vec<Vec<&str>> = CPU_VENDOR_ARCHITECTURE_VALUES
+        .iter()
+        .map(|value| vec![*value])
+        .collect();
+    declared_sets.push(CPU_VENDOR_ARCHITECTURE_VALUES.to_vec());
+
+    for (operation, base) in architecture_surfaces() {
+        for (form, architectures) in &undeclared {
+            let case = format!("{operation} asking {architectures:?} ({form})");
+            let request = asking_for(&base, architectures);
+            let (status, body) = call(&router, operation, request.clone()).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {request} to be refused with 400, got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                MODELLED_BAD_INPUT,
+                "case {case:?}: expected {MODELLED_BAD_INPUT}, got {body}"
+            );
+            let message = body["message"].as_str().unwrap_or_default();
+            assert_eq!(
+                message, CPU_VENDOR_ARCHITECTURE_REFUSAL,
+                "case {case:?}: expected the refusal to state \
+                 {CPU_VENDOR_ARCHITECTURE_REFUSAL:?}, got {message:?}"
+            );
+        }
+
+        for architectures in &declared_sets {
+            let case = format!("{operation} asking {architectures:?}");
+            let request = asking_for(&base, architectures);
+            let (_status, body) = call(&router, operation, request.clone()).await;
+            let message = body["message"].as_str().unwrap_or_default();
+            assert_ne!(
+                message, CPU_VENDOR_ARCHITECTURE_REFUSAL,
+                "case {case:?}: a value the model declares must not be refused for this \
+                 member, got {body}"
+            );
+        }
+    }
+}
+
+/// The readers that need nothing else of a request ANSWER one asking for a declared
+/// architecture: the member reaches the handler and selects the options reported there, rather
+/// than being judged on the way in.
+#[tokio::test]
+async fn a_reader_answers_a_request_asking_for_a_declared_architecture() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    // (operation, the list member its answer carries)
+    let readers: [(&str, &str); 3] = [
+        (
+            "GetAutoScalingGroupRecommendations",
+            "autoScalingGroupRecommendations",
+        ),
+        ("GetEC2InstanceRecommendations", "instanceRecommendations"),
+        ("GetRDSDatabaseRecommendations", "rdsDBRecommendations"),
+    ];
+
+    for (operation, member) in readers {
+        for value in CPU_VENDOR_ARCHITECTURE_VALUES {
+            let case = format!("{operation} asking {value:?}");
+            let request = asking_for(&json!({}), &[value]);
+            let (status, body) = call(&router, operation, request.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {request} to be answered, got {status}: {body}"
+            );
+            assert!(
+                body[member].is_array(),
+                "case {case:?}: expected {member} to be a list, got {body}"
+            );
+        }
+    }
+
+    // Asking for a declared architecture TOGETHER with the identifier list the Auto Scaling
+    // group reader takes still reaches the handler, which reports that selection.
+    let request = asking_for(
+        &json!({"autoScalingGroupArns": [auto_scaling_group_arn("web-tier")]}),
+        &[CPU_VENDOR_ARCHITECTURE_VALUES[0]],
+    );
+    let (status, body) = call(&router, "GetAutoScalingGroupRecommendations", request.clone()).await;
+    assert_eq!(
+        status, 200,
+        "expected {request} to be answered, got {status}: {body}"
+    );
+    assert!(
+        body["autoScalingGroupRecommendations"].is_array(),
+        "expected autoScalingGroupRecommendations to be a list, got {body}"
+    );
 }
 
 /// The length bound is a property of the request, so it is answered before the account's
