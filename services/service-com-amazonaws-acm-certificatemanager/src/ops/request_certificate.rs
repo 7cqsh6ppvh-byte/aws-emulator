@@ -420,40 +420,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         });
 
-        // The key pair of a certificate a PRIVATE certificate authority will issue is
-        // minted HERE — before the store is locked, and on the blocking pool rather than on
-        // the async worker. Minting is CPU work whose cost the CALLER chooses with
-        // `KeyAlgorithm` (searching for RSA primes takes orders of magnitude longer than
-        // generating an EC key), so it runs where a long one cannot occupy a runtime worker
-        // and holds no lock while it runs: no other request of this service waits on the
-        // store for it, and the request's own timeout and the emulator's shutdown keep
-        // their yield point. The blocking pool is what bounds how many run at once. It is
-        // the same place `CreateCertificateAuthority` mints a CA's key pair, for the same
-        // reason.
-        //
-        // The pair is what the certification request published to the authority is over and
-        // what the certificate it signs then certifies, so it is minted once per request
-        // and never re-minted. A public request mints none: ACM's own authority signs
-        // nothing in this emulator.
-        let minted = match input.certificate_authority_arn {
-            Some(_) => {
-                let minting_key_algorithm = key_algorithm.clone();
-                let covered_names = names.clone();
-                ::tokio::task::spawn_blocking(move || {
-                    crate::state::mint_leaf_material(&minting_key_algorithm, &covered_names)
-                })
-                .await
-                // Only a panicking mint or a runtime that is shutting down answers here,
-                // neither of which this operation models an error for — so the refusal is
-                // the wrapper's, exactly as for a store this request cannot reach.
-                .map_err(|_| {
-                    crate::scaffolded::Scaffolded::validation(
-                        "the certificate's key pair could not be minted",
-                    )
-                })?
-            }
-            None => None,
+        // The name no evidence from this account could cover, for a PUBLIC request: the one
+        // ACM refuses up front ([`crate::state::first_unvalidatable_name_in`]). Read here,
+        // before the key pair below and with no store of this service held, because it
+        // decides whether a key pair is minted at all: a request ACM will never issue a
+        // certificate for needs none.
+        let unvalidatable_name = match input.certificate_authority_arn {
+            Some(_) => None,
+            None => crate::state::first_unvalidatable_name_in(&*self.engine, &names),
         };
+
+        // The key pair of the certificate this request creates is minted HERE — before the
+        // store is locked, and on the blocking pool rather than on the async worker.
+        // Minting is CPU work whose cost the CALLER chooses with `KeyAlgorithm` (searching
+        // for RSA primes takes orders of magnitude longer than generating an EC key), so it
+        // runs where a long one cannot occupy a runtime worker and holds no lock while it
+        // runs: no other request of this service waits on the store for it, and the
+        // request's own timeout and the emulator's shutdown keep their yield point. The
+        // blocking pool is what bounds how many run at once. It is the same place
+        // `CreateCertificateAuthority` mints a CA's key pair, for the same reason.
+        //
+        // The pair is what the certificate's public key is, so it is minted once per
+        // request and never re-minted. WHICH authority signs it is what the request names:
+        // a private CA is handed a certification request over the pair, while for a public
+        // request ACM's own authority signs the certificate itself when the issuance falls
+        // due ([`crate::state::mint_amazon_issued_key_pair`]), so the record holds the pair
+        // until then. A request ACM refuses up front mints no pair: it can never reach an
+        // issuance, so there is nothing for a key pair to be certified by.
+        let private_request = input.certificate_authority_arn.is_some();
+        let issuable = !private_request && unvalidatable_name.is_none();
+        let minting_key_algorithm = key_algorithm.clone();
+        let covered_names = names.clone();
+        let (minted, issuance_key_pair) = ::tokio::task::spawn_blocking(move || {
+            if private_request {
+                (
+                    crate::state::mint_leaf_material(&minting_key_algorithm, &covered_names),
+                    None,
+                )
+            } else if issuable {
+                (
+                    None,
+                    crate::state::mint_amazon_issued_key_pair(&minting_key_algorithm),
+                )
+            } else {
+                (None, None)
+            }
+        })
+        .await
+        // Only a panicking mint or a runtime that is shutting down answers here,
+        // neither of which this operation models an error for — so the refusal is
+        // the wrapper's, exactly as for a store this request cannot reach.
+        .map_err(|_| {
+            crate::scaffolded::Scaffolded::validation(
+                "the certificate's key pair could not be minted",
+            )
+        })?;
 
         // ONE instant answers the whole request: it materialises the outcomes the
         // clock already owes and dates the certificate this call creates.
@@ -538,7 +559,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // public DNS and — for a request naming a private certificate authority — that
         // authority's answer, before the record is built: it depends on every name the
         // certificate covers, not on the one `DomainName` named.
-        let outcome = validation_outcome(&*self.engine, &input, &names, minted, now);
+        let outcome = validation_outcome(&*self.engine, &input, unvalidatable_name, minted, now);
 
         let certificate = crate::state::Certificate {
             arn: arn.clone(),
@@ -616,16 +637,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             not_after: None,
             // No certificate authority has signed anything for this request yet, so
             // there is no PEM material to hand out: `GetCertificate` answers the
-            // documented "has not yet been issued" refusal until there is. A private
-            // request's material is already signed at this point, and the record takes it
-            // when the issuance the clock owes falls due
-            // ([`crate::state::Certificate::materialize_due`]) — not before, so a caller
-            // reading straight back still sees the request pending.
+            // documented "has not yet been issued" refusal until there is. The material
+            // arrives when the issuance the clock owes falls due
+            // ([`crate::state::Certificate::materialize_due`]) — a private request's is
+            // already signed at this point and the record takes it then, and a public
+            // request's is signed then by ACM's own authority, over the key pair minted
+            // above. Not before, so a caller reading straight back still sees the request
+            // pending.
             certificate_body: None,
             certificate_chain: None,
             // The key pair of a private certificate arrives with that same issuance; no
             // other certificate ACM requests has one at all.
             private_key: None,
+            // The pair ACM minted for this request, held until the issuance the clock owes
+            // it falls due and ACM's own authority signs the certificate over its public
+            // half. A private request's pair is already certified at this point, so the
+            // record carries it as the issuance's own material rather than here.
+            issuance_key_pair,
             tags,
             // The root hierarchy the request asked ACM to issue from, and the Extended
             // Key Usage profile such a certificate carries: both exist only for an
@@ -653,8 +681,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// How the validation of the certificate this request creates will resolve, as the
-/// request, the private certificate authority it may name and the public DNS it names
-/// domains in decide it.
+/// request, the private certificate authority it may name and `unvalidatable_name` — the
+/// name no evidence from this account could cover, which the handler read from the public
+/// DNS before it locked anything ([`crate::state::first_unvalidatable_name_in`]) — decide
+/// it.
 ///
 /// A request naming a `CertificateAuthorityArn` is answered by that authority: "if you
 /// are requesting a private certificate, domain validation is not required"
@@ -699,7 +729,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn validation_outcome<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     input: &RequestCertificateInput,
-    names: &[String],
+    unvalidatable_name: Option<String>,
     minted: Option<crate::state::MintedLeafMaterial>,
     now: std::time::SystemTime,
 ) -> crate::state::ValidationOutcome {
@@ -721,10 +751,9 @@ fn validation_outcome<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
             }
         };
     }
-    if let Some(unvalidatable_name) = crate::state::first_unvalidatable_name_in(engine, names) {
-        crate::state::ValidationOutcome::Failed { unvalidatable_name }
-    } else {
-        crate::state::ValidationOutcome::TimedOut
+    match unvalidatable_name {
+        Some(unvalidatable_name) => crate::state::ValidationOutcome::Failed { unvalidatable_name },
+        None => crate::state::ValidationOutcome::TimedOut,
     }
 }
 

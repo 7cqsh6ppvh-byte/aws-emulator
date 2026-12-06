@@ -48,7 +48,8 @@ use super::*;
 
 impl ComAmazonawsAcmCertificatemanagerState {
     /// Apply everything the clock already owes at `now`, resolving each pending DNS
-    /// validation against the DNS in `engine` first.
+    /// validation against the DNS in `engine` first, and publish what the certificates
+    /// this pass issued are SERVED from.
     ///
     /// This is the pass a handler that reads or acts on a CERTIFICATE makes: the
     /// published-CNAME lookup can only change a certificate record, so the ACME
@@ -57,7 +58,10 @@ impl ComAmazonawsAcmCertificatemanagerState {
     ///
     /// Resolving BEFORE materialising is what lets one call both observe the proof and
     /// report an issuance that had already fallen due: the proof fixes the instant, and
-    /// the pass behind it applies whatever that instant has already made due.
+    /// the pass behind it applies whatever that instant has already made due. The
+    /// publication comes LAST, because the issuance that pass applies is what creates the
+    /// material a service presenting the certificate reads
+    /// ([`Self::publish_serving_material`]).
     pub fn materialize_due_in<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -65,6 +69,7 @@ impl ComAmazonawsAcmCertificatemanagerState {
     ) {
         self.resolve_dns_validations(engine, now);
         self.materialize_due(now);
+        self.publish_serving_material(engine);
     }
 
     /// Resolve every pending DNS validation against the account's hosted zones.

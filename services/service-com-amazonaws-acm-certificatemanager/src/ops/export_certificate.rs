@@ -287,8 +287,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is the condition `RequestInProgressException` reports: "the certificate
             // request is in process and the certificate in your account has not yet been
             // issued". That is the record of a request ACM carried no issuance out for —
-            // a public certificate, whose authority signs nothing in this emulator, and a
-            // private one whose CA no Private CA store here holds — the same gap
+            // a private one whose CA no Private CA store here holds, and a certificate of
+            // a `KeyAlgorithm` this emulator mints no material under — the same gap
             // `GetCertificate` reports with the same modelled error and the same sentence
             // for the same record.
             return Err(ExportCertificateErrorModeled::RequestInProgressException(

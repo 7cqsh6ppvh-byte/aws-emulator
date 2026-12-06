@@ -562,6 +562,7 @@ impl ImportedCertificate {
             // own, held for the service that PRESENTS the certificate in the shared
             // material directory rather than on this record.
             private_key: None,
+            issuance_key_pair: None,
             tags,
             // An imported certificate is not one ACM issued from an Amazon N2 root
             // hierarchy, so neither member that "exists only for Amazon N2

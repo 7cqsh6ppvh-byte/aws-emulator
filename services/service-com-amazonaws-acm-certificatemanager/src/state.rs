@@ -109,12 +109,14 @@ mod leaf_key_material;
 mod private_ca;
 mod projections;
 mod public_delegation;
+mod public_issuance;
 
 pub use amazon_n2::*;
 pub use dns_validation::first_unvalidatable_name_in;
 pub use leaf_key_material::*;
 pub use private_ca::*;
 pub use projections::*;
+pub use public_issuance::*;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -1291,9 +1293,11 @@ pub struct Certificate {
     pub imported_at: Option<SystemTime>,
     /// "The serial number of the certificate" (`CertificateDetail$Serial` doc), which
     /// the certificate authority that signed it assigned, rendered as
-    /// [`serial_number`] renders one. `None` for a record this emulator holds no
-    /// signed certificate for — it signs none itself — and `Some` for an imported one,
-    /// read out of the X.509 body the import carried.
+    /// [`serial_number`] renders it. `None` for a record this emulator holds no
+    /// signed certificate for, and `Some` for one it does: a certificate an authority
+    /// signed for it — ACM's own (`public_issuance`) or the private CA a request named —
+    /// and an imported one, whose serial is read out of the X.509 body the import
+    /// carried.
     pub serial: Option<String>,
     pub not_before: Option<SystemTime>,
     pub not_after: Option<SystemTime>,
@@ -1301,11 +1305,14 @@ pub struct Certificate {
     /// stored it carried it, so a read reports the certificate itself rather than a
     /// re-encoding of what was parsed out of it.
     ///
-    /// `None` for a record no signed certificate exists for: this emulator operates no
-    /// certificate authority and signs nothing, so the only certificate material it
-    /// holds is the material a client imported. `GetCertificate` reports this member,
-    /// and answers the documented "has not yet been issued" refusal
-    /// ([`REQUEST_IN_PROGRESS_MESSAGE`]) while it is absent.
+    /// `None` for a record no signed certificate exists for — a request still waiting
+    /// on its validation, one that never issued, and one whose `KeyAlgorithm` this
+    /// emulator mints no material under. `GetCertificate` reports this member, and
+    /// answers the documented "has not yet been issued" refusal
+    /// ([`REQUEST_IN_PROGRESS_MESSAGE`]) while it is absent. For a certificate ACM
+    /// ISSUES it is the leaf ACM's own authority signed when the issuance fell due
+    /// (`public_issuance`), for a private one the leaf that CA signed, and for an
+    /// imported one the body the client brought.
     pub certificate_body: Option<String>,
     /// The PEM-encoded chain stored beside [`Self::certificate_body`] — "the
     /// certificate of the issuing CA and the intermediate certificates of any other
@@ -1316,16 +1323,29 @@ pub struct Certificate {
     /// certificate itself.
     pub certificate_chain: Option<String>,
     /// The private half of the key pair ACM minted for this certificate, for a
-    /// certificate ACM had a private certificate authority issue (`private_ca`). SECRET:
-    /// it is held for the one operation that hands it out — an export, which encrypts it
-    /// under the caller's own passphrase ([`passphrase_encrypted_pkcs8`]) — and
-    /// [`LeafPrivateKey`] keeps it out of every formatted record.
+    /// certificate ACM issued — through its own authority (`public_issuance`) or through
+    /// a private certificate authority (`private_ca`). SECRET: it is held for the
+    /// operations that need it — an export, which encrypts it under the caller's own
+    /// passphrase ([`passphrase_encrypted_pkcs8`]), and the serving material a service
+    /// presenting the certificate runs a handshake with — and [`LeafPrivateKey`] keeps it
+    /// out of every formatted record.
     ///
-    /// `None` for every other certificate: ACM's public authority signs no certificate in
-    /// this emulator, and the key of an imported one is the client's own, held in the
-    /// shared material directory the service presenting it reads
+    /// `None` for every other certificate: the key of an imported one is the client's
+    /// own, held in the shared material directory the service presenting it reads
     /// ([`certificate_key_material_directory`]).
     pub private_key: Option<LeafPrivateKey>,
+    /// The WHOLE key pair ACM minted for a certificate its own authority will issue,
+    /// held from the request that minted it until that issuance falls due and the
+    /// authority signs the certificate over its public half
+    /// ([`Certificate::sign_amazon_issued_material`]). SECRET, and
+    /// [`LeafKeyPair`]'s own `Debug` keeps the private half out of a formatted record.
+    ///
+    /// Behind an `Arc` because the record is cloned by every projection, and the pair is
+    /// minted ONCE: a second pair would not match the certificate already signed. `None`
+    /// for a certificate ACM mints no pair for — an imported one, a private request's
+    /// (whose pair is signed by that authority before the record is built) and one whose
+    /// `KeyAlgorithm` this emulator mints no material under.
+    pub issuance_key_pair: Option<::std::sync::Arc<LeafKeyPair>>,
     /// Tag key -> value, as `ListTagsForCertificate` reports them.
     pub tags: BTreeMap<String, String>,
     /// The `RootHierarchyType` ACM issued this certificate from — "the root hierarchy
@@ -1449,7 +1469,13 @@ impl Certificate {
         // more.
         self.pending_validation_email = None;
         match pending.outcome {
-            ValidationOutcome::Issued => self.issue(pending.due_at),
+            ValidationOutcome::Issued => {
+                self.issue(pending.due_at);
+                // ACM's own authority signs the certificate at the instant the issuance
+                // falls due, so the record holds the material a service presenting this
+                // certificate terminates a connection with (`public_issuance`).
+                self.sign_amazon_issued_material(pending.due_at);
+            }
             ValidationOutcome::IssuedPrivately(issuance) => {
                 self.issue_privately(pending.due_at, *issuance);
             }

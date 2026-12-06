@@ -34,15 +34,18 @@
 //! service that holds the certificate, and a certificate that service no longer holds stops
 //! serving new domains at once.
 //!
-//! WHERE a certificate is anchored is decided from the certificate MATERIAL whenever the
-//! account brought material in itself — a certificate imported into Certificate Manager and a
-//! server certificate uploaded to Identity and Access Management both carry the body and the
-//! chain the caller supplied — by building the X.509 path that material describes up to the
-//! public trust anchors ([`publicly_anchored`]), which is the same work a client does with the
-//! certificate a handshake presents it. The one certificate no material exists for is one
-//! Certificate Manager ISSUED, because this emulator operates no certificate authority and
-//! signs nothing; such a certificate is anchored exactly when that service issued it from its
-//! own PUBLIC authority rather than from a private one, which is what its record reports.
+//! WHERE a certificate is anchored is decided by its PROVENANCE first, and from the
+//! certificate MATERIAL for every certificate the account brought material in itself — a
+//! certificate imported into Certificate Manager and a server certificate uploaded to
+//! Identity and Access Management both carry the body and the chain the caller supplied — by
+//! building the X.509 path that material describes up to the public trust anchors
+//! ([`publicly_anchored`]), which is the same work a client does with the certificate a
+//! handshake presents it. A certificate Certificate Manager ISSUED is the one case that
+//! provenance alone decides: it is anchored exactly when that service issued it from its own
+//! PUBLIC authority rather than from a private one, which is what its record reports — the
+//! material such a certificate is served from is signed by that service's own authority
+//! inside this emulator, so no path built from it could ever reach a root a browser carries,
+//! and judging it by that material would refuse every certificate AWS itself issues.
 //!
 //! Nothing is refused on evidence that is not there: an ARN NEITHER service resolves anything
 //! for says nothing about the certificate, and leaves the pair to be created.
@@ -90,9 +93,9 @@ pub fn certificate_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
 /// for an ARN it resolves nothing for.
 ///
 /// A certificate the account IMPORTED is judged by the material the import carried, which is
-/// what a client would be presented; one that service ISSUED exists as no material here, and
-/// is anchored exactly when it came from that service's own public authority rather than from
-/// the private one its record names.
+/// what a client would be presented; one that service ISSUED from its own PUBLIC authority is
+/// anchored by that provenance, and one a PRIVATE authority issued is judged by the material
+/// that authority signed — which no public root anchors, exactly as a client would find.
 fn managed_certificate_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     domain_name: &str,
@@ -113,10 +116,14 @@ fn managed_certificate_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 
             covers: certificate.covers(domain_name),
         }
     };
-    let anchored = match held.material.as_deref() {
-        Some(body) => publicly_anchored(body, held.chain.as_deref()),
-        None => held.publicly_issued,
-    };
+    // The PROVENANCE decides which evidence anchors the certificate: a certificate that
+    // service issued from its own public authority is anchored by that fact, and everything
+    // else by the path its material builds.
+    let anchored = held.publicly_issued
+        || held
+            .material
+            .as_deref()
+            .is_some_and(|body| publicly_anchored(body, held.chain.as_deref()));
     if anchored && held.covers {
         return None;
     }
@@ -125,7 +132,8 @@ fn managed_certificate_refusal<Eng: ::std::marker::Send + ::std::marker::Sync + 
 
 /// What the service holding a certificate answers about it: the material it holds for the
 /// certificate (`None` for one it holds none of), the authorities offered with that material,
-/// whether that service ISSUED it publicly, and whether it covers the requested name.
+/// whether that service ISSUED it from its own public authority, and whether it covers the
+/// requested name.
 struct HeldCertificate {
     material: Option<String>,
     chain: Option<String>,

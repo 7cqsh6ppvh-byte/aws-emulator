@@ -157,6 +157,23 @@ impl LeafKeyPair {
         self.private_key
     }
 
+    /// The private half of a pair the record still HOLDS, for the two callers that need
+    /// it beside the pair: the record that takes it when ACM's own authority has signed
+    /// the certificate over the pair's public half, and the serving material a connection
+    /// terminated under that certificate is run with (`public_issuance`).
+    ///
+    /// SECRET, exactly as [`Self::into_private_key`] is: it is reached to run or publish a
+    /// handshake's key and for nothing else.
+    pub fn private_key(&self) -> &LeafPrivateKey {
+        &self.private_key
+    }
+
+    /// The `KeyAlgorithm` member this pair was minted for, which decides the X.509
+    /// signature algorithm a certificate over it is signed under.
+    pub fn key_algorithm(&self) -> &str {
+        &self.key_algorithm
+    }
+
     /// The PKCS#10 certification request ACM publishes this key pair in, as the PEM-framed
     /// DER a certificate authority takes (RFC 2986 section 4, RFC 7468 section 7).
     ///

@@ -81,6 +81,13 @@ pkcs1 = "0.7"
 # The SEC1 elliptic-curve private key structure, for matching an EC private key with
 # the certificate it was imported with.
 sec1 = "0.7"
+# Writes the X.509 certificate ACM's own authority signs for a request it has validated,
+# and the authority's own certificate: the maintained certificate generator this tree
+# mints a certificate with, driven over the key pair `aws-lc-rs` minted above so the
+# certificate certifies the key ACM holds.
+rcgen = "0.13"
+# The date-time type that generator states a certificate's validity bounds in.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -97,8 +104,8 @@ hex = { workspace = true }
 # TEST-ONLY.
 ring = "0.17"
 # Generates the real certificates and key pairs the import tests feed the service,
-# independently of the DER this crate reads.
-rcgen = "0.13"
+# independently of the DER this crate reads. Declared under `[dependencies]` above, which
+# the tests reach too.
 # The API Gateway V2 service, so one test can drive the cross-service flow a client
 # performs with an imported certificate: import it here, then build a regional custom
 # domain on the ARN this service answered. TEST-ONLY — nothing in `src/` reaches it.
