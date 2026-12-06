@@ -62,6 +62,9 @@
 //! [`imported_resources`]. An import of a TEST SET reads the CSV its specification names
 //! instead, and the set it creates is served out of `test_sets` — see [`test_sets`] and
 //! [`test_set_records`].
+//!
+//! The test execution slice is served out of `test_executions`: one record per test set
+//! execution, which is what `ListTestExecutions` reports back — see [`test_executions`].
 
 mod custom_vocabularies;
 mod export_archive;
@@ -70,6 +73,7 @@ mod import_archive;
 mod imported_resources;
 mod imports;
 mod prompt_defaults;
+mod test_executions;
 mod test_set_records;
 mod test_sets;
 
@@ -79,6 +83,7 @@ pub use exports::*;
 pub use import_archive::*;
 pub use imported_resources::*;
 pub use imports::*;
+pub use test_executions::*;
 pub use test_set_records::*;
 pub use test_sets::*;
 pub use prompt_defaults::{
@@ -875,6 +880,17 @@ pub const DEFAULT_RESOLUTION_STRATEGY: &str = "OriginalValue";
 /// service answers a resource it cannot find with exactly this text.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Failed to retrieve resource since it does not exist";
 
+/// What this control plane says when a listing is given a `nextToken` it did not issue.
+///
+/// Every paginated listing of this service hands out an opaque token
+/// ([`encode_page_token`]) and resolves it back against the order it was minted in, so a
+/// value that is not one of those tokens names no page: the modelled `ValidationException`
+/// ("One of the input parameters in your request isn't valid") is what the service answers,
+/// stated with this one sentence. Like [`RESOURCE_NOT_FOUND_MESSAGE`] it has no variable
+/// part — the rejected token is NOT echoed back — so every listing of this service refuses
+/// a token it did not issue with exactly this text.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The request contains an invalid next token";
+
 /// What the operations that CREATE, BUILD or UPDATE a resource inside another say when a
 /// request names a PARENT resource this control plane does not hold: the bot, bot
 /// version, locale, intent or slot type the resource has to hang off.
@@ -1406,6 +1422,11 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// [`TEST_SETS_PER_ACCOUNT_QUOTA`], so a caller cannot grow it past that. What a set
     /// holds and how it becomes usable is in [`TestSet`].
     pub test_sets: HashMap<String, TestSet>,
+    /// Every test set execution this emulator holds, keyed by the `testExecutionId` it
+    /// carries. An execution is recorded by the operation that STARTS one, so this map is
+    /// bounded by that writer and no read adds to it. What one holds, and why the store
+    /// holds none until that operation is served, is in [`TestExecution`].
+    pub test_executions: HashMap<String, TestExecution>,
     /// The custom vocabulary of each bot locale that holds one, keyed by [`bot_locale_key`].
     /// One locale holds at most one, so this map is bounded the way [`Self::bot_locales`] is
     /// and each vocabulary by [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases: a caller

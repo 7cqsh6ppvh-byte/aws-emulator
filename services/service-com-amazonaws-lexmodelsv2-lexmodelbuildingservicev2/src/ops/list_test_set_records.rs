@@ -179,10 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at, resolved against the same total order.
         let resume_at = match input.next_token.as_deref() {
             Some(token) => Some(cursor(token).ok_or_else(|| {
-                invalid(format!(
-                    "nextToken {token} is not a token this operation issued; restart the \
-                     listing"
-                ))
+                invalid(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string())
             })?),
             None => None,
         };

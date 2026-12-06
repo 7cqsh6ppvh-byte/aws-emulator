@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTestExecutions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTestExecutions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Serves the test set executions this account holds, out of [`crate::state`]: one summary
+//! per stored execution, ordered by the attribute the request asks to sort by and paged.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTestExecutions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every member of an entry is read off the stored record
+//! ([`crate::state::TestExecution::summary`]), so a listing reports what the store holds and
+//! nothing a read invented — an account that has started no execution lists none. The order
+//! is one of the modelled sortable attributes — the name of the test set the execution ran,
+//! or the instant the execution was created
+//! ([`crate::state::TEST_EXECUTION_SORT_ATTRIBUTES`]) — with the `testExecutionId` as the
+//! tiebreak, which keeps the order total and the `nextToken` paging stable across calls. A
+//! value outside a modelled enum, a `maxResults` outside the modelled range and a
+//! `nextToken` this operation did not issue are refused rather than reinterpreted.
+//!
+//! Reads only: nothing a later caller can observe changes because this listing was called.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +158,151 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTestExecutions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTestExecutionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTestExecutions"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTestExecutionsErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        // `sortBy` carries modelled enums, which the wire renders as plain strings: refuse
+        // a value outside the enum rather than silently ignoring it, the way the sibling
+        // listings of this service do. An absent `sortBy` orders by the first modelled
+        // attribute, ascending.
+        let mut by_test_set_name = true;
+        let mut descending = false;
+        if let Some(sort_by) = &input.sort_by {
+            if !crate::state::TEST_EXECUTION_SORT_ATTRIBUTES.contains(&sort_by.attribute.as_str()) {
+                return Err(invalid(format!(
+                    "sortBy.attribute must be one of [{}]; received {}",
+                    crate::state::TEST_EXECUTION_SORT_ATTRIBUTES.join(", "),
+                    sort_by.attribute
+                )));
+            }
+            if !crate::state::SORT_ORDERS.contains(&sort_by.order.as_str()) {
+                return Err(invalid(format!(
+                    "sortBy.order must be one of [{}]; received {}",
+                    crate::state::SORT_ORDERS.join(", "),
+                    sort_by.order
+                )));
+            }
+            by_test_set_name =
+                sort_by.attribute == crate::state::TEST_EXECUTION_SORT_ATTRIBUTES[0];
+            descending = sort_by.order == "Descending";
+        }
+        let page_size = match input.max_results {
+            Some(max_results) => usize::try_from(max_results)
+                .ok()
+                .filter(|size| (1..=crate::state::MAX_LIST_PAGE).contains(size))
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "maxResults must be between 1 and {}; received {max_results}",
+                        crate::state::MAX_LIST_PAGE
+                    ))
+                })?,
+            None => crate::state::MAX_LIST_PAGE,
+        };
+
+        let store = state.lock();
+        let mut page: Vec<(String, String, TestExecutionSummary)> = store
+            .test_executions
+            .values()
+            .map(|execution| {
+                (
+                    sort_key(execution, by_test_set_name),
+                    execution.test_execution_id.clone(),
+                    execution.summary(),
+                )
+            })
+            .collect();
+        // Ordered by the attribute asked for, with the `testExecutionId` as the tiebreak:
+        // that keeps the order total, which is what makes `nextToken` paging stable.
+        page.sort_by(|left, right| (&left.0, &left.1).cmp(&(&right.0, &right.1)));
+        if descending {
+            page.reverse();
+        }
+
+        if let Some(token) = input.next_token.as_deref() {
+            let Some(cursor) = parse_cursor(token) else {
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
+            };
+            let resume_at = page
+                .iter()
+                .position(|entry| at_or_after(entry, &cursor, descending))
+                .unwrap_or(page.len());
+            page.drain(..resume_at);
+        }
+
+        let next_token = if page.len() > page_size {
+            let remainder = page.split_off(page_size);
+            remainder.first().map(render_cursor)
+        } else {
+            None
+        };
+
+        Ok(ListTestExecutionsOutput {
+            test_executions: Some(page.into_iter().map(|(_, _, summary)| summary).collect()),
+            next_token,
+        })
     }
+}
+
+/// An entry's place in the total order being returned: the value of the attribute the
+/// request asked to sort by.
+///
+/// `CreationDateTime` is rendered as zero-padded nanoseconds since the epoch, so comparing
+/// the keys as text orders them the way comparing the instants does — the same rendering the
+/// sibling listings of this service sort an instant with.
+fn sort_key(execution: &crate::state::TestExecution, by_test_set_name: bool) -> String {
+    if by_test_set_name {
+        return execution.test_set_name.clone();
+    }
+    let since_epoch = execution
+        .creation_date_time
+        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{:030}", since_epoch.as_nanos())
+}
+
+/// The opaque `nextToken` that resumes a listing at `entry`: the entry's sort key and its
+/// `testExecutionId`, which is how the remainder is resolved against the same total order.
+fn render_cursor(entry: &(String, String, TestExecutionSummary)) -> String {
+    crate::state::encode_page_token(&format!("{}/{}", entry.0, entry.1))
+}
+
+/// The cursor a `nextToken` carries, or `None` when it is not a token this operation issued.
+///
+/// Neither a padded instant nor a `testExecutionId` can contain `/` (the modelled `Id`
+/// pattern allows only alphanumerics), and neither can a test set's name (the modelled
+/// `Name` pattern allows alphanumerics with single separators), so the pair is unambiguous.
+fn parse_cursor(token: &str) -> Option<(String, String)> {
+    let cursor = crate::state::decode_page_token(token)?;
+    let (key, id) = cursor.rsplit_once('/')?;
+    (!id.is_empty()).then(|| (key.to_string(), id.to_string()))
+}
+
+/// Does this entry sort at or after `cursor` in the order being returned?
+fn at_or_after(
+    entry: &(String, String, TestExecutionSummary),
+    cursor: &(String, String),
+    descending: bool,
+) -> bool {
+    let key = (entry.0.as_str(), entry.1.as_str());
+    let cursor = (cursor.0.as_str(), cursor.1.as_str());
+    if descending {
+        key <= cursor
+    } else {
+        key >= cursor
+    }
+}
+
+/// Refuse the request with the modelled `ValidationException` (HTTP 400).
+fn invalid(message: String) -> ListTestExecutionsError {
+    ListTestExecutionsErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
 }

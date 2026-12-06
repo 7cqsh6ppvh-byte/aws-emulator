@@ -285,9 +285,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entry at or after the cursor.
         if let Some(token) = input.next_token.as_deref() {
             let Some(cursor) = parse_cursor(token) else {
-                return Err(invalid(format!(
-                    "nextToken {token} is not a token this operation issued; restart the listing"
-                )));
+                return Err(invalid(
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                ));
             };
             let resume_at = page
                 .iter()
