@@ -35,9 +35,11 @@
 //! all), whether the check declares a GRACE PERIOD, the FORM the waiting program is written in
 //! (a shell program and the argument vector the runtime exec's), HOW LONG the wait names, how
 //! many CONTAINERS the task has and whether the one being read is the one declaring the check —
-//! plus the BOUNDARY, a task that declares no check at all, whose identical program this
-//! emulator's bound on one named wait does end (`state::wait_ceiling`, pinned by
-//! [`crate::container_wait_ceiling`]).
+//! plus the BOUNDARY, a task that declares no check at all, whose program of the same shape this
+//! emulator's bound on one named wait does end (`state::wait_ceiling` and the reading a container
+//! occupying a container instance's capacity takes,
+//! `state::hosted_capacity_wait_ceiling`, pinned by [`crate::container_wait_ceiling`] and
+//! [`crate::launched_capacity_reservation_series`]).
 //!
 //! Nothing here is asserted on the wall clock: each reading is waited for as a CONDITION, and the
 //! grace period of the first row is longer than the bound the boundary row's wait is held to, so
@@ -72,8 +74,9 @@ const RETRIES: i64 = 1;
 /// The `startPeriod` the grace-period row declares, inside the published range ("You can specify
 /// between 0 and 300 seconds").
 ///
-/// It is stated LONGER than the span this emulator holds one unmonitored named wait for — the cap
-/// `state::wait_ceiling` applies, which the boundary row below is held to — so a container that
+/// It is stated LONGER than the span this emulator holds the boundary row's unmonitored named
+/// wait for — the reading a container occupying a container instance's capacity takes of it
+/// (`state::hosted_capacity_wait_ceiling`, a third of the seconds named) — so a container that
 /// reports the verdict this period suppressed is a container that was still up long after an
 /// unmonitored one would have been read past its wait.
 const START_PERIOD_SECONDS: i64 = 30;
@@ -235,12 +238,17 @@ fn rows() -> Vec<Row> {
             monitored: true,
         },
         Row {
-            // The BOUNDARY: the same program with NO check anywhere in the revision. Nothing
-            // monitors this task, so this emulator's bound on one named wait applies and the
-            // program is read past it to its own end — the one thing that earns a stop.
+            // The BOUNDARY: a program of the same shape with NO check anywhere in the revision.
+            // Nothing monitors this task, so this emulator's bound on one named wait applies and
+            // the program is read past it to its own end — the one thing that earns a stop. The
+            // wait it names is the one whose bound this suite's own budget can observe: the
+            // container occupies a container instance's capacity, so its bound is stated in the
+            // periods that capacity is published over
+            // (`state::hosted_capacity_wait_ceiling`), which a wait of minutes would put far
+            // beyond this suite.
             case: "the same program in a task that declares no check at all",
             family: "unmonitoredwait",
-            containers: json!([container("app", json!(["sh", "-c", "sleep 900"]), Value::Null)]),
+            containers: json!([container("app", json!(["sh", "-c", "sleep 60"]), Value::Null)]),
             read: "app",
             reaches: UNKNOWN,
             others: &[],

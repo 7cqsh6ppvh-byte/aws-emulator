@@ -1061,6 +1061,39 @@ pub(crate) fn emulator_with_ec2() -> MultiServiceRouter {
     router
 }
 
+/// A router carrying this service, the Amazon EC2 service, Amazon EC2 Auto Scaling AND
+/// CloudWatch over ONE shared engine — the four stores a series published for capacity an
+/// Auto Scaling group LAUNCHED is read across, mounted the way the production router mounts
+/// them, holding the Amazon VPC subnets an `awsvpc` placement of these suites names
+/// ([`seed_awsvpc_subnets`]).
+///
+/// The ONE such harness of these suites: a suite about what a cluster whose capacity Amazon
+/// ECS acquired itself publishes needs the machines to come from Amazon EC2's own API, the
+/// group from Auto Scaling's, and the datapoints read back through CloudWatch's.
+pub(crate) fn emulator_with_ec2_and_cloudwatch() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    seed_awsvpc_subnets(&engine);
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(
+        service_com_amazonaws_ecs_amazonec2containerservicev20141113::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_autoscaling_autoscaling_2011_01_01::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
+        service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_ec2_amazonec2::EmulatedService::new(engine));
+    router
+}
+
 /// One `awsJson1_1` call to the Amazon ECR service, returning its parsed body. An image an
 /// ECS pull resolves is pushed through ECR's OWN API, never written into a store by hand.
 pub(crate) async fn ecr(

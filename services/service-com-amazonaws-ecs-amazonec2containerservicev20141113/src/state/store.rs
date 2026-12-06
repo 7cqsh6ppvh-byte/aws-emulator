@@ -4167,13 +4167,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         region: &str,
         now: SystemTime,
     ) {
-        let awaiting_capacity = awaits_provisioned_capacity(
-            placement
-                .capacity_provider_name
-                .as_deref()
-                .and_then(|name| self.capacity_providers.get(name)),
-            self.placeable_container_instances(&service.cluster_name),
-        );
+        let awaiting_capacity_provider = placement
+            .capacity_provider_name
+            .as_deref()
+            .and_then(|name| self.capacity_providers.get(name))
+            .cloned();
         // The group every task of a service belongs to, which is what a `distinctInstance`
         // constraint caps at one task per container instance
         // ([`super::requires_distinct_instances`]).
@@ -4218,6 +4216,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     policy,
                 )
             };
+        // Whether the capacity this placement needs still has to be ACQUIRED: a task no host
+        // of the cluster took, routed through a provider whose managed scaling Amazon ECS runs,
+        // is parked until that capacity registers ([`awaits_provisioned_capacity`]).
+        let awaiting_capacity = awaits_provisioned_capacity(
+            awaiting_capacity_provider.as_ref(),
+            container_instance_arn.is_some(),
+        );
         // A placement that takes a container instance of the cluster and found none with
         // room for the task is not made at all: the task would have no host to run on, and
         // the scheduler comes back for it when capacity frees up or more registers

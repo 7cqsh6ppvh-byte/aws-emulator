@@ -461,25 +461,30 @@ pub fn managed_scaling_enabled(provider: &CapacityProviderRecord) -> bool {
         == Some(MANAGED_SCALING_ENABLED)
 }
 
-/// Whether a task routed through `provider` still has to have capacity ACQUIRED for it
-/// before Amazon ECS can place it, given the `placeable_instances` its cluster holds — the
-/// container instances a placement can be made on at all
-/// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::placeable_container_instances`]).
+/// Whether a task routed through `provider` that NO container instance of its cluster took
+/// (`hosted` being false) still has to have capacity ACQUIRED for it before Amazon ECS can
+/// place it.
 ///
 /// It is the accepted half of [`needs_registered_capacity_now`]: an Auto Scaling group
 /// provider whose managed scaling Amazon ECS runs ("Amazon ECS manages the scale-in and
 /// scale-out actions of the Auto Scaling group") turns a placement into one ECS can
 /// satisfy by adding capacity, and until that capacity is registered as a container
 /// instance there is nothing to place the task ON. Such a task is accepted but not placed,
-/// which is what [`STATUS_PROVISIONING`] reports; a cluster that already holds capacity a
-/// placement can use places the task now, and a provider that names no Auto Scaling group of
-/// this account (a predefined Fargate provider, a managed-instances provider) acquires no
-/// container instance for this cluster, so neither parks a task.
+/// which is what [`STATUS_PROVISIONING`] reports; a provider that names no Auto Scaling group
+/// of this account (a predefined Fargate provider, a managed-instances provider) acquires no
+/// container instance for this cluster, so it parks no task.
+///
+/// What decides it is whether a host took THIS task — not how many container instances the
+/// cluster holds: a cluster whose hosts are all full has nothing to place the task on in
+/// exactly the same way as one that holds none, and Amazon ECS answers both by adding
+/// capacity, which is also why such a task raises the reservation its provider is scaled on
+/// ([`super::capacity_provider_reservation_series`]). A placement a host DID take is placed
+/// now and waits for nothing.
 pub fn awaits_provisioned_capacity(
     provider: Option<&CapacityProviderRecord>,
-    placeable_instances: usize,
+    hosted: bool,
 ) -> bool {
-    placeable_instances == 0
+    !hosted
         && provider.is_some_and(|provider| {
             provider.auto_scaling_group_provider.is_some()
                 && !needs_registered_capacity_now(provider)

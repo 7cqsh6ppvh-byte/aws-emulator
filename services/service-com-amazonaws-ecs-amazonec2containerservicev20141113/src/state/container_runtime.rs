@@ -313,6 +313,10 @@ pub struct ContainerLaunch {
     /// it through, which is read for that check's own readings rather than for the end of its
     /// containers' programs ([`ContainerShell::monitored_by_a_health_check`]).
     monitored_by_a_health_check: bool,
+    /// Whether the task this container belongs to is placed ON a container instance of its
+    /// cluster, so this container is OCCUPYING that host's capacity while it runs
+    /// ([`ContainerShell::holding_a_hosts_capacity`]).
+    holds_a_hosts_capacity: bool,
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -680,6 +684,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .containers
                         .iter()
                         .any(|container| container.health.is_some()),
+                    // And whether it is placed on a container instance of its cluster: such a
+                    // container occupies that host's capacity for as long as it runs, and what
+                    // a client reads it for is the share of the host it holds rather than the
+                    // end of its program.
+                    holds_a_hosts_capacity: task.container_instance_arn.is_some(),
                 });
             }
             for started in started {
@@ -1234,6 +1243,12 @@ async fn run_container<Eng: Send + Sync + 'static>(
     }
     if launch.monitored_by_a_health_check {
         shell = shell.monitored_by_a_health_check();
+    }
+    // And whether it is occupying a container instance's capacity, which is watched over whole
+    // published periods and so takes the ceiling stated in those
+    // ([`ContainerShell::holding_a_hosts_capacity`]).
+    if launch.holds_a_hosts_capacity {
+        shell = shell.holding_a_hosts_capacity();
     }
     let outcome = shell.run(program).await;
     // What is known about the run beside the status it ended with: the kill the runtime made,

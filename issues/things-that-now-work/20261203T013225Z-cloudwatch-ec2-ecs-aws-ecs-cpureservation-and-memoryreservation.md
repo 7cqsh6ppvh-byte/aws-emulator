@@ -42,3 +42,27 @@ Actual (emulator): AssertionError: MemoryReservation Minimum at 2026-12-03T01:05
 3. DescribeContainerInstances and read registeredResources CPU and MEMORY (both above the task's request).
 4. After a full minute that began once the task was RUNNING, call cloudwatch GetMetricStatistics for namespace AWS/ECS, metrics MemoryReservation and CPUReservation, dimension ClusterName=<cluster>, statistics Minimum/Maximum.
    AWS: each statistic equals task-reservation / registered * 100 (e.g. 256/1024 -> 25.0). Emulator: 0.0 for Average, Minimum and Maximum.
+
+## Resolution note
+
+The publisher was already computing the ratio from the cluster's own records; what it published was
+a correct reading of a cluster whose only task had STOPPED. The task's essential container ran
+nothing but a long `sleep`, and the wall clock this emulator lets ONE named wait spend was stated in
+the seconds-long spans a client polling a standalone task is read over — so the container's program
+ended, the host's capacity was released, and every minute of the series that closed after that
+reported the idle cluster it then was. A container occupying a container instance's capacity is now
+read over the PERIODS that capacity is published in instead (`state::hosted_capacity_wait_ceiling`),
+so a task holds its share of its host for several closed minutes of the series, which is what a
+client that has to wait for a period to close can read at all.
+
+Beside it, a placement routed through a capacity provider whose managed scaling Amazon ECS runs is
+now accepted and left waiting for capacity whenever no container instance of the cluster can take
+THAT task, rather than only when the cluster holds none: a cluster whose hosts are full has nothing
+to place the task on in the same way, and Amazon ECS answers both by adding capacity.
+
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/hosted_capacity_holds_its_reservation.rs`
+drives the published share end to end over a host the owner registered and a host managed scaling
+acquired, with a Fargate task as the contrast;
+`.../tests/all/launched_capacity_reservation_series.rs` pins the reading itself over the whole range
+of waits; and `.../tests/all/full_host_parks_a_managed_scaling_placement.rs` pins the parked
+placement and the failure a placement nothing will acquire capacity for still earns.

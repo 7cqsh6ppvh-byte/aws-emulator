@@ -1105,13 +1105,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // reports, and no start is owed until it has. A placement onto capacity that
             // already exists is `PENDING` with its start owed by the clock — unless it has to
             // be given an interface first, which is a step of its own
-            // ([`crate::state::placement_schedule`]).
-            let awaiting_capacity = crate::state::awaits_provisioned_capacity(
-                provider
-                    .as_deref()
-                    .and_then(|name| guard.capacity_providers.get(name)),
-                guard.placeable_container_instances(&cluster_name),
-            );
+            // ([`crate::state::placement_schedule`]). Decided below, once the host this task
+            // takes is known: what such a provider has to acquire capacity for is a task NO
+            // host of the cluster took.
+            let provider_record = provider
+                .as_deref()
+                .and_then(|name| guard.capacity_providers.get(name))
+                .cloned();
             // `Task$launchType` is "The infrastructure where your task runs on": the launch
             // type this run named, else the infrastructure the capacity provider that placed
             // the task binds onto — a placement through either of the Fargate providers runs
@@ -1136,6 +1136,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &policy,
                 ),
             };
+            let awaiting_capacity = crate::state::awaits_provisioned_capacity(
+                provider_record.as_ref(),
+                container_instance_arn.is_some(),
+            );
             // A task of this run that no container instance can take is NOT placed: "if your
             // cluster doesn't have any registered container instances with the required CPU
             // units available, the task fails", and what it earns instead is what
