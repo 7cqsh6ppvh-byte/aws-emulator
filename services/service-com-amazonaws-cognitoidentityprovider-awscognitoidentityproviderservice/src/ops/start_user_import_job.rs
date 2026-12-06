@@ -10,7 +10,10 @@
 //! `InProgress` move due a moment later and its terminal status (`Succeeded`, or
 //! `Failed` for a file this pool's import cannot read) due a moment after that,
 //! with `ImportedUsers`, `SkippedUsers`, `FailedUsers` and `CompletionMessage`
-//! reporting that run. Only a job that was created and not yet started can be
+//! reporting that run. What the run did to each LINE of the file is logged through
+//! the role the job carries, into the log group this pool's import results are
+//! vended under ([`crate::state::deliver_user_import_log`]). Only a job that was
+//! created and not yet started can be
 //! started, so a job in any other status — including one the clock has `Expired`,
 //! which "can't be started" (`UserImportJobType.Status`) — is refused with
 //! `PreconditionNotMetException`, as is one whose CSV file was never uploaded to
@@ -230,16 +233,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // release this service's store between them, and the job records what the
         // run did ([`crate::state::run_user_import`]). Rendered from the stored
         // record, so the response is exactly what a later read sees.
-        let rendered = crate::state::run_user_import(
+        let run = crate::state::run_user_import(
             &state,
             &input.user_pool_id,
             &input.job_id,
             accepted,
             now,
         )
+        .await
+        .ok_or_else(|| job_not_found(&input.job_id))?;
+        // What the run did to each LINE of the file, logged through the role the job
+        // carries, into the log group this pool's import results are vended under
+        // ([`crate::state::deliver_user_import_log`]): the job itself reports only the
+        // three counters, so the per-row outcome is readable nowhere else. Awaited with
+        // no state guard held, and best effort — the rows are already placed.
+        crate::state::deliver_user_import_log(
+            ctx,
+            &run.log_region,
+            &run.log_group,
+            &run.log_stream,
+            &run.records,
+        )
         .await;
         Ok(StartUserImportJobOutput {
-            user_import_job: Some(rendered.ok_or_else(|| job_not_found(&input.job_id))?),
+            user_import_job: Some(run.job),
         })
     }
 }

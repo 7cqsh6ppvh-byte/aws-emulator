@@ -62,6 +62,9 @@ mod user_import;
 /// The CloudWatch Logs role a user import job runs under, and whether this
 /// service can take it on.
 mod user_import_role;
+/// What a user import job reports about each line of the file it read, and the
+/// log group of the pool those reports are delivered into.
+mod user_import_logs;
 /// The object store address a user import job publishes its CSV file to, and the
 /// file an import reads back out of it.
 mod user_import_upload;
@@ -186,6 +189,7 @@ pub use software_tokens::*;
 pub use token_validity::*;
 pub use tokens::*;
 pub use user_import::*;
+pub use user_import_logs::*;
 pub use user_import_role::*;
 pub use user_import_upload::*;
 pub use user_pool::*;

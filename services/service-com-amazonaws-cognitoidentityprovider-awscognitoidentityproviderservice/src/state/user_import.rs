@@ -18,6 +18,10 @@
 //! trailing newline are read the way every other reader of that format reads
 //! them rather than by a split written here.
 //!
+//! What the run did to each INDIVIDUAL row is reported where the job's own role says it
+//! belongs — the pool's import log group ([`super::user_import_logs`]) — because the job
+//! itself carries only the three counters and a one-word `CompletionMessage`.
+//!
 //! The run is BOUNDED and INTERRUPTIBLE, because both the file and the pool are
 //! the caller's to grow: the records one run reads are capped at
 //! [`MAX_USER_IMPORT_CSV_ROWS`] (an import cannot place more users than the pool
@@ -200,8 +204,33 @@ pub fn begin_user_import(
     Ok(AcceptedImport { template, csv })
 }
 
+/// What one finished run of a job's import leaves behind: the stored job as every read
+/// of it renders it, and the per-line reports the job logs through its CloudWatch Logs
+/// role, with the group and the Region they are delivered into.
+///
+/// The reports travel OUT of the run rather than being written from inside it, because
+/// the delivery awaits another service and the run holds this service's store
+/// ([`super::deliver_user_import_log`]).
+#[derive(Debug)]
+pub struct ImportRun {
+    /// The job as it now stands, rendered from what is stored.
+    pub job: UserImportJobType,
+    /// The log group of the pool whose users were imported
+    /// ([`super::user_import_log_group`]).
+    pub log_group: String,
+    /// The stream of that group this job's own reports belong in
+    /// ([`super::user_import_log_stream`]).
+    pub log_stream: String,
+    /// The Region that group lives in: the pool's own, which is where its vended logs
+    /// are delivered.
+    pub log_region: String,
+    /// One report per data line of the file, in the order the file carries them.
+    pub records: Vec<String>,
+}
+
 /// Run the import `accepted` into the pool `user_pool_id` and record what it did
-/// on the job `job_id`, answering the stored job as every read of it renders it.
+/// on the job `job_id`, answering the stored job as every read of it renders it,
+/// beside the per-line reports the job logs about that run ([`ImportRun`]).
 ///
 /// The file is PARSED with no store lock held, and its rows are placed in passes of
 /// [`IMPORT_ROWS_PER_PASS`], each taking and releasing the store and handing the
@@ -214,16 +243,26 @@ pub async fn run_user_import(
     job_id: &str,
     accepted: AcceptedImport,
     now: SystemTime,
-) -> Option<UserImportJobType> {
+) -> Option<ImportRun> {
     let AcceptedImport { template, csv } = accepted;
     let ParsedImport { columns, rows } = parse_import_file(&template, &csv);
     let mut outcome = ImportOutcome::default();
+    // One report per data line of the file, in the order the file carries them: the row
+    // is counted and reported by the same reading of it, so the counters the job renders
+    // and the lines it logs can never disagree.
+    let mut records: Vec<String> = Vec::with_capacity(rows.len());
     match columns {
         // The header is not this pool's, so no row of the file can be placed —
         // and each record behind it is a user that could not be imported.
         None => {
             outcome.header_unreadable = true;
             outcome.failed_users = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+            for row in &rows {
+                records.push(user_import_log_record(
+                    row.line,
+                    &RowOutcome::Failed(RowFailure::UnreadableHeader),
+                ));
+            }
         }
         Some(columns) => {
             for pass in rows.chunks(IMPORT_ROWS_PER_PASS) {
@@ -231,17 +270,19 @@ pub async fn run_user_import(
                     let mut guard = state.lock();
                     let pool = guard.pool_mut(user_pool_id)?;
                     for row in pass {
-                        match place_row(pool, &columns, row, now) {
-                            RowResult::Imported => {
+                        let placed = place_row(pool, &columns, &row.values, now);
+                        match &placed {
+                            RowOutcome::Imported => {
                                 outcome.imported_users = outcome.imported_users.saturating_add(1);
                             }
-                            RowResult::Skipped => {
+                            RowOutcome::Skipped => {
                                 outcome.skipped_users = outcome.skipped_users.saturating_add(1);
                             }
-                            RowResult::Failed => {
+                            RowOutcome::Failed(_) => {
                                 outcome.failed_users = outcome.failed_users.saturating_add(1);
                             }
                         }
+                        records.push(user_import_log_record(row.line, &placed));
                     }
                 }
                 // The store is released above, and the executor is handed back
@@ -251,12 +292,21 @@ pub async fn run_user_import(
         }
     }
     let mut guard = state.lock();
-    let job = guard
-        .pool_mut(user_pool_id)?
-        .user_import_jobs
-        .get_mut(job_id)?;
+    let pool = guard.pool_mut(user_pool_id)?;
+    // Where this pool's import results are vended, read off the stored pool, so the group
+    // a job delivers into and the group a client reads the pool's imports from are one.
+    let log_group = user_import_log_group(&pool.id, &pool.name);
+    let log_region = pool.region.clone();
+    let job = pool.user_import_jobs.get_mut(job_id)?;
     job.record_import(outcome);
-    Some(job.to_user_import_job_type(now))
+    let log_stream = user_import_log_stream(&job.job_id, &job.job_name);
+    Some(ImportRun {
+        job: job.to_user_import_job_type(now),
+        log_group,
+        log_stream,
+        log_region,
+        records,
+    })
 }
 
 /// The file one run will place: the columns its header row names — `None` when the
@@ -264,7 +314,15 @@ pub async fn run_user_import(
 /// [`MAX_USER_IMPORT_CSV_ROWS`] of them.
 struct ParsedImport {
     columns: Option<Vec<String>>,
-    rows: Vec<Vec<String>>,
+    rows: Vec<ImportRow>,
+}
+
+/// One data record of the file: the LINE of the file it arrived on, which is what the
+/// job's report about it names ([`FIRST_IMPORT_DATA_LINE`]), and the values its columns
+/// carry.
+struct ImportRow {
+    line: usize,
+    values: Vec<String>,
 }
 
 /// Read `csv` against the pool's import `template`, with no store lock held.
@@ -299,25 +357,23 @@ fn parse_import_file(template: &[String], csv: &[u8]) -> ParsedImport {
             rows: Vec::new(),
         };
     };
-    let rows: Vec<Vec<String>> = records
+    let rows: Vec<ImportRow> = records
         .take(MAX_USER_IMPORT_CSV_ROWS)
-        .filter_map(Result::ok)
-        .map(|record| record.iter().map(str::to_string).collect())
+        // The position behind the header row is what the file's own line numbering is
+        // read off, counted BEFORE a record this reader could not read is dropped, so a
+        // malformed line does not shift the numbers of the lines behind it.
+        .enumerate()
+        .filter_map(|(behind_header, record)| {
+            record.ok().map(|record| ImportRow {
+                line: behind_header.saturating_add(FIRST_IMPORT_DATA_LINE),
+                values: record.iter().map(str::to_string).collect(),
+            })
+        })
         .collect();
     ParsedImport {
         columns: import_columns(template, &header),
         rows,
     }
-}
-
-/// What one data row of the file earned.
-enum RowResult {
-    /// The row became a user of the pool.
-    Imported,
-    /// The pool already holds the user the row names.
-    Skipped,
-    /// The row is not one this pool can place.
-    Failed,
 }
 
 /// The columns the header row names, in the order the file carries them, or `None`
@@ -339,7 +395,9 @@ fn import_columns(template: &[String], header: &::csv::StringRecord) -> Option<V
     seen.contains(CSV_USERNAME_COLUMN).then_some(columns)
 }
 
-/// Place one data row of the file as a user of `pool`, and report what it earned.
+/// Place one data row of the file as a user of `pool`, and report what it earned
+/// ([`RowOutcome`]), a row that could not be placed naming the reason it could not
+/// ([`RowFailure`]) — which is what the job's report about that line states.
 ///
 /// * the value under [`CSV_USERNAME_COLUMN`] is the name to create the user under,
 ///   and the value under each attribute column is stored as that attribute, blank
@@ -359,7 +417,7 @@ fn place_row(
     columns: &[String],
     row: &[String],
     now: SystemTime,
-) -> RowResult {
+) -> RowOutcome {
     let value_of = |wanted: &str| -> &str {
         columns
             .iter()
@@ -371,13 +429,19 @@ fn place_row(
     // user, so there is nothing to create.
     let submitted = value_of(CSV_USERNAME_COLUMN);
     if submitted.is_empty() {
-        return RowResult::Failed;
+        return failed(RowFailure::MissingRequiredAttribute(
+            CSV_USERNAME_COLUMN.to_string(),
+        ));
     }
     // The MFA column carries a boolean, so a value that is neither is a row this
     // import cannot read.
     let mfa_enabled = match boolean_column(value_of(CSV_MFA_ENABLED_COLUMN)) {
         Some(value) => value,
-        None => return RowResult::Failed,
+        None => {
+            return failed(RowFailure::InvalidAttributeValue(
+                CSV_MFA_ENABLED_COLUMN.to_string(),
+            ))
+        }
     };
     // The row's attribute values, blank values storing nothing and every value
     // judged against the form its attribute's values take — the same question
@@ -397,17 +461,17 @@ fn place_row(
         // read as the boolean it states and stored canonically, and a value that
         // states no boolean is a row this import cannot read.
         let Some(value) = import_attribute_value(pool, column, value) else {
-            return RowResult::Failed;
+            return failed(RowFailure::InvalidAttributeValue(column.clone()));
         };
         if attribute_value_defect(column, &value).is_some() {
-            return RowResult::Failed;
+            return failed(RowFailure::InvalidAttributeValue(column.clone()));
         }
         // A value that misses a constraint the pool's schema declares for its
         // attribute is a value no user of the pool can hold either
         // ([`satisfies_schema_constraints`]), so the row it arrived in stores
         // nothing.
         if !satisfies_schema_constraints(pool, column, &value) {
-            return RowResult::Failed;
+            return failed(RowFailure::InvalidAttributeValue(column.clone()));
         }
         attributes.insert(column.clone(), pool.stored_attribute_value(column, &value));
     }
@@ -415,12 +479,12 @@ fn place_row(
     // arriving once the pool holds all the users it can is a user that could not be
     // imported. Asked BEFORE the name is resolved, so such a row costs no lookup.
     if pool.users.len() >= MAX_USERS_PER_POOL {
-        return RowResult::Failed;
+        return failed(RowFailure::PoolFull);
     }
     // An import creates users rather than overwriting them, so a name the pool
     // already answers to is skipped.
     if pool.user_storage_key(submitted).is_some() {
-        return RowResult::Skipped;
+        return RowOutcome::Skipped;
     }
     let sub = new_uuid();
     // "If your user pool only supports phone numbers or email addresses as
@@ -501,7 +565,13 @@ fn place_row(
         user.set_sms_mfa_options(vec![sms_mfa_option()], now);
     }
     pool.users.insert(key, user);
-    RowResult::Imported
+    RowOutcome::Imported
+}
+
+/// The outcome of a row nothing could be stored for, carrying `failure` as the reason the
+/// job's report about that line states.
+fn failed(failure: RowFailure) -> RowOutcome {
+    RowOutcome::Failed(failure)
 }
 
 /// Whether `column` is a column the import FORMAT adds rather than an attribute
