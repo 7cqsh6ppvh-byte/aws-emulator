@@ -50,12 +50,13 @@ pub const REPLICATION_CONFIG_ARN_MEMBER: &str = "ReplicationConfigArn";
 /// What DMS answers a replication-configuration ARN that is written as one but names no
 /// configuration of the account.
 ///
-/// The same sentence this service publishes for every other ARN that names no record —
-/// fixed text around the ARN the request carried, exactly as carried
-/// ([`super::replication_task_not_found_message`]) — with the resource this ARN addresses
-/// in place of the task.
+/// DMS words this verdict per RESOURCE, so the configuration's sentence is its own rather
+/// than the replication task's ([`super::replication_task_not_found_message`]): the fixed
+/// text is the prefix "Replication Config with ARN '" and the suffix "' does not exist",
+/// and the only variable part is the ARN the request carried, single-quoted and reproduced
+/// exactly as carried.
 pub fn replication_config_not_found_message(arn: &str) -> String {
-    format!("Replication Config ARN:{arn} does not exist")
+    format!("Replication Config with ARN '{arn}' does not exist")
 }
 
 /// One DMS Serverless replication configuration.

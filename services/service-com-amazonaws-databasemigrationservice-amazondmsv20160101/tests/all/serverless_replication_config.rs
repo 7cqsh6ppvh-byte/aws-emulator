@@ -744,7 +744,7 @@ async fn an_endpoint_a_replication_config_names_is_not_deleted_until_the_config_
         (
             400,
             true,
-            format!("Replication Config ARN:{config_arn} does not exist"),
+            format!("Replication Config with ARN '{config_arn}' does not exist"),
         ),
         "case {case:?}: expected the second delete to report the configuration as absent, \
          got {status} {absent}"
