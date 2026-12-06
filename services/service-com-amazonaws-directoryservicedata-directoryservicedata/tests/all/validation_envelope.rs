@@ -372,9 +372,10 @@ fn cases() -> Vec<Case> {
             message: one_violation(
                 "'Planetary'",
                 "groupScope",
-                // `GroupScope`'s modelled values, in model order
-                // (`smithy_query(query="shape", shape="GroupScope")`).
-                "Member must satisfy enum value set: [DomainLocal, Global, Universal, BuiltinLocal]",
+                // `GroupScope`'s modelled values, in the order this service publishes
+                // the set in (`crate::service::validation::GROUP_SCOPE_VALUE_SET`),
+                // which is not the order the model declares them in.
+                "Member must satisfy enum value set: [Global, DomainLocal, BuiltinLocal, Universal]",
             ),
         },
         Case {

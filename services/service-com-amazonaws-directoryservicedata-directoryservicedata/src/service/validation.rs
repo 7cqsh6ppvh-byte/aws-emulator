@@ -30,9 +30,10 @@
 //!   because they hold only the constraints that failed
 //!   (`…::aws_validation_refusal_over_elements_quoting`, which reads the set off the
 //!   operation input schemas the generator attached it to).
-//! * **An enumerated type's value set is stated in the order this service PUBLISHES it in**,
+//! * **An enumerated type's value set is stated in the order this service LISTS it in**,
 //!   which is a property of the enum rather than of the request and is not the order the
-//!   model declares its members in ([`PUBLISHED_ENUM_VALUE_SETS`]).
+//!   model declares its members in ([`STATED_ENUM_VALUE_SETS`], handed to the tree's shared
+//!   statement of that rule, `service_common::validation_message::in_stated_enum_order`).
 //! * **The clauses of ONE refusal are stated in this service's own fixed order**, by the
 //!   member path each is stated at ([`in_stated_clause_order`]) — neither the order the
 //!   request wrote its members in nor the order the model declares them.
@@ -54,68 +55,38 @@ use aws_smithy_runtime_api::http::Request as RtRequest;
 use aws_smithy_schema::Schema;
 use service_common::validation::{refusing_violations_with_mapped_echoes, unanchored};
 use service_common::validation_message::{
-    aws_validation_refusal_over_elements_quoting, quoting_the_submitted_collection,
-    quoting_the_whole_submitted_value,
+    aws_validation_refusal_over_elements_quoting, in_stated_enum_order,
+    quoting_the_submitted_collection, quoting_the_whole_submitted_value, StatedEnumValueSets,
 };
-use smithy_server_runtime::{Operation, Refusal, ServerHttpProtocol, Violation, ViolationKind};
+use smithy_server_runtime::{Operation, Refusal, ServerHttpProtocol, Violation};
 
-/// The order this service states the `GroupType` value set in when it refuses a value
-/// outside it.
-///
-/// The model declares that enum's members `Distribution, Security`
-/// (`smithy_query(query="shape", shape="GroupType")`), and the refusal of a value outside it
-/// lists the set in THIS order. It is FIXED text: no member of the request and nothing in the
-/// store varies it. It holds exactly the values the model declares for that enum, reordered
-/// and nothing else, which the `validation_message_rendering` suite pins against
-/// `crate::ops::types::GROUP_TYPE_VALUES`.
-pub const GROUP_TYPE_VALUE_SET: [&str; 2] = ["Security", "Distribution"];
+use crate::ops::types::{GROUP_SCOPE_VALUES, GROUP_TYPE_VALUES, UPDATE_TYPE_VALUES};
 
-/// Every enum value set this service publishes an order for.
+/// The order this service states each enumerated type's value set in when it refuses a value
+/// outside that enum: one row per enum, the values as the MODEL declares them paired with the
+/// values as this SERVICE lists them.
 ///
-/// One row per enum whose stated order is known to differ from its declaration order; a value
-/// set absent from this table is stated as the model declares it, because this service has
-/// shown no other order for it.
-const PUBLISHED_ENUM_VALUE_SETS: &[&[&str]] = &[&GROUP_TYPE_VALUE_SET];
-
-/// The order this service states `values` in, when `values` is the value set of an enum whose
-/// order it publishes ([`PUBLISHED_ENUM_VALUE_SETS`]); `None` for any other value set.
+/// A row's order is FIXED text per enum: no member of the request and nothing in the store
+/// varies it, and it is not the order the model declares the enum's members in
+/// (`smithy_query(query="shape", shape="GroupType"/"GroupScope"/"UpdateType")` declares
+/// `Distribution, Security`, `DomainLocal, Global, Universal, BuiltinLocal` and `ADD, REPLACE,
+/// REMOVE`). The model half of each row is the generated value list of that enum, so a row
+/// cannot drift from the shape it is about; the `validation_message_rendering` suite pins that
+/// each stated half holds exactly the values its model half does, reordered and nothing else,
+/// so a refusal can never advertise a value the enum does not admit.
 ///
-/// An enum is recognised by its value SET rather than by the member that carried the rejected
-/// value, so every member targeting one enum — of any operation, at any depth — states that
-/// enum's set in the one order, and a set this service publishes no order for keeps the order
-/// it was presented in. The match is on membership and size, never on position, so a model
-/// revision that reordered its own declaration of the same enum would still be stated in the
-/// published order.
-#[must_use]
-pub fn published_enum_value_set(values: &[String]) -> Option<&'static [&'static str]> {
-    PUBLISHED_ENUM_VALUE_SETS.iter().copied().find(|published| {
-        published.len() == values.len()
-            && published
-                .iter()
-                .all(|value| values.iter().any(|presented| presented == value))
-    })
-}
-
-/// `violation` with an enumerated type's value set stated in the order this service publishes
-/// it in, and any other violation returned unchanged.
-///
-/// Only the ORDER of the set changes: the clause, the member path, the echoed value and the
-/// requirement's wording keep coming from the framework, which is the one place they are
-/// written.
-fn in_published_enum_order(violation: &Violation) -> Violation {
-    let ViolationKind::EnumValue(declared) = &violation.kind else {
-        return violation.clone();
-    };
-    let Some(published) = published_enum_value_set(declared) else {
-        return violation.clone();
-    };
-    Violation {
-        kind: ViolationKind::EnumValue(
-            published.iter().map(|value| (*value).to_owned()).collect(),
-        ),
-        ..violation.clone()
-    }
-}
+/// One row per enum this service has shown an order for; a value set absent from the table is
+/// stated as it was presented, because nothing says this service lists it otherwise.
+/// `MemberType` is such an enum: no request member of any operation targets it, so no refusal
+/// states its set.
+pub const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[
+    (GROUP_TYPE_VALUES, &["Security", "Distribution"]),
+    (
+        GROUP_SCOPE_VALUES,
+        &["Global", "DomainLocal", "BuiltinLocal", "Universal"],
+    ),
+    (UPDATE_TYPE_VALUES, &["ADD", "REMOVE", "REPLACE"]),
+];
 
 /// Every violation that refuses `req` before `O`'s handler runs — a `@required` member
 /// absent, or a value outside a declared constraint — with each clause's value half stating
@@ -191,7 +162,7 @@ pub fn refusal_message(
 ) -> Option<String> {
     let stated: Vec<Violation> = in_stated_clause_order(violations)
         .iter()
-        .map(in_published_enum_order)
+        .map(|violation| in_stated_enum_order(violation, STATED_ENUM_VALUE_SETS))
         .collect();
     aws_validation_refusal_over_elements_quoting(
         &Refusal::Invalid(stated),

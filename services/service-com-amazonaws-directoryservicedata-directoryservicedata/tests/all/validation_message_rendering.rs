@@ -24,8 +24,10 @@
 //! carried, however long, rather than a summary of it.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_directoryservicedata_directoryservicedata::ops::types::GROUP_TYPE_VALUES;
-use service_com_amazonaws_directoryservicedata_directoryservicedata::service::validation::GROUP_TYPE_VALUE_SET;
+use service_com_amazonaws_directoryservicedata_directoryservicedata::ops::types::{
+    GROUP_SCOPE_VALUES, GROUP_TYPE_VALUES, MEMBER_TYPE_VALUES, UPDATE_TYPE_VALUES,
+};
+use service_com_amazonaws_directoryservicedata_directoryservicedata::service::validation::STATED_ENUM_VALUE_SETS;
 
 use super::validation_envelope::{
     call, emulator, one_violation, search_attribute_element_set, Answer, DIRECTORY,
@@ -42,6 +44,14 @@ const REALM_CEILING: usize = 255;
 fn rendered_list<S: AsRef<str>>(elements: &[S]) -> String {
     let joined: Vec<&str> = elements.iter().map(AsRef::as_ref).collect();
     format!("[{}]", joined.join(", "))
+}
+
+/// `values` as a SET, for comparing one value set with another whatever order each is
+/// written in.
+fn sorted<'v>(values: &'v [&'v str]) -> Vec<&'v str> {
+    let mut ordered: Vec<&'v str> = values.to_vec();
+    ordered.sort_unstable();
+    ordered
 }
 
 /// `count` attribute names inside `LdapDisplayName`'s own pattern and length, so a list of
@@ -79,26 +89,31 @@ fn assert_refused(case: &str, refused: &Answer, expected: &str) {
     );
 }
 
-/// RULE 1: an enum value set is stated in the order this service publishes for that enum,
-/// and in the model's declaration order for an enum it publishes no order for.
+/// RULE 1: an enum value set is stated in the order this service lists for that enum,
+/// whatever operation carried the rejected value and whatever member it sat at.
 ///
-/// The rows differ along which enum the rejected value targets, which operation carried it
-/// and which member it sat at — three enums over three operations, with `GroupType`
-/// reached through two of them, so a per-operation or per-member answer fails here.
+/// The rows differ along which enum the rejected value targets, which operation carried it,
+/// which member it sat at and which off-enum value it carried — every enum a request member
+/// of this service targets, each reached through two operations, so a per-operation,
+/// per-member or per-value answer fails here. The other half of the rule — an enum this
+/// service lists no order for is left as presented — is pinned by
+/// [`an_enum_with_no_stated_order_is_left_as_presented`], because no request member of this
+/// service targets such an enum.
 #[tokio::test]
 async fn an_enum_value_set_is_stated_in_the_order_this_service_publishes() {
     let router = emulator();
 
-    // Each expected set is the enum's modelled values
+    // Each expected set holds exactly the enum's modelled values
     // (`smithy_query(query="shape", shape="GroupType"/"GroupScope"/"UpdateType")`), in the
-    // order a refusal lists them: this service's published order for `GroupType`, the
-    // model's declaration order for the two it publishes no order for.
-    let cases: [(&str, &str, Value, &str, &str); 5] = [
+    // order a refusal lists them, which for each of the three is this service's own order
+    // rather than the order the model declares its members in.
+    let cases: [(&str, &str, Value, &str, &str, &str); 6] = [
         (
             "GroupType on CreateGroup",
             "/Groups/CreateGroup",
             json!({"SAMAccountName": "engineering", "GroupType": "NotAGroupType"}),
             "groupType",
+            "NotAGroupType",
             "[Security, Distribution]",
         ),
         (
@@ -106,35 +121,47 @@ async fn an_enum_value_set_is_stated_in_the_order_this_service_publishes() {
             "/Groups/UpdateGroup",
             json!({"SAMAccountName": "engineering", "GroupType": "NotAGroupType"}),
             "groupType",
+            "NotAGroupType",
             "[Security, Distribution]",
         ),
         (
-            "GroupScope, an enum with no published order",
+            "GroupScope on CreateGroup",
             "/Groups/CreateGroup",
-            json!({"SAMAccountName": "engineering", "GroupScope": "NotAGroupType"}),
+            json!({"SAMAccountName": "engineering", "GroupScope": "NotAGroupScope"}),
             "groupScope",
-            "[DomainLocal, Global, Universal, BuiltinLocal]",
+            "NotAGroupScope",
+            "[Global, DomainLocal, BuiltinLocal, Universal]",
+        ),
+        (
+            "the same GroupScope enum reached through UpdateGroup",
+            "/Groups/UpdateGroup",
+            json!({"SAMAccountName": "engineering", "GroupScope": "Planetary"}),
+            "groupScope",
+            "Planetary",
+            "[Global, DomainLocal, BuiltinLocal, Universal]",
         ),
         (
             "UpdateType on UpdateGroup",
             "/Groups/UpdateGroup",
-            json!({"SAMAccountName": "engineering", "UpdateType": "NotAGroupType"}),
+            json!({"SAMAccountName": "engineering", "UpdateType": "NotAnUpdateType"}),
             "updateType",
-            "[ADD, REPLACE, REMOVE]",
+            "NotAnUpdateType",
+            "[ADD, REMOVE, REPLACE]",
         ),
         (
             "the same UpdateType enum reached through UpdateUser",
             "/Users/UpdateUser",
-            json!({"SAMAccountName": "jdoe", "UpdateType": "NotAGroupType"}),
+            json!({"SAMAccountName": "jdoe", "UpdateType": "MERGE"}),
             "updateType",
-            "[ADD, REPLACE, REMOVE]",
+            "MERGE",
+            "[ADD, REMOVE, REPLACE]",
         ),
     ];
 
-    for (what, route, body, member, value_set) in cases {
+    for (what, route, body, member, rejected, value_set) in cases {
         let refused = call(&router, route, DIRECTORY, &body).await;
         let expected = one_violation(
-            "'NotAGroupType'",
+            &format!("'{rejected}'"),
             member,
             &format!("Member must satisfy enum value set: {value_set}"),
         );
@@ -142,19 +169,57 @@ async fn an_enum_value_set_is_stated_in_the_order_this_service_publishes() {
     }
 }
 
-/// The published order holds exactly the values the model declares for that enum: it
-/// reorders the set and adds nothing to it, so a refusal can never advertise a value the
-/// enum does not admit.
-#[tokio::test]
-async fn the_published_group_type_set_holds_exactly_the_modelled_values() {
-    let mut published: Vec<&str> = GROUP_TYPE_VALUE_SET.to_vec();
-    published.sort_unstable();
-    let mut modelled: Vec<&str> = GROUP_TYPE_VALUES.to_vec();
-    modelled.sort_unstable();
-    assert_eq!(
-        published, modelled,
-        "the published GroupType set must hold exactly the modelled values, \
-         got {published:?} against {modelled:?}"
+/// Every order this service states holds exactly the values the model declares for that
+/// enum: it reorders the set and adds nothing to it, so a refusal can never advertise a
+/// value the enum does not admit, nor leave out one it does.
+///
+/// Read off the table itself, so a row added later is covered without being listed again
+/// here; the second half pins that the table holds a row for every enum a request member of
+/// this service targets.
+#[test]
+fn every_stated_set_holds_exactly_the_modelled_values() {
+    for (modelled, stated) in STATED_ENUM_VALUE_SETS {
+        assert_eq!(
+            sorted(stated),
+            sorted(modelled),
+            "case {modelled:?}: the stated order must hold exactly the modelled values, \
+             got {stated:?}"
+        );
+    }
+
+    // One row per enum a request member targets, each named by its generated modelled values
+    // (`crate::ops::types`'s value lists, which are the model half of a row).
+    for (what, modelled) in [
+        ("GroupType", GROUP_TYPE_VALUES),
+        ("GroupScope", GROUP_SCOPE_VALUES),
+        ("UpdateType", UPDATE_TYPE_VALUES),
+    ] {
+        assert!(
+            STATED_ENUM_VALUE_SETS
+                .iter()
+                .any(|(row, _)| sorted(row) == sorted(modelled)),
+            "case {what:?}: this service states an order for it, got the rows {:?}",
+            STATED_ENUM_VALUE_SETS
+                .iter()
+                .map(|(row, _)| *row)
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+/// An enum this service states no order for is left as presented: the table answers only
+/// the enums it holds a row for.
+///
+/// `MemberType` is such an enum — no request member of this service targets it, so no
+/// refusal states its set and nothing says this service lists it in an order of its own.
+#[test]
+fn an_enum_with_no_stated_order_is_left_as_presented() {
+    let stated = STATED_ENUM_VALUE_SETS
+        .iter()
+        .find(|(modelled, _)| sorted(modelled) == sorted(MEMBER_TYPE_VALUES));
+    assert!(
+        stated.is_none(),
+        "case \"MemberType\": no row states an order for it, got {stated:?}"
     );
 }
 
