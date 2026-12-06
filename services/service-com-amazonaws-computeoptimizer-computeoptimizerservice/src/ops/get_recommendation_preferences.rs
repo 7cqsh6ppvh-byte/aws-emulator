@@ -4,7 +4,9 @@
 //!
 //! IMPLEMENTED: returns the stored preference records for the requested `resourceType`,
 //! filtered by `scope` when one is supplied, one page at a time: at most `maxResults`
-//! records, plus an opaque `nextToken` when records remain and none on the final page.
+//! records, plus an opaque `nextToken` when records remain and none on the final page. A
+//! `scope` naming the organization level is admitted only from a caller that manages an
+//! organization, as every preference surface taking a `scope` judges one.
 //!
 //! ## Shape of an operation
 //!
@@ -241,6 +243,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             scope.map(|scope| crate::state::PreferenceKey::new(&input.resource_type, Some(scope)));
 
         let guard = state.lock();
+        // `scope`: "You can return recommendation preferences that are created at the
+        // organization level (for management accounts of an organization only), account level,
+        // and resource level." The organization level is the organization's own preference, so
+        // the caller a request addressing it is admitted from is judged by the crate's one role
+        // test and answered with its one wording
+        // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::organization_scope_rejection`]),
+        // exactly as the two preference writers judge the same scope object: a caller that
+        // manages no organization addresses an organization level it has none of, and is refused
+        // rather than answered an empty page a caller would read as "the organization holds no
+        // preference of this resource type". Judged after the request's own well-formedness
+        // rules above — a malformed request is malformed whoever sends it — and before the
+        // enrollment gate, as the two writers order the same two refusals.
+        if let Some(message) = guard.organization_scope_rejection(input.scope.as_ref()) {
+            return Err(
+                GetRecommendationPreferencesErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
         if !guard.enrollment.is_opted_in() {
             return Err(
                 GetRecommendationPreferencesErrorModeled::OptInRequiredException(

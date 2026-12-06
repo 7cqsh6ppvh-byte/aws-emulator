@@ -6,10 +6,11 @@
 //! same `MultiServiceRouter::dispatch` the emulator's front door uses. Nothing reaches
 //! into the state struct, so what these tests prove is what a client sees.
 //!
-//! The tables at the end of this file pin WHICH CALLER may create or delete a preference at
-//! the organization level: "for management accounts of an organization only"
-//! (`PutRecommendationPreferences$scope`, `DeleteRecommendationPreferencesRequest$scope`), and
-//! WHICH SCOPE LEVEL a read reports for a stored record: the level its (resourceType, scope)
+//! The tables at the end of this file pin WHICH CALLER may address a preference at the
+//! organization level — whether it creates, returns or deletes one: "for management accounts of
+//! an organization only" (`PutRecommendationPreferences$scope`,
+//! `GetRecommendationPreferencesRequest$scope`, `DeleteRecommendationPreferencesRequest$scope`),
+//! and WHICH SCOPE LEVEL a read reports for a stored record: the level its (resourceType, scope)
 //! key names, so both spellings of "no scope level" address one account-default record and
 //! report it one way.
 
@@ -20,10 +21,12 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
     SCOPE_ACCOUNT_ID, SCOPE_ORGANIZATION, SCOPE_RESOURCE_ARN,
 };
 
+use smithy_server_runtime::MultiServiceRouter;
+
 use crate::harness::{
     auto_scaling_group_arn, call, effective_for, emulator, emulator_with_engine, error_code,
     get_preferences, instance_arn, management_account_emulator, opt_in, put_preference,
-    record_organization, ACCOUNT,
+    record_organization, ACCOUNT, RESOURCE_TYPES,
 };
 
 /// `GetEnrollmentStatus` reports the documented default before any write, and afterwards
@@ -1487,21 +1490,17 @@ async fn an_organization_level_preference_is_refused_to_a_caller_that_manages_no
             row.case
         );
 
-        // A refused request stores nothing: neither at the key it addressed nor anywhere else
-        // in its resource type.
-        for (what, at) in [
-            ("the key it addressed", Some(&scope)),
-            ("the whole resource type", None),
-        ] {
-            let read = get_preferences(&router, row.resource_type, at).await;
-            assert_eq!(
-                reported_records(&read),
-                0,
-                "case {:?}: a refused request must leave nothing for a read of {what} to \
-                 report, got {read}",
-                row.case
-            );
-        }
+        // A refused request stores nothing anywhere in its resource type. The read is by the
+        // resource type alone: the key the request addressed is the organization level, which
+        // the same rule refuses this caller on the reading side too.
+        let read = get_preferences(&router, row.resource_type, None).await;
+        assert_eq!(
+            reported_records(&read),
+            0,
+            "case {:?}: a refused request must leave nothing for a read of the whole resource \
+             type to report, got {read}",
+            row.case
+        );
 
         // And nothing to inherit: an organization-level record is what every resource of the
         // account would otherwise resolve its effective preferences from, so the documented
@@ -1703,41 +1702,284 @@ async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organiza
     }
 }
 
-/// Reading at the organization level stays SERVED to a caller that manages no organization: a
-/// read REPORTS the records the caller holds rather than operating on the organization's, and
-/// such a caller holds none at that scope — while the records it does hold at its own scopes
-/// are reported as written.
+// --- which caller may READ a preference at the organization level ---------------------------
+//
+// The same sentence governs the reading side — "You can return recommendation preferences that
+// are created at the organization level (for management accounts of an organization only),
+// account level, and resource level" (`GetRecommendationPreferencesRequest$scope`) — so a read
+// naming that scope is admitted from the same one caller the two writers admit, and any other
+// caller is refused with the service's one sentence for the condition rather than answered a
+// page of an organization's preferences. The tables below span what the rule generalises over:
+// every `ResourceType` the model's enum admits, the other members the read carries, and the
+// organization a management account is recorded with.
+
+/// The other members a `GetRecommendationPreferences` request can carry beside its selection:
+/// none, and `maxResults` at each end of the range the model declares for it (0..1000). None of
+/// them has anything to do with the caller's role.
+fn read_request_shapes() -> Vec<(&'static str, Option<Value>)> {
+    vec![
+        ("the selection alone", None),
+        ("with maxResults 1", Some(json!({"maxResults": 1}))),
+        (
+            "with maxResults at the range's lower bound",
+            Some(json!({"maxResults": 0})),
+        ),
+        (
+            "with maxResults at the range's upper bound",
+            Some(json!({"maxResults": 1000})),
+        ),
+    ]
+}
+
+/// A `GetRecommendationPreferences` request for `resource_type` at `scope`, carrying whatever
+/// other members the row adds.
+fn read_request(resource_type: &str, scope: Option<&Value>, extra: Option<&Value>) -> Value {
+    let mut request = json!({"resourceType": resource_type});
+    if let Some(scope) = scope {
+        request["scope"] = scope.clone();
+    }
+    for (member, value) in extra
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|members| members.iter())
+    {
+        request[member] = value.clone();
+    }
+    request
+}
+
+/// Assert that a read is refused `400 InvalidParameterValueException` with `expected`.
+async fn assert_read_refused(
+    router: &MultiServiceRouter,
+    case: &str,
+    request: Value,
+    expected: &str,
+) {
+    let (status, body) = call(router, "GetRecommendationPreferences", request.clone()).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected {request} to be refused with 400, got {status}: {body}"
+    );
+    assert!(
+        error_code(&body).contains("InvalidParameterValueException"),
+        "case {case:?}: expected InvalidParameterValueException, got {body}"
+    );
+    assert_eq!(
+        body["message"].as_str(),
+        Some(expected),
+        "case {case:?}: expected the service's sentence {expected:?}, got {body}"
+    );
+}
+
+/// A caller that manages no organization cannot READ at the organization level either: every row
+/// is refused with the service's one sentence for the condition, and the record the caller does
+/// hold at a scope level of its own survives every refused read and is still reported as
+/// written.
 #[tokio::test]
-async fn an_organization_level_read_reports_the_records_the_caller_holds() {
+async fn an_organization_level_read_is_refused_to_a_caller_that_manages_no_organization() {
     let router = emulator();
     opt_in(&router).await;
 
-    let account_scope = json!({"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT});
+    // A record the caller DOES hold, so a refusal cannot be mistaken for the answer of an empty
+    // store.
     put_preference(
         &router,
         &json!({
             "resourceType": "Ec2Instance",
-            "scope": account_scope.clone(),
-            "lookBackPeriod": "DAYS_93",
+            ANY_RESOURCE_TYPE_PREFERENCE: "Active",
         }),
     )
     .await;
 
-    let read = get_preferences(&router, "Ec2Instance", Some(&organization_scope())).await;
-    assert_eq!(
-        reported_records(&read),
-        0,
-        "case \"the organization-level read\": a caller that manages no organization holds no \
-         record at that scope, got {read}"
-    );
+    let scope = organization_scope();
+    // Every `ResourceType` the model's enum admits (`crate::ops::types::RESOURCE_TYPE_VALUES`,
+    // which the harness re-exports as `RESOURCE_TYPES`), crossed with the other members a read
+    // can carry.
+    for resource_type in RESOURCE_TYPES {
+        for (shape_case, extra) in read_request_shapes() {
+            let case = format!("{resource_type} at the organization level, {shape_case}");
+            assert_read_refused(
+                &router,
+                &case,
+                read_request(resource_type, Some(&scope), extra.as_ref()),
+                NOT_A_MANAGEMENT_ACCOUNT_MESSAGE,
+            )
+            .await;
+        }
+    }
 
-    let read = get_preferences(&router, "Ec2Instance", Some(&account_scope)).await;
+    let read = get_preferences(&router, "Ec2Instance", None).await;
+    let detail = only_reported_record("the caller's own record", &read);
     assert_eq!(
-        read["recommendationPreferencesDetails"][0]["lookBackPeriod"],
-        json!("DAYS_93"),
-        "case \"the account-level record\": a read at another scope must report it as written, \
-         got {read}"
+        detail[ANY_RESOURCE_TYPE_PREFERENCE],
+        json!("Active"),
+        "case \"the caller's own record\": a read at a scope level the caller may address must \
+         report it as written, got {read}"
     );
+}
+
+/// The caller's ROLE is judged before its enrollment, as the two preference writers order the
+/// same two refusals: an organization-level read from an account that is not opted in is
+/// answered the role refusal.
+#[tokio::test]
+async fn the_role_refusal_precedes_the_opt_in_gate_for_an_organization_level_read() {
+    // No `opt_in` here, so the account is in the enrollment status a fresh store presents.
+    let router = emulator();
+
+    for resource_type in ["Ec2Instance", "RdsDBInstance"] {
+        let case = format!("{resource_type} at the organization level, not opted in");
+        assert_read_refused(
+            &router,
+            &case,
+            read_request(resource_type, Some(&organization_scope()), None),
+            NOT_A_MANAGEMENT_ACCOUNT_MESSAGE,
+        )
+        .await;
+    }
+}
+
+/// A `scope` that is not well formed is refused for what it carries, whoever sent it — so an
+/// organization-level scope the model's `Scope` rules reject is answered the sentence for THAT,
+/// and not the caller's-role sentence, even from a caller that manages no organization.
+#[tokio::test]
+async fn a_malformed_organization_scope_read_is_refused_for_its_own_reason() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    // `Scope$value`: "The `value` must be `ALL_ACCOUNTS`" for an `Organization` scope, and a
+    // scope is a name/value PAIR.
+    let rows: Vec<(&str, Value, String)> = vec![
+        (
+            "an organization scope carrying an account id",
+            json!({"name": SCOPE_ORGANIZATION, "value": ACCOUNT}),
+            format!(
+                "The value supplied for parameter scope is not valid: the value of an \
+                 {SCOPE_ORGANIZATION} scope must be {ORGANIZATION_SCOPE_VALUE}, not {ACCOUNT}."
+            ),
+        ),
+        (
+            "an organization scope carrying the value in lower case",
+            json!({"name": SCOPE_ORGANIZATION, "value": "all_accounts"}),
+            format!(
+                "The value supplied for parameter scope is not valid: the value of an \
+                 {SCOPE_ORGANIZATION} scope must be {ORGANIZATION_SCOPE_VALUE}, not all_accounts."
+            ),
+        ),
+        (
+            "an organization scope with no value",
+            json!({"name": SCOPE_ORGANIZATION}),
+            format!(
+                "The value supplied for parameter scope is not valid: a scope value must be \
+                 supplied with the scope name {SCOPE_ORGANIZATION}."
+            ),
+        ),
+    ];
+
+    for (case, scope, expected) in rows {
+        assert_read_refused(
+            &router,
+            case,
+            read_request("Ec2Instance", Some(&scope), None),
+            &expected,
+        )
+        .await;
+    }
+}
+
+/// The other scope levels name the caller's OWN account or one of its resources, so a caller
+/// that manages no organization still READS at every one of them and the record it wrote there
+/// is what the answer reports: the refusal is no wider for the read than it is for the write.
+#[tokio::test]
+async fn the_other_scope_levels_are_read_by_a_caller_that_manages_no_organization() {
+    for (case, resource_type, scope) in &non_organization_scopes() {
+        let router = emulator();
+        opt_in(&router).await;
+
+        let mut written = json!({"resourceType": resource_type});
+        written[ANY_RESOURCE_TYPE_PREFERENCE] = json!("Inactive");
+        if let Some(scope) = scope {
+            written["scope"] = scope.clone();
+        }
+        put_preference(&router, &written).await;
+
+        for (shape_case, extra) in read_request_shapes() {
+            let case = format!("{case} on {resource_type}, {shape_case}");
+            let request = read_request(resource_type, scope.as_ref(), extra.as_ref());
+            let (status, read) =
+                call(&router, "GetRecommendationPreferences", request.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected {request} to be served with 200, got {status}: {read}"
+            );
+            let detail = only_reported_record(&case, &read);
+            assert_eq!(
+                detail[ANY_RESOURCE_TYPE_PREFERENCE],
+                json!("Inactive"),
+                "case {case:?}: expected the written preference to be read back, got {read}"
+            );
+        }
+    }
+}
+
+/// The same organization-level read is SERVED to a management account, whatever organization it
+/// manages and whichever resource type it asks about: an empty page while it holds no record at
+/// that level — the answer the refusal above must not be mistaken for — and the record itself
+/// once it has created one. What the refusal turns on is the caller's role, not the scope level.
+#[tokio::test]
+async fn an_organization_level_read_is_served_to_a_management_account() {
+    let scope = organization_scope();
+    let organizations = organizations();
+
+    for (index, resource_type) in RESOURCE_TYPES.iter().enumerate() {
+        // Each resource type under a different organization, so no row's admission depends on
+        // one shape of organization; a fresh emulator per row keeps the reads to this row's
+        // write.
+        let (organization_case, members) = &organizations[index % organizations.len()];
+        let case = format!("{resource_type} at the organization level for {organization_case}");
+        let (router, engine) = emulator_with_engine();
+        record_organization(&engine, members);
+        opt_in(&router).await;
+
+        for (shape_case, extra) in read_request_shapes() {
+            let request = read_request(resource_type, Some(&scope), extra.as_ref());
+            let (status, read) =
+                call(&router, "GetRecommendationPreferences", request.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}, {shape_case}: expected {request} to be served with 200, got \
+                 {status}: {read}"
+            );
+            assert_eq!(
+                reported_records(&read),
+                0,
+                "case {case:?}, {shape_case}: the management account holds no record at that \
+                 level yet, got {read}"
+            );
+        }
+
+        // An Auto Scaling group's preference "can only be set at the resource level by
+        // specifying a scope name of ResourceArn" (`PutRecommendationPreferences$scope`), so no
+        // record can be created at the organization level for that resource type; every other
+        // resource type's record is created there and read back.
+        if *resource_type == "AutoScalingGroup" {
+            continue;
+        }
+        let mut written = json!({"resourceType": resource_type, "scope": scope.clone()});
+        written[ANY_RESOURCE_TYPE_PREFERENCE] = json!("Active");
+        put_preference(&router, &written).await;
+
+        let read = get_preferences(&router, resource_type, Some(&scope)).await;
+        let detail = only_reported_record(&case, &read);
+        assert_eq!(
+            detail["scope"], scope,
+            "case {case:?}: expected the detail to carry the organization-level scope, got {read}"
+        );
+        assert_eq!(
+            detail[ANY_RESOURCE_TYPE_PREFERENCE],
+            json!("Active"),
+            "case {case:?}: expected the written preference to be read back, got {read}"
+        );
+    }
 }
 
 /// One row of the organization-level DELETION tables: the record a write stores, and the
