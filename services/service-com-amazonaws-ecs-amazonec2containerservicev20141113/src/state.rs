@@ -412,6 +412,11 @@ pub use deployment_events::*;
 mod container_instance_events;
 pub use container_instance_events::*;
 
+/// What this service's due transitions owe another service's QUEUE, handed over where the
+/// service that serves a consumer's read of that queue asks for it.
+mod owed_service_events;
+pub use owed_service_events::*;
+
 /// What a container's `command` DOES: the session one container's program runs in, and the
 /// output and exit status running it produces.
 mod container_shell;

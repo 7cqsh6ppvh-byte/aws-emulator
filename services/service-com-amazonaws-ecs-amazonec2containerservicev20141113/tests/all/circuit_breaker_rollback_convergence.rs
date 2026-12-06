@@ -16,13 +16,13 @@
 //! > revision and whose `rolloutState` is `COMPLETED`, with `Service$taskDefinition` back on
 //! > that revision, `desiredCount` untouched, that many tasks `RUNNING` and `HEALTHY`, and no
 //! > task of the revision the breaker rejected left running. The rollback is owed by the
-//! > CLOCK, and it follows the verdict that asked for it as soon as that verdict has been
-//! > READABLE once: `Deployment$rolloutState` makes `FAILED` the end of the rejected rollout,
-//! > so the service reports it for the interval a client reads a service's rollout back at
-//! > ([`READ_INTERVAL_SECONDS`], the cadence AWS's own `services-stable` waiter polls
-//! > `DescribeServices` at) before the rollback replaces it — the two instants the state
-//! > machine dates it by, the scheduler's failure entry and `Rollback$startedAt`, are that
-//! > interval and one transient step apart.
+//! > CLOCK, and it follows the verdict that asked for it one transient step of this
+//! > emulator's own later ([`LONGEST_TRANSIENT_STEP_SECONDS`]) rather than after a wait sized
+//! > to the minutes AWS takes — time a deploy that self-heals never gets back. What keeps
+//! > that verdict READABLE is the record rather than the wait: `Deployment$rolloutState`
+//! > makes `FAILED` the end of the rejected rollout, and the service goes on reporting that
+//! > rollout, with its terminal state, after the rollback has taken it over — which
+//! > [`crate::service_events_on_rules_scoped_before_the_service`] reads there.
 //!
 //! The rows differ along the infrastructure the service's tasks are placed on, which is what
 //! the rule generalises over — a rollback is the service scheduler's, and every launch type it
@@ -70,22 +70,14 @@ const ROLLBACK_SUCCESSFUL: &str = "ROLLBACK_SUCCESSFUL";
 /// event stream — the entry whose instant IS the instant the breaker failed that rollout.
 const DEPLOYMENT_FAILED_EVENT: &str = "deployment failed: tasks failed to start.";
 
-/// The interval a client reads a service's rollout back at, in seconds: the cadence AWS's own
-/// `services-stable` waiter polls `DescribeServices` at.
+/// The longest a step of this emulator's own clock takes, in seconds, which is the window the
+/// rollback falls due inside.
 ///
-/// The `FAILED` rollout the breaker leaves behind has to outlast it — a verdict that lives
-/// less than one read interval is one no client following that waiter can ever read — so the
-/// rollback that replaces it falls due no sooner.
-const READ_INTERVAL_SECONDS: f64 = 15.0;
-
-/// The longest a step of this emulator's own clock takes, in seconds, which is the margin the
-/// rollback is allowed on top of that interval.
-///
-/// The rollback a failed deployment earns is owed one read interval and at most one such step
-/// after the failure: every transition this emulator owes is a transient step of a few
-/// seconds, so the service is taken back to the revision that completed as soon as the
-/// verdict has been readable — not after a wait sized to the minutes AWS takes, which is time
-/// a deploy that self-heals never gets back.
+/// The rollback a failed deployment earns is owed one such step after the failure: every
+/// transition this emulator owes is a transient step of a few seconds, so the service is taken
+/// back to the revision that completed as soon as the breaker has failed the rollout — not
+/// after a wait sized to the minutes AWS takes, which is time a deploy that self-heals never
+/// gets back.
 const LONGEST_TRANSIENT_STEP_SECONDS: f64 = 5.0;
 
 /// `HealthCheck$interval`, at the smallest the member documents ("You may specify between 5
@@ -405,19 +397,18 @@ async fn a_failed_rollout_is_rolled_back_to_a_converged_primary_deployment() {
             "case {case:?}: expected the failed rollout to end rolled back, got {record}"
         );
 
-        // And it started one read interval after the failure that asked for it, within a step
-        // of this emulator's own clock. Both instants are the store's own —
-        // `Rollback$startedAt` and the instant the scheduler's failure entry is dated at — so
-        // this is the state machine's arithmetic rather than how fast the host ran.
+        // And it started within one step of this emulator's own clock after the failure that
+        // asked for it. Both instants are the store's own — `Rollback$startedAt` and the
+        // instant the scheduler's failure entry is dated at — so this is the state machine's
+        // arithmetic rather than how fast the host ran.
         let failed_at = failure_instant(&service_view, case);
         let started_at = instant(&record["rollback"], "startedAt", case);
         let waited = started_at - failed_at;
-        let window = READ_INTERVAL_SECONDS..=READ_INTERVAL_SECONDS + LONGEST_TRANSIENT_STEP_SECONDS;
         assert!(
-            window.contains(&waited),
-            "case {case:?}: expected the rollback to start at least {READ_INTERVAL_SECONDS}s \
-             and at most {LONGEST_TRANSIENT_STEP_SECONDS}s more after the failure at \
-             {failed_at}, got {started_at} ({waited}s later)"
+            (0.0..=LONGEST_TRANSIENT_STEP_SECONDS).contains(&waited),
+            "case {case:?}: expected the rollback to start within \
+             {LONGEST_TRANSIENT_STEP_SECONDS}s of the failure at {failed_at}, got {started_at} \
+             ({waited}s later)"
         );
     }
 }

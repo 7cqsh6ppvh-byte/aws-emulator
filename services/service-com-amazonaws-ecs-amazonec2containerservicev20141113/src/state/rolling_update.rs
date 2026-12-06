@@ -75,7 +75,9 @@ use super::*;
 /// span of its own — comfortably longer than the steps a replacement itself takes to come
 /// up, so the reading the ordering produces (the service above its desired count while the
 /// two overlap) is observable to a client polling the service rather than collapsing into
-/// the instant one scheduler pass runs in.
+/// the instant one scheduler pass runs in, and long enough that the load balancers the
+/// service binds have reached a verdict on the replacement before the task it replaces is
+/// retired.
 pub const ROLLOUT_OVERLAP_SPAN: Duration = Duration::from_secs(5);
 
 /// How long the capacity a retirement CLEARED stays empty before the replacement it was

@@ -712,7 +712,10 @@ fn record_task_moves<Eng: Send + Sync + 'static>(engine: &::std::sync::Arc<Eng>)
 /// ([`MAX_PUBLISHED_PER_DRAIN`]) so no single pass is unbounded, and the loop is what
 /// guarantees the tail of a burst goes out with it. Nothing about the answer an operation
 /// gives changes either way.
-async fn publish_pending<Eng: Send + Sync + 'static>(
+///
+/// `pub(super)` because the hand-over this store records for the service that serves a queue
+/// consumer's read drains the very same queue ([`super::owed_service_events`]).
+pub(super) async fn publish_pending<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     engine: &Eng,
     region: &str,
@@ -1020,6 +1023,14 @@ fn spawn_task_clock_pump<Eng: Send + Sync + 'static>(
     engine: &::std::sync::Arc<Eng>,
     region: &str,
 ) {
+    // HOW this store hands over what its clock owes is recorded first, and whatever else this
+    // call can do: a client that watches a task, a rollout or the scheduler through a queue
+    // calls Amazon SQS and nothing else, so the service that serves that read is where the
+    // transitions this store owes between the client's own calls are materialised
+    // ([`super::owed_service_events`]). It is recorded even where no pump can run — the
+    // register needs no runtime of its own — so a hand-over is available wherever a consumer
+    // reads.
+    super::record_owed_service_events(engine, region);
     let Some(state) = service_state(&**engine) else {
         return;
     };
@@ -1052,54 +1063,7 @@ fn spawn_task_clock_pump<Eng: Send + Sync + 'static>(
                 .unwrap_or_default()
                 .clamp(MIN_CLOCK_WAIT, MAX_CLOCK_WAIT);
             ::tokio::time::sleep(wait).await;
-            // The launch steps of a task the CLOCK placed — the scheduler's replacement for a
-            // task its service lost ([`super::service_steady_state`]) — which no call is
-            // there to take for it: the execution role is assumed and the images are fetched.
-            // Made with no guard of this store held, since those reads take the IAM, Amazon
-            // EC2 and Amazon ECR stores' locks ([`super::settle_task_launches`]): each is a
-            // lookup in that emulated service's own in-memory store through the shared engine
-            // handle, so nothing is dialled, resolved or opened. Done BEFORE the clock
-            // materialises what is due, because both steps happen where the task would
-            // otherwise start — and again after it, for the tasks that pass placed
-            // ([`super::advance_task_clock`], the same prologue every operation runs).
-            super::advance_task_clock(&*engine, SystemTime::now());
-            // The execution resources of a launch the CLOCK placed, which no door is there
-            // to retrieve for it: the values its containers take are read as the execution
-            // role before any of them starts ([`super::settle_secret_retrievals`]).
-            super::settle_secret_retrievals(&callback, &engine);
-            // A task the clock has just started or stopped is one the load balancers its
-            // service binds have to be brought in line with — the same side effect the door
-            // that wrote a status settles, owed here for the statuses NO door wrote
-            // ([`super::settle_load_balancer_targets`]).
-            super::settle_load_balancer_targets(&*engine);
-            // The Container Insights series each cluster the setting is ON for owes, and the
-            // performance log events beside them, which the collection interval makes due
-            // whether or not anybody called ([`super::settle_container_insights`]) — taken off
-            // the very records the pass above has just moved, with no guard of this store held.
-            super::settle_container_insights(&callback, &*engine, &region).await;
-            // The `AWS/ECS` utilization series each service holding a running task owes, which
-            // the publish cadence makes due whether or not anybody called
-            // ([`super::settle_service_utilization`]) — read off the same records the pass
-            // above has just moved, with no guard of this store held.
-            super::settle_service_utilization(&*engine);
-            // A task the clock has just started is one whose containers are now running, and
-            // one it has just stopped is one whose containers are signalled: the same side
-            // effect the door that wrote a status settles, owed here for the statuses NO
-            // door wrote ([`super::settle_container_runtime`]).
-            super::settle_container_runtime(&callback, &engine, &region);
-            // A rollout whose CloudWatch alarms have moved into their `ALARM` state is one
-            // Amazon ECS has failed, whether or not anybody called to look: the alarm is
-            // moved by the metric it watches, and a client that drives that metric and then
-            // polls the service makes no call that would otherwise notice
-            // ([`super::settle_deployment_alarms`]). Read with no guard of this store held.
-            super::settle_deployment_alarms(&*engine);
-            // The Session Manager records of the execute-command sessions a pass of the clock
-            // has ended — a session whose task it has just stopped carries no stream any
-            // longer — and the sessions that service has been asked to end, which is the same
-            // fact read from its side ([`super::settle_exec_session_records`]). Read with no
-            // guard of this store held.
-            super::settle_exec_session_records(&*engine, SystemTime::now());
-            publish_pending(&callback, &*engine, &region).await;
+            settle_and_publish(&callback, &engine, &region).await;
         }
         if capped {
             // Only THIS pump's claim, so a pump started since is left holding its own.
@@ -1109,4 +1073,77 @@ fn spawn_task_clock_pump<Eng: Send + Sync + 'static>(
     // The handle is kept so the pump it replaces is aborted rather than merely forgotten:
     // that is what guarantees no earlier pump task runs beside the one holding the claim.
     pumped.lock().set_task_clock_pump(handle);
+}
+
+/// ONE pass of the clock: materialise everything the stored due instants have already made
+/// due, take the steps those moves owe other stores, and put what the pass produced on the
+/// bus.
+///
+/// The one place that list of steps lives, because TWO callers take them: the clock pump
+/// above, on every wake-up, and the hand-over this store records for the service that serves a
+/// queue consumer's read ([`super::owed_service_events`]). A step added to one and not the
+/// other would be a transition a consumer that calls only that other service never sees, so
+/// there is one list and both drive it.
+///
+/// It decides WHEN nothing: only the stored due instants do, so a pass that finds nothing due
+/// moves nothing and publishes nothing. Called with NO guard of this store held — each step
+/// takes this store's lock itself and releases it before the next one takes another store's,
+/// which is what keeps the lock order one-way.
+///
+/// The steps NOT here are the ones that need a REQUEST's own context: the task-role
+/// credentials a container waits for (`super::settle_task_role_credentials`, which needs the
+/// credential store) and the agent connection an exec-enabled task waits for. Those belong to
+/// the doors that carry one ([`drive_task_clock`]).
+pub(super) async fn settle_and_publish<Eng: Send + Sync + 'static>(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    engine: &::std::sync::Arc<Eng>,
+    region: &str,
+) {
+    // The launch steps of a task the CLOCK placed — the scheduler's replacement for a task
+    // its service lost ([`super::service_steady_state`]) — which no call is there to take for
+    // it: the execution role is assumed and the images are fetched. Made with no guard of
+    // this store held, since those reads take the IAM, Amazon EC2 and Amazon ECR stores'
+    // locks ([`super::settle_task_launches`]): each is a lookup in that emulated service's
+    // own in-memory store through the shared engine handle, so nothing is dialled, resolved
+    // or opened. Done BEFORE the clock materialises what is due, because both steps happen
+    // where the task would otherwise start — and again after it, for the tasks that pass
+    // placed ([`super::advance_task_clock`], the same prologue every operation runs).
+    super::advance_task_clock(&**engine, SystemTime::now());
+    // The execution resources of a launch the CLOCK placed, which no door is there to
+    // retrieve for it: the values its containers take are read as the execution role before
+    // any of them starts ([`super::settle_secret_retrievals`]).
+    super::settle_secret_retrievals(callback, engine);
+    // A task the clock has just started or stopped is one the load balancers its service
+    // binds have to be brought in line with — the same side effect the door that wrote a
+    // status settles, owed here for the statuses NO door wrote
+    // ([`super::settle_load_balancer_targets`]).
+    super::settle_load_balancer_targets(&**engine);
+    // The Container Insights series each cluster the setting is ON for owes, and the
+    // performance log events beside them, which the collection interval makes due whether or
+    // not anybody called ([`super::settle_container_insights`]) — taken off the very records
+    // the pass above has just moved, with no guard of this store held.
+    super::settle_container_insights(callback, &**engine, region).await;
+    // The `AWS/ECS` utilization series each service holding a running task owes, which the
+    // publish cadence makes due whether or not anybody called
+    // ([`super::settle_service_utilization`]) — read off the same records the pass above has
+    // just moved, with no guard of this store held.
+    super::settle_service_utilization(&**engine);
+    // A task the clock has just started is one whose containers are now running, and one it
+    // has just stopped is one whose containers are signalled: the same side effect the door
+    // that wrote a status settles, owed here for the statuses NO door wrote
+    // ([`super::settle_container_runtime`]).
+    super::settle_container_runtime(callback, engine, region);
+    // A rollout whose CloudWatch alarms have moved into their `ALARM` state is one Amazon ECS
+    // has failed, whether or not anybody called to look: the alarm is moved by the metric it
+    // watches, and a client that drives that metric and then watches the bus makes no call
+    // that would otherwise notice ([`super::settle_deployment_alarms`]). Read with no guard
+    // of this store held.
+    super::settle_deployment_alarms(&**engine);
+    // The Session Manager records of the execute-command sessions a pass of the clock has
+    // ended — a session whose task it has just stopped carries no stream any longer — and the
+    // sessions that service has been asked to end, which is the same fact read from its side
+    // ([`super::settle_exec_session_records`]). Read with no guard of this store held.
+    super::settle_exec_session_records(&**engine, SystemTime::now());
+    // And what all of that produced goes onto the account's default event bus.
+    publish_pending(callback, &**engine, region).await;
 }

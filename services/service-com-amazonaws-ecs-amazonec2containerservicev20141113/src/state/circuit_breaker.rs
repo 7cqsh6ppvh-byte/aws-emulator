@@ -43,9 +43,12 @@
 //!
 //! Every transition here is one the CLOCK owes: the failure falls due at the instant the
 //! launch it counted failed, and the rollback one [`CIRCUIT_BREAKER_ROLLBACK_SPAN`] after the
-//! failure that triggered it — stored and compared, never slept on, so a client reading the
-//! service at the interval AWS tells it to ([`DEPLOYMENT_READ_INTERVAL`]) sees the rollout
-//! `FAILED` before the rollback takes the service back.
+//! failure that triggered it — stored and compared, never slept on. The verdict stays
+//! readable past that span because the rollout the breaker failed goes on being REPORTED
+//! while the rollback puts the previous revision back and for one
+//! [`DEPLOYMENT_READ_INTERVAL`] after that, so a client reading the service at the interval
+//! AWS tells it to still finds the rollout that failed and why — rather than because the
+//! rollback is held back for it.
 
 use super::*;
 
@@ -83,21 +86,25 @@ pub const DEPLOYMENT_READ_INTERVAL: Duration = Duration::from_secs(15);
 ///
 /// `Deployment$rolloutState` makes `FAILED` the END of that rollout ("A deployment in
 /// `FAILED` state doesn't launch any new tasks") and the rollback is a rollout of its own, so
-/// the state the monitor produced is one a client reads before the rollback replaces it. This
-/// span is the only thing that makes it observable — a client polling the rollout reads the
-/// `FAILED` rollout the monitor left rather than finding the service already back on the
-/// revision it was rolled back to — so it is one [`DEPLOYMENT_READ_INTERVAL`] and one
-/// [`TRANSITION_SPAN`] wide: a window narrower than the interval a client reads a service's
-/// rollout at is a verdict that client can never see, however faithfully the emulator
-/// produced it, and the extra step is what keeps a read landing exactly on the interval
-/// boundary inside it rather than on the instant the rollback falls due.
+/// the failure the monitor recorded is a state of this service a client acts on: this span is
+/// wide enough that the rollout the service reports as its CURRENT one is the failed rollout
+/// for a read of it, and no wider. Nothing here is sized to how long AWS takes to roll a
+/// deployment back, which is minutes: what a client watching a bad rollout is waiting for is
+/// the service being SAFE again, so the rollback follows the verdict that asked for it.
 ///
-/// It is NOT sized to how long AWS takes to roll a deployment back, which is minutes: what a
-/// client watching a bad rollout is waiting for is the service being SAFE again, so the
-/// rollback follows as soon as the verdict that asked for it has been readable once. Stored
-/// and compared, never slept on.
-pub const CIRCUIT_BREAKER_ROLLBACK_SPAN: Duration =
-    DEPLOYMENT_READ_INTERVAL.saturating_add(TRANSITION_SPAN);
+/// EMULATOR-CHOSEN, at the widest step this store gives a transition whose length is its own
+/// rather than a caller's (the span a container's work takes, [`CONTAINER_WORK_SPAN`], is the
+/// same width), rather than the ordinary [`TRANSITION_SPAN`] every step of a task's launch
+/// takes: the whole chain a client waits out here is a rollout, a failure and a rollback, so
+/// each span of it is one a client can read and none is longer than it has to be.
+///
+/// It is NOT what keeps the verdict observable beyond it: the rollout the breaker failed goes
+/// on being REPORTED, with its terminal `rolloutState` and the reason it carries, while the
+/// rollback puts the previous revision back and for one [`DEPLOYMENT_READ_INTERVAL`] after
+/// that replacement is done ([`SupersededDeployment::replaced_due_at`]) — so a client reading
+/// the service at the cadence AWS's own waiter uses still finds the rollout that failed and
+/// why. Stored and compared, never slept on.
+pub const CIRCUIT_BREAKER_ROLLBACK_SPAN: Duration = Duration::from_secs(3);
 
 /// WHICH failure-detection method a deployment configuration turned on failed a rollout.
 ///
@@ -417,9 +424,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// moved — which is what the failure is dated by. `now` is when THIS pass is recording it,
     /// which is what the rollback is owed from: a monitor whose evidence is already older than
     /// [`CIRCUIT_BREAKER_ROLLBACK_SPAN`] when the pass reads it would otherwise have the
-    /// rollback due in the past, so the one state this span exists to make observable —
-    /// the `FAILED` rollout the monitor left behind — would be replaced by the pass that
-    /// produced it and no caller could ever read it.
+    /// rollback due in the past, so it would be carried out by the very pass that recorded the
+    /// failure rather than one span after it.
     ///
     /// Shared by both monitors a deployment configuration can turn on — the circuit breaker
     /// and the CloudWatch alarms ([`super::deployment_alarms`]) — because the END they take a

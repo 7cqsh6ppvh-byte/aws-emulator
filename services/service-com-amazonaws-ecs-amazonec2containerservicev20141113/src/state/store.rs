@@ -708,10 +708,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 service.events.clear();
             }
             if !completely_replaced.is_empty() {
-                let due = now + TRANSITION_SPAN;
                 for superseded in &mut service.superseded_deployments {
                     if completely_replaced.contains(&superseded.id) {
-                        superseded.replaced_due_at = Some(due);
+                        // How long the entry goes on being reported is its own
+                        // ([`SupersededDeployment::reporting_span`]): the terminal state of a
+                        // rollout a monitor failed outlasts the interval a client reads the
+                        // service at, while a rollout that completed is dropped a span after
+                        // the replacement holds the service's tasks.
+                        superseded.replaced_due_at = Some(now + superseded.reporting_span());
                     }
                 }
             }

@@ -299,9 +299,34 @@ pub struct SupersededDeployment {
     /// replaced rollout ended in — the account of whether it completed or a monitor failed
     /// it — stays readable until the rollout that took over has the service's tasks, rather
     /// than for the instant one scheduler pass ran in. The pass that first finds the
-    /// replacement done stamps the instant here, one [`TRANSITION_SPAN`] out, so the drop is
+    /// replacement done stamps the instant here, [`Self::reporting_span`] out, so the drop is
     /// a clock-owed transition like every other: stored and compared, never slept on.
     pub replaced_due_at: Option<SystemTime>,
+}
+
+impl SupersededDeployment {
+    /// How long this deployment goes on being reported once its replacement is DONE.
+    ///
+    /// One [`TRANSITION_SPAN`] for a rollout that completed, as every other clock-owed drop
+    /// of this store is: the reading it was kept for — the configuration being replaced
+    /// beside the one replacing it — is over once the replacement holds the service's tasks.
+    ///
+    /// A rollout a monitor FAILED is kept for one [`DEPLOYMENT_READ_INTERVAL`] instead,
+    /// because the terminal `rolloutState` it carries and the reason beside it are the
+    /// VERDICT a client polls the service for: a rollback replaces that rollout as the
+    /// service's current one within a span of the failure
+    /// ([`CIRCUIT_BREAKER_ROLLBACK_SPAN`]), so a verdict kept for less than the interval that
+    /// client reads the service back at is one it can never see, however faithfully the
+    /// emulator produced it. Keeping the RECORD is what makes it observable, rather than
+    /// holding the rollback back for it.
+    #[must_use]
+    pub fn reporting_span(&self) -> Duration {
+        if self.rollout_failure.is_some() {
+            DEPLOYMENT_READ_INTERVAL
+        } else {
+            TRANSITION_SPAN
+        }
+    }
 }
 
 /// One entry of a service's event stream (`ServiceEvent`), as stored.
