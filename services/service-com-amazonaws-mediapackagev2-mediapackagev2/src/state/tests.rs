@@ -97,6 +97,37 @@ fn a_violation_sets_both_modeled_members() {
     }
 }
 
+/// The page-size member of a paged list is refused with the discriminator the model
+/// names for THAT member, whichever bound of the paginated range the requested size fell
+/// outside — while the same constraint classes at any other member stay the class values
+/// asserted above.
+#[test]
+fn a_page_size_violation_carries_the_pagination_discriminator() {
+    for kind in [
+        ViolationKind::MinValue("1".to_string()),
+        ViolationKind::MaxValue("100".to_string()),
+    ] {
+        let violation = Violation {
+            path: MAX_RESULTS_MEMBER.to_string(),
+            kind: kind.clone(),
+            value: Some("101".to_string()),
+            sensitive: false,
+        };
+        let error = member_validation_failed(&violation);
+        assert_eq!(
+            error.validation_exception_type.as_deref(),
+            Some("INVALID_PAGINATION_MAX_RESULTS"),
+            "case {kind:?}: wrong ValidationExceptionType, got {:?}",
+            error.validation_exception_type
+        );
+        let message = error.message.clone().unwrap_or_default();
+        assert!(
+            message.starts_with("Validation error encountered at request.maxResults: "),
+            "case {kind:?}: expected the member path in the message, got {message:?}"
+        );
+    }
+}
+
 /// The character-set rendering a `@pattern` refusal states, over the pattern forms
 /// this service's model uses plus the ones it must decline to describe.
 #[test]

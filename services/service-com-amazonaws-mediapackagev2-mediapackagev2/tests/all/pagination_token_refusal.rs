@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! ONE rule, over every paged list this service serves: a continuation token the service
-//! did not issue is refused with the same modeled 400 — `ValidationException`, the
-//! `INVALID_PAGINATION_TOKEN` discriminator, and the crate's single validation sentence
-//! pathed at the member the token arrived in — whichever collection is being paged, while
-//! a token the same list DID issue resumes it.
+//! ONE rule, over every paged list this service serves: a pagination member the list
+//! cannot page from is refused with the modeled 400 the model declares for THAT member —
+//! `ValidationException`, that member's own `ValidationExceptionType` value, and the
+//! crate's single validation sentence pathed at the member — whichever collection is
+//! being paged, while a value the member does admit pages it.
 //!
-//! The table spans the class in both directions: every paged list the model declares
+//! The model names a discriminator for each of the two pagination members
+//! (`smithy_query(query="shape",shape="ValidationExceptionType")` carries
+//! `INVALID_PAGINATION_TOKEN` and `INVALID_PAGINATION_MAX_RESULTS` side by side), so the
+//! suite holds one table per member:
+//!
+//! * a continuation token the service did not issue — `INVALID_PAGINATION_TOKEN`;
+//! * a page size outside the range the page-size member declares —
+//!   `INVALID_PAGINATION_MAX_RESULTS`.
+//!
+//! Each table spans the class in both directions: every paged list the model declares
 //! (`smithy_query(query="digest")` — the four operations that bind `NextToken` as
-//! `httpQuery("nextToken")` and page an `Items` list), crossed with tokens that differ in
-//! FORM — prose, non-hex characters, an odd-length hex run, something base64-shaped, and
-//! an even-length hex run that decodes to no text at all. The accepted rows are asserted
-//! too: a refusal is only a rule if the tokens it does not cover still page.
+//! `httpQuery("nextToken")` and `MaxResults` as their `@paginated` `pageSize`, and page an
+//! `Items` list), crossed with values that differ in FORM — for a token, prose, non-hex
+//! characters, an odd-length hex run, something base64-shaped, and an even-length hex run
+//! that decodes to no text at all; for a page size, each side of the published range and
+//! values further outside it. The accepted rows are asserted too: a refusal is only a rule
+//! if the values it does not cover still page.
 
 use serde_json::{json, Value};
 
@@ -33,6 +44,27 @@ const ENDPOINT_2: &str = "ptr-ep-2";
 const EXPECTED_MESSAGE: &str = "Validation error encountered at request.nextToken: You've \
      provided an invalid pagination token in your request. Check your token and then try \
      again";
+
+/// The bounds of the page size every paged list resolves its page from
+/// (`smithy_query(query="shape",shape="ListResourceMaxResults")` — `@range` min 1, max
+/// 100, the only constraint that member declares).
+const MAX_RESULTS_MIN: i64 = 1;
+/// See [`MAX_RESULTS_MIN`].
+const MAX_RESULTS_MAX: i64 = 100;
+
+/// The whole body a paged list answers a page size outside those bounds with: the same
+/// validation envelope, pathed at the page-size member, restating the bound the requested
+/// size fell outside.
+fn expected_page_size_message(requested: i64) -> String {
+    let bound = match requested < MAX_RESULTS_MIN {
+        true => format!("Member must have value greater than or equal to {MAX_RESULTS_MIN}"),
+        false => format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
+    };
+    format!(
+        "Validation error encountered at request.maxResults: {bound}. Check the value you \
+         specified in your request and then try again"
+    )
+}
 
 /// The `Message` member of an error envelope. A handler's modeled `ValidationException`
 /// renders `Message`; the request boundary's synthetic shape renders `message`.
@@ -173,6 +205,79 @@ async fn every_paged_list_refuses_a_token_it_did_not_issue_in_one_form() {
                 !message(&body).contains(token),
                 "case {case:?}: the message states the rule, not the caller's token, got {:?}",
                 message(&body)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_paged_list_refuses_a_page_size_outside_the_paginated_range() {
+    let emulator = seed().await;
+    let lists = paged_lists();
+
+    // One past each published bound, and sizes further outside each of them: the refusal
+    // is a property of the member the size arrived in, not of which bound it missed or by
+    // how much.
+    for requested in [
+        MAX_RESULTS_MIN - 1,
+        -1,
+        -4096,
+        MAX_RESULTS_MAX + 1,
+        500,
+        i64::from(i32::MAX),
+    ] {
+        for list in &lists {
+            let operation = list.operation;
+            let case = format!("{operation} with maxResults={requested}");
+            let (status, body) = emulator
+                .call("GET", &format!("{}?maxResults={requested}", list.path), None)
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} {body}"
+            );
+            assert_eq!(
+                error_type(&body),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {body}"
+            );
+            assert_eq!(
+                validation_type(&body),
+                "INVALID_PAGINATION_MAX_RESULTS",
+                "case {case:?}: expected ValidationExceptionType \
+                 INVALID_PAGINATION_MAX_RESULTS, got {body}"
+            );
+            assert_eq!(
+                message(&body),
+                expected_page_size_message(requested),
+                "case {case:?}: every paged list words this refusal identically, got {:?}",
+                message(&body)
+            );
+            assert!(
+                !message(&body).contains(&requested.to_string()),
+                "case {case:?}: the message states the bound, not the caller's size, got {:?}",
+                message(&body)
+            );
+        }
+    }
+
+    // Each published bound, and a size between them, is admitted: the refusal above is
+    // the range and nothing else.
+    for requested in [MAX_RESULTS_MIN, 2, MAX_RESULTS_MAX] {
+        for list in &lists {
+            let operation = list.operation;
+            let case = format!("{operation} with maxResults={requested}");
+            let (status, body) = emulator
+                .call("GET", &format!("{}?maxResults={requested}", list.path), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a size inside the published range expected 200, got \
+                 {status} {body}"
+            );
+            assert!(
+                body["Items"].is_array(),
+                "case {case:?}: expected a page of items, got {body}"
             );
         }
     }

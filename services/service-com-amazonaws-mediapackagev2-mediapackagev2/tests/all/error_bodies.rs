@@ -18,8 +18,9 @@
 //! 3. A delete refused because children remain names the CHILD KIND that has to go
 //!    first, and not how many children there are.
 //! 4. A constraint violation names the member path that failed and restates the
-//!    constraint it failed, and its `ValidationExceptionType` is the discriminator for
-//!    the violated constraint class (`MEMBER_*`).
+//!    constraint it failed, and its `ValidationExceptionType` is the discriminator the
+//!    model declares for it: the value naming the refused MEMBER where the enum carries
+//!    one, and otherwise the value for the violated constraint class (`MEMBER_*`).
 
 use std::sync::Arc;
 
@@ -484,7 +485,7 @@ async fn a_delete_with_children_names_the_child_kind_not_the_count() {
 }
 
 /// One constraint-violation case: a request that breaks a rule the model declares, the
-/// member path that breaks it, and the `MEMBER_*` discriminator for its class.
+/// member path that breaks it, and the discriminator the model declares for it.
 struct ViolationCase {
     case: &'static str,
     method: &'static str,
@@ -492,7 +493,8 @@ struct ViolationCase {
     body: Option<Value>,
     /// The dotted member path the message must name.
     member_path: &'static str,
-    /// The `ValidationExceptionType` for the violated constraint class.
+    /// The `ValidationExceptionType` for what was violated: the value the model names for
+    /// the refused MEMBER where it names one, else the violated constraint class.
     expected_type: &'static str,
     /// Text the message must NOT contain: the offending value the caller sent, or the
     /// framework's own `Value '...' at '...'` form, which echoes it.
@@ -501,7 +503,7 @@ struct ViolationCase {
 
 /// Rule 1 + 4: a value outside a constraint the model declares is refused with the
 /// MODELED `ValidationException` — both members set — naming the member path that
-/// failed, with the discriminator for the violated class. One row per constraint class
+/// failed, with the discriminator the model declares for it. One row per constraint class
 /// the model uses, over body members, URI labels, query parameters and a nested shape.
 #[tokio::test]
 async fn a_constraint_violation_carries_both_modeled_members() {
@@ -559,13 +561,42 @@ async fn a_constraint_violation_carries_both_modeled_members() {
             must_not_appear: "no name given".to_string(),
         },
         ViolationCase {
+            case: "CreateOriginEndpoint, body member below the declared range",
+            method: "POST",
+            path: "/channelGroup/any-group/channel/any-channel/originEndpoint".to_string(),
+            body: Some(json!({
+                "OriginEndpointName": "any-endpoint",
+                "ContainerType": "TS",
+                "Segment": {"SegmentDurationSeconds": 0},
+            })),
+            member_path: "segment.segmentDurationSeconds",
+            expected_type: "MEMBER_MIN_VALUE",
+            must_not_appear: "any-channel".to_string(),
+        },
+        ViolationCase {
+            case: "CreateOriginEndpoint, body member above the declared range",
+            method: "POST",
+            path: "/channelGroup/any-group/channel/any-channel/originEndpoint".to_string(),
+            body: Some(json!({
+                "OriginEndpointName": "any-endpoint",
+                "ContainerType": "TS",
+                "Segment": {"SegmentDurationSeconds": 31},
+            })),
+            member_path: "segment.segmentDurationSeconds",
+            expected_type: "MEMBER_MAX_VALUE",
+            must_not_appear: "any-channel".to_string(),
+        },
+        // The page size is the one member the model names a discriminator of its OWN for,
+        // so it is reported as the pagination failure it is rather than by the class of
+        // the bound it fell outside; `pagination_token_refusal` holds that rule's table.
+        ViolationCase {
             case: "ListOriginEndpoints, query parameter below the declared range",
             method: "GET",
             path: "/channelGroup/any-group/channel/any-channel/originEndpoint?maxResults=0"
                 .to_string(),
             body: None,
             member_path: "maxResults",
-            expected_type: "MEMBER_MIN_VALUE",
+            expected_type: "INVALID_PAGINATION_MAX_RESULTS",
             must_not_appear: "any-channel".to_string(),
         },
         ViolationCase {
@@ -575,7 +606,7 @@ async fn a_constraint_violation_carries_both_modeled_members() {
                 .to_string(),
             body: None,
             member_path: "maxResults",
-            expected_type: "MEMBER_MAX_VALUE",
+            expected_type: "INVALID_PAGINATION_MAX_RESULTS",
             must_not_appear: "any-channel".to_string(),
         },
         ViolationCase {

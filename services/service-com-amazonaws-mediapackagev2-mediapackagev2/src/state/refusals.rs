@@ -215,16 +215,18 @@ pub fn policy_not_found() -> ResourceNotFoundException {
 /// The modeled 400 for one constraint the request violated.
 ///
 /// Both members are set, and both are derived from the violation rather than from the
-/// request's values: `ValidationExceptionType` is the discriminator for the violated
-/// constraint CLASS, and `Message` names the member path that failed and restates the
-/// constraint it failed ([`constraint_detail`], which also words the framework's own
-/// refusal fallback, so one violation cannot be worded two ways). A caller can therefore
-/// branch on the type and repair the named member from the sentence alone.
+/// request's values: `ValidationExceptionType` is the discriminator the model declares
+/// for what was violated ([`validation_exception_type`] — the refused member where the
+/// enum names it, else the violated constraint CLASS), and `Message` names the member
+/// path that failed and restates the constraint it failed ([`constraint_detail`], which
+/// also words the framework's own refusal fallback, so one violation cannot be worded two
+/// ways). A caller can therefore branch on the type and repair the named member from the
+/// sentence alone.
 pub fn member_validation_failed(violation: &Violation) -> ValidationException {
     validation_failed(
         &violation.path,
         &constraint_detail(&violation.kind),
-        validation_exception_type(&violation.kind),
+        validation_exception_type(&violation.path, &violation.kind),
     )
 }
 
@@ -269,14 +271,29 @@ pub fn cross_member_validation_failed(
     }
 }
 
-/// The `ValidationExceptionType` value for a violated constraint class.
+/// The `ValidationExceptionType` value a refused member is reported with: the value the
+/// model declares for THAT member where it declares one, and otherwise the value for the
+/// violated constraint class.
 ///
-/// The model's `ValidationExceptionType` enum carries one `MEMBER_*` value per Smithy
-/// constraint class — `MEMBER_MISSING`, `MEMBER_MIN_LENGTH`, `MEMBER_MAX_LENGTH`,
-/// `MEMBER_MIN_VALUE`, `MEMBER_MAX_VALUE`, `MEMBER_DOES_NOT_MATCH_PATTERN`,
-/// `MEMBER_INVALID_ENUM_VALUE` — plus `MEMBER_INVALID` for a member that is wrong in a
-/// way none of the others names. This is that mapping and nothing more.
-fn validation_exception_type(kind: &ViolationKind) -> &'static str {
+/// The enum carries one `MEMBER_*` value per Smithy constraint class —
+/// `MEMBER_MISSING`, `MEMBER_MIN_LENGTH`, `MEMBER_MAX_LENGTH`, `MEMBER_MIN_VALUE`,
+/// `MEMBER_MAX_VALUE`, `MEMBER_DOES_NOT_MATCH_PATTERN`, `MEMBER_INVALID_ENUM_VALUE` —
+/// plus `MEMBER_INVALID` for a member that is wrong in a way none of the others names.
+/// Those describe the CONSTRAINT, which is all the enum can say about a member it names
+/// no value of its own for.
+///
+/// It also carries values that name a MEMBER rather than a constraint class, and a
+/// refusal of that member is the more specific thing a client branches on. Pagination is
+/// such a pair: the continuation member's own refusal is `INVALID_PAGINATION_TOKEN`
+/// ([`invalid_pagination_token`]), and a page size the paginated range does not admit is
+/// `INVALID_PAGINATION_MAX_RESULTS` — whichever bound of that range it fell outside, and
+/// whichever paged list was asked, since the member is the page size of all of them.
+fn validation_exception_type(member_path: &str, kind: &ViolationKind) -> &'static str {
+    // The page-size member's only declared constraint is the paginated range, so every
+    // violation at it is a page size this service cannot page from.
+    if member_path == MAX_RESULTS_MEMBER {
+        return VALIDATION_INVALID_PAGINATION_MAX_RESULTS;
+    }
     match kind {
         ViolationKind::MissingRequiredMember => "MEMBER_MISSING",
         ViolationKind::MinLength(_) => "MEMBER_MIN_LENGTH",

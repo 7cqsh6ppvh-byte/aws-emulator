@@ -364,6 +364,8 @@ pub const VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_HARVEST_JOB: &str =
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_INVALID_PAGINATION_TOKEN: &str = "INVALID_PAGINATION_TOKEN";
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
+pub const VALIDATION_INVALID_PAGINATION_MAX_RESULTS: &str = "INVALID_PAGINATION_MAX_RESULTS";
+/// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE: &str =
     "ONLY_NON_EPOCH_LOCKED_ALLOW_OUTPUT_TIMESTAMP_MODE";
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
@@ -3927,6 +3929,14 @@ pub const INVALID_PAGINATION_TOKEN_DETAIL: &str = "You've provided an invalid pa
 /// (`httpQuery("nextToken")` on every list's `NextToken`) and therefore as a validation
 /// message paths it.
 const NEXT_TOKEN_MEMBER: &str = "nextToken";
+
+/// The member a paged list carries its requested page size in, as the wire names it
+/// (`httpQuery("maxResults")` on the `MaxResults` member every paged list's `@paginated`
+/// trait names as its `pageSize`) and therefore as a validation message paths it.
+///
+/// Read by [`member_validation_failed`] to tell a refusal of the PAGE SIZE apart from a
+/// refusal of any other member carrying a declared bound.
+const MAX_RESULTS_MEMBER: &str = "maxResults";
 
 /// The modeled 400 a paged list refuses a token this service did not issue with.
 ///
