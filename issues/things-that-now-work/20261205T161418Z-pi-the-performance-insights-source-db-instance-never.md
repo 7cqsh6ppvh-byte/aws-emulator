@@ -47,3 +47,44 @@ In that message the fixed text is "the source instance was still ... at its dead
 2. CreateDBInstance(DBInstanceIdentifier=<name>, DBInstanceClass='db.t3.medium', Engine='mysql', MasterUsername='piadmin', MasterUserPassword=<random>, AllocatedStorage=20, StorageType='gp2', BackupRetentionPeriod=0, MultiAZ=false, PubliclyAccessible=false, EnablePerformanceInsights=true, PerformanceInsightsRetentionPeriod=7, DBSubnetGroupName=<sng>, VpcSecurityGroupIds=[<sg>]). Note: do NOT pass DBName or DatabaseInsightsMode — the sibling check that does pass them reaches 'available'.
 3. Poll DescribeDBInstances(DBInstanceIdentifier=<name>) with backoff, or run the botocore `db_instance_available` waiter.
 4. Observe DBInstanceStatus stays 'creating' indefinitely: it never becomes 'available' and never becomes 'failed'/'incompatible-network'/'incompatible-parameters'/'storage-full'. DbiResourceId can therefore never be used for a pi call.
+
+## Resolution: cause 1 DECLINED — the lifecycle settles; the hypothesis about the placement is pinned false
+
+Closed with no behaviour change, with the PLACEMENT the report fingers now spanned by a test.
+
+The reported stall is not one. An accepted `CreateDBInstance` is answered in the transient
+`creating` status and settles on this service's own clock with no call of the caller's but a
+report: `services/service-com-amazonaws-rds-amazonrdsv19/src/ops/create_db_instance.rs` stores
+the owed transition (`crate::state::provisioning_to(DB_INSTANCE_STATUS_AVAILABLE, …)`, whose due
+instant lives on the record so nothing sleeps),
+`ComAmazonawsRdsAmazonrdsv19State::settle_due_transitions` materialises at the top of every
+handler what the clock already owed, and `DbInstanceRecord::settle` applies it. The status
+therefore leaves `creating` a non-zero span after the create and settles on `available`, which is
+the whole requirement this report derives from the recording ("the status must leave 'creating'
+and settle, and a poll-until-available client must terminate"); the model states no state machine
+and no timing for `DBInstance$DBInstanceStatus` ("Specifies the current state of this database").
+
+This report's own hypothesis — that the advance is conditional on resolving the named
+`DBSubnetGroupName`/`VpcSecurityGroupIds`, and that the requests differing by omitting `DBName`
+and `DatabaseInsightsMode` are held back — is pinned FALSE by the suite added with this report,
+`core/router/tests/all/pi_source_instance_placement_does_not_gate_provisioning.rs`: a table over
+where the group's subnets come from (the account's own discovered subnet set, subnets the caller
+created), what the security group permits (no inbound rule at all, one authorised rule) and which
+optional members the create omits (`DBName`, `DatabaseInsightsMode`, `StorageType`,
+`PerformanceInsightsRetentionPeriod`), including the recorded row. Every row settles out of
+`creating` through reports alone and then reports its placement, `PerformanceInsightsEnabled`,
+its retention period and the minted `DbiResourceId` that Performance Insights answers for. The
+sibling suites `core/router/tests/all/pi_source_db_instance_reaches_available.rs` and
+`core/router/tests/all/pi_source_instance_converges_through_any_report.rs` span the other two
+axes of the same rule (the create shape, and the report the client polls with).
+
+What the three replay keys observe is their own wait window, not a status this emulator
+withholds, and this is the third time the same three keys have been adjudicated on that finding
+(`issues/things-that-now-work/20261127T145356Z-pi-5-net-new-causes-a-performance-insights.md`
+cause 1, and `issues/things-that-now-work/20261203T181829Z-pi-the-pi-enabled-mysql-source-instance-the.md`).
+Two replay experiments locate it again here: with this service's transition span forced to 0 ms
+all three checks pass end to end, and with it at the shipped non-zero span all three fail on
+their first probe — they do not probe again. Only a ZERO provisioning span satisfies that single
+probe, and a zero span is not the behaviour of the real service (a brand-new DB instance is never
+reported available to the first read) and would delete the transient window this emulator's other
+suites pin.
