@@ -137,20 +137,21 @@ pub fn multiview_source_in_use() -> ConflictException {
 }
 
 /// The 409 an update answers while a harvest job that has not finished still harvests a
-/// manifest the update would stop the origin endpoint publishing.
+/// manifest the update would leave it unable to harvest.
 ///
 /// `RESOURCE_IN_USE`, the same discriminator [`children_attached`] and
 /// [`multiview_source_in_use`] use: a sub-resource that references the manifests is a use
-/// of them, and the write would leave that reference pointing at nothing. The sentence
-/// names what has to change first and, like every refusal here, neither the caller's names
-/// nor how many references there are.
+/// of them, and the write would break that reference. The sentence names what has to
+/// change first and, like every refusal here, neither the caller's names nor how many
+/// references there are — nor WHICH way the write breaks the reference (a manifest the
+/// endpoint would stop publishing, or one it would publish with a window of its own),
+/// because what the caller has to do about it is the same either way.
 pub fn harvested_manifest_in_use() -> ConflictException {
     ConflictException {
         message: Some(
             "The origin endpoint you tried to update publishes manifests that a harvest \
              job which hasn't finished is harvesting. If you want to update this origin \
-             endpoint, you must first cancel the harvest jobs that harvest the manifests \
-             you're removing"
+             endpoint, you must first cancel the harvest jobs that harvest those manifests"
                 .to_string(),
         ),
         conflict_exception_type: Some("RESOURCE_IN_USE".to_string()),

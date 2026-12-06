@@ -62,13 +62,15 @@
 //!   manifest duration and the segment target duration this update materialises state
 //!   (`START_TAG_TIME_OFFSET_INVALID`) — off the rule the create reads
 //!   ([`crate::state::start_tag_time_offset_violation`]);
-//! * a manifest set that would stop publishing a manifest one of the endpoint's own
-//!   harvest jobs is still harvesting — a 409 `ConflictException` / `RESOURCE_IN_USE`
+//! * a manifest set that one of the endpoint's own harvest jobs could no longer harvest —
+//!   a 409 `ConflictException` / `RESOURCE_IN_USE`
 //!   ([`crate::state::harvested_manifest_in_use`]), because the stored job's
 //!   `HarvestedManifests` reference the endpoint's manifests by name and the write would
-//!   leave that reference pointing at nothing; the reference is resolved through the same
-//!   predicate `CreateHarvestJob` refuses to establish a dangling one with
-//!   ([`crate::state::names_unpublished_manifest`]), and a job in a status it can no
+//!   break that reference: whether by no longer publishing the name at all, or by
+//!   publishing it as a manifest whose own `FilterConfiguration` pins the window it
+//!   serves. Both are verdicts `CreateHarvestJob` refuses to establish the reference on,
+//!   read through the same resolver
+//!   ([`crate::state::names_unharvestable_manifest`]), and a job in a status it can no
 //!   longer leave holds no such reference.
 //!
 //! A group, channel or endpoint that does not resolve is a `ResourceNotFoundException`.
@@ -695,12 +697,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A harvest job of this endpoint that has not finished harvests the manifests it
         // named, and those names resolve against the manifests the endpoint publishes —
         // the reference `CreateHarvestJob` refuses to establish against a manifest that is
-        // not published. An update that stopped publishing one of them would leave that
-        // reference pointing at nothing, which is the inconsistent state the model's
-        // `ConflictException` describes, so the replacement set is judged against the
-        // stored jobs through the same predicate the create reads and the endpoint is left
-        // exactly as it was.
-        if crate::state::harvest_job_harvests_unpublished_manifest(
+        // not published, and against one that IS published but whose own
+        // `FilterConfiguration` fixes the window it serves. An update carries the WHOLE
+        // set, so it writes both halves of that reference and can break it either way;
+        // either outcome leaves the stored job holding a reference the create would have
+        // refused, which is the inconsistent state the model's `ConflictException`
+        // describes. So the replacement set is judged against the stored jobs through the
+        // whole verdict the create reads and the endpoint is left exactly as it was.
+        if crate::state::harvest_job_harvests_unharvestable_manifest(
             endpoint,
             crate::state::PublishedManifests {
                 hls: &hls_manifests,

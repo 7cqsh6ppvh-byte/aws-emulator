@@ -1584,7 +1584,8 @@ fn first_refusal(
 /// create that establishes it ([`validation_failed`] with
 /// [`VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`] or
 /// [`VALIDATION_HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`]) and by the update
-/// that would break it ([`harvest_job_harvests_unpublished_manifest`]).
+/// that would break it ([`harvest_job_harvests_unharvestable_manifest`]), which reads
+/// whichever verdict this computes rather than one of them.
 pub fn harvested_manifest_refusal(
     requested: &HarvestedManifests,
     published: PublishedManifests<'_>,
@@ -1655,27 +1656,30 @@ pub fn harvested_manifest_refusal(
     first_refusal(first_refusal(hls, low_latency_hls), dash)
 }
 
-/// Whether `requested` names any manifest `published` does not carry — the dangling half
-/// of [`harvested_manifest_refusal`], which is what a write that REPLACES the published set
-/// can create.
-pub fn names_unpublished_manifest(
+/// Whether `requested` could not be harvested from the set `published` AT ALL — whichever
+/// verdict [`harvested_manifest_refusal`] reaches, because a write that REPLACES the
+/// published set decides BOTH halves of the reference: which names the endpoint publishes,
+/// and the `FilterConfiguration` each published manifest carries. So such a write can leave
+/// a requested name resolving to nothing just as it can leave it resolving to a manifest
+/// that pins the window it serves, and either leaves a stored job holding a reference the
+/// create would have refused to establish.
+pub fn names_unharvestable_manifest(
     requested: &HarvestedManifests,
     published: PublishedManifests<'_>,
 ) -> bool {
-    harvested_manifest_refusal(requested, published)
-        == Some(HarvestedManifestRefusal::NotPublished)
+    harvested_manifest_refusal(requested, published).is_some()
 }
 
 /// Whether a harvest job of `endpoint` that has NOT finished harvests a manifest the
-/// `replacement` manifest set would not publish — the stored cross-reference a write that
-/// replaces the endpoint's manifests would leave pointing at nothing.
+/// `replacement` manifest set would not let it harvest — the stored cross-reference a write
+/// that replaces the endpoint's manifests would break.
 ///
 /// Only a job that can still harvest holds such a reference: a job in a status it can no
 /// longer leave ([`HarvestJobRecord::is_terminal`]) is a record of work that is over, and
 /// the manifests it names are the ones it was harvesting rather than ones it still needs.
 /// Statuses the clock already owed are expected to have been materialised
 /// ([`HarvestJobRecord::materialise_due_transitions`]) before this is asked.
-pub fn harvest_job_harvests_unpublished_manifest(
+pub fn harvest_job_harvests_unharvestable_manifest(
     endpoint: &OriginEndpoint,
     replacement: PublishedManifests<'_>,
 ) -> bool {
@@ -1683,7 +1687,7 @@ pub fn harvest_job_harvests_unpublished_manifest(
         .harvest_jobs
         .values()
         .filter(|job| !job.is_terminal())
-        .any(|job| names_unpublished_manifest(&job.harvested_manifests, replacement))
+        .any(|job| names_unharvestable_manifest(&job.harvested_manifests, replacement))
 }
 
 /// The shortest time a harvest job spends in each status it has yet to leave.
