@@ -9,9 +9,9 @@
 //! ([`super::compliance_sources`]): the published documents whose text carries the query's
 //! terms are the sources, the passages of those documents the terms were found in are what
 //! each source contributes, and the response is those passages, each under the source it was
-//! read out of. Every citation therefore carries one source's own title, a passage that
-//! source really publishes and the locator that source is published under, so following the
-//! link leads to the material the passage was quoted from.
+//! read out of. Every citation therefore names one published document by the locator it is
+//! published at and quotes a passage that document really publishes, so following the link
+//! leads to the material the passage was quoted from.
 //!
 //! The retrieval itself is the workspace's ONE free-text search over stored documents
 //! ([`::service_common::document_text_search`]), the same one the other services that
@@ -30,13 +30,18 @@ use ::service_common::document_text_search::{
 
 use crate::ops::types::Citation;
 
-/// The most sources one answer cites.
+/// The most PASSAGES one answer cites.
 ///
-/// A bound this emulator owns — AWS publishes none — so one answer carries a readable
-/// handful of passages rather than a quotation of every published passage that happens to
-/// share a word with the query. The passages kept are those of the best-scoring sources, so
-/// raising it would only append weaker matches.
-pub const ANSWER_CITATION_CAPACITY: usize = 3;
+/// A bound on the answer, so one answer carries a readable handful of passages rather than a
+/// quotation of every published passage that happens to share a word with the query. The
+/// passages kept are those of the best-scoring sources, so raising it only appends weaker
+/// matches.
+///
+/// AWS publishes no quota for it, so the depth is the one its own answers are observed to
+/// carry: a recorded answer of this API cites four passages, which is also what it takes for
+/// an answer to reach a SECOND published document once the best-matching one has contributed
+/// three passages of its own.
+pub const ANSWER_CITATION_CAPACITY: usize = 4;
 
 /// The most distinct terms one query is retrieved on.
 ///
@@ -85,9 +90,24 @@ pub fn reportable_long_text(text: &str) -> Option<String> {
 /// produced: a citation's `sourceLink` locates the source its `sourceLabel` names and its
 /// `sourceContent` quotes, which is a property of that source and of no read of it — so
 /// every reader and every projection of the citation reports the same triple.
+///
+/// A cited source is IDENTIFIED BY THE LOCATOR IT IS PUBLISHED AT: a document AWS publishes
+/// about its compliance posture is named by the URL it is published under, so that locator is
+/// what both the citation's label and its link carry, and a reader can tell two citations of
+/// two sources apart by either member.
 #[derive(Debug, Clone)]
 pub struct QueryCitation {
-    /// "Label of the compliance source" — the title the cited document is published under.
+    /// The TITLE the quoted document is published under.
+    ///
+    /// Not a member of the modelled `Citation`: it is what the RESPONSE states this
+    /// passage under ([`compose_response`]) — "each under the source it was read out of" is
+    /// prose a reader reads, so it names the document as its publisher titles it, while the
+    /// citation beside it identifies the same document by the locator it is published at.
+    pub source_title: String,
+    /// "Label identifying the compliance source" — the locator the cited document is
+    /// published at, which is how a published document is identified
+    /// ([`super::ComplianceSource::link`]). The same value [`Self::source_link`] carries,
+    /// because the two members name one source and this is the handle it is published under.
     pub source_label: String,
     /// "Content text from the compliance source" — the passage of that document the query's
     /// terms were found in, as the document publishes it.
@@ -166,9 +186,9 @@ pub struct AnswerCorpus {
 /// the DOCUMENT bears on a query at all.
 #[derive(Debug, Clone)]
 struct CorpusSource {
-    /// The title the document is published under, which a citation of it labels its source
-    /// with.
-    label: String,
+    /// The title the document is published under, searched beside its subject and its
+    /// passages so a query naming the document finds it.
+    title: String,
     /// Where the document is published, which a citation of it carries as its link.
     link: String,
     /// What the document is about, as its publisher presents it.
@@ -193,7 +213,7 @@ impl AnswerCorpus {
                 .filter(|source| !source.passages.is_empty())
                 .map(|source| CorpusSource {
                     text: source.passages.join(" "),
-                    label: source.title,
+                    title: source.title,
                     link: source.link,
                     subject: source.subject,
                     passages: source.passages,
@@ -229,7 +249,11 @@ impl CorpusSource {
                 // A passage carrying nothing the member can report is not cited: there is no
                 // text to quote, and none is invented for it.
                 reportable_long_text(passage).map(|source_content| QueryCitation {
-                    source_label: self.label.clone(),
+                    source_title: self.title.clone(),
+                    // A published document is identified by the locator it is published at,
+                    // so that locator is the handle this citation NAMES its source with as
+                    // well as the one it links to.
+                    source_label: self.link.clone(),
                     source_content,
                     // The locator of the source the passage was READ OUT OF, taken off that
                     // same record here, where the triple is assembled: a citation's three
@@ -270,7 +294,7 @@ pub fn answer_from_sources(query: &str, corpus: &AnswerCorpus) -> Option<QueryAn
         let Some(hit) = match_document(
             DocumentFields {
                 name: &source.subject,
-                title: &source.label,
+                title: &source.title,
                 body: Some(&source.text),
             },
             &terms,
@@ -301,8 +325,9 @@ pub fn answer_from_sources(query: &str, corpus: &AnswerCorpus) -> Option<QueryAn
 }
 
 /// The response the cited `citations` make up: each passage under the source it was read
-/// out of, best-matching source first, inside the bounds of the member that reports it
-/// ([`reportable_long_text`]).
+/// out of — the title that document is published under
+/// ([`QueryCitation::source_title`]) — best-matching source first, inside the bounds of the
+/// member that reports it ([`reportable_long_text`]).
 ///
 /// Composed one source at a time, and a source whose passage does not FIT in what remains
 /// is dropped from the answer altogether — so the response and the citation list cannot
@@ -315,8 +340,8 @@ fn compose_response(citations: &mut Vec<QueryCitation>) -> Option<String> {
     citations.retain(|citation| {
         let separator = if composed.is_empty() { "" } else { " " };
         let quoted = format!(
-            "{separator}{label}: {content}",
-            label = citation.source_label,
+            "{separator}{title}: {content}",
+            title = citation.source_title,
             content = citation.source_content
         );
         // The ceiling is on CHARACTERS, as the member's `@length` is.

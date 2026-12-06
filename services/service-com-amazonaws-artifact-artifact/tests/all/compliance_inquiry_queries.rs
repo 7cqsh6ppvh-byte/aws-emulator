@@ -399,9 +399,9 @@ fn assert_summary(
             let source_content = citation["sourceContent"].as_str().unwrap_or_default();
             let source_link = citation["sourceLink"].as_str().unwrap_or_default();
             assert!(
-                response.contains(source_label) && response.contains(source_content),
-                "case {case:?}: the response is the cited passages, so it must carry \
-                 {source_label:?} and its passage, got {response:?}"
+                response.contains(source_content),
+                "case {case:?}: the response is the cited passages, so it must carry the \
+                 passage {source_label:?} quotes, got {response:?}"
             );
             assert!(
                 source_link.starts_with("https://"),

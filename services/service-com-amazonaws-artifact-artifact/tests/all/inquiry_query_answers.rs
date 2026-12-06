@@ -82,10 +82,10 @@ const SIGNED: &str = "AWS4-HMAC-SHA256 \
 /// its `time` feature.
 const PAST_THE_PROCESSING_SPAN: Duration = Duration::from_millis(900);
 
-/// The most sources one answer cites — the bound the answer plane states
+/// The most passages one answer cites — the bound the answer plane states
 /// (`crate::state::ANSWER_CITATION_CAPACITY`), spelled out here so a raised bound fails
 /// this suite instead of redefining what it asserts.
-const CITATION_CAPACITY: usize = 3;
+const CITATION_CAPACITY: usize = 4;
 
 /// `LongStringAttribute`'s published maximum (`@length(min: 1, max: 2048)`), which every
 /// member of the answer targets.
@@ -117,12 +117,12 @@ fn published_sources() -> Vec<ComplianceSource> {
     sources
 }
 
-/// Where the corpus publishes each source, keyed by the TITLE a citation labels its source
-/// with: the stored locator a citation of that source has to carry.
+/// Where the corpus publishes each source, keyed by the LOCATOR a citation names its source
+/// by: the stored locator a citation of that source has to carry.
 fn published_source_links() -> BTreeMap<String, String> {
     published_sources()
         .into_iter()
-        .map(|source| (source.title, source.link))
+        .map(|source| (source.link.clone(), source.link))
         .collect()
 }
 
@@ -298,16 +298,17 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-/// The published source the corpus holds under `title`.
+/// The published source the corpus holds at `locator` — the handle a citation names its
+/// source by.
 fn published<'sources>(
     sources: &'sources [ComplianceSource],
-    title: &str,
+    locator: &str,
 ) -> &'sources ComplianceSource {
     sources
         .iter()
-        .find(|source| source.title == title)
+        .find(|source| source.link == locator)
         .unwrap_or_else(|| {
-            panic!("a cited source must be one the corpus publishes, got {title:?}")
+            panic!("a cited source must be one the corpus publishes, got {locator:?}")
         })
 }
 
@@ -441,10 +442,14 @@ async fn an_answer_quotes_the_published_sources_the_query_matched() {
                      got {source_content:?} at {at} after {quoted_at}"
                 );
                 quoted_at = at;
+                // The response states the passage under the source it was read out of, named
+                // by the TITLE that document is published under — the citation beside it is
+                // what identifies the same document by its published locator.
                 assert!(
-                    response.contains(source_label),
+                    response.contains(&source.title),
                     "case {label:?}: a quoted passage is stated under the source it was \
-                     read out of, got {response:?} without {source_label:?}"
+                     read out of, got {response:?} without {:?}",
+                    source.title
                 );
             }
 

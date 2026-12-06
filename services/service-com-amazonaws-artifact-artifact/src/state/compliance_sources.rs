@@ -26,7 +26,11 @@
 //! services-spotlight article the recorded answer about Amazon S3's compliance programmes is
 //! quoted from — and the remaining rows are the AWS compliance pages that state the matter
 //! each one covers, written as the published document states it, in the same register as
-//! the published report descriptions in [`super::programme_reports`]. Nothing here is
+//! the published report descriptions in [`super::programme_reports`]. They are of three
+//! kinds: the material about ONE AWS service's compliance posture (that article, and the
+//! compliance-validation section each service publishes in its own user guide), the
+//! programme-, framework- and jurisdiction-level pages, and the pages about the service this
+//! API itself is. Nothing here is
 //! derived from a request: the corpus is service-owned, never written, and the same for
 //! every account, which is what lets an answer be produced once when a query is submitted
 //! and reported unchanged thereafter.
@@ -38,15 +42,20 @@
 
 /// One published compliance document, before it becomes a [`ComplianceSource`].
 pub(super) struct SeedSource {
-    /// The title the document is published under, which is what a citation of it LABELS its
-    /// source with.
+    /// The title the document is published under.
     ///
-    /// Reported as published: `Citation$sourceLabel` targets `ShortStringAttribute`, whose
-    /// `@pattern` bounds what a REQUEST may send, and a published title carries the
-    /// punctuation its publisher wrote it with.
+    /// Searched beside the subject and the passages, so a query naming the document by name
+    /// finds it. A CITATION of the document names it by the locator it is published at
+    /// ([`link`](Self::link)), which is the handle a published document is identified by.
     title: &'static str,
-    /// Where the document is published — the locator a citation of it carries
-    /// (`Citation$sourceLink`, "Link to the compliance source").
+    /// Where the document is published — the locator a citation of it carries in BOTH the
+    /// member that names its source (`Citation$sourceLabel`, "Label identifying the
+    /// compliance source") and the one that links to it (`Citation$sourceLink`, "Link to the
+    /// compliance source"): a published document is identified by the locator it is
+    /// published at.
+    ///
+    /// Reported as published: `ShortStringAttribute`'s `@pattern` bounds what a REQUEST may
+    /// send, and a published locator carries the punctuation its publisher wrote it with.
     link: &'static str,
     /// What the document is ABOUT, as its publisher presents it: the subject matter and the
     /// programmes or services it covers.
@@ -68,10 +77,10 @@ pub(super) struct SeedSource {
 /// The published compliance material this emulator holds.
 ///
 /// The rows differ along what the answer plane generalises over: the kind of document (a
-/// service-level article, a product page, a framework description, a programme FAQ, a
-/// jurisdiction's assessment), how many passages one source publishes, and whether it is
-/// about one AWS service, one compliance programme or the shared model under which every
-/// programme is assessed.
+/// service-level article, a service's own compliance-validation documentation, a product
+/// page, a framework description, a programme FAQ, a jurisdiction's assessment), how many
+/// passages one source publishes, and whether it is about one AWS service, one compliance
+/// programme or the shared model under which every programme is assessed.
 pub(super) const SOURCES: &[SeedSource] = &[
     SeedSource {
         // The source the corpus this emulator is checked against discloses, with the
@@ -88,9 +97,66 @@ pub(super) const SOURCES: &[SeedSource] = &[
              ISO/IEC 27001:2013, 27017:2015, 27018:2019, 27701:2019, 22301:2019, 9001:2015 \
              and CSA STAR CCM v4.0; ISMAP; FedRAMP; DoD CC SRG; HIPAA; IRAP; MTCS; C5; \
              K-ISMS; ENS High; OSPAR; HITRUST CSF; FINMA; GSMA; PiTuKri; CCCS MEDIUM; GNS \
-             National Restricted Certification; IAR",
+             National Restricted Certification; IAR (United Arab Emirates Information \
+             Assurance Regulation)",
             "You can obtain corresponding compliance reports under an AWS non-disclosure \
              agreement (NDA) through AWS Artifact.",
+            "The security and compliance of Amazon S3 is assessed by third-party auditors as \
+             part of multiple AWS compliance programs, including the following: System and \
+             Organization Controls (SOC); Payment Card Industry Data Security Standard (PCI \
+             DSS); Federal Risk and Authorization Management Program (FedRAMP); Health \
+             Insurance Portability and Accountability Act (HIPAA); and the Information \
+             Security Registered Assessors Program (IRAP).",
+        ],
+    },
+    // The compliance-validation section each AWS service publishes in its own user guide:
+    // the document that states, for ONE service, which programmes its security and
+    // compliance is assessed under and how its audit reports are obtained. A compliance
+    // inquiry about a service is answered out of that service's own published material, so
+    // the corpus holds this class beside the programme-level pages below.
+    SeedSource {
+        title: "Compliance validation for Amazon S3",
+        link: "https://docs.aws.amazon.com/AmazonS3/latest/userguide/compliance-validation.html",
+        subject: "Amazon S3 compliance validation third-party auditors compliance programs \
+                  object storage",
+        passages: &[
+            "The security and compliance of Amazon S3 is assessed by third-party auditors as \
+             part of multiple AWS compliance programs, including the following: System and \
+             Organization Controls (SOC); Payment Card Industry Data Security Standard (PCI \
+             DSS); Federal Risk and Authorization Management Program (FedRAMP); and the \
+             Health Insurance Portability and Accountability Act (HIPAA).",
+            "To learn whether Amazon S3 is in the scope of a given compliance program, see \
+             the AWS services in scope by compliance program page, and obtain the audit \
+             reports covering it through AWS Artifact.",
+        ],
+    },
+    SeedSource {
+        title: "Compliance validation for Amazon EC2",
+        link: "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/compliance-validation.html",
+        subject: "Amazon EC2 compliance validation third-party auditors compliance programs \
+                  elastic compute cloud instances",
+        passages: &[
+            "The security and compliance of Amazon EC2 is assessed by third-party auditors \
+             as part of multiple AWS compliance programs, including the following: System and \
+             Organization Controls (SOC); Payment Card Industry Data Security Standard (PCI \
+             DSS); and the Federal Risk and Authorization Management Program (FedRAMP).",
+            "Your scope of the shared responsibility model when using Amazon EC2 is \
+             determined by the sensitivity of your data, your organization's compliance \
+             objectives, and the applicable laws and regulations.",
+        ],
+    },
+    SeedSource {
+        title: "Compliance validation for Amazon RDS",
+        link: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/compliance-validation.html",
+        subject: "Amazon RDS compliance validation third-party auditors compliance programs \
+                  relational database service",
+        passages: &[
+            "The security and compliance of Amazon RDS is assessed by third-party auditors as \
+             part of multiple AWS compliance programs, including the following: System and \
+             Organization Controls (SOC); Payment Card Industry Data Security Standard (PCI \
+             DSS); and the Health Insurance Portability and Accountability Act (HIPAA).",
+            "The audit reports covering Amazon RDS are obtained through AWS Artifact, where \
+             they are made available under an AWS non-disclosure agreement.",
         ],
     },
     SeedSource {
@@ -252,9 +318,11 @@ pub(super) const SOURCES: &[SeedSource] = &[
 /// arrive in.
 #[derive(Debug, Clone)]
 pub struct ComplianceSource {
-    /// The title the document is published under — a citation's `sourceLabel`.
+    /// The title the document is published under, searched so a query naming the document
+    /// finds it.
     pub title: String,
-    /// Where it is published — a citation's `sourceLink`.
+    /// Where it is published — the locator a citation of it names it by, in both
+    /// `sourceLabel` and `sourceLink`.
     pub link: String,
     /// What the document is about, searched beside each passage.
     pub subject: String,
@@ -266,7 +334,8 @@ pub struct ComplianceSource {
 ///
 /// The one place the corpus is stated, so the answer producer, a reader of a citation and
 /// this crate's own tests all name the same material: a citation's label, its quoted passage
-/// and its link are all read off ONE of these rows.
+/// and its link are all read off ONE of these rows, the label and the link both carrying the
+/// locator the row is published at.
 pub fn published_compliance_sources() -> Vec<ComplianceSource> {
     SOURCES
         .iter()

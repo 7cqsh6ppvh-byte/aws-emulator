@@ -9,10 +9,10 @@
 //! (`smithy_query(query="shape",shape="Citation")`: `sourceLabel` "Label identifying the
 //! compliance source", `sourceContent` "Content text from the compliance source",
 //! `sourceLink` "Link to the compliance source"): the three describe ONE published document
-//! — the label names it, the content is a passage that document publishes, and the link is
-//! the locator that same document is published at. So a citation's link can never be a page
-//! some other source is published at, and a reader following it reaches the material the
-//! passage was quoted from.
+//! — the label names it by the locator it is published at, the content is a passage that
+//! document publishes, and the link is that same locator. So a citation's link can never be
+//! a page some other source is published at, and a reader following it reaches the material
+//! the passage was quoted from.
 //!
 //! The rows are the published compliance material this service holds, read off the service's
 //! own corpus rather than written out here: one case per published source, so the rule is
@@ -30,10 +30,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call, emulator, get, settled_inquiry_status, ENDPOINT};
 
-/// The most sources one answer cites — the bound the answer plane states
+/// The most passages one answer cites — the bound the answer plane states
 /// (`crate::state::ANSWER_CITATION_CAPACITY`), spelled out here so a raised bound fails this
 /// suite instead of redefining what it asserts.
-const CITATION_CAPACITY: usize = 3;
+const CITATION_CAPACITY: usize = 4;
 
 /// Create one inquiry carrying `query` and answer the `InquiryId` it minted.
 async fn submit(router: &MultiServiceRouter, case: &str, query: &str) -> String {
@@ -96,18 +96,18 @@ async fn citations_of(router: &MultiServiceRouter, case: &str, inquiry_id: &str)
         .unwrap_or_default()
 }
 
-/// The source the corpus publishes under `title`.
+/// The source the corpus publishes at `locator`.
 fn published<'sources>(
     sources: &'sources [ComplianceSource],
     case: &str,
-    title: &str,
+    locator: &str,
 ) -> &'sources ComplianceSource {
     sources
         .iter()
-        .find(|source| source.title == title)
+        .find(|source| source.link == locator)
         .unwrap_or_else(|| {
             panic!(
-                "case {case:?}: a cited source must be one the corpus publishes, got {title:?}"
+                "case {case:?}: a cited source must be one the corpus publishes, got {locator:?}"
             )
         })
 }
@@ -179,9 +179,9 @@ async fn every_citation_triple_describes_one_published_source() {
                 panic!("case {at}: a citation must link to its source, got {citation:?}")
             });
 
-            // One source: the label names a document the corpus publishes, the content is a
-            // passage THAT document publishes, and the link is the locator it is published
-            // at.
+            // One source: the label names the document the corpus publishes at that
+            // locator, the content is a passage THAT document publishes, and the link is the
+            // locator it is published at.
             let cited = published(&sources, &at, source_label);
             assert!(
                 cited
@@ -201,13 +201,13 @@ async fn every_citation_triple_describes_one_published_source() {
         }
 
         // The best-matching source leads the answer: the document the query is about is the
-        // one its first citation quotes.
+        // one its first citation quotes, named by the locator it is published at.
         let leading = citations[0]["sourceLabel"].as_str().unwrap_or_default();
         assert_eq!(
-            leading, source.title,
+            leading, source.link,
             "case {case:?}: a query naming what one published document is about must be \
              answered out of that document first, expected {:?}, got {leading:?}",
-            source.title
+            source.link
         );
     }
 }
