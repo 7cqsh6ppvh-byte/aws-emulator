@@ -177,6 +177,24 @@ fn expected_arn(name: &str) -> String {
     format!("arn:aws:iot:{REGION}:{ACCOUNT_ID}:authorizer/{name}")
 }
 
+/// The member carrying an authorizer's signing-key register, which an update states KEY BY
+/// KEY rather than whole.
+const SIGNING_KEYS: &str = "tokenSigningPublicKeys";
+
+/// The register an update leaves behind: the keys the create registered with the keys the
+/// update states written into it, which is what the reader must report. A name both of them
+/// state carries the update's key.
+fn merged_signing_keys(created: Option<&Value>, stated: &Value) -> Value {
+    let mut register = created
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    for (name, key) in stated.as_object().expect("the stated register is a map") {
+        register.insert(name.clone(), key.clone());
+    }
+    Value::Object(register)
+}
+
 /// How this service words the refusal of a delete that comes while the authorizer is
 /// still in service.
 fn undeletable(name: &str, status: &str) -> String {
@@ -365,9 +383,17 @@ async fn an_authorizer_is_updated_out_of_service_and_then_deleted() {
             if member == "status" {
                 continue;
             }
+            // The signing-key register is the one member an update states key by key: the
+            // names it states are written and the names it does not state keep their keys,
+            // so what reads back is the created register with this update's keys in it.
+            let want = if member == SIGNING_KEYS {
+                merged_signing_keys(create.get(SIGNING_KEYS), want)
+            } else {
+                want.clone()
+            };
             assert_eq!(
                 read.member(member),
-                Some(want),
+                Some(&want),
                 "case {case:?}: expected {member} to read back as {want}, got {read:?}"
             );
         }

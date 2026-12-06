@@ -302,6 +302,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // How deeply the state nests is the second thing the published quota bounds, and it
+        // is weighed on the same sections, before anything is merged: a document nesting
+        // past it is refused with the service's own sentence naming the maximum, and the
+        // stored document and the version its shadow name stands at are left untouched
+        // (`crate::state::state_nesting_refusal`).
+        if let Some(refusal) = crate::state::state_nesting_refusal(desired, reported) {
+            return Err(UpdateThingShadowErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
         // An update may carry the version it expects to be updating, which makes the
         // write conditional on nobody having updated the document since.
         let expected_version = match document.get("version") {

@@ -9,7 +9,9 @@
 //! The authorizer keeps its identity: the name addresses the record and the ARN was minted
 //! on the create, so an update changes the authorizer rather than replacing it. A member the
 //! request does not state is left exactly as it was — the call "updates an authorizer"
-//! rather than replacing one — and `signingDisabled` is not a member of this call at all, so
+//! rather than replacing one — and the signing-key register is stated KEY BY KEY: the keys
+//! the request names are written into the stored `PublicKeyMap` and the names it does not
+//! state keep their keys. `signingDisabled` is not a member of this call at all, so
 //! whether the token signature is validated is fixed when the authorizer is created. A name
 //! the store does not hold is the modelled `ResourceNotFoundException` (404).
 //!
@@ -173,13 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         // Checked BEFORE the record is reached, so a refused update writes none of the
-        // members it carried: an update that STATES `tokenSigningPublicKeys` replaces
-        // the whole map, so the map it states has to be one AWS accepts — at least one
+        // members it carried: an update that STATES `tokenSigningPublicKeys` states the
+        // keys to register, so the map it states has to be one AWS accepts — at least one
         // key and at most [`crate::state::MAX_TOKEN_SIGNING_PUBLIC_KEYS`] of them, the
-        // same rule the create enforces, so an authorizer cannot be left validating
-        // signatures against no usable key.
+        // same rule the create enforces (worded as the update path words it), so an
+        // authorizer cannot be left validating signatures against no usable key.
         if let Some(keys) = &input.token_signing_public_keys {
-            if let Some(message) = crate::state::token_signing_public_keys_refusal(
+            if let Some(message) = crate::state::updated_token_signing_public_keys_refusal(
                 &input.authorizer_name,
                 keys.len(),
             ) {
@@ -210,6 +212,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // The register the merge below would leave is held to the same ceiling a single
+        // write of one is: the ceiling bounds how many keys every later run of this
+        // authorizer checks a presented signature against, so it is the STORED count that
+        // has to stay inside it. Weighed before the first member is applied, so an update
+        // this refuses leaves the whole record exactly as it was.
+        if let Some(keys) = &input.token_signing_public_keys {
+            let merged = authorizer
+                .token_signing_public_keys
+                .iter()
+                .flat_map(|register| register.keys())
+                .chain(keys.keys())
+                .collect::<::std::collections::BTreeSet<_>>()
+                .len();
+            if let Some(message) = crate::state::updated_token_signing_public_keys_refusal(
+                &input.authorizer_name,
+                merged,
+            ) {
+                return Err(UpdateAuthorizerErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        }
+
         // Each member the request states replaces what the record carries; a member it does
         // not state leaves that part of the authorizer as it was, the call being documented
         // "Updates an authorizer" rather than one that replaces its whole configuration.
@@ -220,8 +248,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token_key_name) = input.token_key_name {
             authorizer.token_key_name = Some(token_key_name);
         }
+        // The signing-key REGISTER is the one member stated key by key rather than whole:
+        // a `PublicKeyMap` is a map of `KeyName` to the key verifying a signature made with
+        // it, so an update states the keys it names — adding one, or replacing the value
+        // under a name the register already holds — and every name it does not state keeps
+        // its key. That is what the member exists for: "the public keys used to verify the
+        // digital signature returned by your custom authentication service" are a set a
+        // service rotates one key at a time, and a rotation that dropped the keys it did
+        // not re-send would stop verifying every signature still made with them.
         if let Some(keys) = input.token_signing_public_keys {
-            authorizer.token_signing_public_keys = Some(keys.into_iter().collect());
+            authorizer
+                .token_signing_public_keys
+                .get_or_insert_with(::std::collections::BTreeMap::new)
+                .extend(keys);
         }
         if let Some(status) = input.status {
             authorizer.status = status;

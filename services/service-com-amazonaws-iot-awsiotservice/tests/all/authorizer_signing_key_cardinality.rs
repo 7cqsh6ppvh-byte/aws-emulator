@@ -3,15 +3,17 @@
 //! How MANY token signing public keys a write of a custom authorizer may state.
 //!
 //! The rule under test: a write of an authorizer that states `tokenSigningPublicKeys`
-//! must state a map holding at least one and at most two keys — a map holding none
-//! registers no key a presented token signature could ever be verified against, and a
-//! map holding more keys than the member exists for (publishing a new signing key
-//! beside the old one while a fleet rotates) is more than the service accepts. A write
+//! must leave the authorizer registering at least one and at most two keys — a register
+//! holding none registers no key a presented token signature could ever be verified
+//! against, and one holding more keys than the member exists for (publishing a new signing
+//! key beside the old one while a fleet rotates) is more than the service accepts. A write
 //! outside that range is refused with the modelled `InvalidRequestException` (HTTP 400,
 //! `smithy_query(query="shape",shape="InvalidRequestException")`) and records nothing —
-//! a map holding too few keys with the sentence stating what the member must hold, a
-//! map holding too many with the sentence naming the ceiling it passed; a write that
-//! states no map at all leaves the authorizer's registered keys as they are.
+//! the CREATE states what the map it was given must hold, a map holding too few keys with
+//! the sentence stating the requirement and a map holding too many with the sentence naming
+//! the ceiling, while the UPDATE states the NUMBER of keys the authorizer may stand at,
+//! naming both ends of the range in one sentence; a write that states no map at all leaves
+//! the authorizer's registered keys as they are.
 //!
 //! `PublicKeyMap` is a map of `KeyName` to `KeyValue` with no modelled entry count
 //! (`smithy_query(query="shape",shape="PublicKeyMap")`), so the cardinality is the
@@ -173,12 +175,22 @@ fn too_few_refusal(name: &str) -> String {
     )
 }
 
-/// The sentence a write whose stated map holds too MANY keys is refused with: a
+/// The sentence a CREATE whose stated map holds too MANY keys is refused with: a
 /// different refusal from the one above, naming the ceiling the map passed.
 fn too_many_refusal(name: &str) -> String {
     format!(
         "Token signing keys map for authorizer {name} cannot contain more than \
          {MAX_TOKEN_SIGNING_PUBLIC_KEYS} keys"
+    )
+}
+
+/// The sentence an UPDATE outside the accepted cardinality is refused with, at either end
+/// of the range: the update path states the NUMBER of keys the authorizer may stand at,
+/// naming both ends in one sentence, where the create states what the stated map must hold.
+fn update_refusal(name: &str) -> String {
+    format!(
+        "Number of signing keys for authorizer {name} must neither be zero nor greater than \
+         {MAX_TOKEN_SIGNING_PUBLIC_KEYS}"
     )
 }
 
@@ -283,8 +295,10 @@ async fn create_authorizer_accepts_only_one_or_two_signing_keys() {
     }
 }
 
-/// `UpdateAuthorizer` enforces the same cardinality over the map it replaces, and an
-/// update it refuses leaves the record exactly as it was.
+/// `UpdateAuthorizer` enforces the same cardinality over the register its keys are
+/// written into, and an update it refuses leaves the record exactly as it was. Each row
+/// states the key the create registered again beside any further key, so the register the
+/// merge leaves holds exactly the row's count.
 #[tokio::test]
 async fn update_authorizer_accepts_only_one_or_two_signing_keys() {
     let emulator = Emulator::new();
@@ -319,12 +333,12 @@ async fn update_authorizer_accepts_only_one_or_two_signing_keys() {
                 assert_eq!(
                     read.registered_keys(),
                     Some(count),
-                    "case {case:?}: expected the update to replace the map with {count} keys, got \
+                    "case {case:?}: expected the updated register to hold {count} keys, got \
                      {read:?}"
                 );
                 continue;
             }
-            Expected::Refused(message) => message(&name),
+            Expected::Refused(_) => update_refusal(&name),
         };
 
         assert_eq!(

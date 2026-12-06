@@ -928,7 +928,7 @@ async fn the_number_of_registered_signing_keys_is_bounded() {
         );
     }
 
-    // The same ceiling on `UpdateAuthorizer`, which replaces the whole map.
+    // The same ceiling on `UpdateAuthorizer`, which states the register key by key.
     create_authorizer(&router, "boundedupdate", &function, &registered(1), false).await;
     let past_the_ceiling: serde_json::Map<String, Value> =
         registered(MAX_TOKEN_SIGNING_PUBLIC_KEYS + 1)

@@ -121,6 +121,73 @@ pub fn emulator_size_cap(subject: &str, size: usize, max_allowed: usize) -> Stri
     )
 }
 
+/// The most levels of nesting a shadow STATE section may carry.
+///
+/// Nine, the AWS IoT Core Device Shadow quota "Maximum number of JSON levels of nesting"
+/// — a published quota of the service rather than anything the model declares — measured
+/// inclusively: a section nesting exactly this many levels is stored verbatim and one
+/// level deeper is refused ([`state_nesting_refusal`]).
+pub const MAX_SHADOW_STATE_NESTING: usize = 9;
+
+/// The service's fixed rejection of a state document nesting past
+/// [`MAX_SHADOW_STATE_NESTING`].
+///
+/// Fixed text whose one numeral is the published maximum; nothing of the document is in it
+/// — not the section at fault, not the depth it reached and not the keys it nested.
+pub fn json_too_deeply_nested(max_allowed: usize) -> String {
+    format!("Json contains too many levels of nesting. Maximum allowed is {max_allowed}.")
+}
+
+/// Why the state a document carries is nested too deeply to store, or `None` when it is
+/// inside the quota.
+///
+/// The quota bounds the STATE, so it is weighed on the sections a writer states — the same
+/// thing [`state_sections_bytes`] weighs — and a document whose sections are each inside it
+/// is accepted whatever framing the request wrapped them in. A section stated as `null`
+/// retracts that section and nests nothing.
+pub fn state_nesting_refusal(desired: Option<&Value>, reported: Option<&Value>) -> Option<String> {
+    let deepest = [desired, reported]
+        .into_iter()
+        .flatten()
+        .map(|section| nesting_depth(section, MAX_SHADOW_STATE_NESTING))
+        .max()
+        .unwrap_or(0);
+    (deepest > MAX_SHADOW_STATE_NESTING).then(|| json_too_deeply_nested(MAX_SHADOW_STATE_NESTING))
+}
+
+/// How many levels of nested CONTAINERS `value` carries: zero for a leaf, one for an empty
+/// object or list, and one more per level of objects or lists inside it. Nesting is nesting
+/// whichever container forms it, so a list of lists is counted exactly as an object of
+/// objects is.
+///
+/// Counted ITERATIVELY — over an explicit stack rather than by recursion — because the
+/// nesting is the CALLER's to choose, so no document can drive this walk into the stack of
+/// the thread serving the request. `limit` is where counting stops being useful: the caller
+/// refuses anything past it, so the walk returns as soon as one level deeper is seen rather
+/// than measuring the whole of a deeply nested document.
+fn nesting_depth(value: &Value, limit: usize) -> usize {
+    let mut deepest = 0;
+    let mut pending: Vec<(&Value, usize)> = vec![(value, 0)];
+    while let Some((value, enclosing)) = pending.pop() {
+        let level = match value {
+            Value::Array(_) | Value::Object(_) => enclosing + 1,
+            _ => enclosing,
+        };
+        deepest = deepest.max(level);
+        if level > limit {
+            return level;
+        }
+        match value {
+            Value::Array(items) => pending.extend(items.iter().map(|item| (item, level))),
+            Value::Object(members) => {
+                pending.extend(members.values().map(|member| (member, level)));
+            }
+            _ => {}
+        }
+    }
+    deepest
+}
+
 /// The member of an update document carrying the caller's correlation token, which the
 /// accepted reply echoes and the stored document never keeps — see
 /// [`reply_with_client_token`].

@@ -2354,77 +2354,6 @@ pub const MAX_AUTHORIZERS: usize = 100;
 /// maximum, so without a ceiling one request would choose how large a record is.
 pub const MAX_AUTHORIZER_TAGS: usize = MAX_POLICY_TAGS;
 
-/// The fewest token signing public keys an authorizer's `tokenSigningPublicKeys` map
-/// may hold when a write states the member at all.
-///
-/// `PublicKeyMap` carries no modelled entry count
-/// (`smithy_query(query="shape",shape="PublicKeyMap")`), so the cardinality is the
-/// service's: the member exists so a presented token signature can be verified, and a
-/// map holding nothing verifies nothing — the write is refused rather than recording an
-/// authorizer whose signature validation has no usable key.
-pub const MIN_TOKEN_SIGNING_PUBLIC_KEYS: usize = 1;
-
-/// The most token signing public keys an authorizer's `tokenSigningPublicKeys` map may
-/// hold.
-///
-/// Two, which is exactly what the member exists for: a service rotating its signing key
-/// publishes the new key beside the old one and signs with either while its fleet moves
-/// over. It also bounds the work every later `TestInvokeAuthorizer` of that authorizer
-/// does, a presented signature being checked against each registered key until one
-/// verifies. A write past it is refused with the modelled `InvalidRequestException`
-/// ("The request is not valid", HTTP 400) rather than recorded.
-pub const MAX_TOKEN_SIGNING_PUBLIC_KEYS: usize = 2;
-
-/// How this service refuses a write whose `tokenSigningPublicKeys` map is stated but
-/// holds fewer than [`MIN_TOKEN_SIGNING_PUBLIC_KEYS`] keys: one wording for every writer
-/// of an authorizer, so two of them cannot refuse the same request differently. The
-/// sentence states the requirement itself; the one variable part is the authorizer the
-/// request named.
-///
-/// The numerals in it are spelled out because they are part of this refusal's FIXED
-/// text — it is one sentence, not a template over the bounds — which is why they are
-/// written here rather than interpolated from
-/// [`MIN_TOKEN_SIGNING_PUBLIC_KEYS`]/[`MAX_TOKEN_SIGNING_PUBLIC_KEYS`] the way the
-/// ceiling's own refusal names its limit.
-pub fn token_signing_public_keys_cardinality_message(authorizer_name: &str) -> String {
-    format!(
-        "Token signing keys map for authorizer {authorizer_name} cannot be null or empty. \
-         There must be at least one and at most two token signing public keys in the map"
-    )
-}
-
-/// How this service refuses a write whose `tokenSigningPublicKeys` map holds more than
-/// [`MAX_TOKEN_SIGNING_PUBLIC_KEYS`] keys: a map holding too many is a different refusal
-/// from a map holding none — the one states what the member must hold, the other names
-/// the ceiling it passed — and the variable parts are the authorizer the request named
-/// and that ceiling.
-pub fn token_signing_public_keys_excess_message(authorizer_name: &str) -> String {
-    format!(
-        "Token signing keys map for authorizer {authorizer_name} cannot contain more than \
-         {MAX_TOKEN_SIGNING_PUBLIC_KEYS} keys"
-    )
-}
-
-/// Whether a write may register `keys` token signing public keys under this authorizer,
-/// and how it is refused when it may not: `Some(message)` is the
-/// `InvalidRequestException` message both writers of an authorizer answer with — the
-/// map's own requirement when it holds too few, the ceiling when it holds too many —
-/// and `None` means the cardinality is one AWS accepts.
-///
-/// Called only where the request STATES the member: a write that states none leaves the
-/// authorizer's registered keys as they are.
-pub fn token_signing_public_keys_refusal(authorizer_name: &str, keys: usize) -> Option<String> {
-    if keys < MIN_TOKEN_SIGNING_PUBLIC_KEYS {
-        Some(token_signing_public_keys_cardinality_message(
-            authorizer_name,
-        ))
-    } else if keys > MAX_TOKEN_SIGNING_PUBLIC_KEYS {
-        Some(token_signing_public_keys_excess_message(authorizer_name))
-    } else {
-        None
-    }
-}
-
 /// The `status` an authorizer created without one carries.
 ///
 /// `AuthorizerStatus` is `ACTIVE | INACTIVE`
@@ -3958,6 +3887,12 @@ pub use command_deletion::{
     COMMAND_DELETION_TIMEOUT,
 };
 
+// How a paginated reader of the COMMANDS plane refuses a continuation token it never issued
+// lives in `state/command_listing.rs`, so the two readers of that plane state one sentence
+// for it rather than one each.
+pub mod command_listing;
+pub use command_listing::INVALID_NEXT_TOKEN_MESSAGE;
+
 // What a DEVICE DEFENDER MITIGATION ACTION is — the record one holds and the ONE type of
 // change its parameters define — lives in `state/mitigation_actions.rs`, beside the audit
 // configuration and the audit tasks whose findings such an action is applied to. Its names
@@ -4183,6 +4118,12 @@ pub const COMMAND_EXECUTION_RETENTION_SECONDS: i64 = 6 * 30 * 24 * 60 * 60;
 // names no device of the caller's account is refused as, and the sentence of each — lives in
 // `state/command_execution_access.rs`, beside the executions it addresses.
 pub mod command_execution_access;
+// How many token signing public keys a custom authorizer may register, and how each writer
+// of one words a refusal outside that cardinality, lives in
+// `state/authorizer_signing_keys.rs`, beside the authorizer record they are about. Its
+// names are re-exported here so a handler reaches them as `crate::state::<name>`.
+pub mod authorizer_signing_keys;
+pub use authorizer_signing_keys::*;
 pub use command_execution_access::{
     command_execution_device, command_execution_target, CommandExecutionTargetRefusal,
     INVALID_COMMAND_EXECUTION_TARGET_MESSAGE, TARGET_NOT_IN_ACCOUNT_MESSAGE,

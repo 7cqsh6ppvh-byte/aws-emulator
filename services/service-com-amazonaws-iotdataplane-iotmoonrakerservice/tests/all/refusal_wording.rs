@@ -28,6 +28,11 @@
 //!   address — on the write path or on either read path — and is refused
 //!   `InvalidRequestException` (HTTP 400) naming the shadow the request asked for. Only
 //!   the FIRST character is reserved, so a `$` later in a name is ordinary.
+//! * A shadow STATE section nesting at most the published maximum of JSON levels
+//!   (`state::MAX_SHADOW_STATE_NESTING`) is stored verbatim, and one level deeper is
+//!   refused `InvalidRequestException` (HTTP 400) with the service's fixed nesting
+//!   sentence — whose one numeral is that maximum — having stored nothing, consumed no
+//!   version, and left a document already stored exactly as it was.
 //!
 //! Each table spans what its rule generalises over — payload size, wildcard kind and
 //! position, ceiling crossed, shadow-name form, and which operation addresses the shadow
@@ -47,7 +52,7 @@ use serde_json::{json, Value};
 use crate::publish_topic_and_payload_limits::{encode_component, retained_topics};
 use crate::shadow_and_retained_message::{Answer, Harness};
 use service_com_amazonaws_iotdataplane_iotmoonrakerservice::state::{
-    MAX_PUBLISH_PAYLOAD_BYTES, MAX_TOPIC_BYTES, MAX_TOPIC_PARTS,
+    MAX_PUBLISH_PAYLOAD_BYTES, MAX_SHADOW_STATE_NESTING, MAX_TOPIC_BYTES, MAX_TOPIC_PARTS,
 };
 
 /// The `message` of a response body.
@@ -1377,6 +1382,298 @@ async fn a_retained_message_read_refuses_exactly_the_generated_topics_that_are_f
             observed >= 2,
             "seed {TOPIC_SEED:?}: expected the {TOPIC_CASES} generated topics to span the \
              class {class:?} at least twice, got {observed}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// How deeply a shadow's STATE may nest.
+// ---------------------------------------------------------------------------------------
+
+/// The modelled client-input error an update outside the state quota is refused with.
+const INVALID_REQUEST: &str = "InvalidRequestException";
+
+/// The sentence this service states for state nested past the published quota, written out
+/// here rather than taken from the crate so the wording is pinned independently of the
+/// renderer under test. Its one numeral is the published maximum; nothing of the document
+/// is in it.
+const TOO_DEEPLY_NESTED: &str = "Json contains too many levels of nesting. Maximum allowed is 9.";
+
+/// A value nesting `levels` of OBJECTS, the innermost one carrying a leaf: one object per
+/// level, each under a key of its own, so the nesting is the only thing that varies.
+fn nested_objects(levels: usize) -> Value {
+    let mut value = json!("leaf");
+    for level in (0..levels).rev() {
+        let mut members = serde_json::Map::new();
+        members.insert(format!("level{level}"), value);
+        value = Value::Object(members);
+    }
+    value
+}
+
+/// A value nesting `levels` of LISTS, the innermost one carrying a leaf. Nesting is nesting
+/// whichever container forms it, so the quota reads a list of lists exactly as it reads an
+/// object of objects.
+fn nested_lists(levels: usize) -> Value {
+    let mut value = json!("leaf");
+    for _ in 0..levels {
+        value = Value::Array(vec![value]);
+    }
+    value
+}
+
+/// An update document carrying `sections` as the members of its `state` node.
+fn nesting_document(sections: Vec<(&str, Value)>) -> Vec<u8> {
+    let mut state = serde_json::Map::new();
+    for (name, section) in sections {
+        state.insert(name.to_string(), section);
+    }
+    serde_json::to_vec(&json!({ "state": Value::Object(state) })).expect("serializable")
+}
+
+/// One nesting row: the case, the shadow addressed, the `state` sections the update
+/// states, and whether the quota admits them.
+struct NestingRow {
+    case: String,
+    shadow: Option<&'static str>,
+    sections: Vec<(&'static str, Value)>,
+    accepted: bool,
+}
+
+/// RULE: a shadow state section nesting at most the published maximum of levels is stored
+/// verbatim, and one level deeper is refused `InvalidRequestException` (HTTP 400) with the
+/// service's fixed nesting sentence, having stored nothing and consumed no version.
+///
+/// The rows span what the rule generalises over: which section carries the nesting
+/// (`desired`, `reported`, both), which container forms it (objects, lists), whether a
+/// shallow section travels beside the deep one, how far past the maximum the nesting goes,
+/// and whether the shadow addressed is the classic one or a named one.
+#[tokio::test]
+async fn state_nested_past_the_published_maximum_is_refused_and_stores_nothing() {
+    let harness = Harness::new();
+    let max = MAX_SHADOW_STATE_NESTING;
+
+    // (case, shadow name, the sections the update states, whether it is accepted)
+    let rows: Vec<NestingRow> = vec![
+        NestingRow {
+            case: format!("desired nesting exactly {max} object levels"),
+            shadow: None,
+            sections: vec![("desired", nested_objects(max))],
+            accepted: true,
+        },
+        NestingRow {
+            case: format!("desired nesting one object level past {max}"),
+            shadow: None,
+            sections: vec![("desired", nested_objects(max + 1))],
+            accepted: false,
+        },
+        NestingRow {
+            case: format!("reported nesting exactly {max} object levels"),
+            shadow: Some("cfg"),
+            sections: vec![("reported", nested_objects(max))],
+            accepted: true,
+        },
+        NestingRow {
+            case: format!("reported nesting one object level past {max}"),
+            shadow: Some("cfg"),
+            sections: vec![("reported", nested_objects(max + 1))],
+            accepted: false,
+        },
+        NestingRow {
+            case: format!("desired nesting {max} levels of which all but the first are LISTS"),
+            shadow: None,
+            sections: vec![("desired", json!({ "sequence": nested_lists(max - 1) }))],
+            accepted: true,
+        },
+        NestingRow {
+            case: format!("the same LIST nesting one level past {max}"),
+            shadow: None,
+            sections: vec![("desired", json!({ "sequence": nested_lists(max) }))],
+            accepted: false,
+        },
+        NestingRow {
+            case: "a shallow desired beside a reported one level too deep".to_string(),
+            shadow: Some("telemetry_1"),
+            sections: vec![
+                ("desired", json!({ "fan": "on" })),
+                ("reported", nested_objects(max + 1)),
+            ],
+            accepted: false,
+        },
+        NestingRow {
+            case: "both sections at the maximum".to_string(),
+            shadow: Some("sensor-a"),
+            sections: vec![
+                ("desired", nested_objects(max)),
+                ("reported", nested_objects(max)),
+            ],
+            accepted: true,
+        },
+        NestingRow {
+            case: format!("desired nesting far past {max}"),
+            shadow: None,
+            sections: vec![("desired", nested_objects(max + 12))],
+            accepted: false,
+        },
+        NestingRow {
+            case: "a retracted section beside one at the maximum".to_string(),
+            shadow: None,
+            sections: vec![
+                ("desired", Value::Null),
+                ("reported", nested_objects(max)),
+            ],
+            accepted: true,
+        },
+    ];
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let NestingRow {
+            case,
+            shadow,
+            sections,
+            accepted,
+        } = row;
+        let thing = format!("nestingThing{index}");
+        let stated: Vec<(&str, Value)> = sections.clone();
+        let answer = harness
+            .update(&thing, shadow, nesting_document(sections))
+            .await;
+
+        if accepted {
+            assert_eq!(
+                answer.status,
+                200,
+                "case {case:?}: state inside the quota must be stored, got {} with body {}",
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.json().get("version").and_then(Value::as_i64),
+                Some(1),
+                "case {case:?}: the accepted write consumes the shadow name's first version, \
+                 got {}",
+                String::from_utf8_lossy(&answer.body)
+            );
+            // Stored VERBATIM: the reader reports the nesting the writer stated, leaf for
+            // leaf, not a truncated or flattened copy of it.
+            let read = harness.get_shadow(&thing, shadow).await;
+            for (name, section) in &stated {
+                if section.is_null() {
+                    continue;
+                }
+                assert_eq!(
+                    read.json().get("state").and_then(|state| state.get(name)),
+                    Some(section),
+                    "case {case:?}: expected {name} to read back verbatim, got {}",
+                    String::from_utf8_lossy(&read.body)
+                );
+            }
+            continue;
+        }
+
+        assert_eq!(
+            (
+                answer.status,
+                answer.error_code().as_str(),
+                message(&answer).as_str()
+            ),
+            (400, INVALID_REQUEST, TOO_DEEPLY_NESTED),
+            "case {case:?}: expected the nesting refusal, got {} with body {}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        // The refusal carries nothing of the document: not a key it nested, not a leaf it
+        // carried, and not the section at fault.
+        let composed = answer.body_without_trace_id();
+        for leaked in ["level0", "leaf", "desired", "reported"] {
+            assert!(
+                !composed.contains(leaked),
+                "case {case:?}: the refusal must carry nothing of the document, found \
+                 {leaked:?} in {composed}"
+            );
+        }
+        // Nothing was stored and no version was consumed: the shadow name is still
+        // untouched, so the next accepted write is its version 1.
+        let read = harness.get_shadow(&thing, shadow).await;
+        assert_eq!(
+            read.status,
+            404,
+            "case {case:?}: the refused update must store no document, got {} with body {}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let after = harness
+            .update(
+                &thing,
+                shadow,
+                nesting_document(vec![("reported", json!({ "ok": true }))]),
+            )
+            .await;
+        assert_eq!(
+            after.json().get("version").and_then(Value::as_i64),
+            Some(1),
+            "case {case:?}: the refused update must consume no version, got {}",
+            String::from_utf8_lossy(&after.body)
+        );
+    }
+}
+
+/// RULE: the refusal leaves a document that is ALREADY stored exactly as it was — the state
+/// it holds and the version its shadow name stands at.
+#[tokio::test]
+async fn a_refused_nesting_leaves_the_stored_document_and_its_version_alone() {
+    let harness = Harness::new();
+    let max = MAX_SHADOW_STATE_NESTING;
+
+    for (case, shadow) in [
+        ("the classic shadow", None),
+        ("a named shadow", Some("cfg")),
+    ] {
+        let thing = format!("nestingHeld{}", shadow.unwrap_or("classic"));
+        let stored = nested_objects(max);
+        let accepted = harness
+            .update(&thing, shadow, nesting_document(vec![("desired", stored.clone())]))
+            .await;
+        assert_eq!(
+            accepted.status,
+            200,
+            "case {case:?}: the document at the maximum must be stored, got {} with body {}",
+            accepted.status,
+            String::from_utf8_lossy(&accepted.body)
+        );
+        let before = harness.get_shadow(&thing, shadow).await;
+
+        // One level deeper, which is the SAME document with one more object around it.
+        let mut deeper = serde_json::Map::new();
+        deeper.insert("over".to_string(), stored.clone());
+        let refused = harness
+            .update(
+                &thing,
+                shadow,
+                nesting_document(vec![("desired", Value::Object(deeper))]),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (400, INVALID_REQUEST),
+            "case {case:?}: expected the nesting refusal, got {} with body {}",
+            refused.status,
+            String::from_utf8_lossy(&refused.body)
+        );
+
+        let after = harness.get_shadow(&thing, shadow).await;
+        assert_eq!(
+            after.json(),
+            before.json(),
+            "case {case:?}: the refused update must leave the stored document and its version \
+             exactly as they were, got {}",
+            String::from_utf8_lossy(&after.body)
+        );
+        assert_eq!(
+            after.json().get("version").and_then(Value::as_i64),
+            Some(1),
+            "case {case:?}: expected the stored document to still stand at version 1, got {}",
+            String::from_utf8_lossy(&after.body)
         );
     }
 }

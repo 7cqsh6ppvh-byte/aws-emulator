@@ -849,7 +849,9 @@ async fn the_authorizer_store_is_bounded() {
 
 /// `UpdateAuthorizer` applies the members the request states to the authorizer that name
 /// holds, leaves the ones it does not state exactly as they were, and keeps the
-/// authorizer's identity — its name and the ARN its create minted.
+/// authorizer's identity — its name and the ARN its create minted. The signing-key
+/// register is applied key by key: the names the request states are written and the names
+/// it does not state keep their keys.
 ///
 /// The rows span what the rule generalises over: which member the update states (the
 /// function ARN, the status, the token key name, the signing public keys, the caching
@@ -933,9 +935,15 @@ async fn an_update_applies_the_members_it_states_and_leaves_the_rest() {
             }),
             expected: vec![
                 ("tokenKeyName", json!("other-token")),
+                // The register is stated key by key: the key this update names is written
+                // into it and the key the create registered, which the update does not
+                // name, keeps its value.
                 (
                     "tokenSigningPublicKeys",
-                    json!({"SECOND_KEY": "-----BEGIN PUBLIC KEY-----second"}),
+                    json!({
+                        "FIRST_KEY": "-----BEGIN PUBLIC KEY-----first",
+                        "SECOND_KEY": "-----BEGIN PUBLIC KEY-----second",
+                    }),
                 ),
                 ("enableCachingForHttp", json!(true)),
             ],

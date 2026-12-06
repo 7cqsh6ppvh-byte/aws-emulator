@@ -714,10 +714,12 @@ fn encode_next_token(scope: &str, key: SortKey) -> String {
 ///
 /// Every step is fallible on purpose: the token is caller-supplied, so nothing read out
 /// of it may panic the handler. A token issued for another selection is refused rather
-/// than silently resuming a different listing from the middle.
+/// than silently resuming a different listing from the middle, in the one sentence this
+/// plane's readers state for a token they did not issue
+/// ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]).
 fn decode_next_token(token: &str, scope: &str) -> Result<SortKey, ListCommandExecutionsError> {
     let invalid = || -> ListCommandExecutionsError {
-        validation("nextToken is not a continuation token of this listing".to_string())
+        validation(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string())
     };
     let bytes = ::hex::decode(token).map_err(|_| invalid())?;
     let decoded = String::from_utf8(bytes).map_err(|_| invalid())?;
