@@ -288,24 +288,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateAutomationRuleErrorModeled::OptInRequiredException(refusal).into());
         }
 
-        // The caller's STANDING in each account the rule would apply actions in:
-        // an organization rule automatically applies its actions to the accounts
-        // its configuration names, which is what an association permits, so an
-        // account that is not associated right now may not be scoped — see
-        // `crate::state::…::may_scope_rule_to`, which is where the rule type
-        // the create stores is weighed too: a rule of any other type applies
-        // its actions in the caller's own account, so a configuration sent with
-        // one scopes nothing (and is refused as an inapplicable member above).
-        // Judged AHEAD of the token ledger and of the store, so a refused
-        // create neither consumes its client token nor mints a rule.
-        if !guard.may_scope_rule_to(
-            &hierarchy,
-            &input.rule_type,
-            input.organization_configuration.as_ref(),
-        ) {
-            return Err(access_denied());
-        }
-
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {
             crate::state::TokenOutcome::Fresh => {}
             // A retry of the same create: answer with the rule the first call
@@ -350,6 +332,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+        }
+
+        // The caller's STANDING in each account the rule would apply actions in:
+        // an organization rule automatically applies its actions to the accounts
+        // its configuration names, which is what an association permits, so an
+        // account that is not associated right now may not be scoped — see
+        // `crate::state::…::may_scope_rule_to`, which is where the rule type
+        // the create stores is weighed too: a rule of any other type applies
+        // its actions in the caller's own account, so a configuration sent with
+        // one scopes nothing (and is refused as an inapplicable member above).
+        //
+        // Judged only once the ledger above has said this request has not been
+        // served yet, which is where every other tokened write and initiation of
+        // this service judges standing (`UpdateAutomationRule`,
+        // `StartAutomationEvent`, `RollbackAutomationEvent`): a retry the ledger
+        // recognises mints no rule and so applies no action anywhere, and is
+        // answered with what the first call produced. Placing it here still
+        // leaves a refused create consuming neither its client token (only a
+        // served one records it, and `classify_token` is a pure read) nor a rule
+        // id, because nothing below is written before it.
+        if !guard.may_scope_rule_to(
+            &hierarchy,
+            &input.rule_type,
+            input.organization_configuration.as_ref(),
+        ) {
+            return Err(access_denied());
         }
 
         let account_id = crate::state::caller_account_id();
