@@ -221,6 +221,27 @@ impl Provisioner {
         {
             return super::provisioning::HANDLER_ERROR_INTERNAL_FAILURE;
         }
+        // The `AWS::SQS::QueuePolicy` / `AWS::SQS::QueueInlinePolicy` provider maps the MODELLED
+        // errors of the `SetQueueAttributes` call it makes and nothing else: a value Amazon SQS's
+        // request-validation layer refused carries that layer's own class
+        // ([`SQS_INVALID_PARAMETER_VALUE`]), which is no error that service's model declares for
+        // any of its operations, so the plugin has no mapping for the exception it was handed and
+        // reports it under its class for a service that failed. Recorded behaviour, read from the
+        // reason of the failed resource of a stack whose queue policy states a value that is no
+        // action name a queue policy may name (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check
+        // `cloudformation__sqs.cfn-sqs-queuepolicy-invalid-action-rejected`, whose reason closes
+        // `HandlerErrorCode: GeneralServiceException`), and decided — as everywhere here — by the
+        // CODE that service answered rather than by its message, so every refusal it answers
+        // under that class is reported this way whichever statement earned it. Its refusals of a
+        // MODELLED error of that service keep the class their own codes fall in, an unacceptable
+        // attribute VALUE among them, and the QUEUE's own provider is not named here: that
+        // provider's recorded reason for an attribute value Amazon SQS refused closes on the
+        // invalid-request class instead, which is what makes this per type rather than per
+        // service.
+        if matches!(self, Self::SqsQueuePolicy) && code == SQS_INVALID_PARAMETER_VALUE {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::ElasticBeanstalk::ConfigurationTemplate` provider maps none of Elastic
         // Beanstalk's parameter-value refusals — a solution stack name that service does not
         // publish is one — so the plugin reports it under the same class for a service that

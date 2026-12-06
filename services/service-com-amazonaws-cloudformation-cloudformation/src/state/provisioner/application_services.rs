@@ -1545,6 +1545,20 @@ pub(super) const SQS_KMS_MASTER_KEY_ID: &str = "KmsMasterKeyId";
 /// the modelled error of `DeleteQueue`).
 pub(super) const QUEUE_DOES_NOT_EXIST: &str = "QueueDoesNotExist";
 
+/// The error code Amazon SQS answers for a parameter VALUE it does not accept, as the last
+/// segment of the shape its answer names (`com.amazon.coral.service#InvalidParameterValue\
+/// Exception`).
+///
+/// It is the class of the request-validation layer in FRONT of that service rather than one
+/// of its own: no operation of Amazon SQS's model declares it
+/// (`smithy_query(query="operation",operation="SetQueueAttributes",model_path="services/\
+/// service-com-amazonaws-sqs-amazonsqs/smithy-model/com-amazonaws-sqs-amazonsqs.json")`
+/// declares `InvalidAddress`, `InvalidAttributeName`, `InvalidAttributeValue`,
+/// `InvalidSecurity`, `OverLimit`, `QueueDoesNotExist`, `RequestThrottled` and
+/// `UnsupportedOperation`), which is what
+/// [`super::Provisioner::handler_error_class`] reads it as.
+pub(super) const SQS_INVALID_PARAMETER_VALUE: &str = "InvalidParameterValueException";
+
 /// Create the queue an `AWS::SQS::Queue` declares.
 ///
 /// A queue's configuration is its ATTRIBUTES, so the call is `CreateQueue` with the
