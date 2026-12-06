@@ -173,112 +173,140 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
-        store.materialize_due(now);
+        // What the call stores is decided and written under the guard, which is then
+        // released with the accepted configuration's own destination in hand: provisioning
+        // the vended-log delivery that destination needs is an await, and no lock over this
+        // service's state is held across one. A replay carries no destination to provision,
+        // because it changed nothing.
+        let (status, provisioned) = {
+            let mut store = state.lock();
+            store.materialize_due(now);
 
-        // The configuration belongs to a workspace (`/workspaces/{workspaceId}/logging`),
-        // so an id naming no stored workspace is the modelled 404 — as is a Region this
-        // account holds nothing in — and the store stays bounded by the workspace quota,
-        // since a workspace holds at most one of these.
-        let Some(workspace) = store
-            .held_region_mut(&region)
-            .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
-        else {
-            return Err(
-                CreateLoggingConfigurationErrorModeled::ResourceNotFoundException(
-                    crate::state::workspace_not_found(&input.workspace_id),
-                )
-                .into(),
-            );
-        };
+            // The configuration belongs to a workspace (`/workspaces/{workspaceId}/logging`),
+            // so an id naming no stored workspace is the modelled 404 — as is a Region this
+            // account holds nothing in — and the store stays bounded by the workspace quota,
+            // since a workspace holds at most one of these.
+            let Some(workspace) = store
+                .held_region_mut(&region)
+                .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
+            else {
+                return Err(
+                    CreateLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                        crate::state::workspace_not_found(&input.workspace_id),
+                    )
+                    .into(),
+                );
+            };
 
-        // The PARENT's removal is owed on the same terms the configuration's own is:
-        // `WorkspaceStatusCode$DELETING` is "Workspace is being deleted", and
-        // `crate::state::materialize_due` drops the workspace once its due instant has
-        // passed, taking the logging configuration it holds with it. So a create in that
-        // window could only accept the call (202) and then leave the store holding
-        // nothing for it — the outcome the configuration's own pending removal is
-        // refused for below. The parent is checked FIRST, because its removal takes the
-        // whole record with it whatever status that record is in, and a replay answered
-        // from a record about to be dropped is the same accepted-but-gone outcome. The
-        // sibling child-creates of this crate refuse a workspace on its way out the same
-        // way; this operation models no `ConflictException`, so the refusal is the
-        // modelled `ValidationException` (400), request-level because no single member is
-        // at fault.
-        if workspace.status_code == crate::state::STATUS_DELETING {
-            return Err(CreateLoggingConfigurationErrorModeled::ValidationException(
-                crate::state::request_validation_failed(crate::state::WORKSPACE_DELETING_MESSAGE),
-            )
-            .into());
-        }
-
-        if let Some(existing) = workspace.logging_configuration.as_ref() {
-            // A record whose removal the clock already owes is NOT the record the create
-            // that made it left: `crate::state::materialize_due` drops it once its due
-            // instant has passed, so answering a create from it would accept the call
-            // (202) and leave the workspace holding no configuration at all. The record
-            // is still held until then, and its own deletion is what a second create
-            // runs into, so the call is refused — this operation models no
-            // `ConflictException`, so the refusal is the modelled `ValidationException`
-            // (400), request-level because no single member is at fault.
-            if existing.status_code == crate::state::LOGGING_STATUS_DELETING {
+            // The PARENT's removal is owed on the same terms the configuration's own is:
+            // `WorkspaceStatusCode$DELETING` is "Workspace is being deleted", and
+            // `crate::state::materialize_due` drops the workspace once its due instant has
+            // passed, taking the logging configuration it holds with it. So a create in that
+            // window could only accept the call (202) and then leave the store holding
+            // nothing for it — the outcome the configuration's own pending removal is
+            // refused for below. The parent is checked FIRST, because its removal takes the
+            // whole record with it whatever status that record is in, and a replay answered
+            // from a record about to be dropped is the same accepted-but-gone outcome. The
+            // sibling child-creates of this crate refuse a workspace on its way out the same
+            // way; this operation models no `ConflictException`, so the refusal is the
+            // modelled `ValidationException` (400), request-level because no single member is
+            // at fault.
+            if workspace.status_code == crate::state::STATUS_DELETING {
                 return Err(CreateLoggingConfigurationErrorModeled::ValidationException(
                     crate::state::request_validation_failed(
-                        crate::state::LOGGING_CONFIGURATION_DELETING_MESSAGE,
+                        crate::state::WORKSPACE_DELETING_MESSAGE,
                     ),
                 )
                 .into());
             }
-            // `CreateLoggingConfiguration` carries `@idempotent` and its `clientToken`
-            // carries `@idempotencyToken`: re-sending the call that created the stored
-            // configuration — the same token, or the same `logGroupArn`, which leaves
-            // the same state — answers with that configuration rather than creating a
-            // second one.
-            let replays_create = (input.client_token.is_some()
-                && existing.client_token == input.client_token)
-                || existing.log_group_arn == input.log_group_arn;
-            if replays_create {
-                return Ok(CreateLoggingConfigurationOutput {
-                    status: crate::state::logging_configuration_status(existing),
-                });
-            }
-            // A workspace holds at most ONE rules-and-alerting logging configuration, so
-            // a create naming a different log group is not a state this resource can
-            // reach; `UpdateLoggingConfiguration` is what changes where it publishes.
-            // This operation models no `ConflictException`, so the refusal is the
-            // modelled `ValidationException` (400).
-            return Err(CreateLoggingConfigurationErrorModeled::ValidationException(
-                crate::state::member_validation_failed(
-                    "logGroupArn",
-                    "A workspace holds one rules and alerting logging configuration; use \
-                     UpdateLoggingConfiguration to change where it publishes.",
-                ),
-            )
-            .into());
-        }
 
-        let logging = crate::state::LoggingConfiguration {
-            log_group_arn: input.log_group_arn,
-            // Newly created, so the clock owes the move to ACTIVE at `transition_due`.
-            status_code: crate::state::LOGGING_STATUS_CREATING.to_string(),
-            status_reason: None,
-            created_at: now,
-            modified_at: now,
-            transition_due: Some(now + crate::state::TRANSITION_DELAY),
-            client_token: input.client_token,
-            // Nothing has updated it yet, so no token stands for an update.
-            update_token: None,
+            if let Some(existing) = workspace.logging_configuration.as_ref() {
+                // A record whose removal the clock already owes is NOT the record the create
+                // that made it left: `crate::state::materialize_due` drops it once its due
+                // instant has passed, so answering a create from it would accept the call
+                // (202) and leave the workspace holding no configuration at all. The record
+                // is still held until then, and its own deletion is what a second create
+                // runs into, so the call is refused — this operation models no
+                // `ConflictException`, so the refusal is the modelled `ValidationException`
+                // (400), request-level because no single member is at fault.
+                if existing.status_code == crate::state::LOGGING_STATUS_DELETING {
+                    return Err(CreateLoggingConfigurationErrorModeled::ValidationException(
+                        crate::state::request_validation_failed(
+                            crate::state::LOGGING_CONFIGURATION_DELETING_MESSAGE,
+                        ),
+                    )
+                    .into());
+                }
+                // `CreateLoggingConfiguration` carries `@idempotent` and its `clientToken`
+                // carries `@idempotencyToken`: re-sending the call that created the stored
+                // configuration — the same token, or the same `logGroupArn`, which leaves
+                // the same state — answers with that configuration rather than creating a
+                // second one.
+                let replays_create = (input.client_token.is_some()
+                    && existing.client_token == input.client_token)
+                    || existing.log_group_arn == input.log_group_arn;
+                if replays_create {
+                    return Ok(CreateLoggingConfigurationOutput {
+                        status: crate::state::logging_configuration_status(existing),
+                    });
+                }
+                // A workspace holds at most ONE rules-and-alerting logging configuration, so
+                // a create naming a different log group is not a state this resource can
+                // reach; `UpdateLoggingConfiguration` is what changes where it publishes.
+                // This operation models no `ConflictException`, so the refusal is the
+                // modelled `ValidationException` (400).
+                return Err(CreateLoggingConfigurationErrorModeled::ValidationException(
+                    crate::state::member_validation_failed(
+                        "logGroupArn",
+                        "A workspace holds one rules and alerting logging configuration; use \
+                         UpdateLoggingConfiguration to change where it publishes.",
+                    ),
+                )
+                .into());
+            }
+
+            let log_group_arn = input.log_group_arn.clone();
+            let logging = crate::state::LoggingConfiguration {
+                log_group_arn: input.log_group_arn.clone(),
+                // Newly created, so the clock owes the move to ACTIVE at `transition_due`.
+                status_code: crate::state::LOGGING_STATUS_CREATING.to_string(),
+                status_reason: None,
+                created_at: now,
+                modified_at: now,
+                transition_due: Some(now + crate::state::TRANSITION_DELAY),
+                client_token: input.client_token.clone(),
+                // Nothing has updated it yet, so no token stands for an update.
+                update_token: None,
+            };
+            let status = crate::state::logging_configuration_status(&logging);
+            workspace.logging_configuration = Some(logging);
+            let workspace_arn = workspace.arn.clone();
+            // This call CHANGED this service's state, so it leaves the audit record every
+            // mutating handler of this crate leaves: the operation, the resource it changed
+            // and the access-key id the REQUEST presented — nothing of the configuration
+            // itself (see [`crate::state::record_state_change`]). The replay above wrote
+            // nothing, so it records nothing. A logging configuration has no ARN of its own,
+            // so the resource is the workspace it hangs off — as it is for the other
+            // workspace-scoped configurations.
+            crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
+            (status, log_group_arn)
         };
-        let status = crate::state::logging_configuration_status(&logging);
-        workspace.logging_configuration = Some(logging);
-        // This call CHANGED this service's state, so it leaves the audit record every
-        // mutating handler of this crate leaves: the operation, the resource it changed
-        // and the access-key id the REQUEST presented — nothing of the configuration
-        // itself (see [`crate::state::record_state_change`]). The replay above wrote
-        // nothing, so it records nothing. A logging configuration has no ARN of its own,
-        // so the resource is the workspace it hangs off — as it is for the other
-        // workspace-scoped configurations.
-        crate::state::record_state_change(Self::NAME, &workspace.arn, ctx.parts());
+
+        // A logging configuration is DEFINED by the vended-log delivery it turns on, so
+        // accepting it provisions that delivery's two side effects — both of them outside
+        // this service, and both reached with no state guard held:
+        //
+        // * the destination log group is GRANTED to the log-delivery principal, which is
+        //   what admits the records this service will write into a group of the account's
+        //   ([`::service_common::cloudwatch_logs::delivery_grant_written`]);
+        // * the ruler starts delivering its rule-evaluation diagnostics there
+        //   ([`crate::state::ruler`]).
+        //
+        // Both are best effort, as every vended-logs side effect is: the configuration the
+        // caller has been answered for is not failed by either.
+        ::service_common::cloudwatch_logs::delivery_grant_written(ctx, &region, &provisioned)
+            .await;
+        crate::state::ruler::deliver_for(&self.engine, ctx, &region, &input.workspace_id);
         Ok(CreateLoggingConfigurationOutput { status })
     }
 }

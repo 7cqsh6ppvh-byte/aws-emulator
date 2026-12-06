@@ -173,106 +173,134 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
-        store.materialize_due(now);
+        // The update is applied under the guard, which is then released with the groups it
+        // moved the delivery BETWEEN in hand: moving the vended-log delivery's grant is an
+        // await, and no lock over this service's state is held across one. A replay moves
+        // nothing, so it provisions nothing.
+        let (response, moved) = {
+            let mut store = state.lock();
+            store.materialize_due(now);
 
-        // The configuration hangs off the workspace at `/workspaces/{workspaceId}/logging`,
-        // so an id naming no stored workspace is the missing resource — 404 — and a Region
-        // this account holds nothing in holds no workspace either.
-        let Some(workspace) = store
-            .held_region_mut(&region)
-            .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
-        else {
-            return Err(
-                UpdateLoggingConfigurationErrorModeled::ResourceNotFoundException(
-                    crate::state::workspace_not_found(&input.workspace_id),
-                )
-                .into(),
-            );
-        };
-        let workspace_status = workspace.status_code.clone();
-        let workspace_arn = workspace.arn.clone();
+            // The configuration hangs off the workspace at `/workspaces/{workspaceId}/logging`,
+            // so an id naming no stored workspace is the missing resource — 404 — and a Region
+            // this account holds nothing in holds no workspace either.
+            let Some(workspace) = store
+                .held_region_mut(&region)
+                .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
+            else {
+                return Err(
+                    UpdateLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                        crate::state::workspace_not_found(&input.workspace_id),
+                    )
+                    .into(),
+                );
+            };
+            let workspace_status = workspace.status_code.clone();
+            let workspace_arn = workspace.arn.clone();
 
-        // This operation UPDATES an existing configuration: a workspace that holds none
-        // has nothing to point elsewhere, which is the modelled 404 that
-        // `DescribeLoggingConfiguration` answers for the same workspace.
-        // `CreateLoggingConfiguration` is what makes the first one.
-        let Some(logging) = workspace.logging_configuration.as_mut() else {
-            return Err(
-                UpdateLoggingConfigurationErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: crate::state::LOGGING_NOT_FOUND_MESSAGE.to_string(),
+            // This operation UPDATES an existing configuration: a workspace that holds none
+            // has nothing to point elsewhere, which is the modelled 404 that
+            // `DescribeLoggingConfiguration` answers for the same workspace.
+            // `CreateLoggingConfiguration` is what makes the first one.
+            let Some(logging) = workspace.logging_configuration.as_mut() else {
+                return Err(
+                    UpdateLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::LOGGING_NOT_FOUND_MESSAGE.to_string(),
+                            resource_id: input.workspace_id.clone(),
+                            resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE
+                                .to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            };
+
+            // `clientToken` carries `@idempotencyToken` and the operation is `@idempotent`:
+            // replaying the very call that last updated this configuration is that same call,
+            // so it answers from the stored record instead of applying the change twice (and
+            // restarting its span). It is a replay only while the record is still the one
+            // that update left, on a workspace that could still take an update: a record
+            // hanging off a workspace whose removal the clock already owes goes with it, so
+            // answering from it would accept the call and leave nothing behind — that call is
+            // a new request and meets the status gate below.
+            if input.client_token.is_some()
+                && logging.update_token == input.client_token
+                && workspace_status == crate::state::STATUS_ACTIVE
+            {
+                return Ok(UpdateLoggingConfigurationOutput {
+                    status: crate::state::logging_configuration_status(logging),
+                });
+            }
+
+            // "Update/Deletion is disallowed until logging configuration is ACTIVE and
+            // workspace status is ACTIVE" (`LoggingConfigurationStatusCode`): updating a
+            // configuration that is still settling, or one on a workspace that is not active,
+            // would leave an inconsistent state — ConflictException (409).
+            if !crate::state::logging_mutation_allowed(&workspace_status, &logging.status_code) {
+                return Err(
+                    UpdateLoggingConfigurationErrorModeled::ConflictException(ConflictException {
+                        message: format!(
+                            "The workspace is {} and its logging configuration is {}; an update \
+                             is allowed only while the workspace is {} and its logging \
+                             configuration is {}",
+                            workspace_status,
+                            logging.status_code,
+                            crate::state::STATUS_ACTIVE,
+                            crate::state::LOGGING_STATUS_ACTIVE,
+                        ),
                         resource_id: input.workspace_id.clone(),
                         resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE
                             .to_string(),
-                    },
-                )
-                .into(),
-            );
-        };
+                    })
+                    .into(),
+                );
+            }
 
-        // `clientToken` carries `@idempotencyToken` and the operation is `@idempotent`:
-        // replaying the very call that last updated this configuration is that same call,
-        // so it answers from the stored record instead of applying the change twice (and
-        // restarting its span). It is a replay only while the record is still the one
-        // that update left, on a workspace that could still take an update: a record
-        // hanging off a workspace whose removal the clock already owes goes with it, so
-        // answering from it would accept the call and leave nothing behind — that call is
-        // a new request and meets the status gate below.
-        if input.client_token.is_some()
-            && logging.update_token == input.client_token
-            && workspace_status == crate::state::STATUS_ACTIVE
-        {
-            return Ok(UpdateLoggingConfigurationOutput {
+            // Accepted: the configuration now publishes to the log group the request named,
+            // it is UPDATING, and the clock owes its move back to ACTIVE at `transition_due`.
+            // `createdAt` stays the instant the configuration was created; `modifiedAt` moves,
+            // because this call is what changed the record.
+            let left_behind =
+                ::std::mem::replace(&mut logging.log_group_arn, input.log_group_arn.clone());
+            let log_group_arn = logging.log_group_arn.clone();
+            logging.status_code = crate::state::LOGGING_STATUS_UPDATING.to_string();
+            logging.status_reason = None;
+            logging.modified_at = now;
+            logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
+            logging.update_token = input.client_token.clone();
+
+            let response = UpdateLoggingConfigurationOutput {
                 status: crate::state::logging_configuration_status(logging),
-            });
-        }
-
-        // "Update/Deletion is disallowed until logging configuration is ACTIVE and
-        // workspace status is ACTIVE" (`LoggingConfigurationStatusCode`): updating a
-        // configuration that is still settling, or one on a workspace that is not active,
-        // would leave an inconsistent state — ConflictException (409).
-        if !crate::state::logging_mutation_allowed(&workspace_status, &logging.status_code) {
-            return Err(
-                UpdateLoggingConfigurationErrorModeled::ConflictException(ConflictException {
-                    message: format!(
-                        "The workspace is {} and its logging configuration is {}; an update \
-                         is allowed only while the workspace is {} and its logging \
-                         configuration is {}",
-                        workspace_status,
-                        logging.status_code,
-                        crate::state::STATUS_ACTIVE,
-                        crate::state::LOGGING_STATUS_ACTIVE,
-                    ),
-                    resource_id: input.workspace_id.clone(),
-                    resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE.to_string(),
-                })
-                .into(),
-            );
-        }
-
-        // Accepted: the configuration now publishes to the log group the request named,
-        // it is UPDATING, and the clock owes its move back to ACTIVE at `transition_due`.
-        // `createdAt` stays the instant the configuration was created; `modifiedAt` moves,
-        // because this call is what changed the record.
-        logging.log_group_arn = input.log_group_arn;
-        logging.status_code = crate::state::LOGGING_STATUS_UPDATING.to_string();
-        logging.status_reason = None;
-        logging.modified_at = now;
-        logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-        logging.update_token = input.client_token;
-
-        let response = UpdateLoggingConfigurationOutput {
-            status: crate::state::logging_configuration_status(logging),
+            };
+            // This call CHANGED this service's state, so it leaves the audit record every
+            // mutating handler of this crate leaves: the operation, the resource it changed
+            // and the access-key id the REQUEST presented — nothing of the configuration
+            // itself (see [`crate::state::record_state_change`]). The replayed `clientToken`
+            // above wrote nothing, so it records nothing. A logging configuration has no ARN
+            // of its own, so the resource is the workspace it hangs off — the same resource
+            // `DeleteLoggingConfiguration` records.
+            crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
+            (response, (left_behind, log_group_arn))
         };
-        // This call CHANGED this service's state, so it leaves the audit record every
-        // mutating handler of this crate leaves: the operation, the resource it changed
-        // and the access-key id the REQUEST presented — nothing of the configuration
-        // itself (see [`crate::state::record_state_change`]). The replayed `clientToken`
-        // above wrote nothing, so it records nothing. A logging configuration has no ARN
-        // of its own, so the resource is the workspace it hangs off — the same resource
-        // `DeleteLoggingConfiguration` records.
-        crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
+
+        // The configuration publishes somewhere ELSE now, so the vended-log delivery it
+        // turns on moves with it: the group it was pointed at before stops being granted
+        // to the log-delivery principal and the one it names now starts being
+        // ([`::service_common::cloudwatch_logs`]). A group the configuration keeps
+        // pointing at keeps its grant, which the write below provisions again rather than
+        // doubling. The ruler reads the configuration's CURRENT destination on every
+        // evaluation, so its events follow the update with no further bookkeeping here.
+        // Both calls are best effort, as every vended-logs side effect is, and both are
+        // made with no state guard held.
+        let (left_behind, log_group_arn) = moved;
+        if left_behind != log_group_arn {
+            ::service_common::cloudwatch_logs::delivery_grant_removed(ctx, &region, &left_behind)
+                .await;
+        }
+        ::service_common::cloudwatch_logs::delivery_grant_written(ctx, &region, &log_group_arn)
+            .await;
+        crate::state::ruler::deliver_for(&self.engine, ctx, &region, &input.workspace_id);
         Ok(response)
     }
 }

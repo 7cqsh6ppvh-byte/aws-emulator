@@ -186,58 +186,83 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
-        let mut store = state.lock();
-        store.materialize_due(now);
+        // The deletion is accepted under the guard, which is then released with the log
+        // group the workspace's logging configuration published to in hand: withdrawing
+        // that group's vended-log delivery grant is an await, and no lock over this
+        // service's state is held across one.
+        let withdrawn = {
+            let mut store = state.lock();
+            store.materialize_due(now);
 
-        // A Region this account holds nothing in holds no workspace either, so it answers
-        // the same refusal the missing workspace does.
-        let Some(workspace) = store
-            .held_region_mut(&region)
-            .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
-        else {
-            return Err(DeleteWorkspaceErrorModeled::ResourceNotFoundException(
-                crate::state::workspace_not_found(&input.workspace_id),
-            )
-            .into());
+            // A Region this account holds nothing in holds no workspace either, so it answers
+            // the same refusal the missing workspace does.
+            let Some(workspace) = store
+                .held_region_mut(&region)
+                .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
+            else {
+                return Err(DeleteWorkspaceErrorModeled::ResourceNotFoundException(
+                    crate::state::workspace_not_found(&input.workspace_id),
+                )
+                .into());
+            };
+
+            // `clientToken` carries `@idempotencyToken`: re-sending the very call that
+            // started the pending deletion is that same call, so it is accepted again.
+            let replays_pending_delete = input.client_token.is_some()
+                && workspace.delete_token == input.client_token
+                && workspace.status_code == crate::state::STATUS_DELETING;
+
+            // `WorkspaceStatusCode$DELETING` documents the rule: "Deletions are allowed
+            // only when status is ACTIVE" (and `CREATING` repeats it: "Deletion is
+            // disallowed until status is ACTIVE"). Deleting a workspace in any other
+            // status would leave an inconsistent state — ConflictException (409), worded
+            // with the service's own template for a status that forbids the call
+            // ([`crate::state::status_forbids_call_message`]).
+            if !replays_pending_delete && workspace.status_code != crate::state::STATUS_ACTIVE {
+                return Err(DeleteWorkspaceErrorModeled::ConflictException(
+                    ConflictException {
+                        message: crate::state::status_forbids_call_message(
+                            "delete",
+                            "workspace",
+                            &workspace.status_code,
+                        ),
+                        resource_id: workspace.workspace_id.clone(),
+                        resource_type: crate::state::WORKSPACE_RESOURCE_TYPE.to_string(),
+                    },
+                )
+                .into());
+            }
+
+            if replays_pending_delete {
+                // A replay writes nothing, so there is nothing left to withdraw either: the
+                // first delete already withdrew the grant.
+                None
+            } else {
+                workspace.status_code = crate::state::STATUS_DELETING.to_string();
+                workspace.transition_due = Some(now + crate::state::TRANSITION_DELAY);
+                workspace.delete_token = input.client_token;
+                // This call CHANGED this service's state, so it leaves the audit record
+                // every mutating handler of this crate leaves: the operation, the resource
+                // it changed and the access-key id the REQUEST presented — see
+                // [`crate::state::record_state_change`]. A replay of the pending deletion
+                // writes nothing, so it records nothing.
+                crate::state::record_state_change(Self::NAME, &workspace.arn, ctx.parts());
+                // The workspace takes its rules-and-alerting logging configuration with it,
+                // so the vended-log delivery that configuration turned on is over: the group
+                // it published to stops being granted to the log-delivery principal, exactly
+                // as `DeleteLoggingConfiguration` leaves it.
+                workspace
+                    .logging_configuration
+                    .as_ref()
+                    .map(|logging| logging.log_group_arn.clone())
+            }
         };
 
-        // `clientToken` carries `@idempotencyToken`: re-sending the very call that
-        // started the pending deletion is that same call, so it is accepted again.
-        let replays_pending_delete = input.client_token.is_some()
-            && workspace.delete_token == input.client_token
-            && workspace.status_code == crate::state::STATUS_DELETING;
-
-        // `WorkspaceStatusCode$DELETING` documents the rule: "Deletions are allowed
-        // only when status is ACTIVE" (and `CREATING` repeats it: "Deletion is
-        // disallowed until status is ACTIVE"). Deleting a workspace in any other
-        // status would leave an inconsistent state — ConflictException (409), worded
-        // with the service's own template for a status that forbids the call
-        // ([`crate::state::status_forbids_call_message`]).
-        if !replays_pending_delete && workspace.status_code != crate::state::STATUS_ACTIVE {
-            return Err(DeleteWorkspaceErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::status_forbids_call_message(
-                        "delete",
-                        "workspace",
-                        &workspace.status_code,
-                    ),
-                    resource_id: workspace.workspace_id.clone(),
-                    resource_type: crate::state::WORKSPACE_RESOURCE_TYPE.to_string(),
-                },
-            )
-            .into());
-        }
-
-        if !replays_pending_delete {
-            workspace.status_code = crate::state::STATUS_DELETING.to_string();
-            workspace.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-            workspace.delete_token = input.client_token;
-            // This call CHANGED this service's state, so it leaves the audit record
-            // every mutating handler of this crate leaves: the operation, the resource
-            // it changed and the access-key id the REQUEST presented — see
-            // [`crate::state::record_state_change`]. A replay of the pending deletion
-            // writes nothing, so it records nothing.
-            crate::state::record_state_change(Self::NAME, &workspace.arn, ctx.parts());
+        if let Some(log_group_arn) = withdrawn {
+            // Best effort and made with no state guard held, as every vended-logs side
+            // effect of this service is.
+            ::service_common::cloudwatch_logs::delivery_grant_removed(ctx, &region, &log_group_arn)
+                .await;
         }
 
         Ok(DeleteWorkspaceOutput)

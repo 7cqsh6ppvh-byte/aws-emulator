@@ -189,97 +189,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region the request was signed for: a workspace created in another Region is not
         // reachable from this endpoint and is not found here.
         let region = crate::state::request_region(ctx.parts());
-        let mut guard = state.lock();
-        guard.materialize_due(now);
+        // The deletion is accepted under the guard, which is then released with the group
+        // the configuration was publishing to in hand: withdrawing that group's vended-log
+        // delivery grant is an await, and no lock over this service's state is held across
+        // one. A replay accepts the deletion the first call already started and withdraws
+        // nothing a second time.
+        let log_group_arn = {
+            let mut guard = state.lock();
+            guard.materialize_due(now);
 
-        // The configuration hangs off the workspace at `/workspaces/{workspaceId}/logging`,
-        // so an id naming no stored workspace is the missing resource — 404 — and a Region
-        // this account holds nothing in holds no workspace either.
-        let Some(workspace) = guard
-            .held_region_mut(&region)
-            .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
-        else {
-            return Err(
-                DeleteLoggingConfigurationErrorModeled::ResourceNotFoundException(
-                    crate::state::workspace_not_found(&input.workspace_id),
-                )
-                .into(),
-            );
-        };
-        let workspace_status = workspace.status_code.clone();
-        let workspace_arn = workspace.arn.clone();
+            // The configuration hangs off the workspace at `/workspaces/{workspaceId}/logging`,
+            // so an id naming no stored workspace is the missing resource — 404 — and a Region
+            // this account holds nothing in holds no workspace either.
+            let Some(workspace) = guard
+                .held_region_mut(&region)
+                .and_then(|store| store.workspaces.get_mut(&input.workspace_id))
+            else {
+                return Err(
+                    DeleteLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                        crate::state::workspace_not_found(&input.workspace_id),
+                    )
+                    .into(),
+                );
+            };
+            let workspace_status = workspace.status_code.clone();
+            let workspace_arn = workspace.arn.clone();
 
-        // A workspace that holds no configuration has nothing to delete, which is the
-        // same modelled 404 `DescribeLoggingConfiguration` answers for that workspace.
-        let Some(logging) = workspace.logging_configuration.as_mut() else {
-            return Err(
-                DeleteLoggingConfigurationErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: crate::state::LOGGING_NOT_FOUND_MESSAGE.to_string(),
+            // A workspace that holds no configuration has nothing to delete, which is the
+            // same modelled 404 `DescribeLoggingConfiguration` answers for that workspace.
+            let Some(logging) = workspace.logging_configuration.as_mut() else {
+                return Err(
+                    DeleteLoggingConfigurationErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::LOGGING_NOT_FOUND_MESSAGE.to_string(),
+                            resource_id: input.workspace_id.clone(),
+                            resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE
+                                .to_string(),
+                        },
+                    )
+                    .into(),
+                );
+            };
+
+            // The operation is `@idempotent` and its `clientToken` carries
+            // `@idempotencyToken`: a delete sent while the removal of this very record is
+            // still owed asks for the state the first one already brought about, so it is
+            // accepted again — whatever token it carries — without restarting the span that
+            // removal is owed at. The record's own `DELETING` status is that evidence, so no
+            // token has to be remembered to recognise the replay.
+            if logging.status_code == crate::state::LOGGING_STATUS_DELETING {
+                // The replay writes nothing, so it records nothing: the audit seam records a
+                // call that CHANGED this service's state (see
+                // [`crate::state::record_state_change`]), and the record this call would
+                // name is the one the first delete already left.
+                return Ok(DeleteLoggingConfigurationOutput);
+            }
+
+            // "Update/Deletion is disallowed until logging configuration is ACTIVE and
+            // workspace status is ACTIVE" (`LoggingConfigurationStatusCode`): deleting a
+            // configuration that is still settling, or one on a workspace that is not active,
+            // would leave an inconsistent state — ConflictException (409).
+            if !crate::state::logging_mutation_allowed(&workspace_status, &logging.status_code) {
+                return Err(
+                    DeleteLoggingConfigurationErrorModeled::ConflictException(ConflictException {
+                        message: format!(
+                            "The workspace is {} and its logging configuration is {}; a \
+                             deletion is allowed only while the workspace is {} and its \
+                             logging configuration is {}",
+                            workspace_status,
+                            logging.status_code,
+                            crate::state::STATUS_ACTIVE,
+                            crate::state::LOGGING_STATUS_ACTIVE,
+                        ),
                         resource_id: input.workspace_id.clone(),
                         resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE
                             .to_string(),
-                    },
-                )
-                .into(),
-            );
+                    })
+                    .into(),
+                );
+            }
+
+            // Accepted: the configuration is DELETING and the clock owes its removal at
+            // `transition_due`, after which the workspace holds none at all. `modifiedAt`
+            // moves, because this call is what changed the record; `createdAt` stays the
+            // instant the configuration was created.
+            logging.status_code = crate::state::LOGGING_STATUS_DELETING.to_string();
+            logging.status_reason = None;
+            logging.modified_at = now;
+            logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
+            // The stored update token stood for the update that made this record what it is;
+            // it does not speak for a record on its way out, so a replay of that update is a
+            // new request against a configuration that is being deleted.
+            logging.update_token = None;
+            let log_group_arn = logging.log_group_arn.clone();
+
+            // The call changed stored state, so it leaves an access record naming the
+            // operation, the resource and the key id the request presented — see
+            // `crate::state::record_state_change`.
+            crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
+            log_group_arn
         };
 
-        // The operation is `@idempotent` and its `clientToken` carries
-        // `@idempotencyToken`: a delete sent while the removal of this very record is
-        // still owed asks for the state the first one already brought about, so it is
-        // accepted again — whatever token it carries — without restarting the span that
-        // removal is owed at. The record's own `DELETING` status is that evidence, so no
-        // token has to be remembered to recognise the replay.
-        if logging.status_code == crate::state::LOGGING_STATUS_DELETING {
-            // The replay writes nothing, so it records nothing: the audit seam records a
-            // call that CHANGED this service's state (see
-            // [`crate::state::record_state_change`]), and the record this call would
-            // name is the one the first delete already left.
-            return Ok(DeleteLoggingConfigurationOutput);
-        }
-
-        // "Update/Deletion is disallowed until logging configuration is ACTIVE and
-        // workspace status is ACTIVE" (`LoggingConfigurationStatusCode`): deleting a
-        // configuration that is still settling, or one on a workspace that is not active,
-        // would leave an inconsistent state — ConflictException (409).
-        if !crate::state::logging_mutation_allowed(&workspace_status, &logging.status_code) {
-            return Err(
-                DeleteLoggingConfigurationErrorModeled::ConflictException(ConflictException {
-                    message: format!(
-                        "The workspace is {} and its logging configuration is {}; a \
-                         deletion is allowed only while the workspace is {} and its \
-                         logging configuration is {}",
-                        workspace_status,
-                        logging.status_code,
-                        crate::state::STATUS_ACTIVE,
-                        crate::state::LOGGING_STATUS_ACTIVE,
-                    ),
-                    resource_id: input.workspace_id.clone(),
-                    resource_type: crate::state::LOGGING_CONFIGURATION_RESOURCE_TYPE.to_string(),
-                })
-                .into(),
-            );
-        }
-
-        // Accepted: the configuration is DELETING and the clock owes its removal at
-        // `transition_due`, after which the workspace holds none at all. `modifiedAt`
-        // moves, because this call is what changed the record; `createdAt` stays the
-        // instant the configuration was created.
-        logging.status_code = crate::state::LOGGING_STATUS_DELETING.to_string();
-        logging.status_reason = None;
-        logging.modified_at = now;
-        logging.transition_due = Some(now + crate::state::TRANSITION_DELAY);
-        // The stored update token stood for the update that made this record what it is;
-        // it does not speak for a record on its way out, so a replay of that update is a
-        // new request against a configuration that is being deleted.
-        logging.update_token = None;
-        drop(guard);
-
-        // The call changed stored state, so it leaves an access record naming the
-        // operation, the resource and the key id the request presented — see
-        // `crate::state::record_state_change`.
-        crate::state::record_state_change(Self::NAME, &workspace_arn, ctx.parts());
+        // With the configuration gone the vended-log delivery it turned on is over, so the
+        // grant it provisioned on its destination log group is withdrawn: a group that is
+        // no longer any configuration's destination carries no log-delivery grant, which
+        // is what a client reading its resource policy back sees. Best effort and made
+        // with no state guard held, as every vended-logs side effect of this service is.
+        ::service_common::cloudwatch_logs::delivery_grant_removed(ctx, &region, &log_group_arn)
+            .await;
 
         Ok(DeleteLoggingConfigurationOutput)
     }

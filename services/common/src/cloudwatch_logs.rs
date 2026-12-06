@@ -32,6 +32,13 @@
 //! [`delivered_into_held_group`] writes into the group CloudWatch Logs already holds and
 //! creates none — a destination that is not there loses the records and stays absent.
 //!
+//! A destination of the second kind is also GRANTED to the delivery before anything is
+//! written into it ([`delivery_grant_written`], withdrawn by [`delivery_grant_removed`]): the
+//! group's own resource policy is what admits [`LOG_DELIVERY_SERVICE_PRINCIPAL`], so the
+//! grant is the observable half of a logging configuration being in force, and it lives here
+//! for the same reason the write does — one template, scoped to one account and one Region,
+//! rather than one per delivering service.
+//!
 //! A group of the first kind is PUBLISHED rather than merely written to, so it exists from the
 //! moment the configuration that turns its log on is accepted, before any record is written
 //! into it: [`provisioned`] is that creation on its own, and a client reads such a group — or
@@ -480,6 +487,249 @@ pub async fn retention_set_over(
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "the retention this service's log configuration states could not be set on the \
                  log group it publishes"
+            );
+            false
+        }
+    }
+}
+
+/// The service principal a VENDED-LOGS delivery into CloudWatch Logs is made by.
+///
+/// AWS's infrastructure vended-logs contract names one principal for every service that
+/// delivers records on an account's behalf, and the destination log group's own
+/// RESOURCE-scoped policy is what admits that principal's writes — which is why a service
+/// whose configuration points at a group of the account's provisions the grant as part of
+/// accepting that configuration ([`delivery_grant_written`]).
+pub const LOG_DELIVERY_SERVICE_PRINCIPAL: &str = "delivery.logs.amazonaws.com";
+
+/// The two writes ONE delivery makes, as the actions the grant allows: the delivery creates
+/// its stream in the destination group and puts the records into it ([`delivered`] makes
+/// exactly those two calls).
+const LOG_DELIVERY_ACTIONS: [&str; 2] = ["logs:CreateLogStream", "logs:PutLogEvents"];
+
+/// The identity the grant carries: the `Sid` of its statement and the `policyName` the
+/// resource policy holding it is attached under, so a client reading the group's policy back
+/// sees which grant it is looking at.
+pub const LOG_DELIVERY_POLICY_NAME: &str = "AWSLogDeliveryWrite";
+
+/// What one grant covers: every log stream under the destination group, because the streams
+/// a delivery writes are its own to create and name.
+const EVERY_STREAM_UNDER_THE_GROUP: &str = ":log-stream:*";
+
+/// The IAM policy language version a policy document declares.
+const POLICY_LANGUAGE_VERSION: &str = "2012-10-17";
+
+/// The ARN of the log group ITSELF, whichever of the two published forms `arn` is in: a
+/// resource policy is attached to, and read back under, the form without
+/// [`EVERYTHING_UNDER_THE_GROUP`].
+#[must_use]
+pub fn log_group_arn_of(arn: &str) -> &str {
+    arn.strip_suffix(EVERYTHING_UNDER_THE_GROUP).unwrap_or(arn)
+}
+
+/// The ONE statement that admits the vended-logs delivery into `group_arn`.
+///
+/// The TEMPLATE is the requirement; every variable part is read from the group the caller
+/// named and from the identity this emulator serves — the partition and Region off that
+/// group's own ARN, and the account from the engine. `None` for a value that is no ARN at
+/// all, which names no group to grant anything on.
+///
+/// Both conditions are what keep the grant scoped to this account's own logging: the
+/// delivery principal may write here only on behalf of this account
+/// (`aws:SourceAccount`) and only for a CloudWatch Logs source in the group's own Region
+/// (`aws:SourceArn`).
+fn delivery_grant_statement(group_arn: &str) -> Option<::serde_json::Value> {
+    let parsed = crate::arn::parse(group_arn)?;
+    let account = ::engine::emulator_account_id();
+    let partition = parsed.partition;
+    let region = parsed.region;
+    Some(::serde_json::json!({
+        "Sid": LOG_DELIVERY_POLICY_NAME,
+        "Effect": "Allow",
+        "Principal": { "Service": LOG_DELIVERY_SERVICE_PRINCIPAL },
+        "Action": LOG_DELIVERY_ACTIONS,
+        "Resource": format!("{group_arn}{EVERY_STREAM_UNDER_THE_GROUP}"),
+        "Condition": {
+            "StringEquals": { "aws:SourceAccount": account },
+            "ArnLike": { "aws:SourceArn": format!("arn:{partition}:logs:{region}:{account}:*") },
+        },
+    }))
+}
+
+/// `statements` as one policy document.
+fn policy_document(statements: &[::serde_json::Value]) -> String {
+    ::serde_json::json!({
+        "Version": POLICY_LANGUAGE_VERSION,
+        "Statement": statements,
+    })
+    .to_string()
+}
+
+/// The statements of `document` that are NOT a vended-logs delivery grant.
+///
+/// A group carries at most ONE such grant: the statements are filtered by the principal they
+/// grant to, so provisioning the grant again replaces the statement already there instead of
+/// adding a second one, and withdrawing it leaves every statement the account put on the
+/// group of its own untouched. A document that cannot be read as a policy contributes no
+/// statement to keep — it is replaced whole, which is what `PutResourcePolicy` does with it.
+fn statements_other_than_the_grant(document: Option<&str>) -> Vec<::serde_json::Value> {
+    let Some(parsed) = document.and_then(|text| ::serde_json::from_str::<::serde_json::Value>(text).ok())
+    else {
+        return Vec::new();
+    };
+    let statements = match parsed.get("Statement") {
+        Some(::serde_json::Value::Array(statements)) => statements.clone(),
+        Some(statement) => vec![statement.clone()],
+        None => Vec::new(),
+    };
+    statements
+        .into_iter()
+        .filter(|statement| !grants_the_delivery_principal(statement))
+        .collect()
+}
+
+/// Whether `statement` is the grant [`delivery_grant_statement`] writes — read off the
+/// PRINCIPAL it names, in either form a policy may write one (`"Service": "…"` and
+/// `"Service": ["…"]`), so a statement written by an earlier provisioning is recognised
+/// whichever shape it is in.
+fn grants_the_delivery_principal(statement: &::serde_json::Value) -> bool {
+    let service = statement.pointer("/Principal/Service");
+    match service {
+        Some(::serde_json::Value::String(principal)) => {
+            principal == LOG_DELIVERY_SERVICE_PRINCIPAL
+        }
+        Some(::serde_json::Value::Array(principals)) => principals
+            .iter()
+            .any(|principal| principal.as_str() == Some(LOG_DELIVERY_SERVICE_PRINCIPAL)),
+        _ => false,
+    }
+}
+
+/// The resource policy CloudWatch Logs holds on `group_arn`, as its document and the
+/// revision a further write of it has to present — `None` when the group carries none, or
+/// when CloudWatch Logs could not be asked.
+async fn held_resource_policy(
+    client: &::aws_sdk_cloudwatchlogs::Client,
+    group_arn: &str,
+) -> Option<(String, Option<String>)> {
+    let answer = client
+        .describe_resource_policies()
+        .resource_arn(group_arn)
+        .policy_scope(::aws_sdk_cloudwatchlogs::types::PolicyScope::Resource)
+        .send()
+        .await
+        .ok()?;
+    let policy = answer.resource_policies().first()?;
+    Some((
+        policy.policy_document()?.to_string(),
+        policy.revision_id().map(str::to_string),
+    ))
+}
+
+/// Grant the vended-logs delivery its writes on `log_group_arn` — the destination log group
+/// a caller's logging configuration names.
+///
+/// This is the side effect a configuration that turns vended logging ON is DEFINED by: once
+/// it is accepted, the destination group carries a RESOURCE-scoped policy holding exactly one
+/// [`delivery_grant_statement`], which is what an operator (or a control asserting the
+/// pipeline is set up) reads back with `DescribeResourcePolicies`. Provisioning it twice —
+/// a configuration deleted and created again on the same group — leaves ONE statement, and
+/// every statement the account put on the group itself is kept.
+///
+/// The write goes through CloudWatch Logs' own `PutResourcePolicy` over the in-process
+/// transport, so the grant and what that service reports about the group cannot disagree.
+/// Best effort, as every vended-logs side effect is: `true` once the group carries the grant,
+/// `false` when it could not be written (a group CloudWatch Logs does not hold among them),
+/// and the configuration the caller is being answered for is not failed by it. Call it with
+/// NO state guard held — it awaits.
+pub async fn delivery_grant_written(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_group_arn: &str,
+) -> bool {
+    let group_arn = log_group_arn_of(log_group_arn);
+    let Some(statement) = delivery_grant_statement(group_arn) else {
+        ::tracing::warn!(
+            log_group_arn = ?log_group_arn,
+            "the vended-logs destination names no log group, so no delivery grant is written"
+        );
+        return false;
+    };
+    let client = logs_client(ctx.callback(), region);
+    let held = held_resource_policy(&client, group_arn).await;
+    let mut statements =
+        statements_other_than_the_grant(held.as_ref().map(|(document, _)| document.as_str()));
+    statements.push(statement);
+    match client
+        .put_resource_policy()
+        .resource_arn(group_arn)
+        .policy_name(LOG_DELIVERY_POLICY_NAME)
+        .policy_document(policy_document(&statements))
+        .set_expected_revision_id(held.and_then(|(_, revision)| revision))
+        .send()
+        .await
+    {
+        Ok(_) => true,
+        Err(error) => {
+            ::tracing::warn!(
+                log_group_arn = %log_group_arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the log-delivery grant this service's logging configuration needs could not be \
+                 written on its destination log group"
+            );
+            false
+        }
+    }
+}
+
+/// Withdraw the grant [`delivery_grant_written`] wrote from `log_group_arn`, because the
+/// configuration that needed it is gone (deleted, or pointed at another group).
+///
+/// Only the delivery grant goes: a group whose policy holds statements of the account's own
+/// keeps them, and the resource policy itself is removed only when the grant was all it held
+/// — so a client reading the group back sees a group with no grant rather than one with an
+/// empty policy. Best effort and `true` once the group carries no grant, on the same terms
+/// [`delivery_grant_written`] states. Call it with NO state guard held — it awaits.
+pub async fn delivery_grant_removed(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    log_group_arn: &str,
+) -> bool {
+    let group_arn = log_group_arn_of(log_group_arn);
+    let client = logs_client(ctx.callback(), region);
+    // No policy at all is no grant to withdraw, which is the state this asks for.
+    let Some((document, revision)) = held_resource_policy(&client, group_arn).await else {
+        return true;
+    };
+    let kept = statements_other_than_the_grant(Some(document.as_str()));
+    let removed = if kept.is_empty() {
+        client
+            .delete_resource_policy()
+            .resource_arn(group_arn)
+            .set_expected_revision_id(revision)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|error| ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string())
+    } else {
+        client
+            .put_resource_policy()
+            .resource_arn(group_arn)
+            .policy_name(LOG_DELIVERY_POLICY_NAME)
+            .policy_document(policy_document(&kept))
+            .set_expected_revision_id(revision)
+            .send()
+            .await
+            .map(|_| ())
+            .map_err(|error| ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string())
+    };
+    match removed {
+        Ok(()) => true,
+        Err(detail) => {
+            ::tracing::warn!(
+                log_group_arn = %log_group_arn,
+                detail = %detail,
+                "the log-delivery grant on this destination log group could not be withdrawn"
             );
             false
         }

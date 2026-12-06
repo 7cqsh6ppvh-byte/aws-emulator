@@ -398,7 +398,7 @@ impl<Eng: Send + Sync + 'static> PrometheusDataPlane<Eng> {
             let plan = crate::state::promql::plan(&expression)?;
             crate::state::promql::evaluate(
                 &plan,
-                snapshot,
+                &snapshot,
                 at,
                 &mut crate::state::promql::Budget::for_one_query(),
             )
@@ -439,6 +439,12 @@ impl<Eng: Send + Sync + 'static> PrometheusDataPlane<Eng> {
             Err(QueryError::Exhausted) => {
                 query_error(422, "execution", QUERY_BUDGET_SPENT_MESSAGE)
             }
+            // The expression is one this plane evaluates and the samples the workspace
+            // holds make its evaluation fail — a match group carrying two series, which
+            // leaves the pairing ambiguous. `422` with `execution` is the class the
+            // Prometheus HTTP API answers an evaluation failure with, and the sentence is
+            // the one Prometheus states for it.
+            Err(QueryError::Evaluation(reason)) => query_error(422, "execution", &reason),
         }
     }
 }

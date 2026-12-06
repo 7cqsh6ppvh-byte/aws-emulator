@@ -41,7 +41,7 @@
 use crate::state::{
     QueryLoggingConfiguration, Scraper, ScraperLoggingConfiguration, Workspace,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 use std::time::SystemTime;
 
@@ -223,6 +223,15 @@ pub struct RegionalState {
     /// may then answer with the other's resource. An entry is forgotten with the scraper it
     /// names, so the map cannot outgrow the scrapers it indexes.
     pub scraper_tokens: HashMap<String, String>,
+    /// The workspaces of this Region whose RULER is already evaluating their rule groups
+    /// and delivering the diagnostics ([`crate::state::ruler`]).
+    ///
+    /// Bookkeeping, not a record a caller put here: it only keeps a workspace from being
+    /// given a second ruler, which would deliver every record twice. An entry is forgotten
+    /// with the workspace it names, so it cannot outgrow the workspaces it indexes, and a
+    /// store holding nothing holds no entry either — which is why [`RegionalState::is_empty`]
+    /// does not consult it.
+    pub rulers: BTreeSet<String>,
 }
 
 impl RegionalState {

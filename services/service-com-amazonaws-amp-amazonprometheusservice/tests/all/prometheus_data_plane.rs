@@ -588,6 +588,169 @@ async fn the_instant_query_evaluates_the_expression_it_carries() {
     );
 }
 
+/// A binary operation is evaluated as PromQL defines it: the two sides are matched
+/// element by element on their labels — `on`/`ignoring` deciding which — and combined,
+/// while a match group that selects more than one series on a side is reported as the
+/// evaluation failure it is rather than answered from one of the duplicates.
+///
+/// The rows span what the rule generalises over: both arithmetic and comparison operators,
+/// a comparison with and without `bool`, a vector against a scalar (on either side of a
+/// non-commutative operator), the default matching and both modifiers, and each of PromQL's
+/// set operators.
+#[tokio::test]
+async fn a_binary_operation_is_matched_and_combined_as_promql_defines_it() {
+    let amp = Amp::new();
+    let workspace_id = amp.active_workspace(REGION, "binary").await;
+    let at = now_ms();
+    // Two metrics whose series share the `job` label and differ in a label only one of
+    // them carries, which is what makes the matching modifiers observable.
+    let seed: &[SeriesCase<'_>] = &[
+        ("requests", &[("job", "api")], &[(at, 10.0)]),
+        ("requests", &[("job", "db")], &[(at, 4.0)]),
+        ("errors", &[("job", "api"), ("source", "app")], &[(at, 2.0)]),
+        ("errors", &[("job", "db"), ("source", "app")], &[(at, 1.0)]),
+    ];
+    let (status, body) = write(&amp, REGION, &direct_write_path(&workspace_id), seed).await;
+    assert_eq!(status, 204, "the seeding write must be accepted, got {body:?}");
+
+    let requests = |job: &str| labels(&[(METRIC_NAME_LABEL, "requests"), ("job", job)]);
+    let job = |value: &str| labels(&[("job", value)]);
+
+    // (case, expression, the elements the answer must carry)
+    let rows: Vec<QueryCase<'_>> = vec![
+        (
+            "a label only one side carries leaves the default matching with no match",
+            "errors / requests",
+            Vec::new(),
+        ),
+        (
+            "ignoring that label matches the sides and drops the metric name",
+            "errors / ignoring (source) requests",
+            vec![(job("api"), 0.2), (job("db"), 0.25)],
+        ),
+        (
+            "matching on the shared label alone",
+            "errors / on (job) requests",
+            vec![(job("api"), 0.2), (job("db"), 0.25)],
+        ),
+        (
+            "a sum of the two sides",
+            "errors + on (job) requests",
+            vec![(job("api"), 12.0), (job("db"), 5.0)],
+        ),
+        (
+            "a vector times a scalar",
+            "requests * 2",
+            vec![(job("api"), 20.0), (job("db"), 8.0)],
+        ),
+        (
+            "a scalar on the left of a non-commutative operator",
+            "100 - requests",
+            vec![(job("api"), 90.0), (job("db"), 96.0)],
+        ),
+        (
+            "a comparison filters the series it does not hold for, keeping their values",
+            "requests > 5",
+            vec![(requests("api"), 10.0)],
+        ),
+        (
+            "the same comparison with bool reports one and zero instead",
+            "requests > bool 5",
+            vec![(job("api"), 1.0), (job("db"), 0.0)],
+        ),
+        (
+            "a comparison between two vectors filters and keeps the metric name",
+            "requests > on (job) errors",
+            vec![(requests("api"), 10.0), (requests("db"), 4.0)],
+        ),
+        (
+            "and keeps the left series whose match group is on the right",
+            "requests and on (job) errors",
+            vec![(requests("api"), 10.0), (requests("db"), 4.0)],
+        ),
+        (
+            "unless keeps the left series whose match group is not on the right",
+            "requests unless on (job) errors",
+            Vec::new(),
+        ),
+        (
+            "or reports the left side and the right series it does not cover",
+            "requests or on (job) errors",
+            vec![(requests("api"), 10.0), (requests("db"), 4.0)],
+        ),
+    ];
+
+    for (case, expression, expected) in rows {
+        let expected = sorted(expected);
+        let (status, document) = query(&amp, REGION, &workspace_id, expression).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: {expression:?} must be evaluated, got {document:?}"
+        );
+        let answered = vector_of(&document);
+        assert_eq!(
+            answered.len(),
+            expected.len(),
+            "case {case:?}: {expression:?} must answer {} element(s), got {document:?}",
+            expected.len()
+        );
+        for (index, ((answered_labels, answered_value), (labels, value))) in
+            answered.iter().zip(expected.iter()).enumerate()
+        {
+            assert_eq!(
+                answered_labels, labels,
+                "case {case:?}: element {index} of {expression:?} must carry {labels:?}, got \
+                 {document:?}"
+            );
+            assert!(
+                (answered_value - value).abs() < 1e-9,
+                "case {case:?}: element {index} of {expression:?} must be {value}, got \
+                 {answered_value}"
+            );
+        }
+    }
+
+    // Two scalars combine into one scalar, which the API answers as PromQL's scalar type.
+    let (status, document) = query(&amp, REGION, &workspace_id, "2 * 3").await;
+    assert_eq!(
+        status, 200,
+        "a scalar operation must be evaluated, got {document:?}"
+    );
+    assert_eq!(
+        (
+            text(&document["data"]["resultType"]),
+            text(&document["data"]["result"][1])
+        ),
+        ("scalar".to_string(), "6".to_string()),
+        "two scalars combine into the scalar they compute, got {document:?}"
+    );
+
+    // A match group selecting both series of a side leaves the one-to-one pairing
+    // ambiguous: the evaluation FAILS, with the sentence that names the group and the two
+    // series that fell into it, rather than being answered from either of them.
+    let (status, document) = query(&amp, REGION, &workspace_id, "requests / on () requests").await;
+    assert_eq!(
+        status, 422,
+        "an ambiguous match must not be answered with a result, got {document:?}"
+    );
+    assert_eq!(
+        text(&document["errorType"]),
+        "execution",
+        "an ambiguous match is an execution failure, got {document:?}"
+    );
+    let reason = text(&document["error"]);
+    for expected in [
+        "found duplicate series for the match group",
+        "many-to-many matching not allowed",
+        "requests",
+    ] {
+        assert!(
+            reason.contains(expected),
+            "the failure must state {expected:?}, got {reason:?}"
+        );
+    }
+}
+
 /// What the data plane refuses, and with which status: one row per rule, each asserted
 /// against the endpoint the workspace announces.
 #[tokio::test]
@@ -687,7 +850,15 @@ async fn the_data_plane_refuses_what_it_cannot_serve() {
         ("an empty expression", "", 400, "bad_data"),
         ("a range selector", "up[5m]", 501, "not_implemented"),
         ("a function call", "rate(up[5m])", 501, "not_implemented"),
-        ("a binary operation", "up + 1", 501, "not_implemented"),
+        // A binary operation is evaluated now
+        // (`a_binary_operation_is_matched_and_combined_as_promql_defines_it`); what this
+        // plane still does not evaluate is the MANY-to-one form of it.
+        (
+            "a many-to-one vector match",
+            "up / on (job) group_left () up",
+            501,
+            "not_implemented",
+        ),
         (
             "a parameterised aggregation",
             "quantile(0.9, up)",

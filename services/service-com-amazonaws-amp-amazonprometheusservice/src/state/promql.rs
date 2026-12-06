@@ -16,12 +16,17 @@
 //! * an instant vector selector — a metric name, label matchers, or both;
 //! * one of the parameterless aggregation operators over such a selector, with `by` or
 //!   `without`;
-//! * a number literal, which is PromQL's scalar.
+//! * a number literal, which is PromQL's scalar;
+//! * a binary operation over those — arithmetic, comparison and set operators — with the
+//!   ONE-TO-ONE vector matching PromQL defines, `on`/`ignoring` included
+//!   ([`QueryPlan::Binary`]). A match group that selects more than one series on a side is
+//!   the evaluation FAILURE Prometheus reports for it ([`QueryError::Evaluation`]), never a
+//!   result picked from the duplicates.
 //!
-//! A range selector, a function call, a binary operation, a subquery and the two
-//! parameterised aggregations (`quantile`, `topk`/`bottomk`) are parsed and then reported
-//! as expressions this emulator does not evaluate — never answered with a result nothing
-//! computed.
+//! A range selector, a function call, a subquery, a many-to-one match (`group_left` /
+//! `group_right`) and the two parameterised aggregations (`quantile`, `topk`/`bottomk`) are
+//! parsed and then reported as expressions this emulator does not evaluate — never answered
+//! with a result nothing computed.
 //!
 //! ## What bounds a query
 //!
@@ -77,6 +82,9 @@ pub const MAX_PARSED_DEPTH: usize = MAX_QUERY_BYTES / 2;
 /// query a dashboard or a recording rule writes; Prometheus itself bounds expression
 /// complexity in the same spirit.
 pub const MAX_NESTING_DEPTH: usize = 32;
+
+/// The one PromQL function this plane evaluates — see [`QueryPlan::VectorOfScalar`].
+const VECTOR_FUNCTION: &str = "vector";
 
 /// How many label matchers one expression may carry, counted across its `or`
 /// alternatives.
@@ -163,6 +171,12 @@ pub enum QueryError {
     /// The evaluation ran out of [`Budget`]. The expression was admissible; what it asked
     /// of the samples held was more than one query may spend.
     Exhausted,
+    /// The expression is PromQL this plane evaluates, and evaluating it against the samples
+    /// the workspace HOLDS fails. Carries the sentence Prometheus itself reports for the
+    /// failure — the one a rule's evaluation is diagnosed by — so a caller reads why the
+    /// expression could not be evaluated over this data rather than a result nothing
+    /// computed.
+    Evaluation(String),
 }
 
 /// What an instant query evaluates to: PromQL's two instant result types.
@@ -193,6 +207,196 @@ pub enum QueryPlan {
         selector: SeriesSelector,
         aggregate: Option<Aggregation>,
     },
+    /// Two expressions combined by one binary operator, matched as PromQL matches them.
+    Binary {
+        operator: BinaryOperator,
+        /// Which labels decide that an element of one side is the element of the other
+        /// side it is combined with.
+        matching: Matching,
+        /// `bool`: a comparison with it reports 1 or 0 for every matched pair instead of
+        /// filtering the pairs the comparison does not hold for.
+        return_bool: bool,
+        lhs: Box<QueryPlan>,
+        rhs: Box<QueryPlan>,
+    },
+    /// `vector(s)`: the scalar `s` as an instant vector of one element carrying no labels,
+    /// which is how PromQL defines that function — the one way an expression names a series
+    /// no sample was written for.
+    VectorOfScalar(Box<QueryPlan>),
+}
+
+impl QueryPlan {
+    /// How many label matchers this plan carries, counted over the WHOLE expression — what
+    /// [`MAX_MATCHERS`] bounds, so a binary operation cannot carry more of them than a
+    /// selector may.
+    ///
+    /// Walked ITERATIVELY with its own worklist: the tree is the caller's to shape, and
+    /// [`MAX_NESTING_DEPTH`] has bounded its depth before this runs.
+    fn matcher_count(&self) -> usize {
+        let mut total = 0usize;
+        let mut pending: Vec<&Self> = vec![self];
+        while let Some(plan) = pending.pop() {
+            match plan {
+                Self::Scalar(_) => {}
+                Self::Vector { selector, .. } => {
+                    total = total.saturating_add(selector.matcher_count());
+                }
+                Self::Binary { lhs, rhs, .. } => {
+                    pending.push(lhs);
+                    pending.push(rhs);
+                }
+                Self::VectorOfScalar(inner) => pending.push(inner),
+            }
+        }
+        total
+    }
+}
+
+/// The binary operators PromQL defines over the two instant result types, which are the
+/// ones this plane evaluates.
+///
+/// Spelled as PromQL spells them, so the operator is read off the grammar's own rendering of
+/// the token rather than from a second reading of the query's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+    Power,
+    Equal,
+    NotEqual,
+    Greater,
+    Less,
+    GreaterOrEqual,
+    LessOrEqual,
+    And,
+    Or,
+    Unless,
+}
+
+impl BinaryOperator {
+    /// The operator PromQL spells `text`, when it is one this plane evaluates.
+    fn spelled(text: &str) -> Option<Self> {
+        match text {
+            "+" => Some(Self::Add),
+            "-" => Some(Self::Subtract),
+            "*" => Some(Self::Multiply),
+            "/" => Some(Self::Divide),
+            "%" => Some(Self::Modulo),
+            "^" => Some(Self::Power),
+            "==" => Some(Self::Equal),
+            "!=" => Some(Self::NotEqual),
+            ">" => Some(Self::Greater),
+            "<" => Some(Self::Less),
+            ">=" => Some(Self::GreaterOrEqual),
+            "<=" => Some(Self::LessOrEqual),
+            "and" => Some(Self::And),
+            "or" => Some(Self::Or),
+            "unless" => Some(Self::Unless),
+            _ => None,
+        }
+    }
+
+    /// Whether this operator COMPARES its operands, which is what decides between filtering
+    /// the pairs it does not hold for and reporting 1 or 0 for each of them (`bool`).
+    fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Equal
+                | Self::NotEqual
+                | Self::Greater
+                | Self::Less
+                | Self::GreaterOrEqual
+                | Self::LessOrEqual
+        )
+    }
+
+    /// Whether this operator is one of PromQL's SET operators, which combine the two sides
+    /// by their label sets alone and compute no value of their own.
+    fn is_set(self) -> bool {
+        matches!(self, Self::And | Self::Or | Self::Unless)
+    }
+
+    /// Whether the comparison holds between `lhs` and `rhs`.
+    fn admits(self, lhs: f64, rhs: f64) -> bool {
+        match self {
+            Self::Equal => lhs == rhs,
+            Self::NotEqual => lhs != rhs,
+            Self::Greater => lhs > rhs,
+            Self::Less => lhs < rhs,
+            Self::GreaterOrEqual => lhs >= rhs,
+            Self::LessOrEqual => lhs <= rhs,
+            // Not a comparison: there is nothing for it to admit.
+            _ => true,
+        }
+    }
+
+    /// The value this operator computes from `lhs` and `rhs`. A comparison reports 1 when it
+    /// holds and 0 when it does not, which is what `bool` reports and what a filtering
+    /// comparison's own result is read off.
+    fn apply(self, lhs: f64, rhs: f64) -> f64 {
+        match self {
+            Self::Add => lhs + rhs,
+            Self::Subtract => lhs - rhs,
+            Self::Multiply => lhs * rhs,
+            Self::Divide => lhs / rhs,
+            Self::Modulo => lhs % rhs,
+            Self::Power => lhs.powf(rhs),
+            // A set operator keeps the value of the side it reports, so it computes
+            // nothing; the combination below never asks it to.
+            Self::And | Self::Or | Self::Unless => lhs,
+            comparison => f64::from(u8::from(comparison.admits(lhs, rhs))),
+        }
+    }
+}
+
+/// Which labels decide that an element of one side of a binary operation is matched with an
+/// element of the other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Matching {
+    /// `on (…)`: the listed labels, and only those, have to be equal.
+    On(Vec<String>),
+    /// `ignoring (…)`: every label but the metric name and the listed ones has to be equal.
+    /// An empty list is the matching an operation with no modifier at all uses, which is how
+    /// PromQL defines it.
+    Ignoring(Vec<String>),
+}
+
+impl Default for Matching {
+    /// What an operation with no `on`/`ignoring` matches on: every label but the metric
+    /// name.
+    fn default() -> Self {
+        Self::Ignoring(Vec::new())
+    }
+}
+
+impl Matching {
+    /// The MATCH GROUP `labels` falls into: the labels this matching compares, which are
+    /// also the labels the combined element carries.
+    fn key(&self, labels: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        match self {
+            Self::On(kept) => kept
+                .iter()
+                .filter_map(|label| {
+                    labels
+                        .get(label)
+                        .map(|value| (label.clone(), value.clone()))
+                })
+                .collect(),
+            Self::Ignoring(dropped) => {
+                let dropped: BTreeSet<&str> = dropped.iter().map(String::as_str).collect();
+                labels
+                    .iter()
+                    .filter(|(label, _)| {
+                        label.as_str() != METRIC_NAME_LABEL && !dropped.contains(label.as_str())
+                    })
+                    .map(|(label, value)| (label.clone(), value.clone()))
+                    .collect()
+            }
+        }
+    }
 }
 
 /// The series one selector selects: PromQL's label matchers, in the `or` alternatives the
@@ -379,12 +583,10 @@ pub fn plan(expression: &str) -> Result<QueryPlan, QueryError> {
         return Err(QueryError::TooComplex("the expression nests too deeply"));
     }
     let plan = plan_of(&parsed)?;
-    if let QueryPlan::Vector { selector, .. } = &plan {
-        if selector.matcher_count() > MAX_MATCHERS {
-            return Err(QueryError::TooComplex(
-                "the expression carries more label matchers than this emulator evaluates",
-            ));
-        }
+    if plan.matcher_count() > MAX_MATCHERS {
+        return Err(QueryError::TooComplex(
+            "the expression carries more label matchers than this emulator evaluates",
+        ));
     }
     Ok(plan)
 }
@@ -490,8 +692,59 @@ fn plan_of(expr: &Expr) -> Result<QueryPlan, QueryError> {
         }
         Expr::MatrixSelector(_) => Err(QueryError::Unsupported("range selector")),
         Expr::Subquery(_) => Err(QueryError::Unsupported("subquery")),
-        Expr::Call(_) => Err(QueryError::Unsupported("function call")),
-        Expr::Binary(_) => Err(QueryError::Unsupported("binary operation")),
+        // `vector()` is the one function this plane evaluates: it computes its instant
+        // vector from its own argument rather than from the samples held, which is what a
+        // rule stating a constant series needs. Every other function is reported as one
+        // this emulator does not evaluate.
+        Expr::Call(call) => {
+            let [argument] = call.args.args.as_slice() else {
+                return Err(QueryError::Unsupported("function call"));
+            };
+            if call.func.name != VECTOR_FUNCTION {
+                return Err(QueryError::Unsupported("function call"));
+            }
+            Ok(QueryPlan::VectorOfScalar(Box::new(plan_of(argument)?)))
+        }
+        Expr::Binary(binary) => {
+            // The operator is read off the grammar's own rendering of the token it parsed,
+            // so nothing here reads the query's text.
+            let Some(operator) = BinaryOperator::spelled(&binary.op.to_string()) else {
+                return Err(QueryError::Unsupported("binary operator"));
+            };
+            let (matching, return_bool) = match &binary.modifier {
+                None => (Matching::default(), false),
+                Some(modifier) => {
+                    // `group_left`/`group_right` is MANY-to-one matching, where one element
+                    // of one side is combined with several of the other. This plane
+                    // evaluates the one-to-one matching only, and says so rather than
+                    // picking one of the several.
+                    if !matches!(
+                        modifier.card,
+                        promql_parser::parser::VectorMatchCardinality::OneToOne
+                            | promql_parser::parser::VectorMatchCardinality::ManyToMany
+                    ) {
+                        return Err(QueryError::Unsupported("many-to-one vector matching"));
+                    }
+                    let matching = match &modifier.matching {
+                        None => Matching::default(),
+                        Some(LabelModifier::Include(labels)) => {
+                            Matching::On(label_names(labels))
+                        }
+                        Some(LabelModifier::Exclude(labels)) => {
+                            Matching::Ignoring(label_names(labels))
+                        }
+                    };
+                    (matching, modifier.return_bool)
+                }
+            };
+            Ok(QueryPlan::Binary {
+                operator,
+                matching,
+                return_bool,
+                lhs: Box::new(plan_of(&binary.lhs)?),
+                rhs: Box::new(plan_of(&binary.rhs)?),
+            })
+        }
         Expr::Unary(_) => Err(QueryError::Unsupported("unary operation")),
         Expr::StringLiteral(_) => Err(QueryError::Unsupported("string literal")),
         _ => Err(QueryError::Unsupported("expression")),
@@ -545,7 +798,7 @@ fn selector_of(expr: &Expr) -> Result<SeriesSelector, QueryError> {
 /// workspace holds.
 pub fn evaluate(
     plan: &QueryPlan,
-    snapshot: Vec<(BTreeMap<String, String>, Sample)>,
+    snapshot: &[(BTreeMap<String, String>, Sample)],
     at: SystemTime,
     budget: &mut Budget,
 ) -> Result<QueryValue, QueryError> {
@@ -561,8 +814,11 @@ pub fn evaluate(
         } => {
             let mut instant: Vec<VectorSample> = Vec::new();
             for (labels, sample) in snapshot {
-                if selector.selects(&labels, budget)? {
-                    instant.push(VectorSample { labels, sample });
+                if selector.selects(labels, budget)? {
+                    instant.push(VectorSample {
+                        labels: labels.clone(),
+                        sample: *sample,
+                    });
                 }
             }
             match aggregate {
@@ -572,7 +828,323 @@ pub fn evaluate(
                 )?)),
             }
         }
+        // Each side is evaluated against the SAME snapshot — the samples held at the one
+        // evaluation instant — and the two results are then combined as PromQL matches
+        // them. The recursion is bounded by [`MAX_NESTING_DEPTH`], which `plan` has
+        // already held the tree to.
+        QueryPlan::Binary {
+            operator,
+            matching,
+            return_bool,
+            lhs,
+            rhs,
+        } => {
+            let left = evaluate(lhs, snapshot, at, budget)?;
+            let right = evaluate(rhs, snapshot, at, budget)?;
+            combined(
+                *operator,
+                matching,
+                *return_bool,
+                left,
+                right,
+                at_ms,
+                budget,
+            )
+        }
+        // The argument is a scalar, so the vector it names is computed rather than selected:
+        // one element, carrying no labels, at the evaluation instant.
+        QueryPlan::VectorOfScalar(inner) => {
+            budget.charge(1)?;
+            match evaluate(inner, snapshot, at, budget)? {
+                QueryValue::Scalar(sample) => Ok(QueryValue::Vector(vec![VectorSample {
+                    labels: BTreeMap::new(),
+                    sample: Sample {
+                        timestamp_ms: at_ms,
+                        value: sample.value,
+                    },
+                }])),
+                // `vector()` takes a scalar; an instant vector there is an expression the
+                // grammar types differently, and this plane evaluates no such call.
+                QueryValue::Vector(_) => {
+                    Err(QueryError::Unsupported("vector() of anything but a scalar"))
+                }
+            }
+        }
     }
+}
+
+/// The result of one binary operation over the two values its sides evaluated to.
+///
+/// The three shapes PromQL defines, each in its own reading: two scalars, a vector and a
+/// scalar (either way round), and two vectors — the last matched element by element
+/// ([`matched`]).
+fn combined(
+    operator: BinaryOperator,
+    matching: &Matching,
+    return_bool: bool,
+    lhs: QueryValue,
+    rhs: QueryValue,
+    at_ms: i64,
+    budget: &mut Budget,
+) -> Result<QueryValue, QueryError> {
+    match (lhs, rhs) {
+        (QueryValue::Scalar(left), QueryValue::Scalar(right)) => {
+            budget.charge(1)?;
+            Ok(QueryValue::Scalar(Sample {
+                timestamp_ms: at_ms,
+                value: operator.apply(left.value, right.value),
+            }))
+        }
+        // A set operator between a vector and a scalar is not PromQL — the grammar refuses
+        // it — so what reaches here is an arithmetic or comparison operator applied to
+        // every element, which keeps the element's own label set minus the metric name (the
+        // operation's result is not the metric it was computed from). A comparison with no
+        // `bool` FILTERS the elements it does not hold for and keeps the values of the
+        // others.
+        (QueryValue::Vector(elements), QueryValue::Scalar(scalar)) => Ok(QueryValue::Vector(
+            scaled(operator, return_bool, elements, scalar.value, true, at_ms, budget)?,
+        )),
+        (QueryValue::Scalar(scalar), QueryValue::Vector(elements)) => Ok(QueryValue::Vector(
+            scaled(operator, return_bool, elements, scalar.value, false, at_ms, budget)?,
+        )),
+        (QueryValue::Vector(left), QueryValue::Vector(right)) => Ok(QueryValue::Vector(matched(
+            operator,
+            matching,
+            return_bool,
+            left,
+            right,
+            at_ms,
+            budget,
+        )?)),
+    }
+}
+
+/// One operator applied between every element of a vector and ONE scalar value.
+///
+/// `vector_on_the_left` says which side of the operator the vector was on, so a
+/// non-commutative operator (`-`, `/`, `%`, `^`, and every comparison) computes what the
+/// expression wrote rather than its mirror image.
+fn scaled(
+    operator: BinaryOperator,
+    return_bool: bool,
+    elements: Vec<VectorSample>,
+    scalar: f64,
+    vector_on_the_left: bool,
+    at_ms: i64,
+    budget: &mut Budget,
+) -> Result<Vec<VectorSample>, QueryError> {
+    let mut result: Vec<VectorSample> = Vec::new();
+    for element in elements {
+        budget.charge(1)?;
+        let (left, right) = if vector_on_the_left {
+            (element.sample.value, scalar)
+        } else {
+            (scalar, element.sample.value)
+        };
+        let filters = operator.is_comparison() && !return_bool;
+        if filters && !operator.admits(left, right) {
+            continue;
+        }
+        let value = if filters {
+            element.sample.value
+        } else {
+            operator.apply(left, right)
+        };
+        // A comparison that FILTERS reports the series it kept, metric name included; every
+        // other result is a value this operation computed, which is not that metric any
+        // more.
+        let labels = if filters {
+            element.labels
+        } else {
+            element
+                .labels
+                .into_iter()
+                .filter(|(label, _)| label != METRIC_NAME_LABEL)
+                .collect()
+        };
+        result.push(VectorSample {
+            labels,
+            sample: Sample {
+                timestamp_ms: at_ms,
+                value,
+            },
+        });
+    }
+    Ok(result)
+}
+
+/// Two instant vectors matched element by element and combined, which is PromQL's
+/// ONE-TO-ONE vector matching: an element of one side is combined with the element of the
+/// other whose MATCH GROUP ([`Matching::key`]) is the same.
+///
+/// A match group that selects more than one series on either side is the evaluation
+/// FAILURE Prometheus reports for it ([`QueryError::Evaluation`]) — the duplicates make the
+/// pairing ambiguous, so nothing is reported for that group rather than one of them being
+/// picked. The SET operators are exempt, as PromQL defines them: they combine label sets,
+/// so several series on a side is not an ambiguity.
+///
+/// A comparison with no `bool` modifier FILTERS rather than computes, so it reports the
+/// left-hand elements it kept as they are — their metric name included, since the value is
+/// still that metric's. "The metric name is dropped if the `bool` modifier is provided",
+/// which is also what every arithmetic result does.
+fn matched(
+    operator: BinaryOperator,
+    matching: &Matching,
+    return_bool: bool,
+    left: Vec<VectorSample>,
+    right: Vec<VectorSample>,
+    at_ms: i64,
+    budget: &mut Budget,
+) -> Result<Vec<VectorSample>, QueryError> {
+    if operator.is_set() {
+        return set_combined(operator, matching, left, right, at_ms, budget);
+    }
+    let right_side = grouped(matching, &right, false, budget)?;
+    // The left side is checked too, so an ambiguity is reported whichever side carries it.
+    let _ = grouped(matching, &left, true, budget)?;
+    // A comparison with no `bool` FILTERS: it propagates the elements of the left side it
+    // kept, metric name included, exactly as the vector-and-scalar form does. Every other
+    // result is a value this operation computed, so it carries the match group's labels and
+    // is not the metric it was computed from.
+    let filters = operator.is_comparison() && !return_bool;
+    let mut result: Vec<VectorSample> = Vec::new();
+    for element in left {
+        budget.charge(1)?;
+        let labels = matching.key(&element.labels);
+        let Some(other) = right_side.get(&crate::state::series_key(&labels)) else {
+            continue;
+        };
+        if filters && !operator.admits(element.sample.value, other.sample.value) {
+            continue;
+        }
+        let value = if filters {
+            element.sample.value
+        } else {
+            operator.apply(element.sample.value, other.sample.value)
+        };
+        result.push(VectorSample {
+            labels: if filters { element.labels } else { labels },
+            sample: Sample {
+                timestamp_ms: at_ms,
+                value,
+            },
+        });
+    }
+    Ok(result)
+}
+
+/// One side of a vector-to-vector operation indexed by its match group, or the evaluation
+/// failure a group holding two series of that side is.
+///
+/// `left_hand_side` only names the side in that sentence, which is the one Prometheus
+/// states.
+fn grouped(
+    matching: &Matching,
+    elements: &[VectorSample],
+    left_hand_side: bool,
+    budget: &mut Budget,
+) -> Result<BTreeMap<String, VectorSample>, QueryError> {
+    let mut groups: BTreeMap<String, VectorSample> = BTreeMap::new();
+    for element in elements {
+        budget.charge(1)?;
+        let labels = matching.key(&element.labels);
+        let key = crate::state::series_key(&labels);
+        if let Some(held) = groups.get(&key) {
+            return Err(QueryError::Evaluation(duplicate_match_group(
+                &labels,
+                left_hand_side,
+                held,
+                element,
+            )));
+        }
+        groups.insert(key, element.clone());
+    }
+    Ok(groups)
+}
+
+/// The sentence Prometheus reports for a match group that selects two series on one side,
+/// naming the group and the two series that fell into it.
+fn duplicate_match_group(
+    group: &BTreeMap<String, String>,
+    left_hand_side: bool,
+    first: &VectorSample,
+    second: &VectorSample,
+) -> String {
+    let side = if left_hand_side { "left" } else { "right" };
+    format!(
+        "found duplicate series for the match group {} on the {side} hand-side of the \
+         operation: [{}, {}];many-to-many matching not allowed: matching labels must be \
+         unique on one side",
+        label_set(group),
+        label_set(&first.labels),
+        label_set(&second.labels),
+    )
+}
+
+/// A label set as a diagnostic names it: `{label="value", …}`, in label order.
+fn label_set(labels: &BTreeMap<String, String>) -> String {
+    let rendered: Vec<String> = labels
+        .iter()
+        .map(|(label, value)| format!("{label}={value:?}"))
+        .collect();
+    format!("{{{}}}", rendered.join(", "))
+}
+
+/// PromQL's SET operators over two instant vectors: `and` keeps the left elements whose
+/// match group is on the right, `unless` keeps those whose is not, and `or` reports the left
+/// side plus the right elements whose match group the left side does not carry. The values
+/// are the reported side's own — a set operator computes none.
+fn set_combined(
+    operator: BinaryOperator,
+    matching: &Matching,
+    left: Vec<VectorSample>,
+    right: Vec<VectorSample>,
+    at_ms: i64,
+    budget: &mut Budget,
+) -> Result<Vec<VectorSample>, QueryError> {
+    let mut right_groups: BTreeSet<String> = BTreeSet::new();
+    for element in &right {
+        budget.charge(1)?;
+        right_groups.insert(crate::state::series_key(&matching.key(&element.labels)));
+    }
+    let mut left_groups: BTreeSet<String> = BTreeSet::new();
+    let mut result: Vec<VectorSample> = Vec::new();
+    for element in left {
+        budget.charge(1)?;
+        let key = crate::state::series_key(&matching.key(&element.labels));
+        let kept = match operator {
+            BinaryOperator::And => right_groups.contains(&key),
+            BinaryOperator::Unless => !right_groups.contains(&key),
+            // `or` reports every element of the left side.
+            _ => true,
+        };
+        left_groups.insert(key);
+        if kept {
+            result.push(VectorSample {
+                labels: element.labels,
+                sample: Sample {
+                    timestamp_ms: at_ms,
+                    value: element.sample.value,
+                },
+            });
+        }
+    }
+    if operator == BinaryOperator::Or {
+        for element in right {
+            budget.charge(1)?;
+            let key = crate::state::series_key(&matching.key(&element.labels));
+            if !left_groups.contains(&key) {
+                result.push(VectorSample {
+                    labels: element.labels,
+                    sample: Sample {
+                        timestamp_ms: at_ms,
+                        value: element.sample.value,
+                    },
+                });
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// One aggregation applied to an instant vector: the input grouped by the modifier, each
