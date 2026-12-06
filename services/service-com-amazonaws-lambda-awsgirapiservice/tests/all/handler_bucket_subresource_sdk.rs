@@ -141,7 +141,12 @@ fn policy_document() -> Value {
 /// Lambda, IAM, the token service and Amazon S3 over ONE shared engine, as
 /// `core/router/src/lib.rs` mounts them: the handler's own calls are dispatched back into this
 /// same router, so the bucket it administers is the bucket this suite created.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)`, with the request helper below it: the suite that drives the bucket's blocked
+/// encryption types through the same SDK
+/// ([`crate::handler_bucket_blocked_encryption_types_sdk`]) stands its emulator up through
+/// this one harness rather than mounting a second one.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(
@@ -162,7 +167,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// One request to Amazon S3, made as a CLIENT makes one: its protocol is `restXml`, so the
 /// request is a method and a path and the answer is a document.
-async fn s3(
+pub(crate) async fn s3(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,

@@ -27,8 +27,9 @@
 use ::serde_json::{Map, Value};
 
 use ::aws_sdk_s3::types::{
-    BucketCannedAcl, BucketInfo, BucketLocationConstraint, BucketType, BucketVersioningStatus,
-    ChecksumAlgorithm, CreateBucketConfiguration, DataRedundancy, Delete, Event,
+    BlockedEncryptionTypes, BucketCannedAcl, BucketInfo, BucketLocationConstraint, BucketType,
+    BucketVersioningStatus,
+    ChecksumAlgorithm, CreateBucketConfiguration, DataRedundancy, Delete, EncryptionType, Event,
     EventBridgeConfiguration, FilterRule,
     FilterRuleName, LambdaFunctionConfiguration, LocationInfo, LocationType, MfaDelete,
     MfaDeleteStatus,
@@ -695,6 +696,16 @@ pub(super) async fn put_bucket_versioning(
     }
 }
 
+/// The container one rule carries its blocked encryption types in, and the member that
+/// container carries the types themselves in
+/// (`smithy_query(query="shape",shape="BlockedEncryptionTypes",
+/// model_path="services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json")`).
+///
+/// Named once and read on BOTH sides of the subresource, so the member a handler writes is
+/// spelled exactly as the member a read reports.
+const BLOCKED_ENCRYPTION_TYPES_MEMBER: &str = "BlockedEncryptionTypes";
+const ENCRYPTION_TYPE_MEMBER: &str = "EncryptionType";
+
 /// `GetBucketEncryption`: the default server-side encryption the bucket applies.
 pub(super) async fn get_bucket_encryption(
     client: &Client,
@@ -739,6 +750,31 @@ pub(super) async fn get_bucket_encryption(
             if let Some(bucket_key) = rule.bucket_key_enabled() {
                 entry.insert("BucketKeyEnabled".to_string(), Value::Bool(bucket_key));
             }
+            // The blocked set the rule carries: "a bucket-level setting for Amazon S3 general
+            // purpose buckets used to prevent the upload of new objects encrypted with the
+            // specified server-side encryption type"
+            // (`ServerSideEncryptionRule$BlockedEncryptionTypes`), which the service reports
+            // for every rule in force on such a bucket. A handler reads it to see which
+            // encryption types the bucket refuses, so it travels as the answer's own member —
+            // dropping it would leave the handler unable to tell a blocked type from an
+            // unreported setting.
+            if let Some(blocked) = rule.blocked_encryption_types() {
+                let mut carried = Map::new();
+                carried.insert(
+                    ENCRYPTION_TYPE_MEMBER.to_string(),
+                    Value::Array(
+                        blocked
+                            .encryption_type()
+                            .iter()
+                            .map(|kind| Value::String(kind.as_str().to_string()))
+                            .collect(),
+                    ),
+                );
+                entry.insert(
+                    BLOCKED_ENCRYPTION_TYPES_MEMBER.to_string(),
+                    Value::Object(carried),
+                );
+            }
             Value::Object(entry)
         })
         .collect();
@@ -776,7 +812,11 @@ pub(super) async fn put_bucket_encryption(
     // container carrying none of it stops the call rather than replacing the bucket's
     // encryption with nothing.
     for rule in configuration.required_structures("Rules")? {
-        rule.only(&["ApplyServerSideEncryptionByDefault", "BucketKeyEnabled"])?;
+        rule.only(&[
+            "ApplyServerSideEncryptionByDefault",
+            "BucketKeyEnabled",
+            BLOCKED_ENCRYPTION_TYPES_MEMBER,
+        ])?;
         let by_default = match rule.structure("ApplyServerSideEncryptionByDefault")? {
             Some(carried) => {
                 carried.only(&["SSEAlgorithm", "KMSMasterKeyID"])?;
@@ -792,10 +832,32 @@ pub(super) async fn put_bucket_encryption(
             }
             None => None,
         };
+        // The same bucket-level setting the read above reports, on the way in: a handler that
+        // blocks or unblocks an encryption type names it here
+        // (`ServerSideEncryptionRule$BlockedEncryptionTypes`), so the set it asked for reaches
+        // the service and is what a later read reports.
+        let blocked = match rule.structure(BLOCKED_ENCRYPTION_TYPES_MEMBER)? {
+            Some(carried) => {
+                carried.only(&[ENCRYPTION_TYPE_MEMBER])?;
+                Some(
+                    BlockedEncryptionTypes::builder()
+                        .set_encryption_type(Some(
+                            carried
+                                .text_list(ENCRYPTION_TYPE_MEMBER)?
+                                .iter()
+                                .map(|kind| EncryptionType::from(kind.as_str()))
+                                .collect(),
+                        ))
+                        .build(),
+                )
+            }
+            None => None,
+        };
         rules.push(
             ServerSideEncryptionRule::builder()
                 .set_apply_server_side_encryption_by_default(by_default)
                 .set_bucket_key_enabled(rule.boolean("BucketKeyEnabled")?)
+                .set_blocked_encryption_types(blocked)
                 .build(),
         );
     }
