@@ -127,7 +127,9 @@ use super::kubernetes_fargate_logging::{
 use super::kubernetes_pod_logs::{
     MAX_LOG_BYTES_PER_POD, MAX_LOG_LINES_PER_CONTAINER, MAX_LOG_LINE_BYTES,
 };
+use super::kubernetes_pod_hostname::PodHostname;
 use super::kubernetes_pod_servers::{self, PodServing, StartedServer};
+use super::kubernetes_persistent_volumes::{ClaimMount, WrittenVolume};
 use super::kubernetes_image_pull::{PullRegistries, PULL_REASON_FAILED};
 use super::kubernetes_objects::{
     ClusterObjects, POD_NO_CONTAINER_RUNTIME_MESSAGE, POD_PHASE_FAILED, POD_PHASE_SUCCEEDED,
@@ -454,6 +456,11 @@ struct ContainerProgram {
     /// The environment variables the container declares, which are the environment its
     /// program is given.
     variables: BTreeMap<String, String>,
+    /// The persistent volumes this container MOUNTS: where each one is mounted and what
+    /// it holds ([`super::kubernetes_persistent_volumes`]), read off the cluster's own
+    /// objects while the store was held. What the program writes under a mount is kept
+    /// on the volume rather than on the pod.
+    mounts: Vec<ClaimMount>,
 }
 
 /// The run one pod's containers are owed at `now`: what to run, and where to record it.
@@ -479,6 +486,10 @@ struct DueRun {
     /// read off the cluster's objects while the store was held
     /// ([`super::kubernetes_cluster_dns`]).
     dns: PodDns,
+    /// The HOSTNAME this pod's containers report, read off the pod's own record
+    /// ([`super::kubernetes_pod_hostname`]): the program that answers it is installed in
+    /// every container, and the name is in the environment each one runs with.
+    hostname: PodHostname,
     /// Where a SERVER one of this pod's containers starts is reached: the pod's own address
     /// and the register this emulator's workloads publish one in, read off the pod and the
     /// engine while the store was held ([`super::kubernetes_pod_servers`]).
@@ -615,10 +626,10 @@ pub async fn settle_due_runs(
         // A fault of this process rather than of the request — the work could not be
         // performed at all — so nothing is recorded for it and the next request attempts
         // it again.
-        let Ok((run, (record, events, written))) = performed else {
+        let Ok((run, (record, events, written, left))) = performed else {
             return;
         };
-        match record_run(state, key, &run, record, events) {
+        match record_run(state, key, &run, record, events, left) {
             RunRecorded::Recorded => {}
             RunRecorded::AlreadyRun => continue,
             RunRecorded::PlaneGone => return,
@@ -644,6 +655,7 @@ fn record_run(
     run: &DueRun,
     record: PodRunRecord,
     events: Vec<EventObject>,
+    written_volumes: Vec<WrittenVolume>,
 ) -> RunRecorded {
     let mut store = state.lock();
     let Some(plane) = store.kubernetes_api.get_mut(key) else {
@@ -676,6 +688,10 @@ fn record_run(
     for event in events {
         plane.objects.record_event(&run.namespace, event);
     }
+    // What those containers left on the volumes they mounted, stored on the VOLUMES: the
+    // files are the volume's own, so the next pod that mounts the same claim reads them
+    // ([`super::kubernetes_persistent_volumes`]).
+    plane.objects.store_volume_writes(written_volumes);
     RunRecorded::Recorded
 }
 
@@ -727,6 +743,13 @@ fn due_runs(
             let Some(node) = pod.node_name.clone() else {
                 continue;
             };
+            // The persistent volumes this pod mounts, and what each of them holds. A
+            // pod whose claims are not all BOUND yet has no storage to mount, so the
+            // kubelet has not created its containers: it stays due and is run once the
+            // cluster has bound them ([`super::kubernetes_persistent_volumes`]).
+            let Some(mounts) = plane.objects.pod_claim_mounts(namespace, &pod.spec) else {
+                continue;
+            };
             // ONLY a pod on Fargate capacity has a log router beside it, and the role the
             // delivery is made as is the Pod execution role of the profile that selected
             // it — which is the role that capacity was provisioned under.
@@ -751,13 +774,16 @@ fn due_runs(
                 pod_uid: pod.uid.clone(),
                 node,
                 at,
-                containers: pod_container_programs(&pod.spec),
+                containers: pod_container_programs(&pod.spec, &mounts),
                 // A pod of an add-on's own workload runs software Amazon EKS ships,
                 // not a program a caller declared.
                 shipped_software: plane
                     .objects
                     .pod_runs_shipped_software(namespace, pod_name),
                 dns: PodDns::of(&plane.objects, namespace, &pod.spec),
+                // The name this pod's containers report as their own, which is the pod's
+                // own name unless its spec states another.
+                hostname: PodHostname::of(namespace, pod_name, &pod.spec),
                 // Where a server this pod's containers start is reached: the address the
                 // cluster's networking plugin gave the pod, which is the address a client of
                 // this cluster's workloads reaches it at.
@@ -808,27 +834,40 @@ pub fn next_due_pod_step(objects: &ClusterObjects) -> Option<SystemTime> {
 /// The containers an admitted pod's spec declares, as the programs they run — in the
 /// pod's own order, which is the order the kubelet starts them in, and at most
 /// [`MAX_CONTAINERS_PERFORMED_PER_POD`] of them.
-fn pod_container_programs(spec: &::serde_json::Value) -> Vec<ContainerProgram> {
+fn pod_container_programs(
+    spec: &::serde_json::Value,
+    mounts: &[ClaimMount],
+) -> Vec<ContainerProgram> {
     spec.get("containers")
         .and_then(::serde_json::Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
         .take(MAX_CONTAINERS_PERFORMED_PER_POD)
-        .map(|container| ContainerProgram {
-            name: container
+        .map(|container| {
+            let name = container
                 .get("name")
                 .and_then(::serde_json::Value::as_str)
                 .unwrap_or_default()
-                .to_string(),
-            image: container
-                .get("image")
-                .and_then(::serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            program: declared_program(container),
-            runs_the_images_program: declares_no_vector(container),
-            variables: declared_variables(container),
+                .to_string();
+            ContainerProgram {
+                image: container
+                    .get("image")
+                    .and_then(::serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                program: declared_program(container),
+                runs_the_images_program: declares_no_vector(container),
+                variables: declared_variables(container),
+                // The volumes THIS container mounts, out of the pod's: one container of
+                // a pod can mount a claim another does not.
+                mounts: mounts
+                    .iter()
+                    .filter(|mount| mount.container == name)
+                    .cloned()
+                    .collect(),
+                name,
+            }
         })
         .collect()
 }
@@ -943,13 +982,18 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
 /// ([`super::kubernetes_cluster_dns`]) and the static web SERVERS a container's command
 /// starts ([`super::kubernetes_pod_servers`]).
 #[must_use]
-pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'a str> {
+pub fn performable_program<'a>(
+    program: &'a [String],
+    dns: &PodDns,
+    hostname: &PodHostname,
+) -> Option<&'a str> {
     let executable = program.first()?;
     let name = executable.rsplit('/').next().unwrap_or(executable);
     let performed = BUILT_IN_COMMANDS.contains(&name)
         || VOLUME_COMMANDS.contains(&name)
         || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
         || dns.performs(name)
+        || hostname.performs(name)
         || kubernetes_pod_servers::starts_a_server(program);
     performed.then_some(name)
 }
@@ -971,15 +1015,31 @@ pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'
 /// A program that STARTED A SERVER did not return ([`super::kubernetes_pod_servers`]): the
 /// container is running that server, so the outcome is [`ContainerRun::Serving`] rather than
 /// an exit status, and what the program wrote before starting it is the log file it left.
+///
+/// `mounts` are the PERSISTENT VOLUMES this container mounts: the files each one holds are
+/// put in the session's tree under the directory it is mounted at, so the program reads what
+/// the pods before it wrote, and what it leaves there is answered back
+/// ([`WrittenVolume`]) for the volume to keep. A mount the container declared READ-ONLY
+/// keeps nothing: the volume is not written through it.
+///
+/// `hostname` is the name the pod's containers report as their own
+/// ([`super::kubernetes_pod_hostname`]): the program that answers it is installed beside
+/// the shell's catalog, and the name is in the environment the program runs with.
 #[must_use]
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
     dns: &PodDns,
     serving: &PodServing,
-) -> (ContainerRun, ContainerLogFile) {
-    let Some(name) = performable_program(program, dns) else {
-        return (ContainerRun::NotPerformed, ContainerLogFile::default());
+    hostname: &PodHostname,
+    mounts: &[ClaimMount],
+) -> (ContainerRun, ContainerLogFile, Vec<WrittenVolume>) {
+    let Some(name) = performable_program(program, dns, hostname) else {
+        return (
+            ContainerRun::NotPerformed,
+            ContainerLogFile::default(),
+            Vec::new(),
+        );
     };
     let mut words: Vec<&str> = vec![name];
     words.extend(program.iter().skip(1).map(String::as_str));
@@ -994,7 +1054,23 @@ pub fn run_declared_program(
     // A container has storage of its own — its writable layer and the volumes the pod
     // mounts into it — so the session performs the file utilities over its own tree,
     // which is also what makes `sh -c` a program it can run.
-    let mut session = ShellSession::new(variables.clone(), config).with_file_utilities();
+    //
+    // The environment it runs with is the container's own, with the HOSTNAME the kubelet
+    // writes into every container of the pod beside it — a variable the container
+    // declared itself is left as the manifest declared it.
+    let mut environment = variables.clone();
+    let (variable, value) = hostname.variable();
+    environment.entry(variable).or_insert(value);
+    let mut session = ShellSession::new(environment, config).with_file_utilities();
+    // What the volumes the pod mounts into this container HOLD, put in that tree at the
+    // path each one is mounted at: the files are the volume's own
+    // ([`super::kubernetes_persistent_volumes`]), so a program reads what the pod before
+    // it left on the same claim.
+    for mount in mounts {
+        for (path, contents) in &mount.files {
+            let _ = session.put_file(&mounted_path(&mount.mount_path, path), contents);
+        }
+    }
     // What the pod's own ENVIRONMENT installs into the container, beside the shell's catalog:
     // the static web SERVERS a container's command starts
     // ([`super::kubernetes_pod_servers`]) and the resolver the kubelet configured it with
@@ -1004,9 +1080,11 @@ pub fn run_declared_program(
     // kubelet has to report the container that is running it.
     let started: Arc<Mutex<Vec<StartedServer>>> = Arc::new(Mutex::new(Vec::new()));
     let servers = serving.programs(Arc::clone(&started));
+    // The program that answers the pod's own hostname, which every container of a pod has.
+    let programs = ::service_common::posix_shell_session::layered(servers, hostname.programs());
     let programs = match dns.programs() {
-        Some(resolver) => ::service_common::posix_shell_session::layered(servers, resolver),
-        None => servers,
+        Some(resolver) => ::service_common::posix_shell_session::layered(programs, resolver),
+        None => programs,
     };
     session = session.with_environment_programs(programs);
     if let Some(written) = dns.resolv_conf() {
@@ -1045,6 +1123,9 @@ pub fn run_declared_program(
             slept: session.slept(),
         },
     };
+    // What the program LEFT on each volume it mounted, taken off the session's tree
+    // before it is dropped: the files under the mount point, by their path under it.
+    let left = volume_writes(&session, mounts);
     (
         outcome,
         ContainerLogFile {
@@ -1053,7 +1134,44 @@ pub fn run_declared_program(
             // the end of a line, whatever the write that was cut off ended with.
             newline_terminated: newline_terminated || truncated,
         },
+        left,
     )
+}
+
+/// The path inside the container at which the file `path` of a volume mounted at
+/// `mount_path` is reached: the mount point and the file's own path under it.
+#[must_use]
+fn mounted_path(mount_path: &str, path: &str) -> String {
+    format!("{mount_path}/{}", path.trim_start_matches('/'))
+}
+
+/// What the session's program left on each of the volumes `mounts`: the files under
+/// each mount point, by their path under it.
+///
+/// A mount the container declared READ-ONLY answers nothing: the volume is not written
+/// through such a mount, so what the program put under that path stays inside the
+/// container.
+#[must_use]
+fn volume_writes(session: &ShellSession, mounts: &[ClaimMount]) -> Vec<WrittenVolume> {
+    mounts
+        .iter()
+        .filter(|mount| !mount.read_only)
+        .map(|mount| {
+            let prefix = format!("{}/", mount.mount_path);
+            WrittenVolume {
+                volume_name: mount.volume_name.clone(),
+                files: session
+                    .tree_files()
+                    .into_iter()
+                    .filter_map(|(path, contents)| {
+                        path.strip_prefix(&prefix)
+                            .filter(|under| !under.is_empty())
+                            .map(|under| (under.to_string(), contents.to_string()))
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 /// The leading lines of `lines` that fit in what is `left` of one pod's log budget,
@@ -1075,11 +1193,20 @@ fn within_pod_log_budget(lines: Vec<String>, left: &mut usize) -> Vec<String> {
 }
 
 /// Run every container of `run`, in the pod's own order, and answer what each one did
-/// beside the events the node's kubelet recorded and the lines each container wrote.
-fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput>) {
+/// beside the events the node's kubelet recorded, the lines each container wrote and what
+/// each one LEFT on the volumes it mounted.
+fn attempt(
+    run: &DueRun,
+) -> (
+    PodRunRecord,
+    Vec<EventObject>,
+    Vec<ContainerOutput>,
+    Vec<WrittenVolume>,
+) {
     let mut record = PodRunRecord::default();
     let mut events = Vec::new();
     let mut written = Vec::new();
+    let mut left: Vec<WrittenVolume> = Vec::new();
     // What the node's log file for each container of this pod holds, which is what a read
     // of the pod's log answers and what a delivery carries: as many bytes as one pod's
     // files hold together, and no more.
@@ -1092,12 +1219,16 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
         let (outcome, file) = if run.shipped_software {
             (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            run_declared_program(
+            let (outcome, file, wrote) = run_declared_program(
                 &container.program,
                 &container.variables,
                 &run.dns,
                 &run.serving,
-            )
+                &run.hostname,
+                &container.mounts,
+            );
+            left.extend(wrote);
+            (outcome, file)
         };
         match outcome {
             ContainerRun::Performed { .. }
@@ -1150,7 +1281,7 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
             });
         }
     }
-    (record, events, written)
+    (record, events, written, left)
 }
 
 /// One event the node's kubelet recorded about a container of the pod `run` is for.

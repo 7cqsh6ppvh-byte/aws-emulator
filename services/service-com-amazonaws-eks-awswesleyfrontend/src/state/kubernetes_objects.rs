@@ -185,6 +185,22 @@ pub struct ClusterObjects {
     /// before any pod of it is created, and [`Self::create_pod`] reads exactly
     /// that.
     pub pod_identity: super::kubernetes_pod_identity::PodIdentityAdmission,
+    /// The cluster-scoped STORAGE CLASSES it holds, by name — the classes of storage a
+    /// claim asks for ([`super::kubernetes_storage_classes`]). Bounded by
+    /// [`super::kubernetes_storage_classes::MAX_STORAGE_CLASSES_PER_CLUSTER`].
+    pub storage_classes:
+        BTreeMap<String, super::kubernetes_storage_classes::StorageClassObject>,
+    /// The cluster-scoped PERSISTENT VOLUMES it holds, by name — the storage behind
+    /// its claims, each carrying the files the pods that mounted it wrote
+    /// ([`super::kubernetes_persistent_volumes`]). Bounded by
+    /// [`super::kubernetes_persistent_volumes::MAX_PERSISTENT_VOLUMES_PER_CLUSTER`].
+    pub persistent_volumes:
+        BTreeMap<String, super::kubernetes_persistent_volumes::PersistentVolumeObject>,
+    /// The storage this cluster has to GIVE BACK: the handle of every volume it has
+    /// reclaimed, until the next pass deletes it in the component that owns it
+    /// ([`super::kubernetes_volume_provisioning`]). Empty whenever that pass has run,
+    /// and empty for a cluster that never provisioned a volume at all.
+    pub released_volume_handles: Vec<String>,
 }
 
 /// One namespace and the objects inside it.
@@ -259,6 +275,13 @@ pub struct NamespaceObject {
     /// ([`super::kubernetes_autoscaling`]). Bounded by
     /// [`super::kubernetes_autoscaling::MAX_AUTOSCALERS_PER_NAMESPACE`].
     pub autoscalers: AutoscalerScope,
+    /// The PERSISTENT VOLUME CLAIMS of this namespace, by name — the storage its
+    /// workloads asked for ([`super::kubernetes_persistent_volumes`]). Bounded by
+    /// [`super::kubernetes_persistent_volumes::MAX_CLAIMS_PER_NAMESPACE`].
+    pub persistent_volume_claims: BTreeMap<
+        String,
+        super::kubernetes_persistent_volumes::PersistentVolumeClaimObject,
+    >,
 }
 
 impl NamespaceObject {
@@ -310,6 +333,7 @@ impl NamespaceObject {
             workloads: WorkloadScope::new(),
             resource_quotas: BTreeMap::new(),
             autoscalers: AutoscalerScope::new(),
+            persistent_volume_claims: BTreeMap::new(),
         }
     }
 }
@@ -1081,6 +1105,9 @@ impl ClusterObjects {
             // control plane's own records: a cluster whose records name neither
             // identity feature admits every pod unmutated.
             pod_identity: super::kubernetes_pod_identity::PodIdentityAdmission::default(),
+            storage_classes: BTreeMap::new(),
+            persistent_volumes: BTreeMap::new(),
+            released_volume_handles: Vec::new(),
         }
     }
 

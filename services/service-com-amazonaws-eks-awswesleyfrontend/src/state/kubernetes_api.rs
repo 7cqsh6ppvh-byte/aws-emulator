@@ -109,11 +109,16 @@ use super::kubernetes_objects::{ApiRefusal, ClusterObjects};
 use super::kubernetes_openapi;
 use super::kubernetes_pod_addressing;
 use super::kubernetes_pod_logs::{self, LogRequest};
+use super::kubernetes_persistent_volumes::{
+    self as persistent_volumes, PERSISTENT_VOLUMES_RESOURCE, PERSISTENT_VOLUME_CLAIMS_RESOURCE,
+    PERSISTENT_VOLUME_FIELD_SELECTORS,
+};
 use super::kubernetes_protobuf;
 use super::kubernetes_rbac::{self as rbac, RbacResource};
 use super::kubernetes_self_subject_review as self_review;
 use super::kubernetes_service_account_tokens as service_account_tokens;
 use super::kubernetes_services::SERVICE_FIELD_SELECTORS;
+use super::kubernetes_storage_classes::{self as storage_classes, STORAGE_CLASSES_RESOURCE};
 use super::kubernetes_subject_access_review as access_review;
 use super::kubernetes_version_info;
 use super::kubernetes_workloads::{self as workloads, WorkloadResource};
@@ -196,6 +201,11 @@ pub struct KubernetesApiPlane {
     /// elastic network interface
     /// ([`kubernetes_pod_addressing::settle_due_pod_addresses`]).
     addressing: kubernetes_pod_addressing::PodAddressPlane,
+    /// The Amazon EC2 records the CSI driver of this cluster creates the storage
+    /// behind its persistent volumes in: a dynamically provisioned volume is an
+    /// Amazon EBS volume of the account
+    /// ([`super::kubernetes_volume_provisioning::settle_due_volume_provisioning`]).
+    volumes: super::kubernetes_volume_provisioning::VolumeProvisioningPlane,
     /// The register of the `address:port` pairs this emulator's workloads answer an HTTP
     /// request at, where a SERVER a pod's container starts is published
     /// ([`super::kubernetes_pod_servers`]): a pod's address is what a load balancer reaches
@@ -352,6 +362,9 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         // The records the cluster's networking plugin takes a pod's address out
         // of, taken over the same seam and held for the same reason.
         addressing: kubernetes_pod_addressing::PodAddressPlane::of(engine),
+        // The records this cluster's CSI driver creates a claim's volume in, taken
+        // over the same seam and held for the same reason.
+        volumes: super::kubernetes_volume_provisioning::VolumeProvisioningPlane::of(engine),
         // The register a server one of this cluster's pods starts is published in, taken
         // off the same shared engine and held for the same reason.
         serving: ::service_common::served_http_addresses::ServedAddresses::of(engine),
@@ -710,6 +723,12 @@ async fn answer(
         // just admitted are fetched and its containers started at stored instants, and this
         // client may make no further call to settle them on ([`drive_pod_clock`]).
         drive_pod_clock(&state, &key);
+        // And the storage those pods MOUNT: a pod this request has just admitted mounts a
+        // claim whose volume has to be attached to the node it was placed on, and a pod it
+        // has just given up leaves one to detach. Both are settled for this request rather
+        // than left to the next one, because a client that admitted a pod reads the storage
+        // behind its claim next ([`settle_owed_storage`]).
+        settle_owed_cluster_storage(&state, &key, SystemTime::now());
         match served.body {
             Some(negotiated) => {
                 media_response(served.status, negotiated.content_type, negotiated.bytes)
@@ -867,17 +886,77 @@ async fn settle_pod_clock(
 ) {
     let planes = {
         let store = state.lock();
-        store
-            .kubernetes_api
-            .get(key)
-            .map(|plane| (plane.registry.clone(), plane.addressing.clone()))
+        store.kubernetes_api.get(key).map(|plane| {
+            (
+                plane.registry.clone(),
+                plane.addressing.clone(),
+                plane.volumes.clone(),
+            )
+        })
     };
-    let Some((registry, addressing)) = planes else {
+    let Some((registry, addressing, volumes)) = planes else {
         return;
     };
     kubernetes_image_pull::settle_due_pulls(state, &registry, key, now);
     kubernetes_pod_addressing::settle_due_pod_addresses(state, &addressing, key);
+    // The storage the clock already owes this cluster's claims: a pod whose claim is
+    // not bound has no volume to mount, so this runs BEFORE its containers are
+    // started ([`super::kubernetes_volume_provisioning`]).
+    settle_owed_storage(state, &volumes, key, now);
     kubernetes_container_run::settle_due_runs(state, key, now).await;
+}
+
+/// Settle everything this cluster's persistent storage is owed at `now`, for a caller
+/// that holds no handle on the plane: the handle is read off the store and released, and
+/// the pass runs with no store of this service held ([`settle_owed_storage`]).
+fn settle_owed_cluster_storage(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    now: SystemTime,
+) {
+    let volumes = {
+        let store = state.lock();
+        store
+            .kubernetes_api
+            .get(key)
+            .map(|plane| plane.volumes.clone())
+    };
+    if let Some(volumes) = volumes {
+        settle_owed_storage(state, &volumes, key, now);
+    }
+}
+
+/// Settle everything this cluster's persistent storage is owed at `now`: the binding
+/// its controllers owe its claims and volumes, and the storage its CSI driver creates
+/// for a claim nothing satisfies.
+///
+/// Called with NO store of this service held, like the other passes beside it: creating
+/// the storage takes the store of the component that owns it, and no store of this
+/// service may be held across that. The binding half is this store's own and is taken
+/// under its lock, exactly as a request that routes a read of a claim takes it
+/// ([`settled`]).
+fn settle_owed_storage(
+    state: &::engine::ServiceState<ServiceStore>,
+    volumes: &super::kubernetes_volume_provisioning::VolumeProvisioningPlane,
+    key: &(String, String),
+    now: SystemTime,
+) {
+    {
+        let mut store = state.lock();
+        if let Some(plane) = store.kubernetes_api.get_mut(key) {
+            plane.objects.materialize_persistent_volumes();
+        }
+    }
+    super::kubernetes_volume_provisioning::settle_due_volume_provisioning(
+        state, volumes, key, now,
+    );
+    // The volume a provisioner has just created is bound to the claim it was created
+    // for by the same controller that binds every other one, so the binding is taken
+    // again: a claim bound here is one whose storage exists.
+    let mut store = state.lock();
+    if let Some(plane) = store.kubernetes_api.get_mut(key) {
+        plane.objects.materialize_persistent_volumes();
+    }
 }
 
 /// One answered Kubernetes API request: what the client reads, and the record the
@@ -933,12 +1012,15 @@ pub fn serve(
     // anybody called.
     let registry = {
         let store = state.lock();
-        store
-            .kubernetes_api
-            .get(key)
-            .map(|plane| (plane.registry.clone(), plane.addressing.clone()))
+        store.kubernetes_api.get(key).map(|plane| {
+            (
+                plane.registry.clone(),
+                plane.addressing.clone(),
+                plane.volumes.clone(),
+            )
+        })
     };
-    if let Some((registry, addressing)) = registry {
+    if let Some((registry, addressing, volumes)) = registry {
         kubernetes_image_pull::settle_due_pulls(state, &registry, key, received_at);
         // The addresses the cluster's networking plugin owes the pods it has
         // placed, and the ones it has to give back: taken on the node's own
@@ -946,6 +1028,10 @@ pub fn serve(
         // same reason the pulls above are
         // ([`kubernetes_pod_addressing::settle_due_pod_addresses`]).
         kubernetes_pod_addressing::settle_due_pod_addresses(state, &addressing, key);
+        // The storage the clock already owes this cluster's claims, created in the
+        // component that owns it for the same reason and with the same lock order
+        // ([`settle_owed_storage`]).
+        settle_owed_storage(state, &volumes, key, received_at);
     }
     // The plane's own handles, read and RELEASED: resolving the credential asks the
     // other services' stores, which is never done with this one's lock held.
@@ -1220,6 +1306,7 @@ fn route(
                         workloads::api_group_entry(),
                         autoscaling::api_group_entry(),
                         endpoint_slices::api_group_entry(),
+                        storage_classes::api_group_entry(),
                         rbac::api_group_entry(),
                         self_review::api_group_entry(),
                         access_review::api_group_entry(),
@@ -1318,6 +1405,24 @@ fn route(
                 && *version == endpoint_slices::DISCOVERY_GROUP_VERSION =>
         {
             return route_discovery(state, key, request, rest, now);
+        }
+        // The STORAGE CLASSES a claim on persistent storage names, which is the entry
+        // point of every dynamic-provisioning flow
+        // ([`super::kubernetes_storage_classes`]).
+        ["apis", group] if *group == storage_classes::STORAGE_API_GROUP => {
+            return Ok((200, storage_classes::api_group_document()));
+        }
+        ["apis", group, version]
+            if *group == storage_classes::STORAGE_API_GROUP
+                && *version == storage_classes::STORAGE_GROUP_VERSION =>
+        {
+            return Ok((200, storage_classes::api_resource_list_document()));
+        }
+        ["apis", group, version, rest @ ..]
+            if *group == storage_classes::STORAGE_API_GROUP
+                && *version == storage_classes::STORAGE_GROUP_VERSION =>
+        {
+            return route_storage(state, key, request, rest, now);
         }
         ["apis", group] if *group == rbac::RBAC_API_GROUP => {
             return Ok((200, rbac::api_group_document()));
@@ -1783,6 +1888,80 @@ fn route(
         {
             Ok((200, objects.delete_resource_quota(namespace, name)?))
         }
+        (method, ["namespaces", namespace, resource])
+            if *resource == PERSISTENT_VOLUME_CLAIMS_RESOURCE
+                && method == ::http::Method::POST.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((
+                201,
+                objects.create_persistent_volume_claim(namespace, &document, now)?,
+            ))
+        }
+        (method, ["namespaces", namespace, resource])
+            if *resource == PERSISTENT_VOLUME_CLAIMS_RESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((
+                200,
+                objects.persistent_volume_claim_list_json(
+                    namespace,
+                    &selected(list_request?, &NAMESPACED_FIELD_SELECTORS)?,
+                )?,
+            ))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == PERSISTENT_VOLUME_CLAIMS_RESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.persistent_volume_claim_json(namespace, name)?))
+        }
+        (method, ["namespaces", namespace, resource, name])
+            if *resource == PERSISTENT_VOLUME_CLAIMS_RESOURCE
+                && method == ::http::Method::DELETE.as_str() =>
+        {
+            Ok((
+                200,
+                objects.delete_persistent_volume_claim(namespace, name)?,
+            ))
+        }
+        // The PERSISTENT VOLUMES behind those claims, which belong to no namespace:
+        // the ones the cluster's provisioner created and the ones an administrator
+        // created itself ([`super::kubernetes_persistent_volumes`]).
+        (method, [resource])
+            if *resource == PERSISTENT_VOLUMES_RESOURCE
+                && method == ::http::Method::POST.as_str() =>
+        {
+            let document = read_manifest(content_type, body)?;
+            Ok((201, objects.create_persistent_volume(&document, now)?))
+        }
+        (method, [resource])
+            if *resource == PERSISTENT_VOLUMES_RESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((
+                200,
+                objects.persistent_volume_list_json(&selected(
+                    list_request?,
+                    PERSISTENT_VOLUME_FIELD_SELECTORS,
+                )?),
+            ))
+        }
+        (method, [resource, name])
+            if *resource == PERSISTENT_VOLUMES_RESOURCE
+                && method == ::http::Method::GET.as_str() =>
+        {
+            Ok((200, objects.persistent_volume_json(name)?))
+        }
+        (method, [resource, name])
+            if *resource == PERSISTENT_VOLUMES_RESOURCE
+                && method == ::http::Method::DELETE.as_str() =>
+        {
+            Ok((200, objects.delete_persistent_volume(name)?))
+        }
+        (method, [resource, ..]) if *resource == PERSISTENT_VOLUMES_RESOURCE => {
+            Err(ApiRefusal::method_not_allowed(method, path))
+        }
         // A path this API server does serve, asked for with a method that
         // addresses nothing, is told apart from a path it does not serve at all:
         // everything under a namespace is a resource it serves.
@@ -1826,6 +2005,13 @@ fn settled(
     // creates the pods that count needs ([`super::kubernetes_autoscaling`]).
     objects.reconcile_autoscalers(now, &capacity);
     objects.reconcile_workloads(now, &capacity);
+    // What the cluster's binding controllers owe its CLAIMS on persistent storage:
+    // the claim a free volume satisfies is bound to it, and a claim whose class
+    // provisions one is given the instant that provisioning falls due
+    // ([`super::kubernetes_persistent_volumes`]). It runs after the pods above have
+    // been placed, because the pod that asks for a claim is what a class binding on
+    // its first consumer waits for.
+    objects.materialize_persistent_volumes();
     // The Service the cluster's own API server is reached by inside the cluster,
     // which every Kubernetes cluster holds from the instant it was created
     // ([`super::kubernetes_services`]).
@@ -2130,6 +2316,55 @@ fn route_rbac(
     }
 }
 
+/// Route one request to `storage.k8s.io/v1`: the storage classes the group serves,
+/// which belong to no namespace.
+///
+/// `rest` is the path under the group version, so a class is addressed as
+/// `["storageclasses"]` or with its name after that. The resource is cluster-scoped, so
+/// one addressed inside a namespace is a path the group does not serve.
+fn route_storage(
+    state: &::engine::ServiceState<ServiceStore>,
+    key: &(String, String),
+    request: &ApiRequest<'_>,
+    rest: &[&str],
+    now: SystemTime,
+) -> Result<(u16, ::serde_json::Value), ApiRefusal> {
+    let (method, path, body) = (request.method, request.path, request.body);
+    let name = match rest {
+        [resource] if *resource == STORAGE_CLASSES_RESOURCE => None,
+        [resource, name] if *resource == STORAGE_CLASSES_RESOURCE => Some(*name),
+        _ => return Err(ApiRefusal::no_such_path(path)),
+    };
+    let mut store = state.lock();
+    // Everything this cluster is owed first, as every other read of its objects does:
+    // a class a claim names is read by the pass that provisions that claim.
+    settled(&mut store, key, now)?;
+    let list_request = ListRequest::from_query(request.query);
+    let objects = &mut plane_mut(&mut store, key)?.objects;
+    match (method, name) {
+        (method, None) if method == ::http::Method::POST.as_str() => {
+            let manifest = read_manifest(request.content_type, body)?;
+            Ok((201, objects.create_storage_class(&manifest, now)?))
+        }
+        (method, None) if method == ::http::Method::GET.as_str() => Ok((
+            200,
+            objects.storage_class_list_json(&selected(
+                list_request?,
+                // A class belongs to no namespace, so the one field it is selected
+                // by is its own name.
+                &NAMESPACED_FIELD_SELECTORS[..1],
+            )?),
+        )),
+        (method, Some(name)) if method == ::http::Method::GET.as_str() => {
+            Ok((200, objects.storage_class_json(name)?))
+        }
+        (method, Some(name)) if method == ::http::Method::DELETE.as_str() => {
+            Ok((200, objects.delete_storage_class(name)?))
+        }
+        (method, _) => Err(ApiRefusal::method_not_allowed(method, path)),
+    }
+}
+
 /// The resource list of the core API group: every resource this API server serves
 /// under `/api/v1`, the verbs it serves on each and whether the resource is
 /// namespaced.
@@ -2229,6 +2464,25 @@ fn core_api_resource_list() -> ::serde_json::Value {
                 true,
                 &[],
                 &["create"],
+            ),
+            // The CLAIMS on persistent storage a workload makes, and the VOLUMES
+            // behind them ([`super::kubernetes_persistent_volumes`]): a client
+            // creates, reads and deletes both — a volume is created by an
+            // administrator that provisioned storage itself, while the cluster's own
+            // provisioner creates the rest.
+            resource(
+                PERSISTENT_VOLUME_CLAIMS_RESOURCE,
+                persistent_volumes::PERSISTENT_VOLUME_CLAIM_KIND,
+                true,
+                &[persistent_volumes::PERSISTENT_VOLUME_CLAIM_SHORT_NAME],
+                &read_create_delete,
+            ),
+            resource(
+                PERSISTENT_VOLUMES_RESOURCE,
+                persistent_volumes::PERSISTENT_VOLUME_KIND,
+                false,
+                &[persistent_volumes::PERSISTENT_VOLUME_SHORT_NAME],
+                &read_create_delete,
             ),
         ],
     })

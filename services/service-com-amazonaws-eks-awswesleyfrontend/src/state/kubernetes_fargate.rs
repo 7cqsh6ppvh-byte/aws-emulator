@@ -158,6 +158,9 @@ impl FargateNode {
             // interface for a pod placed here to be addressed on
             // ([`super::kubernetes_pod_addressing`]).
             instance_id: String::new(),
+            // No instance, so no zone of one: Fargate capacity is not where an
+            // Amazon EBS volume can be created.
+            availability_zone: String::new(),
             node_role: self.pod_execution_role.clone(),
             taints: vec![NodeTaint {
                 key: FARGATE_COMPUTE_TYPE_LABEL.to_string(),

@@ -221,6 +221,40 @@ fn probes() -> Vec<ResourceProbe> {
             object_path: "/api/v1/namespaces/default/serviceaccounts/default/token",
             collection: false,
         },
+        ResourceProbe {
+            // A claim on persistent storage. This cluster holds no storage class, so
+            // nothing provisions the claim — what is under test here is the verbs its
+            // collection serves, not the binding.
+            resource: "persistentvolumeclaims",
+            create_path: "/api/v1/namespaces/default/persistentvolumeclaims",
+            manifest: json!({
+                "metadata": { "name": "verb-probe-claim" },
+                "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "resources": { "requests": { "storage": "1Gi" } },
+                },
+            }),
+            list_path: "/api/v1/namespaces/default/persistentvolumeclaims",
+            object_path: "/api/v1/namespaces/default/persistentvolumeclaims/verb-probe-claim",
+            collection: true,
+        },
+        ResourceProbe {
+            // The volumes behind those claims, which belong to no namespace. The claim
+            // the row above created has been deleted again by the time this row runs, so
+            // the volume it creates is bound to nothing.
+            resource: "persistentvolumes",
+            create_path: "/api/v1/persistentvolumes",
+            manifest: json!({
+                "metadata": { "name": "verb-probe-volume" },
+                "spec": {
+                    "capacity": { "storage": "1Gi" },
+                    "accessModes": ["ReadWriteOnce"],
+                },
+            }),
+            list_path: "/api/v1/persistentvolumes",
+            object_path: "/api/v1/persistentvolumes/verb-probe-volume",
+            collection: true,
+        },
     ]
 }
 

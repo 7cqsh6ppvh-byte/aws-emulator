@@ -333,6 +333,13 @@ impl ClusterObjects {
             ("", "configmaps") => held.config_maps.len(),
             ("", "serviceaccounts") => held.service_accounts.len(),
             ("", "resourcequotas") => held.resource_quotas.len(),
+            // The claims on persistent storage the namespace holds, which is the
+            // object-count limit a quota on storage names
+            // ([`super::kubernetes_persistent_volumes`]).
+            (
+                "",
+                super::kubernetes_persistent_volumes::PERSISTENT_VOLUME_CLAIMS_RESOURCE,
+            ) => held.persistent_volume_claims.len(),
             (super::kubernetes_workloads::APPS_API_GROUP, resource) => {
                 match super::kubernetes_workloads::WorkloadResource::from_segment(resource) {
                     Some(workload) => held
