@@ -208,11 +208,14 @@ pub const FORM_QUOTA: usize = 1_000;
 /// How many themes the store holds before `CreateTheme` refuses with the
 /// modelled `ServiceQuotaExceededException`.
 ///
-/// Amplify UI Builder publishes no theme quota this emulator can quote, so this
-/// is the emulator's OWN bound on the store rather than a claim about any
-/// account's limit. It is set far above any workflow an emulator serves, and it
-/// is what stops the theme state — the records and the client tokens that name
-/// them — growing without end.
+/// Amplify UI Builder publishes no theme quota this emulator can quote, so —
+/// like [`COMPONENT_QUOTA`] and [`FORM_QUOTA`] — this is the emulator's OWN bound
+/// on the store rather than a claim about any account's limit. It is set far
+/// above any workflow an emulator serves, and it is what stops the theme state —
+/// the records and the client tokens that name them — growing without end: every
+/// record it bounds is released by `DeleteTheme`, which also forgets that theme's
+/// client tokens ([`ClientTokens::release`]), so neither the theme map nor the
+/// token map can outgrow this bound.
 pub const THEME_QUOTA: usize = 1_000;
 
 /// The map key a component's property maps may not carry.
@@ -365,11 +368,15 @@ pub type EnvironmentKey = (String, String);
 /// scoped to the (appId, environmentName) the create addressed; a retry reports
 /// that record ([`Self::replayed`]); and the mapping is forgotten when the record
 /// is removed ([`Self::release`]), so a token map cannot outlive the records its
-/// entries name — the condition [`COMPONENT_QUOTA`] and [`FORM_QUOTA`] bound the
-/// store under.
+/// entries name — the condition [`COMPONENT_QUOTA`], [`FORM_QUOTA`] and
+/// [`THEME_QUOTA`] bound the store under, one quota per deletable kind. The
+/// codegen job is the kind whose map rests on no removal: this service models no
+/// delete of a job, so nothing releases its tokens and its map is bounded by
+/// [`CODEGEN_JOB_QUOTA`] through the one entry each start remembers.
 ///
 /// Every kind's map is one of these, and the map it holds is private to this
-/// module, so every kind reaches it through the three steps below and the
+/// module, so every kind reaches it through the three steps below — replay,
+/// remember, release — and the
 /// per-kind methods of the store differ only in which collection the record is
 /// resolved in and where that record carries its id — the same shape
 /// [`classify_id_miss`], [`record_named`] and
@@ -411,6 +418,17 @@ impl ClientTokens {
     pub fn release(&mut self, key: &EnvironmentKey, id: &str) {
         self.0
             .retain(|(token_key, _), token_id| !(token_key == key && token_id == id));
+    }
+
+    /// How many `clientToken` entries this map holds, across every app environment
+    /// a create of its kind has addressed.
+    ///
+    /// It is the size the release rule bounds: because [`Self::release`] runs with
+    /// every remove of the kind, the map never holds an entry for a record the
+    /// store no longer does, so its size cannot outgrow the quota that bounds
+    /// those records.
+    pub fn remembered(&self) -> usize {
+        self.0.len()
     }
 }
 
