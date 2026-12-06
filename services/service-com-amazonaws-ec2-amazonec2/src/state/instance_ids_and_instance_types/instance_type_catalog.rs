@@ -45,6 +45,7 @@ mod fifth_generation_intel_rows;
 mod fifth_generation_network_optimized_rows;
 mod first_generation_graviton_rows;
 mod fourth_generation_xen_rows;
+mod fpga_accelerated_rows;
 mod general_purpose_nvme_rows;
 mod gpu_rows;
 mod high_frequency_memory_rows;
@@ -2991,49 +2992,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .encryption_in_transit(true)
         .ipv4_per_secondary_interface(0)
         .inference(8, "Qualcomm AI100", "Qualcomm", 16_000),
-    // F2 — FPGA accelerated, 3rd generation AMD EPYC (Milan) at a sustained 3.6 GHz, with
-    // one Xilinx Virtex UltraScale+ (VU47P) accelerator of 80 GiB and one 1,900 GB local NVMe
-    // device per two sizes of the ladder, and an EBS volume limit of its own rather than one
-    // out of the shared pool.
-    PublishedInstanceTypeFacts::of("f2.6xlarge")
-        .memory_gib(256)
-        .ebs(7_500, 30_000, 15_000, 60_000)
-        .dedicated_ebs_attachments(32)
-        .instance_store(1, 1_900)
-        .network("Up to 12.5 Gigabit")
-        .interfaces(8)
-        .ipv4_per_interface(30)
-        .efa(0)
-        .processor("AMD", 3.6)
-        .encryption_in_transit(true)
-        .host_features(false, false)
-        .fpgas(1, "Virtex UltraScale+ (VU47P)", "Xilinx", 81_920),
-    PublishedInstanceTypeFacts::of("f2.12xlarge")
-        .memory_gib(512)
-        .ebs(15_000, 60_000, 15_000, 60_000)
-        .dedicated_ebs_attachments(32)
-        .instance_store(2, 1_900)
-        .network("25 Gigabit")
-        .interfaces(8)
-        .ipv4_per_interface(30)
-        .efa(0)
-        .processor("AMD", 3.6)
-        .encryption_in_transit(true)
-        .host_features(false, false)
-        .fpgas(2, "Virtex UltraScale+ (VU47P)", "Xilinx", 81_920),
-    PublishedInstanceTypeFacts::of("f2.48xlarge")
-        .memory_gib(2_048)
-        .ebs(60_000, 240_000, 60_000, 240_000)
-        .dedicated_ebs_attachments(32)
-        .instance_store(8, 1_900)
-        .network("100 Gigabit")
-        .interfaces(15)
-        .ipv4_per_interface(50)
-        .efa(1)
-        .processor("AMD", 3.6)
-        .encryption_in_transit(true)
-        .host_features(false, false)
-        .fpgas(8, "Virtex UltraScale+ (VU47P)", "Xilinx", 81_920),
     // I4i — storage optimized, 3rd generation Intel Xeon Scalable (Ice Lake) at a sustained
     // 3.5 GHz, carrying the AWS Nitro SSD devices the family is built around: the share of the
     // host's eight 3,750 GB devices each size holds, which is one device of a size of its own up
@@ -4642,7 +4600,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
 /// with no local store and the memory optimized family with local NVMe devices on the newest AWS
 /// Graviton hardware, the block storage optimized COMPUTE family on that same Graviton hardware
 /// and the high frequency memory optimized family on 2nd generation Intel Xeon Scalable
-/// hardware.
+/// hardware, and the FPGA accelerated family.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -4682,6 +4640,7 @@ fn published_rows() -> impl Iterator<Item = &'static PublishedInstanceTypeFacts>
             fifth_generation_network_optimized_rows::FIFTH_GENERATION_NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS,
         )
         .chain(fourth_generation_xen_rows::FOURTH_GENERATION_XEN_INSTANCE_TYPE_FACTS)
+        .chain(fpga_accelerated_rows::FPGA_ACCELERATED_INSTANCE_TYPE_FACTS)
         .chain(general_purpose_nvme_rows::GENERAL_PURPOSE_NVME_INSTANCE_TYPE_FACTS)
         .chain(memory_optimized_nvme_rows::MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS)
         .chain(

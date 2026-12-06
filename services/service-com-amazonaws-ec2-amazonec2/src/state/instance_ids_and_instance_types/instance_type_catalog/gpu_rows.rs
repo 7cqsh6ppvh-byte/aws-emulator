@@ -32,6 +32,24 @@ const A10G_ACCELERATOR: (&str, i32) = ("A10G", 22_888);
 /// a 16 GB device.
 const T4G_ACCELERATOR: (&str, i32) = ("T4g", 16_384);
 
+/// The ENA queues each interface of the fifth generation x86 graphics family is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count of the
+/// adapter that family's network card carries, published by every size from the `4xlarge` up
+/// whatever its own vCPUs.
+const A10G_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// And the count the two narrowest sizes of it publish: the queues that adapter hands an
+/// interface of a size that holds this little of the host.
+const A10G_NARROW_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// And the count the AWS Graviton graphics family's own adapter hands an interface, on the same
+/// terms.
+const T4G_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The Amazon EBS volumes the size that holds the WHOLE fifth generation x86 graphics host
+/// holds attached, as "Instance volume limits" publishes it for that one type.
+const A10G_WHOLE_HOST_EBS_ATTACHMENTS: i32 = 9;
+
 /// The `GpuDeviceInfo$Manufacturer` of every accelerator here.
 const NVIDIA: &str = "NVIDIA";
 
@@ -436,8 +454,18 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // Nitro attachment pool, which the accelerators themselves also draw on, so the published
     // limit is below what the interfaces and the local devices alone would leave. The two
     // sizes with four accelerators and the one with eight take their interfaces from the
-    // host's own share rather than their step of the size ladder. No size of the family is
+    // host's own share rather than their step of the size ladder, and the size that holds the
+    // whole host publishes a volume limit of its own, well below the ladder of the sizes that
+    // share it. No size of the family is
     // migrated to another host on a user-initiated reboot, and none carries a local clock.
+    //
+    // Its network figures are the family's own published "Network performance" column: the
+    // 0.625 Gigabit per vCPU a size sustains, up to the dedicated share of the host its
+    // accelerators carry, beside the ceiling the narrower sizes burst to — and each interface
+    // is given the queues the family's adapter publishes for the size, eight on the two
+    // narrowest sizes and the adapter's full thirty-two from the `4xlarge` up. Its accelerator
+    // is published for graphics work beside machine learning, the device being a graphics part
+    // that also runs inference.
     // The family is NOT the latest generation of its family: the recorded catalog reports
     // every size of it with that flag false, the G ladder having moved past it, which is why
     // each row below says so and why the family is named among the previous generation ones
@@ -448,12 +476,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(25)
         .instance_store(1, 250)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, 10.0)
+        .ena_queues(A10G_NARROW_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -464,12 +494,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(25)
         .instance_store(1, 450)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, 10.0)
+        .ena_queues(A10G_NARROW_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -480,12 +512,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(25)
         .instance_store(1, 600)
         .network("Up to 25 Gigabit")
+        .network_bandwidth(10.0, 25.0)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -496,13 +530,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(25)
         .instance_store(1, 900)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             1,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -515,13 +550,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network_bandwidth(40.0, 40.0)
         .interfaces(15)
         .ipv4_per_interface(50)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             4,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -534,13 +570,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .network_bandwidth(25.0, 25.0)
         .interfaces(8)
         .ipv4_per_interface(30)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             1,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .encryption_in_transit(true)
@@ -551,13 +588,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs_attachments(22)
         .instance_store(1, 3_800)
         .network_bandwidth(50.0, 50.0)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             4,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .dedicated_hosts(true)
@@ -566,24 +604,21 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("g5.48xlarge")
         .previous_generation()
         .ebs(19_000, 80_000, 19_000, 80_000)
-        // Eight accelerators and two local devices, each drawing on the same pool the volumes
-        // come out of, which is what leaves this size the fewest volumes of the family. This
-        // is the family's own rule applied to this size — the rule the recorded figures of
-        // every other size of this family and of the Graviton one below confirm — and NOT the
-        // recorded figure for this one size, which that rule does not yield: AWS publishes a
-        // limit of its own for the size that holds the whole accelerated host, and no figure
-        // derivable from the other rows produces it.
-        .ebs_attachments(17)
+        // The size that holds the WHOLE accelerated host publishes a volume limit of its own,
+        // well below the ladder of the sizes that share that host: AWS states it per instance
+        // type, and no rule over the other rows of the family yields it.
+        .ebs_attachments(A10G_WHOLE_HOST_EBS_ATTACHMENTS)
         .instance_store(2, 3_800)
         .network_bandwidth(100.0, 100.0)
         .interfaces(7)
+        .ena_queues(A10G_ENA_QUEUES_PER_INTERFACE)
         .efa(1)
         .gpus(
             8,
             A10G_ACCELERATOR.0,
             NVIDIA,
             A10G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AMD", 3.3)
         .dedicated_hosts(true)
@@ -596,18 +631,27 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // two accelerators where the rest carry one. The Dedicated Host carries the whole host, so
     // only the sizes that hold it are offered one. Its EBS volumes come out of the shared
     // Nitro attachment pool, which the accelerators draw on too.
+    //
+    // Its network figures are the family's own published "Network performance" column: the
+    // 0.3125 Gigabit per vCPU a size sustains, up to the dedicated share of the host it holds,
+    // beside the ceiling the narrower sizes burst to — and each interface of every size is
+    // given the eight ENA queues this family's adapter hands out, whatever the size's vCPUs.
+    // Its accelerator is published for graphics work beside machine learning, the device being
+    // a graphics part that also runs inference.
     PublishedInstanceTypeFacts::of("g5g.xlarge")
         .memory_gib(8)
         .no_instance_store()
         .ebs(1_188, 6_000, 4_750, 20_000)
         .ebs_attachments(26)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.25, 10.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5)
         .dedicated_hosts(false),
@@ -617,12 +661,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(2_375, 12_000, 4_750, 20_000)
         .ebs_attachments(26)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, 10.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5)
         .dedicated_hosts(false),
@@ -632,12 +678,14 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(4_750, 20_000, 4_750, 20_000)
         .ebs_attachments(26)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, 10.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5)
         .dedicated_hosts(false),
@@ -647,12 +695,13 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(9_500, 40_000, 9_500, 40_000)
         .ebs_attachments(26)
         .network_bandwidth(12.0, 12.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             1,
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5)
         .dedicated_hosts(false),
@@ -662,12 +711,13 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(19_000, 80_000, 19_000, 80_000)
         .ebs_attachments(25)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         .gpus(
             2,
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5),
     PublishedInstanceTypeFacts::of("g5g.metal")
@@ -679,6 +729,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         // the pool itself is the larger one the whole host carries.
         .ebs_attachments(31)
         .network_bandwidth(25.0, 25.0)
+        .ena_queues(T4G_ENA_QUEUES_PER_INTERFACE)
         // The packets of a session are copied by the host's own card, which a bare metal
         // instance still has, so this family's whole-host size is offered Traffic Mirroring.
         .traffic_mirroring(true)
@@ -687,7 +738,7 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
             T4G_ACCELERATOR.0,
             NVIDIA,
             T4G_ACCELERATOR.1,
-            ML_AI_WORKLOAD,
+            GRAPHICS_AND_ML_AI_WORKLOADS,
         )
         .processor("AWS", 2.5)
         // The move to another host is the HOST's to make on a bare metal instance, which has
