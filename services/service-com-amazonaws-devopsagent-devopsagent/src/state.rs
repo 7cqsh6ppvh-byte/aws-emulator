@@ -106,6 +106,15 @@ pub struct AssetTypeRule {
     pub asset_type: &'static str,
     /// How the service names an item of this type when it refuses one.
     pub display_name: &'static str,
+    /// What an item of this type IS, in one sentence: the text the catalogue of
+    /// supported asset types reports for it (`AssetTypeSummary$description`, "A
+    /// description of the asset type").
+    ///
+    /// CHOSEN wording, like the catalogue itself: the model leaves `AssetType` an
+    /// open string and documents no description for any value, so each sentence
+    /// states what this service's own rule for the type already says about it — how
+    /// many files an item of it holds and what it is entered through.
+    pub description: &'static str,
     /// The metadata fields an asset of this type must carry.
     pub required_metadata: &'static [&'static str],
     /// The metadata fields an item of this type DESCRIBES, i.e. the members the
@@ -153,6 +162,8 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
     AssetTypeRule {
         asset_type: ASSET_TYPE_SKILL,
         display_name: "Skill knowledge",
+        description: "A set of instructions an agent follows, entered through its \
+                      manifest and held beside the files it references.",
         required_metadata: &["name"],
         // What a recorded create of a skill describes it with: the name the skill
         // is known by and the kinds of agent it is offered to.
@@ -163,6 +174,8 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
     AssetTypeRule {
         asset_type: "artifact",
         display_name: "Artifact knowledge",
+        description: "A single document an agent reads, listed under the title it \
+                      is known by.",
         required_metadata: &["title"],
         // What a recorded create of an artifact describes it with: the title it is
         // listed under. A description the caller sends with one is not stored.
@@ -173,6 +186,8 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
     AssetTypeRule {
         asset_type: "attachment",
         display_name: "Attachment knowledge",
+        description: "A single file attached to the work of an agent space, named \
+                      by the file it carries.",
         required_metadata: &["filename"],
         // What a recorded create of an attachment describes it with: the name of
         // the file attached.
@@ -2593,6 +2608,25 @@ pub const INVALID_ASSET_VERSION_TOKEN_MESSAGE: &str =
 /// asset's revisions answers in ([`INVALID_ASSET_VERSION_TOKEN_MESSAGE`]), stated
 /// once rather than written out twice.
 pub const INVALID_ASSET_TOKEN_MESSAGE: &str = INVALID_ASSET_VERSION_TOKEN_MESSAGE;
+
+/// The refusal message the listing of the supported ASSET TYPES answers with when
+/// the `nextToken` it was given is not one it issued: the words the listing of one
+/// asset's FILES answers in ([`INVALID_ASSET_FILE_TOKEN_MESSAGE`]), stated once
+/// rather than written out again.
+pub const INVALID_ASSET_TYPE_TOKEN_MESSAGE: &str = INVALID_ASSET_FILE_TOKEN_MESSAGE;
+
+/// The asset type a pagination token this service issued over the catalogue of
+/// supported asset types resumes after, or `None` when the token is not one it
+/// issued.
+///
+/// A cursor in that listing names an entry of the catalogue by its `assetType`
+/// ([`is_recognized_asset_type`]), so a token that decodes to anything else is
+/// rejected rather than read as a resume point past every supported type.
+pub fn decode_asset_type_token(token: &str) -> Option<String> {
+    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
+    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
+    is_recognized_asset_type(&cursor).then_some(cursor)
+}
 
 /// The refusal message the listing of one asset's FILES answers with when the
 /// `nextToken` it was given is not one it issued; see

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAssetTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAssetTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAssetTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the asset types this service supports — its own catalogue
+//! ([`crate::state::ASSET_TYPE_RULES`]) — a page at a time, and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -112,6 +105,14 @@ impl From<ListAssetTypesErrorModeled> for ListAssetTypesError {
     }
 }
 
+/// The page size a request that names no `maxResults` is served.
+///
+/// CHOSEN: the model gives `maxResults` no `@default`, only `@range(1..100)`
+/// (`smithy_query(query="operation", operation="ListAssetTypes")`), so a request
+/// that names none is served as large a page as one can ask for — which is the
+/// whole catalogue in one page.
+const DEFAULT_MAX_RESULTS: usize = 100;
+
 /// The `ListAssetTypes` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -148,18 +149,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAssetTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAssetTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        // The catalogue is this service's own, not per-account state, so the store is
+        // reached only to report that this service is standing: a listing that could
+        // not read its own state is a server failure rather than an empty catalogue.
+        let _state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListAssetTypesErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `maxResults` carries `@range(1..100)`, so a value outside the range is
+        // refused before this handler runs; a request that names none is served
+        // `DEFAULT_MAX_RESULTS`.
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| max.max(1) as usize);
+
+        // A `nextToken` this service did not issue cannot name a position in the
+        // listing: refuse it with the modelled client error, in the words the asset
+        // plane words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_asset_type_token(token).ok_or_else(|| {
+                ListAssetTypesErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::INVALID_ASSET_TYPE_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
+                })
+            })?),
+        };
+
+        // `@readonly`: the catalogue is reported as this service defines it and
+        // nothing is written, so a second caller reads exactly the same listing.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAssetTypes"))
+        // The types are reported in the one order the catalogue declares them, which
+        // is what lets a cursor name a position in the listing at all. The cursor
+        // names an entry by its own `assetType` rather than by an index baked into
+        // the token, and it is exclusive: the page resumes at the entry AFTER it.
+        let catalogue = crate::state::ASSET_TYPE_RULES;
+        let start = match resume_after.as_deref() {
+            None => 0,
+            Some(cursor) => catalogue
+                .iter()
+                .position(|rule| rule.asset_type == cursor)
+                .map_or(catalogue.len(), |at| at + 1),
+        };
+        let items: Vec<AssetTypeSummary> = catalogue
+            .iter()
+            .skip(start)
+            .take(page_size)
+            .map(|rule| AssetTypeSummary {
+                asset_type: rule.asset_type.to_string(),
+                description: rule.description.to_string(),
+            })
+            .collect();
+        // A `nextToken` is issued only when a type follows the page just served, so
+        // the last page of the listing carries none.
+        let more_follow = start + items.len() < catalogue.len();
+        let next_token = items
+            .last()
+            .filter(|_| more_follow)
+            .map(|last| crate::state::encode_next_token(&last.asset_type));
+
+        Ok(ListAssetTypesOutput { items, next_token })
     }
 }
