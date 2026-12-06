@@ -492,6 +492,44 @@ pub(crate) struct Pool {
 /// One user pool with one app client and one confirmed user, signed in — so the token a case
 /// presents is one that pool really minted and signed.
 pub(crate) async fn pool_with_signed_in_user(router: &MultiServiceRouter, name: &str) -> Pool {
+    let pool = pool_with_signed_in_users(router, name, &[USERNAME]).await;
+    let user = pool
+        .users
+        .into_iter()
+        .next()
+        .expect("setup: the pool signs its one user in");
+    Pool {
+        pool_id: pool.pool_id,
+        username: user.username,
+        subject: user.subject,
+        id_token: user.id_token,
+    }
+}
+
+/// One user of such a pool: the name the pool holds it under, the subject the pool minted for
+/// it, and BOTH tokens its sign-in produced — an identity token, which states the user's name
+/// under the pool's namespaced claim, and an access token, which states it under the plain one.
+pub(crate) struct SignedInUser {
+    pub(crate) username: String,
+    pub(crate) subject: String,
+    pub(crate) id_token: String,
+    pub(crate) access_token: String,
+}
+
+/// One user pool with one app client and every named user confirmed and signed in.
+pub(crate) struct SignedInPool {
+    pub(crate) pool_id: String,
+    pub(crate) users: Vec<SignedInUser>,
+}
+
+/// Create that pool: the ONE reading of how a suite of this target comes by tokens a user pool
+/// really minted and signed, so a suite that needs several users of one pool, or an access token
+/// beside an identity token, asks for them here rather than carrying a second setup of its own.
+pub(crate) async fn pool_with_signed_in_users(
+    router: &MultiServiceRouter,
+    name: &str,
+    usernames: &[&str],
+) -> SignedInPool {
     let pool = cognito(router, "CreateUserPool", json!({"PoolName": name})).await;
     let pool_id = pool["UserPool"]["Id"]
         .as_str()
@@ -503,7 +541,7 @@ pub(crate) async fn pool_with_signed_in_user(router: &MultiServiceRouter, name: 
         json!({
             "UserPoolId": pool_id,
             "ClientName": format!("{name}-client"),
-            // The flow the sign-in below uses, plus the refresh flow AWS requires beside any
+            // The flow the sign-ins below use, plus the refresh flow AWS requires beside any
             // other `ALLOW_` flow.
             "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
         }),
@@ -513,60 +551,68 @@ pub(crate) async fn pool_with_signed_in_user(router: &MultiServiceRouter, name: 
         .as_str()
         .unwrap_or_else(|| panic!("setup: CreateUserPoolClient must mint an id, got {client}"))
         .to_string();
-    cognito(
-        router,
-        "AdminCreateUser",
-        json!({"UserPoolId": pool_id, "Username": USERNAME}),
-    )
-    .await;
-    cognito(
-        router,
-        "AdminSetUserPassword",
-        json!({
-            "UserPoolId": pool_id,
-            "Username": USERNAME,
-            "Password": PASSWORD,
-            "Permanent": true,
-        }),
-    )
-    .await;
-    let described = cognito(
-        router,
-        "AdminGetUser",
-        json!({"UserPoolId": pool_id, "Username": USERNAME}),
-    )
-    .await;
-    let subject = described["UserAttributes"]
-        .as_array()
-        .and_then(|attributes| {
-            attributes
-                .iter()
-                .find(|attribute| attribute["Name"].as_str() == Some(SUBJECT_ATTRIBUTE))
-                .and_then(|attribute| attribute["Value"].as_str())
-        })
-        .unwrap_or_else(|| panic!("setup: the user must carry a subject, got {described}"))
-        .to_string();
-    let signed_in = cognito(
-        router,
-        "AdminInitiateAuth",
-        json!({
-            "UserPoolId": pool_id,
-            "ClientId": client_id,
-            "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
-            "AuthParameters": {"USERNAME": USERNAME, "PASSWORD": PASSWORD},
-        }),
-    )
-    .await;
-    let id_token = signed_in["AuthenticationResult"]["IdToken"]
-        .as_str()
-        .unwrap_or_else(|| panic!("setup: the sign-in must mint an IdToken, got {signed_in}"))
-        .to_string();
-    Pool {
-        pool_id,
-        username: USERNAME.to_string(),
-        subject,
-        id_token,
+    let mut users = Vec::new();
+    for username in usernames {
+        cognito(
+            router,
+            "AdminCreateUser",
+            json!({"UserPoolId": pool_id, "Username": username}),
+        )
+        .await;
+        cognito(
+            router,
+            "AdminSetUserPassword",
+            json!({
+                "UserPoolId": pool_id,
+                "Username": username,
+                "Password": PASSWORD,
+                "Permanent": true,
+            }),
+        )
+        .await;
+        let described = cognito(
+            router,
+            "AdminGetUser",
+            json!({"UserPoolId": pool_id, "Username": username}),
+        )
+        .await;
+        let subject = described["UserAttributes"]
+            .as_array()
+            .and_then(|attributes| {
+                attributes
+                    .iter()
+                    .find(|attribute| attribute["Name"].as_str() == Some(SUBJECT_ATTRIBUTE))
+                    .and_then(|attribute| attribute["Value"].as_str())
+            })
+            .unwrap_or_else(|| panic!("setup: {username} must carry a subject, got {described}"))
+            .to_string();
+        let signed_in = cognito(
+            router,
+            "AdminInitiateAuth",
+            json!({
+                "UserPoolId": pool_id,
+                "ClientId": client_id,
+                "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
+                "AuthParameters": {"USERNAME": username, "PASSWORD": PASSWORD},
+            }),
+        )
+        .await;
+        let token = |member: &str| {
+            signed_in["AuthenticationResult"][member]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!("setup: the sign-in of {username} must mint {member}, got {signed_in}")
+                })
+                .to_string()
+        };
+        users.push(SignedInUser {
+            username: (*username).to_string(),
+            subject,
+            id_token: token("IdToken"),
+            access_token: token("AccessToken"),
+        });
     }
+    SignedInPool { pool_id, users }
 }
 
 /// One Amazon Cognito user pools call (awsJson1_1), asserting it was served.
@@ -609,12 +655,28 @@ async fn create_api(
     user_pool_id: &str,
     authorizer_arn: &str,
 ) -> String {
-    let created = appsync_ok(
+    // One resolver per field: each answers from its own template alone, so what a served field
+    // reports is the caller the API placed and nothing else.
+    let resolvers: &[(&str, &str, &str)] = &[
+        (QUERY_TYPE, "iamOnly", "\"iam\""),
+        (
+            QUERY_TYPE,
+            "lambdaOnly",
+            "$util.toJson($ctx.identity.resolverContext.nonce)",
+        ),
+        (
+            QUERY_TYPE,
+            "poolOnly",
+            "$util.toJson(\"${ctx.identity.username}|${ctx.identity.sub}\")",
+        ),
+        (QUERY_TYPE, "bothTokens", "\"both\""),
+        (QUERY_TYPE, "plain", "\"plain\""),
+        (QUERY_TYPE, "reserved", "{\"value\": \"reserved\"}"),
+    ];
+    create_api_serving(
         router,
-        "POST",
-        "/v1/apis",
-        Some(json!({
-            "name": name,
+        name,
+        json!({
             "authenticationType": "AWS_IAM",
             "additionalAuthenticationProviders": [
                 {
@@ -630,9 +692,37 @@ async fn create_api(
                     },
                 },
             ],
-        })),
+        }),
+        SCHEMA,
+        resolvers,
     )
-    .await;
+    .await
+}
+
+/// Create one GraphQL API from `configuration` — the `CreateGraphqlApi` request less its name —
+/// install `schema` on it and attach one `UNIT` resolver per `(typeName, fieldName, payload)`
+/// against a `NONE` data source, whose request template's own `payload` is the field's result.
+/// Answers the URL the API published for its GraphQL endpoint.
+///
+/// The ONE reading of that setup for the suites of this target that grade a multi-provider API's
+/// data plane, so a suite varying the configuration, the schema or the resolvers states only
+/// what it varies: the schema creation is a transition the clock owes, so this looks until it has
+/// settled rather than sleeping a span on the service's behalf.
+pub(crate) async fn create_api_serving(
+    router: &MultiServiceRouter,
+    name: &str,
+    configuration: Value,
+    schema: &str,
+    resolvers: &[(&str, &str, &str)],
+) -> String {
+    let members = configuration.as_object().unwrap_or_else(|| {
+        panic!("setup: the configuration of {name} must be an object, got {configuration}")
+    });
+    let mut request = json!({"name": name});
+    for (member, value) in members {
+        request[member] = value.clone();
+    }
+    let created = appsync_ok(router, "POST", "/v1/apis", Some(request)).await;
     let api = &created["graphqlApi"];
     let api_id = api["apiId"]
         .as_str()
@@ -646,7 +736,7 @@ async fn create_api(
         router,
         "POST",
         &format!("/v1/apis/{api_id}/schemacreation"),
-        Some(json!({"definition": ::aws_smithy_types::base64::encode(SCHEMA)})),
+        Some(json!({"definition": ::aws_smithy_types::base64::encode(schema)})),
     )
     .await;
     let deadline = Instant::now() + BUDGET;
@@ -674,28 +764,7 @@ async fn create_api(
         Some(json!({"name": DATA_SOURCE, "type": "NONE"})),
     )
     .await;
-    // One resolver per field: each answers from its own template alone, so what a served field
-    // reports is the caller the API placed and nothing else.
-    for (type_name, field, payload) in [
-        (QUERY_TYPE, "iamOnly", "\"iam\"".to_string()),
-        (
-            QUERY_TYPE,
-            "lambdaOnly",
-            "$util.toJson($ctx.identity.resolverContext.nonce)".to_string(),
-        ),
-        (
-            QUERY_TYPE,
-            "poolOnly",
-            "$util.toJson(\"${ctx.identity.username}|${ctx.identity.sub}\")".to_string(),
-        ),
-        (QUERY_TYPE, "bothTokens", "\"both\"".to_string()),
-        (QUERY_TYPE, "plain", "\"plain\"".to_string()),
-        (
-            QUERY_TYPE,
-            "reserved",
-            "{\"value\": \"reserved\"}".to_string(),
-        ),
-    ] {
+    for (type_name, field, payload) in resolvers {
         appsync_ok(
             router,
             "POST",
