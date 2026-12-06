@@ -1,15 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateStream
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateStream`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Rewrites one stream's METADATA — the device name and the media type — on the stream
+//! the request names. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateStream::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## Behaviour
+//!
+//! * The request names exactly one stream, by `StreamName` or `StreamARN`; a pair that
+//!   names neither or both is `InvalidArgumentException` (400), and a well-formed
+//!   identifier for no stored stream is `ResourceNotFoundException` (404).
+//! * The write is served only while the stream is `ACTIVE`: a record the store holds in
+//!   any other status is `ResourceInUseException` (400) and nothing is written, the same
+//!   gate every other write of a stored stream record applies.
+//! * `CurrentVersion` is required, and "to make sure that you have the latest version of
+//!   the stream before updating it" a stale one is `VersionMismatchException` (400) with
+//!   the record left untouched.
+//! * Each metadata member the request CARRIES replaces the stored one; a member it omits
+//!   leaves the stored value as it was, because an absent member of this input carries no
+//!   documented deletion semantics (the two configurations whose absence does delete them
+//!   say so in their own docs). A call naming neither member therefore moves only the
+//!   record's version and status.
+//! * "UpdateStream is an asynchronous operation, and takes time to complete", so the
+//!   record leaves this call in `UPDATING` and the move back to `ACTIVE` is owed by the
+//!   clock ([`crate::state::STREAM_METADATA_UPDATE_SPAN`]); and "when you update a
+//!   stream, Kinesis Video Streams assigns a new version number", so `DescribeStream`
+//!   reports the new metadata under a freshly minted `Version`, which is what the next
+//!   update of the record has to quote.
 //!
 //! ## Shape of an operation
 //!
@@ -174,18 +190,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateStream` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateStreamErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateStream"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateStreamErrorModeled::ClientLimitExceededException(
+                ClientLimitExceededException {
+                    message: Some("The stream store is unavailable. Try again later.".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        store.settle_clock();
+
+        let stream = store
+            .resolve_mut(input.stream_name.as_deref(), input.stream_arn.as_deref())
+            .map_err(lookup_error)?;
+
+        // The state gate, before the version guard, as every other write of a stored
+        // stream record reads it ([`crate::state::Stream::is_active`]): a record this
+        // service holds in a transient status is either on its way to `ACTIVE` or on its
+        // way out of the store with the record, so metadata accepted here would be
+        // reported stored and then lost. That is the condition `ResourceInUseException`
+        // is modeled for ("if the provided input StreamARN or ChannelARN is not in Active
+        // status … The DescribeStream … API to determine the status of the resource"),
+        // carrying that class's one fixed sentence, which names no request value.
+        if !stream.is_active() {
+            return Err(UpdateStreamErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::STREAM_NOT_ACTIVE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The optimistic-concurrency check: "To make sure that you have the latest
+        // version of the stream before updating it, you can specify the stream version",
+        // so a version that is not the stored one means the caller is acting on a stale
+        // read and the record is left exactly as it was.
+        if input.current_version != stream.version {
+            return Err(UpdateStreamErrorModeled::VersionMismatchException(
+                VersionMismatchException {
+                    message: Some(crate::state::STREAM_VERSION_MISMATCH_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The write: each metadata member the request CARRIES replaces the stored one,
+        // and one it omits leaves the stored value where it was — the rule the sibling
+        // asynchronous update of a signaling channel's configuration applies, because an
+        // absent member of this input carries no documented deletion semantics.
+        let stream_name = stream.stream_name.clone();
+        if let Some(device_name) = input.device_name {
+            stream.device_name = Some(device_name);
+        }
+        if let Some(media_type) = input.media_type {
+            stream.media_type = Some(media_type);
+        }
+
+        // "UpdateStream is an asynchronous operation, and takes time to complete", so the
+        // record leaves this call in the non-terminal `UPDATING` status and the move back
+        // to `ACTIVE` is owed by the clock rather than performed by whoever reads it next
+        // — the same way the stream's other asynchronous update leaves the record.
+        stream.status = crate::state::STATUS_UPDATING.to_string();
+        stream.activates_at =
+            Some(::std::time::Instant::now() + crate::state::STREAM_METADATA_UPDATE_SPAN);
+
+        // The record changed, so its optimistic-concurrency token is re-minted: "When you
+        // update a stream, Kinesis Video Streams assigns a new version number", so the
+        // `CurrentVersion` this call quoted is a stale read from here on.
+        store.remint_stream_version(&stream_name);
+
+        Ok(UpdateStreamOutput {})
     }
+}
+
+/// State the failure to resolve a `StreamName`/`StreamARN` pair as this operation's own
+/// modeled error: a pair that does not name exactly one identifier is a bad argument
+/// (400), a well-formed identifier for no stored stream is a missing resource (404).
+fn lookup_error(error: crate::state::LookupError) -> UpdateStreamError {
+    match error {
+        crate::state::LookupError::NotExactlyOneIdentifier => {
+            UpdateStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(crate::state::STREAM_IDENTIFIER_MESSAGE.to_string()),
+            })
+        }
+        crate::state::LookupError::NotFound => {
+            UpdateStreamErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::STREAM_NOT_FOUND_MESSAGE.to_string()),
+            })
+        }
+    }
+    .into()
 }

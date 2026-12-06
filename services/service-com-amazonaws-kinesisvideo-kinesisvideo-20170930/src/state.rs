@@ -204,6 +204,18 @@ pub const STREAM_ACTIVATION_SPAN: Duration = Duration::from_millis(500);
 /// refusals that status carries.
 pub const STREAM_STORAGE_UPDATE_SPAN: Duration = Duration::from_secs(3);
 
+/// How long a stream whose metadata was just rewritten reports `UPDATING` before the
+/// clock owes it `ACTIVE`.
+///
+/// "UpdateStream is an asynchronous operation, and takes time to complete", so the record
+/// is left in a non-terminal status and the move back to `ACTIVE` is owed by the clock
+/// rather than performed by whoever reads it next — the rule
+/// [`STREAM_STORAGE_UPDATE_SPAN`] states for the stream's other asynchronous update. AWS
+/// publishes no duration for it, so this span is CHOSEN — deliberately non-zero, so a
+/// caller that reads the stream straight after the update still observes `UPDATING` and
+/// the refusals that status carries.
+pub const STREAM_METADATA_UPDATE_SPAN: Duration = Duration::from_secs(3);
+
 /// How long a stream marked for deletion stays readable, reporting `DELETING`, before
 /// the clock owes its removal from the store.
 ///

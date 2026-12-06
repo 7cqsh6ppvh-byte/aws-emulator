@@ -339,7 +339,11 @@ async fn the_identifier_and_version_guards_leave_the_record_untouched() {
 const NOT_ACTIVE_MESSAGE: &str = "The requested stream is not active.";
 
 /// The `Message` member of a refusal body.
-fn error_message(body: &serde_json::Value) -> String {
+///
+/// `pub(crate)`: the sibling suites of this test target assert on the sentence a refusal
+/// carries too, so they read it through this one extractor rather than each carrying a
+/// copy — as they already do for [`error_code`].
+pub(crate) fn error_message(body: &serde_json::Value) -> String {
     body.get("Message")
         .or_else(|| body.get("message"))
         .and_then(serde_json::Value::as_str)
@@ -837,11 +841,10 @@ struct GatedWrite {
 /// one answer from.
 ///
 /// The catalog is each operation whose `errors` carries that shape in
-/// `smithy_query(query="operation", operation="UpdateDataRetention,UpdateStreamStorageConfiguration,UpdateNotificationConfiguration,UpdateImageGenerationConfiguration,StartEdgeConfigurationUpdate")`
-/// and whose subject is the stream record itself. Two neighbours are deliberately
-/// outside it: `TagStream`/`UntagStream` write the record's tags but model no
-/// `ResourceInUseException` at all, and `UpdateStream` models one but is still a
-/// scaffold answering 501, so it has no behaviour to pin here. `DeleteStream`, the one
+/// `smithy_query(query="operation", operation="UpdateDataRetention,UpdateStream,UpdateStreamStorageConfiguration,UpdateNotificationConfiguration,UpdateImageGenerationConfiguration,StartEdgeConfigurationUpdate")`
+/// and whose subject is the stream record itself. One neighbour is deliberately outside
+/// it: `TagStream`/`UntagStream` write the record's tags but model no
+/// `ResourceInUseException` at all. `DeleteStream`, the one
 /// member whose documented semantics differ ("marks the stream for deletion", so it is
 /// served inside the creation window), is driven as the contrast at the end of the case.
 ///
@@ -858,6 +861,16 @@ fn gated_stream_writes() -> Vec<GatedWrite> {
             }),
             quotes_version: true,
             by_arn: false,
+        },
+        GatedWrite {
+            case: "a metadata write",
+            path: "/updateStream",
+            members: serde_json::json!({
+                "DeviceName": "gated_device",
+                "MediaType": "video/h264"
+            }),
+            quotes_version: true,
+            by_arn: true,
         },
         GatedWrite {
             case: "a storage-tier write",

@@ -151,8 +151,7 @@ struct Addressed {
 }
 
 /// The stream-addressed operations this suite drives, spanning reads, tag writes,
-/// configuration writes and the data-endpoint report. The three operations that take the
-/// pair and are still scaffolded answer 501 before any of this, so they are not here.
+/// configuration writes, the metadata update and the data-endpoint report.
 fn stream_addressed(version: &str) -> Vec<Addressed> {
     vec![
         Addressed {
@@ -205,6 +204,14 @@ fn stream_addressed(version: &str) -> Vec<Addressed> {
                 "CurrentVersion": version,
                 "Operation": "INCREASE_DATA_RETENTION",
                 "DataRetentionChangeInHours": 1
+            }),
+        },
+        Addressed {
+            path: "/updateStream",
+            besides: serde_json::json!({
+                "CurrentVersion": version,
+                "DeviceName": "probe_device",
+                "MediaType": "video/h264"
             }),
         },
     ]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end HTTP coverage for the stateful stream slice of Kinesis Video Streams:
-//! `CreateStream`, `DescribeStream`, `ListStreams`, `GetDataEndpoint`, `DeleteStream`.
+//! `CreateStream`, `DescribeStream`, `ListStreams`, `GetDataEndpoint`, `UpdateStream`,
+//! `DeleteStream`.
 //!
 //! Every case drives the real request walk (route -> deserialize -> validate ->
 //! handle -> serialize) through [`MultiServiceRouter::dispatch`], so a response here
@@ -11,6 +12,10 @@
 //! BACK IN through an input member carrying that same pattern (`StreamARN`,
 //! `CurrentVersion`, `NextToken`). The boundary validator is then the oracle for the
 //! pattern, instead of this file re-implementing one.
+//!
+//! The `UpdateStream` cases at the end of this file read the metadata they wrote back
+//! through `DescribeStream`, so what they assert is the STORED record rather than the
+//! update's own (empty) answer.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1274,5 +1279,588 @@ async fn repeated_reads_of_an_unchanged_stream_are_identical() {
         )
         .await;
         assert_eq!(status, 200, "case read {round}: GetDataEndpoint: {body:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `UpdateStream`: the METADATA half of the stored stream record.
+// ---------------------------------------------------------------------------
+
+/// The `Message` member of a refusal body is read through the sibling suite's one
+/// extractor ([`crate::stream_data_retention::error_message`]) rather than copied here.
+use crate::stream_data_retention::error_message;
+
+/// One member of a `StreamInfo` projection as text, or `None` when the record carries
+/// none and the reader therefore projects none.
+fn projected(info: &serde_json::Value, member: &str) -> Option<String> {
+    info.get(member)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+/// Create the stream `name` carrying `metadata`, wait until the record reports `ACTIVE`,
+/// and return its `StreamARN` and the `Version` the create minted.
+///
+/// A write of a stored stream record is served in `ACTIVE` only, and `CreateStream` is
+/// "an asynchronous operation", so the CONDITION is polled for
+/// ([`crate::stream_configuration::poll_until_active`]) rather than a stretch of the
+/// clock waited out.
+async fn create_active_stream(
+    router: &MultiServiceRouter,
+    name: &str,
+    metadata: &serde_json::Value,
+) -> (String, String) {
+    let mut request = serde_json::json!({ "StreamName": name });
+    if let (Some(target), Some(source)) = (request.as_object_mut(), metadata.as_object()) {
+        for (member, value) in source {
+            target.insert(member.clone(), value.clone());
+        }
+    }
+    let (status, body) = call(router, "/createStream", request).await;
+    assert_eq!(
+        status, 200,
+        "case create {name:?}: expected HTTP 200, got {status} with {body:?}"
+    );
+    crate::stream_configuration::poll_until_active(router, name).await;
+    let info = describe_stream(router, name).await;
+    let arn = projected(&info, "StreamARN")
+        .unwrap_or_else(|| panic!("case create {name:?}: no StreamARN in {info:?}"));
+    let version = projected(&info, "Version")
+        .unwrap_or_else(|| panic!("case create {name:?}: no Version in {info:?}"));
+    (arn, version)
+}
+
+/// One row of the metadata table: what the stream was created carrying, what the update
+/// names, and which half of the identifier pair addresses the stream.
+struct MetadataRow {
+    case: &'static str,
+    created_device: Option<String>,
+    created_media: Option<String>,
+    sent_device: Option<String>,
+    sent_media: Option<String>,
+    by_arn: bool,
+}
+
+/// One [`MetadataRow`], from the created and the sent `(DeviceName, MediaType)` pair.
+fn metadata_row(
+    case: &'static str,
+    created: (Option<&str>, Option<&str>),
+    sent: (Option<&str>, Option<&str>),
+    by_arn: bool,
+) -> MetadataRow {
+    MetadataRow {
+        case,
+        created_device: created.0.map(str::to_string),
+        created_media: created.1.map(str::to_string),
+        sent_device: sent.0.map(str::to_string),
+        sent_media: sent.1.map(str::to_string),
+        by_arn,
+    }
+}
+
+/// What one row's accepted update left in the store: the metadata the record must now
+/// carry and the `Version` the update minted for it.
+struct Updated {
+    case: &'static str,
+    name: String,
+    device: Option<String>,
+    media: Option<String>,
+    version: String,
+}
+
+/// RULE: `UpdateStream` "updates stream metadata, such as the device name and the media
+/// type" of the ONE stream its identifier pair resolves — each metadata member the
+/// request carries replaces the stored one, a member it omits leaves the stored value
+/// where it was, and the record leaves the call in `UPDATING` with a freshly minted
+/// `Version`, because the operation "is an asynchronous operation" and "when you update a
+/// stream, Kinesis Video Streams assigns a new version number".
+///
+/// The rows differ along what the rule generalises over: which members the update names
+/// (both, each alone, neither), whether the stream had that metadata to begin with, the
+/// value's shape and size (a multi-type `MediaType`, and the shortest and longest values
+/// the modeled `@length 1..128` of each member admits), and which half of the identifier
+/// pair addresses the stream. The member constraints are
+/// `smithy_query(query="operation", operation="UpdateStream")`'s: `DeviceName` is
+/// `@length 1..128` `@pattern ^[a-zA-Z0-9_.-]+$`, `MediaType` is `@length 1..128`
+/// `@pattern ^[\w\-\.\+]+/[\w\-\.\+]+(,[\w\-\.\+]+/[\w\-\.\+]+)*$`.
+#[tokio::test]
+async fn update_stream_replaces_the_metadata_members_the_request_names() {
+    let router = harness();
+
+    // The longest values each member's modeled length admits, built here so the rows can
+    // borrow them: 128 characters apiece.
+    let longest_device = "d".repeat(128);
+    let longest_media = format!("video/{}", "h".repeat(122));
+
+    let rows = [
+        metadata_row(
+            "both members replaced, by name",
+            (Some("camera_01"), Some("video/h264")),
+            (Some("camera_02"), Some("video/h265")),
+            false,
+        ),
+        metadata_row(
+            "the device name alone, by ARN",
+            (Some("camera_01"), Some("video/h264")),
+            (Some("edge-device.01"), None),
+            true,
+        ),
+        metadata_row(
+            "the media type alone, as a list of types, by name",
+            (Some("camera_01"), Some("video/h264")),
+            (None, Some("video/h264,audio/aac")),
+            false,
+        ),
+        metadata_row(
+            "neither member, so only the version and the status move, by ARN",
+            (Some("camera_01"), Some("video/h264")),
+            (None, None),
+            true,
+        ),
+        metadata_row(
+            "metadata written onto a stream created without any, by name",
+            (None, None),
+            (Some("camera_07"), Some("video/h264")),
+            false,
+        ),
+        metadata_row(
+            "one member written onto a stream created without any, by ARN",
+            (None, None),
+            (None, Some("application/octet-stream")),
+            true,
+        ),
+        metadata_row(
+            "the shortest values the model admits, by name",
+            (Some("camera_01"), Some("video/h264")),
+            (Some("d"), Some("a/b")),
+            false,
+        ),
+        metadata_row(
+            "the longest values the model admits, by ARN",
+            (Some("camera_01"), Some("video/h264")),
+            (Some(longest_device.as_str()), Some(longest_media.as_str())),
+            true,
+        ),
+    ];
+
+    // Each row's record after its accepted update, so the settle below asserts the clock
+    // changes nothing the write put there.
+    let mut updated: Vec<Updated> = Vec::new();
+
+    for (index, row) in rows.iter().enumerate() {
+        // `StreamName`'s modeled pattern is ^[a-zA-Z0-9_.-]+$, so the row index names the
+        // stream rather than the prose label.
+        let name = format!("metadata-{index}");
+        let mut created = serde_json::Map::new();
+        if let Some(device) = &row.created_device {
+            created.insert("DeviceName".to_string(), serde_json::json!(device));
+        }
+        if let Some(media) = &row.created_media {
+            created.insert("MediaType".to_string(), serde_json::json!(media));
+        }
+        let (arn, minted) =
+            create_active_stream(&router, &name, &serde_json::Value::Object(created)).await;
+
+        let mut request = if row.by_arn {
+            serde_json::json!({ "StreamARN": &arn })
+        } else {
+            serde_json::json!({ "StreamName": &name })
+        };
+        request["CurrentVersion"] = serde_json::json!(&minted);
+        if let Some(device) = &row.sent_device {
+            request["DeviceName"] = serde_json::json!(device);
+        }
+        if let Some(media) = &row.sent_media {
+            request["MediaType"] = serde_json::json!(media);
+        }
+
+        let (status, body) = call(&router, "/updateStream", request).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected HTTP 200, got {status} with {body:?}",
+            row.case
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({}),
+            "case {:?}: UpdateStreamOutput has no members, so the body is the empty \
+             object, got {body:?}",
+            row.case
+        );
+
+        // What the store must now hold: the named members replaced, the omitted ones as
+        // the create left them.
+        let expected_device = row.sent_device.clone().or_else(|| row.created_device.clone());
+        let expected_media = row.sent_media.clone().or_else(|| row.created_media.clone());
+        let after = describe_stream(&router, &name).await;
+        assert_eq!(
+            (projected(&after, "DeviceName"), projected(&after, "MediaType")),
+            (expected_device.clone(), expected_media.clone()),
+            "case {:?}: expected DeviceName {expected_device:?} and MediaType \
+             {expected_media:?}, got {after:?}",
+            row.case
+        );
+        assert_eq!(
+            projected(&after, "Status"),
+            Some("UPDATING".to_string()),
+            "case {:?}: an asynchronous update leaves the record UPDATING, got {after:?}",
+            row.case
+        );
+        let reminted = projected(&after, "Version")
+            .unwrap_or_else(|| panic!("case {:?}: no Version in {after:?}", row.case));
+        assert_ne!(
+            reminted, minted,
+            "case {:?}: an accepted update assigns a new version number, got {reminted:?} \
+             for both",
+            row.case
+        );
+        assert_eq!(
+            projected(&after, "StreamARN"),
+            Some(arn.clone()),
+            "case {:?}: the update must not move the record's ARN, got {after:?}",
+            row.case
+        );
+        updated.push(Updated {
+            case: row.case,
+            name,
+            device: expected_device,
+            media: expected_media,
+            version: reminted,
+        });
+    }
+
+    // The move back to `ACTIVE` the clock owes each record changes nothing the update
+    // wrote: the metadata and the version it minted are what the reader reports once the
+    // status has settled.
+    for record in &updated {
+        let case = record.case;
+        crate::stream_configuration::poll_until_active(&router, &record.name).await;
+        let settled = describe_stream(&router, &record.name).await;
+        assert_eq!(
+            (
+                projected(&settled, "DeviceName"),
+                projected(&settled, "MediaType"),
+                projected(&settled, "Version")
+            ),
+            (
+                record.device.clone(),
+                record.media.clone(),
+                Some(record.version.clone())
+            ),
+            "case {case:?}: the settled record must keep what the update wrote, got \
+             {settled:?}"
+        );
+    }
+}
+
+/// RULE: the `Version` an accepted update mints is the token the NEXT update of that
+/// record has to quote — "to make sure that you have the latest version of the stream
+/// before updating it, you can specify the stream version", so the token the update
+/// replaced is stale from that moment and is refused with HTTP 400
+/// `VersionMismatchException`.
+#[tokio::test]
+async fn an_accepted_update_mints_the_version_the_next_update_must_quote() {
+    let router = harness();
+    let name = "metadata-chain";
+    let (_arn, first) = create_active_stream(
+        &router,
+        name,
+        &serde_json::json!({ "DeviceName": "camera_01", "MediaType": "video/h264" }),
+    )
+    .await;
+
+    // The first update: the device name alone.
+    let (status, body) = call(
+        &router,
+        "/updateStream",
+        serde_json::json!({
+            "StreamName": name, "CurrentVersion": &first, "DeviceName": "camera_02"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the first update: expected HTTP 200, got {status} with {body:?}"
+    );
+    crate::stream_configuration::poll_until_active(&router, name).await;
+    let after_first = describe_stream(&router, name).await;
+    let second = projected(&after_first, "Version")
+        .unwrap_or_else(|| panic!("case the first update: no Version in {after_first:?}"));
+    assert_ne!(
+        second, first,
+        "case the first update: the update assigns a new version number, got {second:?} \
+         for both"
+    );
+
+    // The token the first update replaced is stale: quoting it again is refused, and the
+    // record keeps what the accepted update wrote.
+    let (status, body) = call(
+        &router,
+        "/updateStream",
+        serde_json::json!({
+            "StreamName": name, "CurrentVersion": &first, "DeviceName": "camera_09"
+        }),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            error_code(&body).as_str(),
+            error_message(&body).as_str()
+        ),
+        (
+            400,
+            "VersionMismatchException",
+            "The provided stream version does not match the existing stream version."
+        ),
+        "case the replaced token: expected the version-mismatch refusal, got {status} \
+         with {body:?}"
+    );
+    let refused = describe_stream(&router, name).await;
+    assert_eq!(
+        refused, after_first,
+        "case the replaced token: a refused update must leave the record as it was, \
+         expected {after_first:?}, got {refused:?}"
+    );
+
+    // The token the first update MINTED is served, and writes the other member while the
+    // one the first update wrote stays put.
+    let (status, body) = call(
+        &router,
+        "/updateStream",
+        serde_json::json!({
+            "StreamName": name, "CurrentVersion": &second, "MediaType": "video/h265"
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case the minted token: expected HTTP 200, got {status} with {body:?}"
+    );
+    crate::stream_configuration::poll_until_active(&router, name).await;
+    let after_second = describe_stream(&router, name).await;
+    let third = projected(&after_second, "Version")
+        .unwrap_or_else(|| panic!("case the minted token: no Version in {after_second:?}"));
+    assert_eq!(
+        (
+            projected(&after_second, "DeviceName"),
+            projected(&after_second, "MediaType")
+        ),
+        (
+            Some("camera_02".to_string()),
+            Some("video/h265".to_string())
+        ),
+        "case the minted token: expected the chain's two writes, got {after_second:?}"
+    );
+    assert!(
+        third != second && third != first,
+        "case the minted token: each accepted update mints its own version, got \
+         {first:?}, {second:?} and {third:?}"
+    );
+}
+
+/// RULE: every class `UpdateStream`'s model declares is answered as that class, and a
+/// refused update writes nothing — a stale `CurrentVersion` is HTTP 400
+/// `VersionMismatchException`, a pair that does not name exactly one identifier is HTTP
+/// 400 `InvalidArgumentException`, and an identifier for no stored stream is HTTP 404
+/// `ResourceNotFoundException`, each with the sentence this service words that class
+/// with.
+///
+/// The rows differ along the rejected version's shape (one the stream never carried, and
+/// the shortest and longest the modeled `Version` admits: `@length 1..64` `@pattern
+/// ^[a-zA-Z0-9]+$`), along which way the pair misses its arity, along which identifier
+/// form names the absent stream, and along which metadata members the refused request
+/// carried.
+#[tokio::test]
+async fn update_stream_refuses_each_class_its_model_declares() {
+    let router = harness();
+    let name = "metadata-guarded";
+    let (arn, live) = create_active_stream(
+        &router,
+        name,
+        &serde_json::json!({ "DeviceName": "camera_01", "MediaType": "video/h264" }),
+    )
+    .await;
+    let before = describe_stream(&router, name).await;
+    let ghost_arn = "arn:aws:kinesisvideo:us-east-1:000000000000:stream/ghost/1700000000000";
+
+    // (case, the request, the expected status, code and sentence)
+    let rows: Vec<(&str, serde_json::Value, u16, &str, &str)> = vec![
+        (
+            "a version the stream never carried, by name",
+            serde_json::json!({
+                "StreamName": name, "CurrentVersion": "notthisversion1",
+                "DeviceName": "camera_09"
+            }),
+            400,
+            "VersionMismatchException",
+            "The provided stream version does not match the existing stream version.",
+        ),
+        (
+            "the shortest version the model admits, by ARN",
+            serde_json::json!({
+                "StreamARN": &arn, "CurrentVersion": "1", "MediaType": "video/h265"
+            }),
+            400,
+            "VersionMismatchException",
+            "The provided stream version does not match the existing stream version.",
+        ),
+        (
+            "the longest version the model admits, by name",
+            serde_json::json!({
+                "StreamName": name, "CurrentVersion": "v".repeat(64)
+            }),
+            400,
+            "VersionMismatchException",
+            "The provided stream version does not match the existing stream version.",
+        ),
+        (
+            "neither identifier",
+            serde_json::json!({ "CurrentVersion": &live, "DeviceName": "camera_09" }),
+            400,
+            "InvalidArgumentException",
+            "One of StreamName or StreamARN must be provided, but not both.",
+        ),
+        (
+            "both identifiers, agreeing",
+            serde_json::json!({
+                "StreamName": name, "StreamARN": &arn, "CurrentVersion": &live,
+                "MediaType": "video/h265"
+            }),
+            400,
+            "InvalidArgumentException",
+            "One of StreamName or StreamARN must be provided, but not both.",
+        ),
+        (
+            "a name no stored stream carries",
+            serde_json::json!({
+                "StreamName": "no-such-stream", "CurrentVersion": &live,
+                "DeviceName": "camera_09"
+            }),
+            404,
+            "ResourceNotFoundException",
+            "The requested stream is not found or not active.",
+        ),
+        (
+            "an ARN no stored stream carries",
+            serde_json::json!({
+                "StreamARN": ghost_arn, "CurrentVersion": &live, "MediaType": "video/h265"
+            }),
+            404,
+            "ResourceNotFoundException",
+            "The requested stream is not found or not active.",
+        ),
+    ];
+
+    for (case, request, expected_status, expected_code, expected_message) in &rows {
+        let (status, body) = call(&router, "/updateStream", request.clone()).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (*expected_status, *expected_code, *expected_message),
+            "case {case:?}: expected HTTP {expected_status} {expected_code} \
+             {expected_message:?}, got {status} with {body:?}"
+        );
+        let after = describe_stream(&router, name).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused update must write nothing, expected {before:?}, got \
+             {after:?}"
+        );
+    }
+}
+
+/// RULE: the status of the stream record gates this write as it gates every other write
+/// of a stored stream — a record the store holds in any status other than `ACTIVE` is the
+/// modeled `ResourceInUseException` (HTTP 400) with this service's non-active sentence,
+/// and nothing of the record moves, not even for a request quoting its live token.
+///
+/// The rows are the two non-terminal statuses a stream record carries, and the gate is
+/// read BEFORE the version guard, which is why each row quotes the token the reader
+/// reports at that moment.
+#[tokio::test]
+async fn update_stream_is_served_only_while_the_record_is_active() {
+    let router = harness();
+
+    for (case, settle, delete) in [
+        ("a record whose creation is still under way", false, false),
+        ("a record already marked for deletion", true, true),
+    ] {
+        let name = format!(
+            "metadata-gate-{}",
+            if delete { "deleting" } else { "creating" }
+        );
+        let (status, body) = call(
+            &router,
+            "/createStream",
+            serde_json::json!({
+                "StreamName": &name, "DeviceName": "camera_01", "MediaType": "video/h264"
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateStream: expected HTTP 200, got {status} with {body:?}"
+        );
+        if settle {
+            crate::stream_configuration::poll_until_active(&router, &name).await;
+        }
+        if delete {
+            let arn = projected(&describe_stream(&router, &name).await, "StreamARN")
+                .unwrap_or_else(|| panic!("case {case:?}: the stored stream has no ARN"));
+            let (status, body) = call(
+                &router,
+                "/deleteStream",
+                serde_json::json!({ "StreamARN": &arn }),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: DeleteStream: expected HTTP 200, got {status} with {body:?}"
+            );
+        }
+
+        let before = describe_stream(&router, &name).await;
+        let expected_status = if delete { "DELETING" } else { "CREATING" };
+        assert_eq!(
+            projected(&before, "Status"),
+            Some(expected_status.to_string()),
+            "case {case:?}: the row must drive the record into {expected_status}, got \
+             {before:?}"
+        );
+        let live = projected(&before, "Version")
+            .unwrap_or_else(|| panic!("case {case:?}: no Version in {before:?}"));
+
+        let (status, body) = call(
+            &router,
+            "/updateStream",
+            serde_json::json!({
+                "StreamName": &name, "CurrentVersion": &live, "DeviceName": "camera_09",
+                "MediaType": "video/h265"
+            }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (
+                400,
+                "ResourceInUseException",
+                "The requested stream is not active."
+            ),
+            "case {case:?}: expected the in-use refusal, got {status} with {body:?}"
+        );
+        let after = describe_stream(&router, &name).await;
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused update must leave the record as it was, expected \
+             {before:?}, got {after:?}"
+        );
     }
 }
