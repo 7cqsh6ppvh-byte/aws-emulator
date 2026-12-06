@@ -1738,6 +1738,144 @@ async fn only_a_token_a_listing_itself_issued_resumes_it() {
     }
 }
 
+/// The `NextToken` a page carried, failing the test when it carried none.
+fn issued_token(operation: &str, page: &Value) -> String {
+    page["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{operation}: a page of one entry issued no NextToken: {page:?}"))
+        .to_string()
+}
+
+/// The bytes `token` carries, written with some of its hexadecimal LETTERS in upper case
+/// — a spelling the minter never writes, since `::hex::encode` emits lower case only.
+///
+/// `pick` chooses which of the letter digits (by index among the letters alone) are
+/// upper-cased, so one helper spans the whole family of re-spellings: every letter, one
+/// letter, alternating letters.
+fn with_letters_upper_cased(token: &str, pick: impl Fn(usize) -> bool) -> String {
+    let mut letters = 0;
+    token
+        .chars()
+        .map(|digit| {
+            if digit.is_ascii_alphabetic() {
+                let index = letters;
+                letters += 1;
+                if pick(index) {
+                    return digit.to_ascii_uppercase();
+                }
+            }
+            digit
+        })
+        .collect()
+}
+
+/// Every re-spelling of `token` this suite walks: the same bytes rendered with its
+/// letters upper-cased wholly, singly at each end, and alternately — the whole case
+/// family `::hex::decode` reads back and `::hex::encode` never writes.
+fn respellings(token: &str) -> Vec<(&'static str, String)> {
+    let letters = token.chars().filter(char::is_ascii_alphabetic).count();
+    vec![
+        (
+            "every hex letter upper-cased",
+            with_letters_upper_cased(token, |_| true),
+        ),
+        (
+            "the first hex letter upper-cased",
+            with_letters_upper_cased(token, |index| index == 0),
+        ),
+        (
+            "the last hex letter upper-cased",
+            with_letters_upper_cased(token, |index| index + 1 == letters),
+        ),
+        (
+            "every other hex letter upper-cased",
+            with_letters_upper_cased(token, |index| index % 2 == 0),
+        ),
+    ]
+}
+
+/// RULE: a continuation token names a position only in the ONE spelling the listing that
+/// issued it wrote; any OTHER rendering of the same bytes — the hexadecimal digits of an
+/// issued token in another case — is a value no listing of this store ever handed out, so
+/// it is refused as bad input rather than served as the page those bytes spell.
+#[tokio::test]
+async fn a_respelling_of_an_issued_token_resumes_no_page() {
+    let emulator = Emulator::new();
+    let listings = paginated_listings(&emulator, "c").await;
+
+    for listing in &listings {
+        let operation = listing.operation;
+        // Two positions of the same listing — the boundary of its first page and of its
+        // second — because the rule is about the SPELLING of a token, not about how far
+        // into a walk it was issued.
+        let (status, first) = listing.page(&emulator, 1, None).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: a first page of one entry answered {status} {first:?}"
+        );
+        let first_token = issued_token(operation, &first);
+        let (status, second) = listing.page(&emulator, 1, Some(&first_token)).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: the token this listing issued answered {status} {second:?}"
+        );
+        let second_token = issued_token(operation, &second);
+        let positions = [
+            ("the first page's boundary", &first_token),
+            ("the second page's boundary", &second_token),
+        ];
+
+        for (position, token) in positions {
+            let cases = respellings(token);
+            assert!(
+                !cases.is_empty(),
+                "{operation}: case {position:?}: expected re-spellings of {token:?}"
+            );
+            for (case, respelt) in cases {
+                // Each row is the SAME bytes under a different string: what the listing
+                // refuses is the spelling, not a cursor changed on the way back.
+                assert_ne!(
+                    respelt, *token,
+                    "{operation}: case {case:?} at {position:?}: expected a spelling the \
+                     minter never writes"
+                );
+                assert_eq!(
+                    hex::decode(&respelt).ok(),
+                    hex::decode(token).ok(),
+                    "{operation}: case {case:?} at {position:?}: expected the issued \
+                     token's own bytes, got {respelt:?}"
+                );
+
+                let (status, body) = listing.page(&emulator, 1, Some(&respelt)).await;
+                assert_eq!(
+                    (status, body["Code"].as_str(), body["Message"].as_str()),
+                    (400, Some("BadRequest"), Some(UNISSUED_TOKEN_MESSAGE)),
+                    "{operation}: case {case:?} at {position:?}: expected a NextToken \
+                     spelled as this listing never issued it to be refused, got {status} \
+                     {body:?}"
+                );
+            }
+        }
+
+        // The refusals changed nothing: both tokens this listing really issued still
+        // resume it.
+        for (position, token) in positions {
+            let (status, resumed) = listing.page(&emulator, 1, Some(token)).await;
+            assert_eq!(
+                status, 200,
+                "{operation}: case {position:?}: after the refusals the issued token \
+                 answered {status} {resumed:?}"
+            );
+            assert_eq!(
+                listing.keys(&resumed).len(),
+                1,
+                "{operation}: case {position:?}: expected the issued token to still \
+                 resume one entry, got {resumed:?}"
+            );
+        }
+    }
+}
+
 /// RULE: a minted ARN carries the region the caller addressed, read from the request's
 /// SigV4 credential scope.
 #[tokio::test]

@@ -1313,8 +1313,17 @@ pub fn encode_page_token(token_key: &PageTokenKey, scope: &str, position: usize)
 /// Decode a `NextToken` issued for `scope` back into the position in the listing it
 /// resumes after; `None` when the token is not one this listing issued — a value that is
 /// not hex, one whose authenticator this store's key does not verify (a value a caller
-/// assembled, one another store minted, one changed on the way back), and one this store
-/// minted for a DIFFERENT listing.
+/// assembled, one another store minted, one changed on the way back), one this store
+/// minted for a DIFFERENT listing, and any RE-SPELLING of a token this listing issued.
+///
+/// A position is resolved only from the one string [`encode_page_token`] would itself
+/// write for it, which is the only spelling of that position this listing ever hands out.
+/// Reading the position back out of a value is not enough, because the readers this walks
+/// through each take spellings the minting side never writes: `::hex::decode` reads the
+/// upper-case and mixed-case hex digits `::hex::encode` never emits, and `usize`'s
+/// `FromStr` reads a leading `+` and any number of leading zeros. A value whose
+/// characters differ from the token this listing wrote is a value this listing did not
+/// issue, so it names no position rather than resuming the page the bytes behind it spell.
 pub fn decode_page_token(token_key: &PageTokenKey, scope: &str, token: &str) -> Option<usize> {
     let raw = ::hex::decode(token).ok()?;
     let decoded = token_key.cursor_of(&raw)?;
@@ -1327,7 +1336,8 @@ pub fn decode_page_token(token_key: &PageTokenKey, scope: &str, token: &str) -> 
     if token_scope != ::service_common::page_tokens::scope_digest(scope) {
         return None;
     }
-    position.parse::<usize>().ok()
+    let position = position.parse::<usize>().ok()?;
+    (encode_page_token(token_key, scope, position) == token).then_some(position)
 }
 
 /// One page of a key-ordered map: the entries after the `after` a previous page of this
