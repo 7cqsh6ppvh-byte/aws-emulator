@@ -834,6 +834,44 @@ pub fn addressed_resource(resource_arn: &str) -> Option<AddressedResource> {
     })
 }
 
+/// The most tags one resource of this service may carry.
+///
+/// The model's own bound: `TagList` (what `ListTagsForResource` reports a resource's tags
+/// in) and `NonEmptyTagList` (what a tag write takes) are both `len ..200`, so a resource
+/// holding more tags than this could not be reported at all. A write that would push the
+/// set past it is refused with `ServiceQuotaExceededException`/`TAGS_PER_RESOURCE`, which
+/// is also what bounds the tag plane's growth under a loop of tag writes.
+pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
+/// The tag set that results from ADDING `added` to `held`: the union keyed by `Key`, in
+/// which a key already held keeps its position and takes the added value.
+///
+/// Tag keys are unique per resource, so a write is add-or-overwrite by key rather than an
+/// append: this is where that reading of "adds or overwrites only the specified tags"
+/// lives, for every resource kind and every operation that writes tags.
+pub fn tags_with(held: &[Tag], added: &[Tag]) -> Vec<Tag> {
+    let mut result = held.to_vec();
+    for tag in added {
+        match result.iter_mut().find(|candidate| candidate.key == tag.key) {
+            Some(existing) => existing.value = tag.value.clone(),
+            None => result.push(tag.clone()),
+        }
+    }
+    result
+}
+
+/// The tag set that results from REMOVING the tags whose keys `removed` names from `held`,
+/// leaving every other tag as it was.
+///
+/// A key the resource does not carry removes nothing, which is why removal is stated as a
+/// filter rather than as a lookup that can fail.
+pub fn tags_without(held: &[Tag], removed: &[String]) -> Vec<Tag> {
+    held.iter()
+        .filter(|tag| !removed.contains(&tag.key))
+        .cloned()
+        .collect()
+}
+
 /// A message this emulator accepted for sending.
 #[derive(Debug, Clone)]
 pub struct SentMessage {
@@ -1093,6 +1131,53 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 .map(|record| record.tags.clone()),
             _ => None,
         }
+    }
+
+    /// The tag set of the resource one ARN of this service addresses, WRITABLE, or `None`
+    /// when this account holds no such resource.
+    ///
+    /// The write side of [`Self::tags_at`], resolving the ARN the same way, so a tag write
+    /// and a tag read always reach the same record. Private: a caller changes a tag set
+    /// through [`Self::set_tags_at`], which is the one place the whole set is replaced.
+    fn tags_at_mut(&mut self, resource_arn: &str) -> Option<&mut Vec<Tag>> {
+        let addressed = addressed_resource(resource_arn)?;
+        let id = addressed.resource_id.as_str();
+        match addressed.resource_type.as_str() {
+            "configuration-set" => self
+                .configuration_sets
+                .get_mut(id)
+                .map(|record| &mut record.tags),
+            "opt-out-list" => self.opt_out_lists.get_mut(id).map(|record| &mut record.tags),
+            "protect-configuration" => self
+                .protect_configurations
+                .get_mut(id)
+                .map(|record| &mut record.tags),
+            "phone-number" => self
+                .phone_numbers
+                .get_mut(id)
+                .map(|record| &mut record.tags),
+            "rcs-agent" => self.rcs_agents.get_mut(id).map(|record| &mut record.tags),
+            "registration" => self.registrations.get_mut(id).map(|record| &mut record.tags),
+            "registration-attachment" => self
+                .registration_attachments
+                .get_mut(id)
+                .map(|record| &mut record.tags),
+            _ => None,
+        }
+    }
+
+    /// Make `tags` the whole tag set of the resource one ARN of this service addresses,
+    /// answering the set as it reads afterwards, or `None` when this account holds no such
+    /// resource.
+    ///
+    /// The ONE way a tag set changes after the create that populated it, so every tag write
+    /// lands on the record [`Self::tags_at`] reads. WHICH set to write is decided by
+    /// [`tags_with`] (a tag add) and [`tags_without`] (a tag removal), so the set algebra is
+    /// stated once and this method only persists its result.
+    pub fn set_tags_at(&mut self, resource_arn: &str, tags: Vec<Tag>) -> Option<Vec<Tag>> {
+        let held = self.tags_at_mut(resource_arn)?;
+        *held = tags;
+        Some(held.clone())
     }
 
     /// Move every registration attachment whose upload is already DUE to

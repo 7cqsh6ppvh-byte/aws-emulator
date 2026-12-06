@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes the tags whose keys the request names from the tag set of the
+//! resource the ARN addresses, leaving the rest, so `ListTagsForResource` reports the
+//! remainder afterwards. A resource this account does not hold is a
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -73,6 +69,9 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+
+/// The input member a refused ARN names in `ValidationException$Fields`.
+const RESOURCE_ARN_FIELD: &str = "ResourceArn";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -146,18 +145,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(UntagResourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the resource store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // The tags are removed FROM a resource, so the ARN has to name one this account
+        // holds; an ARN whose resource field this service cannot read names no resource at
+        // all, which is its invalid-ARN refusal rather than a not-found.
+        let Some(addressed) = crate::state::addressed_resource(&input.resource_arn) else {
+            return Err(UntagResourceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::validation_error_message(
+                        "INVALID_ARN",
+                        RESOURCE_ARN_FIELD,
+                    )),
+                    reason: Some("INVALID_ARN".to_string()),
+                    fields: Some(vec![ValidationExceptionField {
+                        name: RESOURCE_ARN_FIELD.to_string(),
+                        message: "names no resource of this service".to_string(),
+                    }]),
+                },
+            )
+            .into());
+        };
+        let Some(held) = state.tags_at(&input.resource_arn) else {
+            return Err(resource_not_found(&addressed));
+        };
+
+        // Removal is by key: a key the resource does not carry removes nothing, which is a
+        // success rather than a refusal, and every other tag is left as it was.
+        let remaining = crate::state::tags_without(&held, &input.tag_keys);
+        if state
+            .set_tags_at(&input.resource_arn, remaining)
+            .is_none()
+        {
+            return Err(resource_not_found(&addressed));
+        }
+
+        // `UntagResourceResult` carries no members: what the removal did is observable
+        // through `ListTagsForResource`, which reads the record this just wrote.
+        Ok(UntagResourceOutput {})
     }
+}
+
+/// This service's not-found refusal for the resource an ARN addresses, which names it by
+/// the `ResourceType`/id pair every other not-found of this service names it by.
+fn resource_not_found(addressed: &crate::state::AddressedResource) -> UntagResourceError {
+    UntagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::resource_not_found_message(
+            &addressed.resource_type,
+            &addressed.resource_id,
+        )),
+        resource_type: Some(addressed.resource_type.clone()),
+        resource_id: Some(addressed.resource_id.clone()),
+    })
+    .into()
 }
