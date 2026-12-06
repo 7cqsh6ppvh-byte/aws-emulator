@@ -376,9 +376,16 @@ fn cursor_scope(region: &str, after: &str) -> String {
 ///
 /// A token this store minted for ANOTHER region's listing is rejected the same way: it
 /// names a position among that region's sets, which is not a position among these.
+///
+/// What is accepted is exactly what [`encode_token`] WRITES, character for character: the
+/// decoder's acceptance set is the minter's output set and nothing wider. Verifying the
+/// bytes alone is not that, because a rendering reads back more spellings than it emits —
+/// `hex::decode` reads the upper- and mixed-case digits `hex::encode` never writes — and
+/// every one of those is a string this service never handed out. So the cursor read back
+/// is re-minted and the result compared with the value as it arrived, which ties the two
+/// halves together whatever the rendering is.
 fn decode_token(key: &crate::state::PageTokenKey, region: &str, token: &str) -> Option<String> {
     let cursor = key.cursor_of(&hex::decode(token).ok()?)?;
-    cursor
-        .strip_prefix(&cursor_scope(region, ""))
-        .map(str::to_string)
+    let after = cursor.strip_prefix(&cursor_scope(region, ""))?;
+    (encode_token(key, region, after) == token).then(|| after.to_string())
 }

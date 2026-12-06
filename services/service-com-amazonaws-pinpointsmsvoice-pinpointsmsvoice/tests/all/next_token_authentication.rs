@@ -24,7 +24,12 @@ use service_common::page_tokens::{PageTokenKey, AUTHENTICATOR_BYTES};
 
 /// The sentence this service words for a `NextToken` its validation cannot use; the
 /// member name is the wire spelling, as pinned in `parameter_refusal_wording.rs`.
-const INVALID_NEXT_TOKEN: &str = "The following parameter is null, empty or invalid: ['nextToken']";
+///
+/// `pub(crate)` so the sibling suite that holds the service to the same refusal for a
+/// RESPELT token (`next_token_spelling`) asserts this one sentence rather than a second
+/// spelling of it.
+pub(crate) const INVALID_NEXT_TOKEN: &str =
+    "The following parameter is null, empty or invalid: ['nextToken']";
 
 /// The cursor prefixes a caller can assemble a token-shaped value from.
 ///
@@ -41,23 +46,28 @@ const ASSEMBLED_PREFIXES: &[&str] = &[
     "",
 ];
 
-/// The configuration sets every suite here stores, in listing order.
-const STORED_SETS: &[&str] = &["set-a", "set-b", "set-c", "set-d", "set-e"];
+/// The configuration sets every suite here stores, in listing order. `pub(crate)` with
+/// the harness below, which stores them.
+pub(crate) const STORED_SETS: &[&str] = &["set-a", "set-b", "set-c", "set-d", "set-e"];
 
 /// The emulator under test: the service mounted on the production router over one engine.
-struct Harness {
+///
+/// `pub(crate)` because the `NextToken` rules are asserted by more than one suite and they
+/// all drive the service through this one front door: a second copy of the harness would be
+/// a second definition of what "the emulator" is in these tests.
+pub(crate) struct Harness {
     router: MultiServiceRouter,
 }
 
 /// One HTTP answer: the status and the parsed JSON body (`Value::Null` when empty).
-struct Answer {
-    status: u16,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// The `__type` discriminator of a `restJson1` error envelope, or `""` on a success.
-    fn error_code(&self) -> &str {
+    pub(crate) fn error_code(&self) -> &str {
         self.body
             .get("__type")
             .and_then(Value::as_str)
@@ -68,7 +78,7 @@ impl Answer {
     ///
     /// Read under the wire spelling this service words its detail with
     /// (`crate::service::WIRE_DETAIL_MEMBER`, as pinned in `refusal_detail_member.rs`).
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         self.body
             .get("message")
             .and_then(Value::as_str)
@@ -76,7 +86,7 @@ impl Answer {
     }
 
     /// The `ConfigurationSets` member of a successful listing.
-    fn listed(&self) -> Vec<String> {
+    pub(crate) fn listed(&self) -> Vec<String> {
         self.body
             .get("ConfigurationSets")
             .and_then(Value::as_array)
@@ -90,7 +100,7 @@ impl Answer {
     }
 
     /// The `NextToken` the listing handed back, if any.
-    fn next_token(&self) -> Option<String> {
+    pub(crate) fn next_token(&self) -> Option<String> {
         self.body
             .get("NextToken")
             .and_then(Value::as_str)
@@ -100,7 +110,7 @@ impl Answer {
 
 impl Harness {
     /// A fresh emulator holding [`STORED_SETS`], each created over the wire.
-    async fn with_stored_sets() -> Self {
+    pub(crate) async fn with_stored_sets() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Unsigned requests: signature verification is the framework's own concern and is
@@ -159,7 +169,7 @@ impl Harness {
         .await
     }
 
-    async fn list_sets(&self, query: &str) -> Answer {
+    pub(crate) async fn list_sets(&self, query: &str) -> Answer {
         self.call(
             "GET",
             &format!("/v1/sms-voice/configuration-sets{query}"),
