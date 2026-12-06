@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // READ as a volume id is answered as malformed, and a readable one the bin does not
         // hold as not found.
         for volume_id in &requested_ids {
-            require_readable_volume_id(&store, volume_id)?;
+            require_readable_volume_id(volume_id)?;
             if !store.volumes_in_recycle_bin.contains_key(volume_id) {
                 return Err(invalid_volume_id_not_found(volume_id));
             }

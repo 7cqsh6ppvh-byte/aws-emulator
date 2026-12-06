@@ -10,11 +10,9 @@
 //! recorded call:
 //!
 //! 1. AN ID THIS SERVICE CANNOT READ IS A BAD ID, NOT A MISSING RESOURCE. A volume id is
-//!    `vol-` plus 8 or 17 lowercase hexadecimal digits, and the long form is an obfuscated
-//!    identifier the service decodes before it resolves anything; anything outside that —
-//!    including a long-form identifier the mint never handed out — is refused before any
-//!    lookup, and only an id it can read that the account holds no volume for is
-//!    `InvalidVolume.NotFound`.
+//!    `vol-` plus 8 or 17 lowercase hexadecimal digits, the long form led by `0` and never the
+//!    all-zero placeholder; anything outside that form is refused before any lookup, and every
+//!    id it can read that the account holds no volume for is `InvalidVolume.NotFound`.
 //! 2. WHICH bad-id code is a fact of the OPERATION, not of the id: one that resolves the
 //!    single volume it acts on (`CopyVolumes`) answers the resource-level
 //!    `InvalidVolumeID.Malformed`, while one whose id LIST is validated as a request
@@ -62,19 +60,19 @@ const PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// The volume ids the table below is written against.
 ///
-/// The first row is a long-form id whose obfuscated identifier the mint never handed out,
-/// so there is nothing to decode and it is refused on its form; the second is the retired
-/// SHORT form, which carries no identifier to decode and so is resolved and found missing.
+/// The first row is a long-form id of the printed form whose identifier this process's mint
+/// has not reached, so it is READ and resolved and found missing; the second is the retired
+/// SHORT form, which is resolved and found missing too.
 /// Every other row is outside the printed form, along a different way of being outside it: a
 /// suffix of neither published length, a non-hexadecimal digit, an upper-case digit, another
 /// resource's prefix and no prefix at all.
 fn volume_id_cases() -> Vec<VolumeIdCase> {
     vec![
         (
-            "a long id whose identifier the mint never handed out",
+            "a long id of the printed form the mint has not reached",
             "vol-04fd27e9e8a1b2c3d",
-            MALFORMED,
-            PARAMETER_VALUE,
+            NOT_FOUND,
+            NOT_FOUND,
         ),
         (
             "a short id nothing was created for",

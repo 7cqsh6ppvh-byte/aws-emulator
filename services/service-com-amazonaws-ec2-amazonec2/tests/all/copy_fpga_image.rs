@@ -6,13 +6,15 @@
 //! The rules under test are:
 //!
 //! 1. A SOURCE AFI THE COPY CANNOT RESOLVE IS TOLD APART BY WHAT IS WRONG WITH IT: a value
-//!    outside the printed form EC2 issues an AFI id in is 400
+//!    this service cannot READ as an AFI id — one outside the printed form EC2 issues an AFI
+//!    id in, and a long-form value no issue of this kind ever produced, EC2's long id form
+//!    being an obfuscated identifier the service decodes before any lookup — is 400
 //!    `InvalidFpgaImageID.Malformed` with the id kind's `Image ID '<id>' is invalid.`,
-//!    answered before anything is looked up, and an id INSIDE that form the account holds no
-//!    AFI under — a fabricated one, and the id of a copy the delete has removed, which rule 3
-//!    drives — is 400 `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`. The
-//!    DELETE, which decodes the id instead, answers the unreadable half for a long-form value
-//!    nothing was issued under.
+//!    answered before anything is looked up, and an id it CAN read that the account holds no
+//!    AFI under — the retired short form, and the id of a copy the delete has removed, which
+//!    rule 3 drives — is 400 `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`.
+//!    The DELETE of an AFI reads its id exactly this way, and the attribute RESET reads it by
+//!    the published form alone.
 //! 2. `SourceRegion` HAS TO NAME A REGION of the account's partition — "the Region that
 //!    contains the source AFI" — so a value that names none is refused with
 //!    `InvalidParameterValue` naming the value that is no Region's name.
@@ -22,8 +24,9 @@
 //!    ends `failed` on the clock, because no AFI of this store carries an FPGA bitstream,
 //!    so there is nothing for a copy to produce.
 //! 4. `DryRun` ASKS WHETHER THE CALLER MAY MAKE THE REQUEST, so it is answered 412
-//!    `DryRunOperation` once the request's own members have been read — including for a
-//!    source the store holds nothing for — and writes nothing.
+//!    `DryRunOperation` once the request's own members have been read and BEFORE the source id
+//!    is read back to an AFI — including for a source the store holds nothing for and one this
+//!    service cannot read at all — and writes nothing.
 //! 5. ONE `ClientToken` NAMES ONE AFI of the account: a replay reports the AFI that token
 //!    minted and mints nothing more, and a `CreateFpgaImage` carrying that token mints
 //!    nothing either — it is refused for the design checkpoint it cannot read — so the token
@@ -56,13 +59,19 @@ const DRY_RUN_STATUS: u16 = 412;
 /// all — the first half of the malformed-before-not-found pair.
 const UNREADABLE_SOURCE_CODE: &str = "InvalidFpgaImageID.Malformed";
 
-/// The answer the COPY has for an identifier of the form EC2 issues an AFI id in that names
-/// no stored AFI — a fabricated id of that form, and the id of a copy a delete has removed.
+/// The answer the COPY has for an identifier it READS that names no stored AFI — an id of the
+/// retired short form, and the id of a copy a delete has removed.
 const UNKNOWN_SOURCE_CODE: &str = "InvalidFpgaImageID.NotFound";
 
 /// A well-formed AFI id, in the long (17 hex digit) form EC2 mints today, that the account
-/// holds no AFI for.
+/// holds no AFI for and no mint of this store ever produced — so the operations that DECODE an
+/// AFI id cannot read it.
 const UNKNOWN_FPGA_IMAGE_ID: &str = "afi-0123456789abcdef0";
+
+/// A well-formed AFI id in EC2's retired SHORT (8 hex digit) form that the account holds no
+/// AFI for: the digits ARE the identifier in that form, so every operation READS it and reports
+/// the AFI missing.
+const UNKNOWN_SHORT_FPGA_IMAGE_ID: &str = "afi-01234567";
 
 /// A bucket name inside every one of Amazon S3's general-purpose naming rules, so a
 /// `CreateFpgaImage` that names it is refused for the object it cannot read rather than for
@@ -108,15 +117,16 @@ fn stored_afi_count(engine: &engine::InMemoryEngine) -> usize {
 // RULE 1: a source the copy cannot resolve
 // ---------------------------------------------------------------------------
 
-/// `(case, the id, the code the COPY answers it with, the code the operations that DECODE an
-/// AFI id of their own Region answer it with)`. The ids differ along prefix, suffix length and
-/// alphabet, and include both accepted id FORMS (8 and 17 hex digits): a value INSIDE one of
-/// those forms is one the copy can read, so it is not found, while every value outside them is
-/// unreadable for every operation.
+/// `(case, the id, the code the operations that read an AFI id by its published FORM alone
+/// answer it with, the code the operations that DECODE the identifier answer it with)`. The ids
+/// differ along prefix, suffix length and alphabet, and include both published id FORMS (8 and
+/// 17 hex digits): the copy of an AFI and the delete of one DECODE the id, so a hand-written
+/// LONG-form value is unreadable to them, while the SHORT form carries nothing to decode and is
+/// looked up by every one of them.
 fn unresolvable_source_rows() -> [(&'static str, &'static str, &'static str, &'static str); 9] {
     [
         (
-            "the long id form, which nothing is stored under",
+            "the long id form, which no issue of this kind produced",
             UNKNOWN_FPGA_IMAGE_ID,
             UNKNOWN_SOURCE_CODE,
             UNREADABLE_SOURCE_CODE,
@@ -184,13 +194,21 @@ fn expected_message(code: &str, fpga_image_id: &str) -> String {
 }
 
 /// Every source id `CopyFpgaImage` cannot resolve is refused by what is wrong with it —
-/// unreadable before any lookup, not found once the form is read — and nothing is stored by a
+/// unreadable before any lookup, not found once the id is read — and nothing is stored by a
 /// refusal.
+///
+/// The copy DECODES the identifier, so a hand-written long-form value is one it cannot read,
+/// while the short form carries nothing to decode and reaches the lookup.
 #[tokio::test]
 async fn a_source_the_copy_cannot_resolve_is_refused_by_the_id_kinds_pair() {
     let (router, engine) = emulator();
 
-    for (case, source_fpga_image_id, expected_code, _) in unresolvable_source_rows() {
+    for (case, source_fpga_image_id, read_code, decoded_code) in unresolvable_source_rows() {
+        let expected_code = if fpga_image_id_is_short_form(source_fpga_image_id) {
+            read_code
+        } else {
+            decoded_code
+        };
         let (status, body) = op(&router, "CopyFpgaImage", &copy_params(source_fpga_image_id)).await;
         assert_eq!(
             status, 400,
@@ -241,7 +259,7 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
              {catalog:?}"
         );
         let params = vec![
-            p("SourceFpgaImageId", UNKNOWN_FPGA_IMAGE_ID),
+            p("SourceFpgaImageId", UNKNOWN_SHORT_FPGA_IMAGE_ID),
             p("SourceRegion", source_region),
         ];
         let (status, body) = op(&router, "CopyFpgaImage", &params).await;
@@ -249,15 +267,15 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
         );
-        // The id is one of the form EC2 issues, so the copy can read it and reports the AFI
-        // as missing — whichever Region the request named it in.
+        // The id is one the copy can READ — the short form carries no identifier to decode —
+        // so it reports the AFI as missing, whichever Region the request named it in.
         assert_eq!(
             error_code(&body),
             UNKNOWN_SOURCE_CODE,
             "case {case:?}: expected {UNKNOWN_SOURCE_CODE}, got {body}"
         );
         let message = unescaped(&element(&body, "Message").unwrap_or_default());
-        let expected_message = format!("Image ID '{UNKNOWN_FPGA_IMAGE_ID}' not found.");
+        let expected_message = format!("Image ID '{UNKNOWN_SHORT_FPGA_IMAGE_ID}' not found.");
         assert_eq!(
             message, expected_message,
             "case {case:?}: expected the message {expected_message:?}, got {message:?}"
@@ -277,11 +295,11 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
     }
 }
 
-/// The reading is each operation's: the DELETE decodes EC2's obfuscated long identifier before
-/// it resolves anything, so it answers a hand-written long-form value as unreadable, while it
-/// reads the SHORT id form — which carries no obfuscation to decode — and so answers an
-/// unassigned short-form id exactly what the copy answers it. The RESET reads the id by its
-/// published form alone, so every value inside that form reaches its lookup.
+/// The reading is each operation's: the COPY and the DELETE decode EC2's obfuscated long
+/// identifier before they resolve anything, so they answer a hand-written long-form value as
+/// unreadable, while they read the SHORT id form — which carries no obfuscation to decode — and
+/// report the AFI missing. The RESET reads the id by its published form alone, so every value
+/// inside that form reaches its lookup.
 #[tokio::test]
 async fn resolving_an_afi_of_this_region_still_answers_malformed_before_not_found() {
     let (router, _engine) = emulator();
@@ -715,39 +733,61 @@ async fn a_copy_is_pending_and_then_fails_on_the_clock() {
 // RULE 4: DryRun
 // ---------------------------------------------------------------------------
 
-/// `DryRun` is answered once the request's own members have been read: a source the store
-/// holds nothing for is still 412, because the flag asks whether the CALLER MAY make the
-/// request — while a source id that is not an AFI id at all is a fact of the request itself
-/// and so is refused ahead of the flag. Either way nothing is written.
+/// `DryRun` is answered once the request's OWN members have been read and BEFORE the source id
+/// is read back to an AFI: a source the store holds nothing for is still 412, and so is one
+/// this service cannot read at all, because the flag asks whether the CALLER MAY make the
+/// request and a probe that makes none resolves no source. A member of the REQUEST that is
+/// wrong — a `SourceRegion` that names no Region — is still refused ahead of the flag. Either
+/// way nothing is written.
 #[tokio::test]
 async fn a_dry_run_copy_is_answered_before_the_source_is_resolved_and_writes_nothing() {
     let (router, engine) = emulator();
     let source = seed_source(&engine, "source-afi");
 
-    // `(case, the source id, the status, the code)`.
-    let rows: [(&str, &str, u16, &str); 3] = [
+    // `(case, the source id, the source Region, the status, the code)`.
+    let rows: [(&str, &str, &str, u16, &str); 5] = [
         (
             "a source the store holds",
             &source,
+            REGION,
             DRY_RUN_STATUS,
             "DryRunOperation",
         ),
         (
-            "a well-formed source the store holds nothing for",
+            "a readable source the store holds nothing for",
+            UNKNOWN_SHORT_FPGA_IMAGE_ID,
+            REGION,
+            DRY_RUN_STATUS,
+            "DryRunOperation",
+        ),
+        (
+            "a long-form source no issue of this kind produced",
             UNKNOWN_FPGA_IMAGE_ID,
+            REGION,
             DRY_RUN_STATUS,
             "DryRunOperation",
         ),
         (
             "a source that is not an AFI id at all",
             "not-an-afi-id",
+            REGION,
+            DRY_RUN_STATUS,
+            "DryRunOperation",
+        ),
+        (
+            "a SourceRegion that names no Region, which is a member of the request itself",
+            &source,
+            "not-a-region",
             400,
-            UNREADABLE_SOURCE_CODE,
+            "InvalidParameterValue",
         ),
     ];
 
-    for (case, source_fpga_image_id, expected_status, expected_code) in rows {
-        let mut params = copy_params(source_fpga_image_id);
+    for (case, source_fpga_image_id, source_region, expected_status, expected_code) in rows {
+        let mut params = vec![
+            p("SourceFpgaImageId", source_fpga_image_id),
+            p("SourceRegion", source_region),
+        ];
         params.push(p("DryRun", "true"));
         let (status, body) = op(&router, "CopyFpgaImage", &params).await;
         assert_eq!(

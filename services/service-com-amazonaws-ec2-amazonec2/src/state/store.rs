@@ -1549,8 +1549,7 @@ pub fn dhcp_options_id_is_well_formed(id: &str) -> bool {
 /// ([`invalid_dhcp_option_id_not_found`]) reachable.
 ///
 /// The ONE reading of a `DhcpOptionsId` an operation resolves to a set of this account, so the
-/// operations that act on one named options set cannot answer one value two ways — the same
-/// two clauses [`volume_id_is_readable`] states for a volume id.
+/// operations that act on one named options set cannot answer one value two ways.
 pub fn dhcp_options_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
     dhcp_options_id_is_well_formed(id) && !store.long_form_id_was_never_issued(id)
 }

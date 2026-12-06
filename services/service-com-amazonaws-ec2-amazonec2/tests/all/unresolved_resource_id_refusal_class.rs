@@ -11,13 +11,11 @@
 //! before EXISTENCE, so a client that branches on the not-found code to create what it is
 //! missing is never told instead that its id generation is broken.
 //!
-//! WHAT the service can read is a fact of each id KIND, recorded with it: an EBS volume id is
-//! read as the printed forms EC2 issues AND, because the long form is an obfuscated identifier
-//! the service decodes before it resolves anything, never a long-form identifier this store's
-//! mint has not reached (`ec2::state::volume_id_is_readable`), while a VPC endpoint id is read
-//! by its printed form alone. So the long-form rows below answer differently for the two kinds,
-//! each on that kind's own recorded refusals, and the retired SHORT form — which carries no
-//! identifier to decode — is read for a volume whatever the mint has reached.
+//! WHAT the service can read is a fact of each id KIND, recorded with it: an EBS volume id and
+//! a VPC endpoint id are both read by their printed form alone, so every value inside that form
+//! — a long-form id this store's own mint has not reached included — is looked up and reported
+//! absent, and only a value outside it is reported as one the service cannot resolve to an
+//! identifier.
 //!
 //! It is asserted here over two operations, because within one kind the rule is one rule and
 //! not either operation's own — and over both shapes the answer takes: `CreateSnapshot`, which
@@ -123,14 +121,14 @@ async fn create_snapshot_reports_an_issued_volume_id_absent_and_only_other_value
     // is unreadable.
     let rows: [(&str, Named, bool); 9] = [
         (
-            "a long-form identifier the mint never handed out",
+            "a long-form id of the printed form the mint has not reached",
             Named::Literal("vol-0123456789abcdef0"),
-            false,
+            true,
         ),
         (
-            "another long-form identifier the mint never handed out",
+            "another long-form id of the printed form the mint has not reached",
             Named::Literal("vol-0f0e0d0c0b0a09080"),
-            false,
+            true,
         ),
         (
             "a short id of the retired form naming no volume",

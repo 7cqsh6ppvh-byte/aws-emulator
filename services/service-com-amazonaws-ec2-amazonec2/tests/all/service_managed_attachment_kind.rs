@@ -6,8 +6,9 @@
 //! RULE: an interface attached to an INSTANCE of the account and one a service attached for a
 //! resource of its own (no instance holds it) are attachments of different kinds, and EC2
 //! prints them in different id forms — `eni-attach-…` for the first, `ela-attach-…` for the
-//! second. Both forms are ids EC2 issues, so a value of either is LOOKED UP rather than
-//! refused as malformed; but an attachment of the service-managed kind is not the account's to
+//! second. Both forms are ids EC2 issues, so a value of either that this service can READ is
+//! LOOKED UP rather than refused as malformed; but an attachment of the service-managed kind is
+//! not the account's to
 //! take down, so `DetachNetworkInterface` refuses it HTTP 400 `OperationNotPermitted` with the
 //! sentence naming the KIND the caller may not manage, and the attachment does not move.
 //!
@@ -252,9 +253,11 @@ async fn an_attachment_the_account_does_not_hold_is_refused_naming_its_kind() {
 /// refused with.
 type FormRow = (&'static str, String, &'static str);
 
-/// RULE: a value of EITHER printed attachment-id form that names no attachment of the account
-/// is looked up and answered `InvalidAttachmentID.NotFound`, while a value outside those forms
-/// is refused `InvalidNetworkInterfaceAttachmentId.Malformed` before anything is looked up.
+/// RULE: a value of EITHER printed attachment-id form that this service can READ and that
+/// names no attachment of the account is looked up and answered `InvalidAttachmentID.NotFound`,
+/// while a value it cannot read — one outside those forms, and a hand-written long-form
+/// identifier no mint of this store handed out — is refused
+/// `InvalidNetworkInterfaceAttachmentId.Malformed` before anything is looked up.
 #[tokio::test]
 async fn both_attachment_id_forms_are_looked_up_and_everything_else_is_malformed() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -262,9 +265,9 @@ async fn both_attachment_id_forms_are_looked_up_and_everything_else_is_malformed
     // The two widths EC2 issues ids in, for each of the two kinds, plus the forms around them.
     let rows: Vec<FormRow> = vec![
         (
-            "a service attachment id of the long form naming nothing",
+            "a service attachment id of a hand-written long form",
             format!("{SERVICE_ATTACHMENT_PREFIX}-0123456789abcdef0"),
-            INVALID_ATTACHMENT_ID_NOT_FOUND,
+            INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED,
         ),
         (
             "a service attachment id of the short form naming nothing",
@@ -272,9 +275,9 @@ async fn both_attachment_id_forms_are_looked_up_and_everything_else_is_malformed
             INVALID_ATTACHMENT_ID_NOT_FOUND,
         ),
         (
-            "an instance attachment id of the long form naming nothing",
+            "an instance attachment id of a hand-written long form",
             format!("{NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX}-0123456789abcdef0"),
-            INVALID_ATTACHMENT_ID_NOT_FOUND,
+            INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED,
         ),
         (
             "an instance attachment id of the short form naming nothing",

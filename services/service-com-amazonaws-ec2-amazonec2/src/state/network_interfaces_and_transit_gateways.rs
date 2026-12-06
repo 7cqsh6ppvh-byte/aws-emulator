@@ -623,32 +623,41 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Whether `attachment_id` is a network interface attachment id EC2 could have ISSUED,
     /// which is what an operation that resolves a `NetworkInterfaceAttachmentId` reads one as.
     ///
-    /// [`prefixed_id_is_well_formed`] under this resource's own
-    /// [`NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX`]: the printed id form — the prefix and
-    /// hexadecimal digits in one of the two widths EC2 issues ids in. A value of that form the
-    /// account holds no attachment under is LOOKED UP and answered
-    /// [`invalid_attachment_id_not_found`], in BOTH widths: the recorded contract of
-    /// `DetachNetworkInterface` answers [`INVALID_ATTACHMENT_ID_NOT_FOUND`] for a
-    /// hand-written long-form `eni-attach-…` id nothing is attached under, and the sentence
-    /// that refusal carries was recorded for a SHORT-form one whose leading digit is above
-    /// zero. That supersedes the earlier reading of this id kind, which refused both as
-    /// malformed on the strength of the mint's own counter. A caller cleaning up has to be
-    /// able to read "that attachment is gone" rather than "that is not an id" — the reading
-    /// the INTERFACE the attachment is of already takes
-    /// ([`invalid_network_interface_id_not_found`]'s callers) — and
-    /// [`INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED`] is left for a value outside the
-    /// form, which names no attachment that could ever have existed.
+    /// Two clauses, the same pair every id kind EC2 DECODES before it resolves anything is
+    /// read through:
+    ///
+    /// * the printed id form ([`prefixed_id_is_well_formed`]) under this resource's own
+    ///   [`NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX`] — the prefix and hexadecimal digits in one
+    ///   of the two widths EC2 issues ids in;
+    /// * the DECODE of a LONG-form value: EC2's long id form is an obfuscated identifier the
+    ///   service reads back before any lookup, so a long-form value whose identifier this
+    ///   service never issued names no attachment it could ever have held
+    ///   ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause
+    ///   and its reasoning live).
+    ///
+    /// The recorded contract of `DetachNetworkInterface` carries both halves: a hand-written
+    /// long-form `eni-attach-…` id — the `0123456789abcdef0` shape a probe reaches for — is
+    /// refused [`INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED`] before anything is looked
+    /// up, while an id this service DID hand out stays readable after the attachment is gone,
+    /// so a caller cleaning up still reads [`INVALID_ATTACHMENT_ID_NOT_FOUND`] — "that
+    /// attachment is gone" — for the attachment it took down itself. The retired SHORT form
+    /// carries no identifier to decode, so a short-form id nothing is attached under is
+    /// reported absent as well. Those two are what keep the not-found half reachable.
+    ///
     /// An id of the SERVICE-MANAGED kind
     /// ([`SERVICE_NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX`]) is one EC2 issues too, so it is
     /// well formed here as well: a caller that holds such an id — off an interface a service
     /// attached — is told that this is not an attachment it may manage rather than that the
     /// id it just read is not an id.
     pub fn network_interface_attachment_id_is_well_formed(&self, attachment_id: &str) -> bool {
-        prefixed_id_is_well_formed(NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX, attachment_id)
-            || prefixed_id_is_well_formed(
-                SERVICE_NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX,
-                attachment_id,
-            )
+        let printed = prefixed_id_is_well_formed(
+            NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX,
+            attachment_id,
+        ) || prefixed_id_is_well_formed(
+            SERVICE_NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX,
+            attachment_id,
+        );
+        printed && !self.long_form_id_was_never_issued(attachment_id)
     }
 
     /// The network interface the attachment `attachment_id` holds, or `None` when no interface

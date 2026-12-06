@@ -12,12 +12,12 @@
 //! operations that act on the AFI as a whole, and EC2's common malformed-id template naming
 //! the `fpga-image` resource type from the attribute reset. What a value
 //! INSIDE that printed form which the account holds no AFI under earns is the answering
-//! OPERATION's own refusal: the copy RESOLVES the source id it read and the reset reads the id
-//! by its FORM alone, so both answer `InvalidFpgaImageID.NotFound` for an id of the printed
-//! form nothing is stored under; the delete DECODES the identifier — EC2's long id form is an
-//! obfuscated identifier the service decodes — so a long-form value no issue of this kind ever
-//! produced earns that unreadable-id refusal from it, while the SHORT form, whose eight
-//! hexadecimal digits ARE the identifier, reaches the delete's lookup
+//! OPERATION's own refusal: the reset reads the id by its FORM alone, so it answers
+//! `InvalidFpgaImageID.NotFound` for an id of the printed form nothing is stored under; the
+//! copy and the delete DECODE the identifier — EC2's long id form is an obfuscated identifier
+//! the service decodes — so a long-form value no issue of this kind ever produced earns that
+//! unreadable-id refusal from them, while the SHORT form, whose eight hexadecimal digits ARE
+//! the identifier, reaches their lookup
 //! (`super::fpga_image_unresolvable_id_refusals` holds that per-operation table). The null
 //! (all-zero) id is outside the form because the mint counts from one, so no AFI can ever
 //! hold it.
@@ -67,8 +67,8 @@ const SOURCE_REGION: &str = REGION;
 /// The parameters each operation that resolves an AFI id is called with, for `fpga_image_id`.
 ///
 /// `CopyFpgaImage` is in the list because it takes an AFI id too — it reads the id of its
-/// SOURCE — and it reads it the same way: the form before anything is looked up, and then the
-/// identifier itself ([`unresolved_answer`]).
+/// SOURCE — and it reads it the same way the delete does: the form before anything is looked
+/// up, and then the identifier itself ([`unresolved_answer`]).
 fn resolver_params(action: &str, fpga_image_id: &str) -> Params {
     match action {
         "ResetFpgaImageAttribute" | "DescribeFpgaImageAttribute" => vec![
@@ -86,10 +86,10 @@ fn resolver_params(action: &str, fpga_image_id: &str) -> Params {
 /// The operations that resolve ONE named AFI: each judges the id's FORM before looking it up.
 ///
 /// What a value in the printed id form that the account holds no AFI under earns is
-/// [`unresolved_answer`]: the copy resolves the source id it read and the reset reads the id's
-/// form alone, so both answer a not-found refusal; the delete decodes the identifier before it
-/// resolves anything, so a hand-written LONG-form value earns the unreadable-id refusal from
-/// it, while it reaches its lookup for the SHORT form; and the attribute describe
+/// [`unresolved_answer`]: the reset reads the id's form alone, so it answers a not-found
+/// refusal; the copy and the delete decode the identifier before they resolve anything, so a
+/// hand-written LONG-form value earns the unreadable-id refusal from them, while it reaches
+/// their lookup for the SHORT form; and the attribute describe
 /// REPORTS on the id it was given, answering the not-found code with EC2's common missing-id
 /// sentence. What an
 /// id the service DID issue that names no stored AFI earns is [`absent_answer`].
@@ -125,15 +125,15 @@ fn unresolved_answer(action: &str, fpga_image_id: &str) -> (&'static str, String
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("The fpga-image ID '{fpga_image_id}' does not exist"),
         ),
-        // The copy RESOLVES the id it read and the reset reads its FORM alone, so a value of
-        // the printed form the account holds no AFI under names a resource that is missing
-        // rather than an id they cannot read — and so does the short form to the delete, which
-        // has nothing to decode in it.
-        "CopyFpgaImage" | "ResetFpgaImageAttribute" => (
+        // The attribute RESET reads the id by its FORM alone, so a value inside that form the
+        // account holds no AFI under names a resource that is missing rather than an id it
+        // cannot read — and so does the short form to the copy and the delete, which have
+        // nothing to decode in it.
+        "ResetFpgaImageAttribute" => (
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("Image ID '{fpga_image_id}' not found."),
         ),
-        "DeleteFpgaImage" if short_form => (
+        "DeleteFpgaImage" | "CopyFpgaImage" if short_form => (
             INVALID_FPGA_IMAGE_ID_NOT_FOUND,
             format!("Image ID '{fpga_image_id}' not found."),
         ),

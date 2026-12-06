@@ -12,7 +12,14 @@
 //! WITH a value removes it only when the stored value is that value (an empty one
 //! included); a request that names no tag at all removes every tag of the resource except
 //! the Amazon Web Services-generated ones. A key the resource does not carry removes
-//! nothing, so the call is idempotent.
+//! nothing, so the call is idempotent — and so is a resource the account does not hold:
+//! "deletes the specified set of tags from the specified set of resources" leaves nothing to
+//! delete for an id that names no resource, so this call does not require the resources it
+//! names to EXIST and answers such a request 200 with nothing removed, where `CreateTags`,
+//! which has to write the tag onto a resource, refuses the same id. Only a value that is no
+//! resource id of a kind the tag plane reads AND names no resource of the account is refused
+//! ([`crate::state::tagging_resource_id_reads_as_an_id`] is that one reading, shared with
+//! `CreateTags` so neither reads a value the other does not), with EC2's `InvalidID`.
 //!
 //! ## Shape of an operation
 //!
@@ -164,8 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            deduplicate_ids, require_service_state, untaggable_resource_id, validate_tag_size,
-            MAX_RESOURCE_IDS, MAX_TAGS_PER_DELETE_REQUEST, RESERVED_TAG_PREFIX,
+            deduplicate_ids, require_service_state, tagging_resource_id_reads_as_an_id,
+            validate_tag_size, MAX_RESOURCE_IDS, MAX_TAGS_PER_DELETE_REQUEST,
+            RESERVED_TAG_PREFIX,
         };
 
         let _ = ctx;
@@ -252,19 +260,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One resource is untagged once however many times the request names it.
         let resource_ids = deduplicate_ids(&input.resources);
 
-        // Every id is resolved BEFORE a single tag is removed: a request naming one id
-        // this account holds no resource for leaves the tags of the others alone.
+        // Every id is read BEFORE a single tag is removed, so a request carrying a value that
+        // is no id leaves the tags of the others alone. What is read is the VALUE and not the
+        // account's resources: "deletes the specified set of tags from the specified set of
+        // resources" leaves nothing to delete for an id that names no resource the account
+        // holds — a resource it has since removed included — so such an id removes nothing
+        // and is not refused, which is what makes a teardown that runs twice idempotent.
+        // `CreateTags` has to write its tags onto a resource, so it keeps resolving the ids it
+        // is given; this call only has rows to take away.
         for resource_id in &resource_ids {
-            if store.resource_tags_mut(resource_id).is_none() {
-                // The id names no resource this account holds: the refusal is the one the
-                // KIND the id names answers for a resource that does not exist.
-                return Err(untaggable_resource_id(resource_id));
+            // The id question first, which the store is not needed for and which both tagging
+            // calls read the one way ([`crate::state::tagging_resource_id_reads_as_an_id`]).
+            if tagging_resource_id_reads_as_an_id(resource_id) {
+                continue;
             }
+            // A value the tag plane does not read as an id of a KIND may still be one this
+            // store holds a resource under, and a resource that is there is one this call has
+            // tags to take away from.
+            if store.resource_tags_mut(resource_id).is_some() {
+                continue;
+            }
+            // Neither: the value is no resource id the tag plane reads and the account holds
+            // nothing under it, which is EC2's `InvalidID` — "the specified ID for the resource
+            // you are trying to tag is not valid" — rather than a resource that is missing.
+            return Err(Scaffolded::invalid_id(resource_id));
         }
 
-        // DryRun sits AFTER every id has been resolved and BEFORE the first write: the
-        // flag asks whether the request would have succeeded, so one naming a resource
-        // that does not exist is refused with that reason instead. The checks above only
+        // DryRun sits AFTER every id has been read and BEFORE the first write: the
+        // flag asks whether the request would have succeeded, so one carrying a value that is
+        // no id is refused with that reason instead. The checks above only
         // read state.
         if input.dry_run == Some(true) {
             return Err(Scaffolded::dry_run_operation());

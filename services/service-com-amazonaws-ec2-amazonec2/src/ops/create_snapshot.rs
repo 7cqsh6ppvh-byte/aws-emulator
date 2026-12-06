@@ -432,22 +432,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// WHICH value is unreadable is a fact of the SERVICE rather than of this handler, so the
 /// question is asked through the crate's one reader of a `VolumeId`
-/// ([`crate::state::volume_id_is_readable`] — the printed forms EC2 ISSUES, and, because the
-/// long form is an obfuscated identifier the service decodes before it resolves anything,
-/// never a long-form identifier this store's mint has not reached). An operation that acts on
-/// one named volume cannot read one value two ways:
+/// ([`crate::state::volume_id_is_well_formed`] — the printed forms EC2 ISSUES, and nothing
+/// beyond them). An operation that acts on one named volume cannot read one value two ways:
 ///
 /// * a value this service cannot read is refused BEFORE any lookup — HTTP 400
 ///   [`crate::state::INVALID_VOLUME_ID_MALFORMED`], in this operation's own parameter-layer
-///   wording ([`unresolvable_source_volume_id`]), which is the half of the rule the recorded
-///   behavioral unit `ec2.op-contract-create-snapshot` carries;
+///   wording ([`unresolvable_source_volume_id`]);
 /// * a value it CAN read that the account holds no volume for — a volume the account DELETED,
-///   and an id of the retired short form nothing was ever created under — is reported
+///   an id of the retired short form nothing was ever created under, and a long-form id of the
+///   printed form this process's own mint never handed out — is reported
 ///   `InvalidVolume.NotFound` by [`crate::state::require_held_volume`], the one writer of that
 ///   refusal, so a snapshot flow that tolerates a deleted volume sees the not-found code
-///   rather than a client-side input defect. That is the half the recorded wire unit
-///   `ec2-ebs-volume-delete-and-snapshot-not-found` carries (a volume of the account deleted,
-///   then snapshotted by that same id).
+///   rather than a client-side input defect. That is the half the recorded wire units
+///   `ec2-ebs-volume-delete-and-snapshot-not-found` (a volume of the account deleted, then
+///   snapshotted by that same id) and `ec2-volume-snapshot-copy-lifecycle` (a long-form volume
+///   id of the printed form the account holds no volume under) carry.
 ///
 /// What is this OPERATION's own is only the WORDING of the unreadable half
 /// ([`unresolvable_source_volume_id`]), not which values fall in it.
@@ -458,7 +457,7 @@ fn require_source_volume<'store, E>(
     store: &'store crate::state::ComAmazonawsEc2Amazonec2State,
     volume_id: &str,
 ) -> Result<&'store crate::state::VolumeRecord, crate::scaffolded::Scaffolded<E>> {
-    if !crate::state::volume_id_is_readable(store, volume_id) {
+    if !crate::state::volume_id_is_well_formed(volume_id) {
         return Err(unresolvable_source_volume_id(volume_id));
     }
     crate::state::require_held_volume(store, volume_id)

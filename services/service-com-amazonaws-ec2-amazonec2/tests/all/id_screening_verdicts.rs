@@ -10,11 +10,13 @@
 //! The rule under test, one level above any one operation: an operation that screens a
 //! resource id asks the FORM question BEFORE the EXISTENCE question. A value the service
 //! cannot READ as an id of the kind the member names — a value outside the two printed
-//! forms, and a long-form value whose obfuscated identifier this service never issued, which
-//! there is nothing to decode — is refused before any lookup with the malformed code and
-//! sentence that id kind and that operation carry; only a value it CAN read, which resolves
-//! to nothing, is refused with the not-found code and sentence. The retired SHORT form
-//! carries no identifier to decode, so it is always looked up.
+//! forms, and, for the kinds whose long-form identifier the service DECODES before it
+//! resolves anything, a long-form value it never issued — is refused before any lookup with
+//! the malformed code and sentence that id kind and that operation carry; only a value it CAN
+//! read, which resolves to nothing, is refused with the not-found code and sentence. The
+//! retired SHORT form carries no identifier to decode, so it is always looked up, and a kind
+//! read by its PRINTED form alone — the EBS volume's, on its own recorded refusals — looks up
+//! every value of that form.
 //!
 //! The table spans what the rule generalises over: five id KINDS (a VPC, an EBS volume, an
 //! AMI and an EC2 instance, plus a customer-owned address pool whose refusals are shaped
@@ -115,6 +117,12 @@ struct Screen {
     not_found_code: &'static str,
     /// The sentence of the EXISTENCE half.
     not_found_message: Sentence,
+    /// Whether this id KIND is one the service DECODES a long-form identifier of before it
+    /// resolves anything, so a long-form value no mint of this store ever handed out is
+    /// unreadable rather than merely absent. A fact of the kind, recorded with it: the EBS
+    /// volume kind is read by its printed form alone, so every value of that form reaches the
+    /// lookup.
+    decodes_long_identifiers: bool,
 }
 
 /// Every screen the rule is asked of.
@@ -129,6 +137,7 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The vpc ID '{id}' is malformed"),
             not_found_code: "InvalidVpcID.NotFound",
             not_found_message: |id| format!("The vpc ID '{id}' does not exist"),
+            decodes_long_identifiers: true,
         },
         Screen {
             case: "CopyVolumes' SourceVolumeId",
@@ -139,6 +148,7 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The volume ID '{id}' is malformed"),
             not_found_code: "InvalidVolume.NotFound",
             not_found_message: |id| format!("The volume '{id}' does not exist."),
+            decodes_long_identifiers: false,
         },
         // The same rule at the PARAMETER layer: this operation validates its id LIST as a
         // request parameter, so the FORM half names the parameter and the form it expected.
@@ -153,6 +163,7 @@ fn screens() -> Vec<Screen> {
             },
             not_found_code: "InvalidVolume.NotFound",
             not_found_message: |id| format!("The volume '{id}' does not exist."),
+            decodes_long_identifiers: false,
         },
         Screen {
             case: "GetImageAncestry's ImageId",
@@ -163,6 +174,7 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The image ID '{id}' is malformed"),
             not_found_code: "InvalidAMIID.NotFound",
             not_found_message: |id| format!("The image id '[{id}]' does not exist"),
+            decodes_long_identifiers: true,
         },
         Screen {
             case: "CreateStoreImageTask's ImageId",
@@ -173,6 +185,7 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The image ID '{id}' is malformed"),
             not_found_code: "InvalidAMIID.NotFound",
             not_found_message: |id| format!("The image id '[{id}]' does not exist"),
+            decodes_long_identifiers: true,
         },
         Screen {
             case: "AssociateIamInstanceProfile's InstanceId",
@@ -188,14 +201,16 @@ fn screens() -> Vec<Screen> {
             malformed_message: |id| format!("The instance ID '{id}' is malformed"),
             not_found_code: "InvalidInstanceID.NotFound",
             not_found_message: |id| format!("The instance ID '{id}' does not exist"),
+            decodes_long_identifiers: true,
         },
     ]
 }
 
 /// RULE: every screen answers the FORM half for a value it cannot read as an id of its kind
-/// — a long-form identifier the mint never handed out, a digit count outside both published
-/// forms, and a value that is no id at all — and the EXISTENCE half for the retired short
-/// form, which carries no identifier to decode and so is looked up.
+/// — a digit count outside both published forms, a value that is no id at all, and, for the
+/// kinds that DECODE a long-form identifier, one the mint never handed out — and the
+/// EXISTENCE half for every value it can read, which here is the retired short form and, for
+/// a kind read by its printed form alone, a long-form value the mint has not reached.
 #[tokio::test]
 async fn every_id_screen_answers_the_half_of_the_rule_its_value_is_due() {
     let (router, engine) = emulator();
@@ -214,7 +229,7 @@ async fn every_id_screen_answers_the_half_of_the_rule_its_value_is_due() {
             (
                 "a long-form identifier the mint never handed out".to_string(),
                 never_issued(&engine, prefix),
-                false,
+                !screen.decodes_long_identifiers,
             ),
             (
                 "a digit count outside both published forms".to_string(),

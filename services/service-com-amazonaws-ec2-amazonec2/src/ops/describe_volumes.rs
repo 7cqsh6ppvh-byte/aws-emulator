@@ -162,7 +162,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             invalid_id_parameter_value, invalid_volume_id_not_found,
-            require_page_cursor, require_service_state, volume_id_is_readable,
+            require_page_cursor, require_service_state, volume_id_is_well_formed,
             max_results_below_published_minimum, CompiledFilter,
             MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, VOLUME_ID_PREFIX,
@@ -277,14 +277,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `InvalidVolume.NotFound`, which is for an id EC2 CAN read that the account holds no
         // volume for.
         //
-        // The reading is the service's own ([`crate::state::volume_id_is_readable`]): the
-        // printed form EC2 issues, plus the decode it makes of a long-form id before it
-        // resolves anything, so the `vol-0123456789abcdef0` shape documentation examples and
-        // hand-written probes reach for — an identifier this service never issued — is a
-        // parameter EC2 cannot read rather than a volume it cannot find.
+        // The reading is the volume id kind's own
+        // ([`crate::state::volume_id_is_well_formed`]): the printed form EC2 issues and nothing
+        // beyond it, so every entry inside that form is LOOKED UP — a value the account holds
+        // no volume for is a volume EC2 cannot find rather than a parameter it cannot read.
         if let Some(malformed) = requested_ids
             .iter()
-            .find(|volume_id| !volume_id_is_readable(&store, volume_id))
+            .find(|volume_id| !volume_id_is_well_formed(volume_id))
         {
             return Err(invalid_id_parameter_value(
                 VOLUME_IDS_PARAMETER,

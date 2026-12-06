@@ -11,9 +11,11 @@
 //!    reads back through the resource's OWN describe and through `DescribeTags` under the
 //!    kind's `ResourceType`. `DeleteTags` removes from the same resource, so the two calls
 //!    resolve exactly the same ids;
-//! 2. a WELL-FORMED id of such a kind that names no resource is refused with that kind's own
-//!    not-found refusal — the same one every other operation of the resource answers for the
-//!    id — and `InvalidID` is reserved for a value that is no EC2 resource id at all.
+//! 2. a WELL-FORMED id of such a kind that names no resource is refused by `CreateTags`, which
+//!    has to write its tags onto the resource, with that kind's own not-found refusal — the
+//!    same one every other operation of the resource answers for the id — while `DeleteTags`
+//!    has nothing to remove and is served; `InvalidID` is reserved for a value that is no EC2
+//!    resource id at all, which both calls refuse.
 //!
 //! The rows of each table are distinct inputs along what the rule generalises over: which
 //! kind of resource the id names, how that kind's store keeps the resource's tags, and what
@@ -359,15 +361,16 @@ async fn tags_round_trip_through_every_taggable_resource_kind() {
 }
 
 /// Rule 2: an id of a kind this service publishes that names no resource is refused with
-/// that kind's own not-found refusal, by both tagging calls, and nothing of the request is
-/// written.
+/// that kind's own not-found refusal by `CreateTags`, which has to write its tags ONTO the
+/// resource, while `DeleteTags` has nothing to remove and is served — and nothing of either
+/// request is written.
 #[tokio::test]
 async fn an_id_naming_no_resource_is_refused_with_its_kinds_not_found() {
     for kind in &KINDS {
         for action in ["CreateTags", "DeleteTags"] {
             let case = format!("{}: {action} on an id that names nothing", kind.name);
             let router = emulator();
-            // A resource of the kind EXISTS, so the refusal below is about the id the
+            // A resource of the kind EXISTS, so the answer below is about the id the
             // request named rather than about the store holding no resource of its kind.
             let existing = create_resource(&router, &case, kind.name).await;
             assert_ne!(
@@ -382,18 +385,23 @@ async fn an_id_naming_no_resource_is_refused_with_its_kinds_not_found() {
                 &tagging(kind.absent_id, &[("env", "prod")]),
             )
             .await;
+            let expected = if action == "CreateTags" {
+                (400, kind.absent_code.to_string())
+            } else {
+                (200, String::new())
+            };
             assert_eq!(
                 (status, error_code(&body)),
-                (400, kind.absent_code.to_string()),
-                "case {case:?}: expected {} for {}, got {status}: {body}",
-                kind.absent_code,
+                expected,
+                "case {case:?}: expected {expected:?} for {}, got {status}: {body}",
                 kind.absent_id
             );
 
             let reported = described_tags(&router, &case, kind, &existing).await;
             assert!(
                 reported.is_empty(),
-                "case {case:?}: a refused {action} must write nothing, got {reported:?}"
+                "case {case:?}: a {action} naming another id must write nothing, got \
+                 {reported:?}"
             );
         }
     }

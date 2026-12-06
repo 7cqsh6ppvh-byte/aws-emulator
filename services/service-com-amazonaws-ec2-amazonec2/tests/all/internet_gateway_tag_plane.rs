@@ -17,12 +17,14 @@
 //!    naming keys removes only those — answering the same 200 `<return>true</return>`
 //!    envelope, and only the gateway the request names changes.
 //! 3. An internet-gateway id this account holds no gateway for — one `DeleteInternetGateway`
-//!    removed, or one the service never minted — is refused by BOTH tagging calls, and the
-//!    one a delete removed is refused by `DescribeInternetGateways` too, with the gateway
+//!    removed, or one the service never minted — is refused by `CreateTags`, which has to
+//!    write its tags onto the gateway, and the one a delete removed is refused by
+//!    `DescribeInternetGateways` too, with the gateway
 //!    kind's own `InvalidInternetGatewayID.NotFound` (EC2 API "Error codes") and the sentence
 //!    `The internetGateway ID '<id>' does not exist`, built from the id the request carried —
-//!    whatever that id spells, so the envelope carrying it stays well-formed XML; nothing of
-//!    the refused request is written.
+//!    whatever that id spells, so the envelope carrying it stays well-formed XML. `DeleteTags`
+//!    has nothing to remove for such an id and is served; nothing of either request is
+//!    written.
 //!
 //! Each table row is a distinct input along what those rules generalise over — how many tags
 //! a request carries and what they spell, whether the gateway is attached to a VPC, whether
@@ -469,9 +471,10 @@ enum Absent {
     NeverMinted(&'static str),
 }
 
-/// RULE 3: an internet-gateway id naming no gateway of the account is refused by both tagging
-/// calls and by the gateway's own describe, with the gateway kind's not-found refusal, and
-/// nothing of the refused request is written.
+/// RULE 3: an internet-gateway id naming no gateway of the account is refused by `CreateTags`
+/// and by the gateway's own describe, with the gateway kind's not-found refusal, while
+/// `DeleteTags` — which has nothing to remove — is served, and nothing of either request is
+/// written.
 #[tokio::test]
 async fn an_internet_gateway_id_naming_nothing_is_refused_by_the_whole_tag_plane() {
     let absent_ids: [Absent; 3] = [
@@ -524,23 +527,35 @@ async fn an_internet_gateway_id_naming_nothing_is_refused_by_the_whole_tag_plane
                 _ => tagging(&absent_id, &[("env", "prod")]),
             };
             let (status, body) = call(&router, action, &params).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400 for {absent_id}, got {status} with body {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                NOT_FOUND_CODE,
-                "case {case:?}: expected {NOT_FOUND_CODE} for {absent_id}, got body {body}"
-            );
-            assert_eq!(
-                error_message(&body),
-                format!("The internetGateway ID '{absent_id}' does not exist"),
-                "case {case:?}: expected EC2's wording for an unresolvable gateway id, got body \
-                 {body}"
-            );
+            if action == "DeleteTags" {
+                // "Deletes the specified set of tags from the specified set of resources":
+                // there is nothing to remove for a gateway the account does not hold, so the
+                // delete is served rather than refused.
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected DeleteTags to be served for {absent_id}, got \
+                     {status} with body {body}"
+                );
+            } else {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400 for {absent_id}, got {status} with body \
+                     {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    NOT_FOUND_CODE,
+                    "case {case:?}: expected {NOT_FOUND_CODE} for {absent_id}, got body {body}"
+                );
+                assert_eq!(
+                    error_message(&body),
+                    format!("The internetGateway ID '{absent_id}' does not exist"),
+                    "case {case:?}: expected EC2's wording for an unresolvable gateway id, got \
+                     body {body}"
+                );
+            }
 
-            // The refused call wrote nothing: the gateway the account does hold keeps exactly
+            // The call wrote nothing: the gateway the account does hold keeps exactly
             // the tag its create assigned, and the deleted gateway's tags are gone from the
             // tag report.
             let held = gateway_tags(&router, &case, &held_id).await;

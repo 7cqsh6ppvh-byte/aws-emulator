@@ -1118,9 +1118,20 @@ impl ComAmazonawsEc2Amazonec2State {
     /// `false` for both: it adds the decode clause to an id reader rather than replacing the
     /// reader's own question about the printed form.
     ///
-    /// The ONE definition of that clause, shared by every id kind whose screen asks it, the
-    /// way [`Self::id_was_issued`] is the one definition of the stricter question that also
-    /// holds the printed form to the issued long form.
+    /// The ONE definition of that clause, and the ONE place the per-kind question is settled:
+    /// a kind reads this clause when its OWN recorded refusals answer `Invalid<Kind>.Malformed`
+    /// for a hand-written long-form value — the network interface ATTACHMENT id
+    /// ([`ComAmazonawsEc2Amazonec2State::network_interface_attachment_id_is_well_formed`]) and
+    /// the Amazon FPGA Image id ([`fpga_image_id_is_readable`]) do, each citing the recording
+    /// beside it — and reads the printed form alone when they answer the resource's
+    /// `Invalid<Kind>.NotFound` for the same shape, which is what the EBS volume id's
+    /// recordings show ([`volume_id_is_well_formed`]). Nothing here generalises one kind's
+    /// evidence onto another, and the counter this clause reads is reachable in practice only
+    /// through an id this service ISSUED, which is what keeps the not-found half of a kind that
+    /// reads it reachable at all.
+    ///
+    /// It is the sibling of [`Self::id_was_issued`], the stricter question that also holds the
+    /// printed form to the issued long form.
     pub fn long_form_id_was_never_issued(&self, id: &str) -> bool {
         long_form_identifier(id).is_some_and(|identifier| identifier > u128::from(self.id_counter))
     }

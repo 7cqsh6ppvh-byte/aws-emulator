@@ -385,8 +385,9 @@ async fn what_a_delete_retains_is_charged_and_capped() {
     );
 }
 
-/// A tagging call naming a rule a delete orphaned is refused as not found: the rule is gone,
-/// so the surviving tag record is reported and nothing more.
+/// A tagging WRITE naming a rule a delete orphaned is refused as not found, while a tag
+/// DELETE naming it is served: the rule is gone, so there is nothing to write onto and nothing
+/// to remove, and the surviving tag record is reported and nothing more.
 #[tokio::test]
 async fn an_orphaned_rule_id_names_no_rule_a_tagging_call_can_reach() {
     let case = "an orphaned rule id resolves to no rule";
@@ -420,6 +421,16 @@ async fn an_orphaned_rule_id_names_no_rule_a_tagging_call_can_reach() {
             ],
         )
         .await;
+        if action == "DeleteTags" {
+            // "Deletes the specified set of tags from the specified set of resources": the
+            // rule is gone, so this call has nothing to remove and is served.
+            assert_eq!(
+                status, 200,
+                "case {case:?}: {what} naming the orphaned rule {rule_id} has nothing to \
+                 remove and must be served, got {status} with body {body}"
+            );
+            continue;
+        }
         assert_eq!(
             status, 400,
             "case {case:?}: {what} naming the orphaned rule {rule_id} must be refused, got \
@@ -433,8 +444,8 @@ async fn an_orphaned_rule_id_names_no_rule_a_tagging_call_can_reach() {
         );
     }
 
-    // The report still carries what was written before the delete, unchanged by the refused
-    // calls above.
+    // The report still carries what was written before the delete, unchanged by the calls
+    // above.
     let actual = reported_tags(&router, case, &rule_id).await;
     assert_eq!(
         actual,

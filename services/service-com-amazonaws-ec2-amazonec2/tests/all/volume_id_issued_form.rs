@@ -15,19 +15,17 @@
 //! id EC2 could never have issued.
 //!
 //! What it can read is the two forms EC2 has published — 8 or 17 lowercase hexadecimal digits
-//! — with the long one led by `0` (it carries 68 digits' worth of a 64-bit identifier),
-//! never the all-zero placeholder no mint can reach, and, because the long form is an
-//! OBFUSCATED identifier the service decodes before it resolves anything, never a long-form
-//! identifier this service's mint has not reached
-//! (`ec2::state::volume_id_is_readable`). The table below therefore spans that class
+//! — with the long one led by `0` (it carries 68 digits' worth of a 64-bit identifier) and
+//! never the all-zero placeholder no mint can reach
+//! (`ec2::state::volume_id_is_well_formed`). The table below therefore spans that class
 //! rather than one recorded id: each way a value can fall outside it (a leading digit
 //! above zero, every digit above zero, the placeholder, a non-hexadecimal digit, a digit
-//! count between the two forms, another resource kind's prefix, upper case, a long-form
-//! identifier the mint never handed out) beside the way it can fall inside it and still name
-//! nothing (the retired short form) — and the volume the account really holds, so every row
-//! is about the id it names rather than about an empty store. The not-found half for an id
-//! the mint DID hand out is asserted in [`super::id_screening_verdicts`], which drives a
-//! created-then-deleted volume through it.
+//! count between the two forms, another resource kind's prefix, upper case) beside the ways it
+//! can fall inside it and still name nothing (the retired short form, and a long-form
+//! identifier this process's own mint has not reached) — and the volume the account really
+//! holds, so every row is about the id it names rather than about an empty store. The
+//! not-found half for an id the mint DID hand out is asserted in
+//! [`super::id_screening_verdicts`], which drives a created-then-deleted volume through it.
 //!
 //! Every row is asked of SEVERAL operations, because the reading belongs to the service and
 //! not to one handler: `ModifyVolumeAttribute`, `DescribeVolumeAttribute`, `EnableVolumeIO`,
@@ -71,8 +69,8 @@ enum Unreadable {
     IdClasses(&'static str),
     /// `EnableVolumeIO`'s own pair: it reads the id SPACE as a request parameter, so a value
     /// outside that space is `InvalidParameterValue` and a value INSIDE it that names no
-    /// volume — the placeholder and the identifiers the mint never reached included — is the
-    /// internal error this operation answers that cause with.
+    /// volume — the placeholder included — is the internal error this operation answers that
+    /// cause with.
     ParameterThenInternalError,
 }
 
@@ -224,9 +222,10 @@ fn rows(held: &str) -> Vec<Row> {
             Class::Malformed,
         ),
         owned(
-            "a long-form identifier the mint never handed out, so there is nothing to decode",
+            "a long-form id of the printed form this process's mint has not reached, which \
+             a caller may still hold from a volume the account held before",
             "vol-00000000000000999".to_string(),
-            Class::Malformed,
+            Class::NotFound,
         ),
         owned(
             "an id inside the retired short form nothing was created for",

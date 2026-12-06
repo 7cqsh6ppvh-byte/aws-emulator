@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resolved the way every operation of this crate resolves a `VolumeId` — a
             // malformed id before an unknown one.
             FailoverSubject::Volume(volume_id) => {
-                require_readable_volume_id(&store, volume_id)?;
+                require_readable_volume_id(volume_id)?;
                 let volume = crate::state::require_held_volume(&store, volume_id)?;
                 // "Initiates a failover for a single Multi-Availability Zone (Multi-AZ) EBS
                 // volume" (`FailoverVolumes`): a volume with no standby replica has none to

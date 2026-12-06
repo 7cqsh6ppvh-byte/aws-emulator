@@ -38,9 +38,10 @@
 //!    member, and an id in a form EC2 does issue is the path's own
 //!    `InvalidNetworkInsightsPathId.NotFound` — which is also what the describes, which SELECT
 //!    paths by a list of ids at the request boundary, keep for every value.
-//! 6. AN ATTACHMENT ID OF THE PRINTED ID FORM IS LOOKED UP: one that names no attachment is
-//!    `InvalidAttachmentID.NotFound`, so a caller cleaning up reads "already detached", and
-//!    only a value OUTSIDE that form is
+//! 6. AN ATTACHMENT ID THIS SERVICE CAN READ IS LOOKED UP: one that names no attachment is
+//!    `InvalidAttachmentID.NotFound`, so a caller cleaning up an attachment it made itself
+//!    reads "already detached", and a value it cannot read — one outside the printed form, and
+//!    a hand-written long-form identifier no mint of this store handed out — is
 //!    `InvalidNetworkInterfaceAttachmentId.Malformed`.
 //!
 //! Every instance type here comes from the modelled `InstanceType` catalog
@@ -1151,15 +1152,19 @@ async fn the_start_of_an_analysis_refuses_a_path_id_by_the_form_of_the_id() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE 6: an attachment id of the form EC2 issues
+// RULE 6: an attachment id this service can READ
 // ---------------------------------------------------------------------------
 
-/// RULE 6: a `NetworkInterfaceAttachmentId` of the PRINTED id form is LOOKED UP, so one that
+/// RULE 6: a `NetworkInterfaceAttachmentId` this service can READ is LOOKED UP, so one that
 /// names no attachment of the account is `InvalidAttachmentID.NotFound` — which is what a
-/// caller cleaning up reads as "already detached" — while a value outside that form names no
-/// attachment that could ever have existed and is refused as malformed before any lookup.
+/// caller cleaning up an attachment it made itself reads as "already detached" — while a value
+/// it cannot read names no attachment that could ever have existed and is refused as malformed
+/// before any lookup. EC2's LONG id form is an obfuscated identifier decoded ahead of the
+/// lookup, so a hand-written long-form value no mint of this store handed out is in the second
+/// class, where the retired SHORT form and the all-zero placeholder are in the first.
 ///
-/// The rows differ in the id's payload and width and in how a value falls outside the form.
+/// The rows differ in the id's payload and width and in how a value fails to be one this
+/// service can read.
 #[tokio::test]
 async fn an_attachment_id_of_the_issued_form_is_looked_up_rather_than_called_malformed() {
     let (router, _engine) = emulator();
@@ -1167,19 +1172,19 @@ async fn an_attachment_id_of_the_issued_form_is_looked_up_rather_than_called_mal
     // (case, the attachment id, the code EC2 answers)
     let cases = [
         (
-            "a long id naming no attachment",
+            "a hand-written long id no mint of this store handed out",
             "eni-attach-0123456789abcdef0",
-            INVALID_ATTACHMENT_ID_NOT_FOUND,
+            INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED,
         ),
         (
-            "another long-form payload",
+            "another hand-written long-form payload",
             "eni-attach-0fedcba987654321f",
-            INVALID_ATTACHMENT_ID_NOT_FOUND,
+            INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED,
         ),
         (
             "a leading digit above zero",
             "eni-attach-1234567890abcdef0",
-            INVALID_ATTACHMENT_ID_NOT_FOUND,
+            INVALID_NETWORK_INTERFACE_ATTACHMENT_ID_MALFORMED,
         ),
         (
             "the all-zero placeholder",

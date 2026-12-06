@@ -184,11 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A value this service cannot READ as a volume id names no volume in any account,
             // so it is refused BEFORE the store is asked about it — the ordering
             // `require_volume` keeps, spelled out here because the state check below needs the
-            // record mutably. The reading is the store's own
-            // ([`crate::state::require_readable_volume_id`]), because EC2 decodes a long-form
-            // id before it resolves anything and only this service knows which identifiers it
-            // ever issued.
-            require_readable_volume_id(&store, &input.volume_id)?;
+            // record mutably. The reading is the volume id kind's own
+            // ([`crate::state::require_readable_volume_id`]): the printed form EC2 issues, so
+            // every value inside it reaches the lookup below.
+            require_readable_volume_id(&input.volume_id)?;
 
             // "Deletes the specified EBS volume": a volume id this account holds no volume for
             // is a refusal, not a no-op — a caller that deletes twice has to be able to tell

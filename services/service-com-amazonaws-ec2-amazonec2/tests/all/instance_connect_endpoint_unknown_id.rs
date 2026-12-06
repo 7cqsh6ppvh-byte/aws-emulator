@@ -11,7 +11,7 @@
 //! Endpoint there are two such sentences, and which one an operation answers is a fact of that
 //! operation rather than of the id:
 //!
-//! * the delete, the describe and the tag plane name the resource by the display name AWS
+//! * the delete, the describe and `CreateTags` name the resource by the display name AWS
 //!   publishes it under, state the id UNQUOTED and follow the verdict with the remedy: `The
 //!   Instance Connect Endpoint <id> does not exist. Add an existing Instance Connect Endpoint
 //!   ID and retry your request.`;
@@ -23,8 +23,10 @@
 //! and the CODE is one for every operation.
 //!
 //! The rows differ along what the rule generalises over: WHICH operation names the id (the
-//! modify, the delete, the describe and the tag plane, which refuses an id of this kind through
-//! the same seam), WHICH id form it names (the short and the long id form EC2 issues), and what
+//! modify, the delete, the describe and the tag WRITE, which refuses an id of this kind through
+//! the same seam — `DeleteTags` is not among them, having nothing to remove for a resource the
+//! account does not hold), WHICH id form it names (the short and the long id form EC2 issues),
+//! and what
 //! else the request carries. The per-resource half of the rule is covered beside this by every
 //! other suite that asserts one of these refusals; this suite is about the WORDINGS.
 
@@ -97,11 +99,6 @@ fn naming(id: &str) -> Vec<Asked> {
         ),
         (
             "CreateTags",
-            tagging(id, &[("Name", "a tag for an endpoint that does not exist")]),
-            display_name_sentence as Sentence,
-        ),
-        (
-            "DeleteTags",
             tagging(id, &[("Name", "a tag for an endpoint that does not exist")]),
             display_name_sentence as Sentence,
         ),

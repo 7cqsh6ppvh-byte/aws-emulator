@@ -39,8 +39,11 @@ use super::volume_lifecycle::{p, past_the_transition, zone_name, REGION};
 
 /// A volume id of the long form this service mints that no volume of the account carries, and
 /// whose identifier this store's mint has never reached — the `vol-0123456789abcdef0` shape a
-/// hand-written probe reaches for, which EC2 cannot decode back to any volume.
-const UNREADABLE_VOLUME_ID: &str = "vol-0123456789abcdef0";
+/// hand-written probe reaches for. It is INSIDE the printed form EC2 issues, so the service
+/// reads it and reports the volume absent: the recorded wire unit
+/// `ec2-volume-snapshot-copy-lifecycle` carries exactly that answer for a long-form volume id
+/// the account holds no volume under.
+const ABSENT_LONG_VOLUME_ID: &str = "vol-0123456789abcdef0";
 
 /// One `action` call signed for the Region the suite works in.
 async fn op(
@@ -217,15 +220,15 @@ async fn a_snapshot_reports_the_volume_it_was_taken_of() {
 /// `InvalidVolume.NotFound` with the sentence naming the volume absent — and nothing is stored
 /// either way.
 ///
-/// The recorded wire unit `ec2-ebs-volume-delete-and-snapshot-not-found` (a volume of the
-/// account deleted, then snapshotted by that same id) carries the not-found half; the recorded
-/// behavioral unit `ec2.op-contract-create-snapshot` carries the parameter-layer refusal for a
-/// value this service cannot read.
+/// The recorded wire units `ec2-ebs-volume-delete-and-snapshot-not-found` (a volume of the
+/// account deleted, then snapshotted by that same id) and `ec2-volume-snapshot-copy-lifecycle`
+/// (a long-form volume id the account holds no volume under) carry the not-found half; the
+/// parameter-layer refusal is for a value this service cannot read at all.
 ///
 /// The rows span both id forms EC2 has issued (8 and 17 hexadecimal digits), the all-zero
-/// placeholder, a long form whose leading digit no issued id carries, a long-form identifier
-/// the mint never handed out, values outside that form, and the id of another kind of
-/// resource.
+/// placeholder, a long form whose leading digit no issued id carries, a long-form id of the
+/// printed form the mint has not reached, values outside that form, and the id of another kind
+/// of resource.
 #[tokio::test]
 async fn a_volume_id_this_operation_cannot_resolve_is_refused_by_form_then_existence() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -242,10 +245,14 @@ async fn a_volume_id_this_operation_cannot_resolve_is_refused_by_form_then_exist
     );
 
     // The ids this service CAN read that name no volume of the account: reported absent.
-    let absent: [(&str, &str); 2] = [
+    let absent: [(&str, &str); 3] = [
         (
             "a long id this service issued whose volume is gone",
             &withdrawn,
+        ),
+        (
+            "a long id of the printed form the mint has not reached",
+            ABSENT_LONG_VOLUME_ID,
         ),
         ("a short id naming no volume", "vol-1a2b3c4d"),
     ];
@@ -270,7 +277,7 @@ async fn a_volume_id_this_operation_cannot_resolve_is_refused_by_form_then_exist
 
     // The values this service cannot READ: refused before any lookup, in the parameter
     // layer's own wording.
-    let unreadable: [(&str, &str); 8] = [
+    let unreadable: [(&str, &str); 7] = [
         (
             "the all-zero placeholder no mint can issue",
             "vol-00000000000000000",
@@ -278,10 +285,6 @@ async fn a_volume_id_this_operation_cannot_resolve_is_refused_by_form_then_exist
         (
             "a long form whose leading digit no issued id carries",
             "vol-10000000000000001",
-        ),
-        (
-            "a long-form identifier the mint never handed out",
-            UNREADABLE_VOLUME_ID,
         ),
         ("a value that is not a volume id at all", "not-a-volume"),
         ("the prefix with no digits", "vol-"),

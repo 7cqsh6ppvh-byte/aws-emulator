@@ -7,10 +7,12 @@
 //! The rule under test: reading an id's SYNTAX and LOOKING that id UP are separate steps. A
 //! value in a form EC2 ISSUES ids of a kind it publishes in — the kind's prefix, a `-`, and
 //! either 8 hexadecimal digits or 17 of them behind a leading `0` — that this account holds no
-//! resource for is refused with THAT KIND's own `Invalid<Kind>.NotFound` code and that kind's
-//! not-found sentence, naming the id the request carried; whether the resource never existed or
-//! existed and was deleted makes no difference, because both are "no such resource". Only a
-//! value OUTSIDE that form is an id the call cannot read at all, which is the malformed-id
+//! resource for is refused by `CreateTags`, which has to write its tags ONTO a resource, with
+//! THAT KIND's own `Invalid<Kind>.NotFound` code and that kind's not-found sentence, naming the
+//! id the request carried; whether the resource never existed or existed and was deleted makes
+//! no difference, because both are "no such resource". `DeleteTags` has nothing to remove for
+//! such an id, so it is SERVED. Only a
+//! value OUTSIDE that form is an id neither call can read at all, which is the malformed-id
 //! refusal `InvalidID` / "The ID '<value>' is not valid".
 //!
 //! A client keys its teardown verification, its idempotent deletes and its drift detection on
@@ -34,9 +36,14 @@ const REGION: &str = "us-west-2";
 const TAG: [(&str, &str); 1] = [("env", "prod")];
 
 /// The tagging operations that resolve a resource id without being told its kind. Both reach
-/// the ONE id-resolution step, so every row below is asked of both: neither may read an id a
-/// way the other does not.
+/// the ONE id-READING step, so every value outside the published id form is asked of both:
+/// neither may read an id a way the other does not. Which of them requires the resource to
+/// EXIST is a fact of the operation: a write has to have a resource to write onto, where a
+/// delete of a tag that is not there has nothing to remove.
 const TAGGING_OPERATIONS: [&str; 2] = ["CreateTags", "DeleteTags"];
+
+/// The tagging operation that RESOLVES the resource it is given, because it writes onto it.
+const RESOLVING_TAGGING_OPERATIONS: [&str; 1] = ["CreateTags"];
 
 /// The refusal a tagging call must answer for one resource id: the HTTP status, the error code
 /// and the message, with the id the REQUEST named interpolated into it.
@@ -53,13 +60,22 @@ struct Refusal {
 
 /// Drive `resource_id` through both tagging operations and assert the refusal.
 async fn assert_refused(router: &MultiServiceRouter, expected: &Refusal) {
+    assert_refused_by(router, &TAGGING_OPERATIONS, expected).await;
+}
+
+/// Drive `resource_id` through each of `actions` and assert the refusal.
+async fn assert_refused_by(
+    router: &MultiServiceRouter,
+    actions: &[&str],
+    expected: &Refusal,
+) {
     let Refusal {
         case,
         resource_id,
         code,
         message,
     } = expected;
-    for action in TAGGING_OPERATIONS {
+    for action in actions {
         let (status, body) = call(router, REGION, action, &tagging(resource_id, &TAG)).await;
         assert_eq!(
             status, 400,
@@ -82,9 +98,25 @@ async fn assert_refused(router: &MultiServiceRouter, expected: &Refusal) {
     }
 }
 
-/// An id that READS as one of a published kind but names no resource of the account is that
-/// kind's own not-found refusal, for every kind the tag plane resolves and in BOTH published id
-/// forms.
+/// `DeleteTags` names the same resource id and is SERVED: "deletes the specified set of tags
+/// from the specified set of resources" leaves nothing to remove for an id that names no
+/// resource the account holds, so the delete does not require the resource to exist.
+async fn assert_delete_tags_serves(
+    router: &MultiServiceRouter,
+    case: &str,
+    resource_id: &str,
+) {
+    let (status, body) = call(router, REGION, "DeleteTags", &tagging(resource_id, &TAG)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DeleteTags for {resource_id} has nothing to remove and must be served, \
+         got {status}: {body}"
+    );
+}
+
+/// An id that READS as one of a published kind but names no resource of the account is
+/// `CreateTags`' own not-found refusal for that kind, for every kind the tag plane resolves and
+/// in BOTH published id forms — while `DeleteTags`, which has nothing to remove, is served.
 ///
 /// The kinds and their sentences are the ones `crate::state::untaggable_resource_id` catalogues
 /// — each kind's `Invalid<Kind>.NotFound` refusal in `crate::state`, the same one that kind's
@@ -192,8 +224,9 @@ async fn an_unknown_but_well_formed_id_is_refused_as_its_kinds_not_found() {
     // whichever row asked for it.
     let router = emulator();
     for (case, resource_id, code, before, after) in rows {
-        assert_refused(
+        assert_refused_by(
             &router,
+            &RESOLVING_TAGGING_OPERATIONS,
             &Refusal {
                 case,
                 resource_id: resource_id.to_string(),
@@ -202,6 +235,7 @@ async fn an_unknown_but_well_formed_id_is_refused_as_its_kinds_not_found() {
             },
         )
         .await;
+        assert_delete_tags_serves(&router, case, resource_id).await;
     }
 }
 
@@ -274,10 +308,11 @@ async fn a_value_outside_the_published_id_form_is_refused_as_an_unreadable_id() 
 }
 
 /// The rule where the issue meets it: a resource this account CREATED and then DELETED is no
-/// different from one that never existed — tagging it answers the kind's own not-found refusal,
-/// not the malformed-id one, so a client can prove a destroyed estate is gone.
+/// different from one that never existed — `CreateTags` answers the kind's own not-found
+/// refusal, not the malformed-id one, so a client can prove a destroyed estate is gone, and
+/// `DeleteTags` is served, because the tags it was asked to remove are gone with the resource.
 ///
-/// Each row creates the resource, tags it while it exists (so the refusal below is about the
+/// Each row creates the resource, tags it while it exists (so the answers below are about the
 /// resource being gone rather than about the request), deletes it through the delete EC2
 /// publishes for the kind, and then asks both tagging calls for it again.
 #[tokio::test]
@@ -364,8 +399,9 @@ async fn a_resource_the_account_deleted_is_tagged_with_its_kinds_not_found() {
             "case {case:?}: {delete} for {resource_id} must succeed, got {status}: {body}"
         );
 
-        assert_refused(
+        assert_refused_by(
             &router,
+            &RESOLVING_TAGGING_OPERATIONS,
             &Refusal {
                 case,
                 resource_id: resource_id.clone(),
@@ -374,6 +410,7 @@ async fn a_resource_the_account_deleted_is_tagged_with_its_kinds_not_found() {
             },
         )
         .await;
+        assert_delete_tags_serves(&router, case, &resource_id).await;
 
         // The resource is gone, so the tag plane reports nothing for its id either: the
         // refusal above is the account holding no such resource, not a tag left behind.

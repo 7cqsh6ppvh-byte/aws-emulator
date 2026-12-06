@@ -242,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             availability_zones_in_region, baseline_volume_iops, invalid_volume_id_not_found,
             modify_volume_unreadable_id, multi_az_configuration_requested, provisions_throughput,
             request_region, require_service_state, system_time_to_date_time,
-            volume_id_is_readable, volume_iops_range, volume_size_range, volume_standby_zones,
+            volume_id_is_well_formed, volume_iops_range, volume_size_range, volume_standby_zones,
             volume_types_phrase,
         };
 
@@ -258,9 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // malformed id before an unknown one, the way the service orders the two. The FORM
         // question is answered in the words THIS operation's validator words it with
         // ([`crate::state::modify_volume_unreadable_id`]), which names the member as a
-        // parameter; what counts as unreadable is the volume surface's own reading
-        // ([`crate::state::volume_id_is_readable`]), so no operation reads an id differently.
-        if !volume_id_is_readable(&store, &input.volume_id) {
+        // parameter; what counts as unreadable is the volume id kind's own reading
+        // ([`crate::state::volume_id_is_well_formed`]), so no operation reads an id
+        // differently.
+        if !volume_id_is_well_formed(&input.volume_id) {
             return Err(modify_volume_unreadable_id(&input.volume_id));
         }
         let volume_id = input.volume_id.clone();

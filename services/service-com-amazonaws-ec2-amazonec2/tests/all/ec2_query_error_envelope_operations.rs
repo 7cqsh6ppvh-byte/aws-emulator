@@ -72,11 +72,10 @@ fn unknown_id(prefix: &str) -> String {
 
 /// A VOLUME id this service can READ that no volume of this store has.
 ///
-/// A volume id is read against the issued form plus the DECODE of a long-form identifier
-/// (`ec2::state::volume_id_is_readable`): the long form is an obfuscated identifier, so one
-/// the mint never handed out is a value EC2 cannot read at all, as the all-zero placeholder
-/// [`UNKNOWN_SUFFIX`] is. The retired SHORT form carries no identifier to decode, so it
-/// names a volume the account does not hold.
+/// A volume id is read against the printed form EC2 issues alone
+/// (`ec2::state::volume_id_is_well_formed`), which the all-zero placeholder [`UNKNOWN_SUFFIX`]
+/// falls outside of, so this names a volume the account does not hold in the retired SHORT
+/// form.
 fn unknown_volume_id() -> String {
     format!("{}-00000999", ec2::state::VOLUME_ID_PREFIX)
 }

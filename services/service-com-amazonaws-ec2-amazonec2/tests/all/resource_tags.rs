@@ -14,9 +14,11 @@
 //! 2. that holds for a resource of ANY kind this service stores tags for — the tag
 //!    operations resolve a resource id without being told its kind — and a resource tagged
 //!    through `CreateTags` reads back through that kind's own describe;
-//! 3. a request naming an id this account holds no resource for, or a tag key the service
-//!    will not act on, is refused with EC2's own error code and removes NOTHING, and a
-//!    `DryRun` reports the outcome without removing anything either.
+//! 3. a request naming a value that is no resource id of a taggable kind at all, or a tag key
+//!    the service will not act on, is refused with EC2's own error code and removes NOTHING,
+//!    and a `DryRun` reports the outcome without removing anything either. An id that names no
+//!    resource the account HOLDS is not refused: there is nothing to remove, which
+//!    [`super::delete_tags_absent_resources`] drives.
 //!
 //! The rows of each table are distinct inputs along what the rule generalises over: which
 //! form the selector takes, how many tags it names, which kind of resource holds them, and
@@ -406,50 +408,25 @@ async fn delete_tags_untags_every_resource_the_request_names() {
 
 /// Rule 3: what `DeleteTags` refuses, with the code EC2 answers — and every refusal leaves
 /// the tags of the resource the request named exactly as they were.
+///
+/// A resource the account does not HOLD is not among them: removing a tag that is not there
+/// leaves nothing to remove, so such a request is served (the sibling test below drives that
+/// half), and only a value that is no resource id of a taggable kind at all is refused.
 #[tokio::test]
 async fn delete_tags_refuses_an_unresolvable_id_or_an_unactionable_key() {
     // `(case, the parameters beyond the resource id, the id to name, the status, the code)`
-    let rows: [(&str, Params, Option<&str>, u16, &str); 11] = [
+    let rows: [(&str, Params, Option<&str>, u16, &str); 7] = [
         (
-            "a well-formed instance id nothing was launched for",
-            tag_fields(&[("env", None)]),
-            Some("i-00000000000000999"),
-            400,
-            "InvalidInstanceID.NotFound",
-        ),
-        (
-            // An Elastic IP allocation is a taggable resource whose own not-found refusal
-            // this crate does not word for a tagging call, so an `eipalloc-` id nothing holds
-            // is still refused as an id the tagging calls cannot resolve.
+            // An Elastic IP allocation is a taggable resource whose own not-found refusal this
+            // crate words for no tagging call, so the tag plane reads an `eipalloc-` id as no
+            // id of a kind it knows — which is why both calls refuse it rather than reporting
+            // the allocation missing (`crate::state::tagging_resource_id_reads_as_an_id` names
+            // that gap).
             "an allocation id this account does not hold",
             tag_fields(&[("env", None)]),
             Some("eipalloc-00000000000000999"),
             400,
             "InvalidID",
-        ),
-        (
-            // A well-formed id of a kind EC2 publishes names a resource that does not exist,
-            // which is that kind's own not-found refusal — the same one every other
-            // operation of the resource answers for the id.
-            "a VPC id this account does not hold",
-            tag_fields(&[("env", None)]),
-            Some("vpc-00000000000000999"),
-            400,
-            "InvalidVpcID.NotFound",
-        ),
-        (
-            "a subnet id this account does not hold",
-            tag_fields(&[("env", None)]),
-            Some("subnet-00000000000000999"),
-            400,
-            "InvalidSubnetID.NotFound",
-        ),
-        (
-            "a security group id this account does not hold",
-            tag_fields(&[("env", None)]),
-            Some("sg-00000000000000999"),
-            400,
-            "InvalidGroup.NotFound",
         ),
         (
             // Not a well-formed id of any kind: `InvalidID` is what the tagging calls answer
@@ -539,11 +516,11 @@ async fn delete_tags_refuses_an_unresolvable_id_or_an_unactionable_key() {
     }
 }
 
-/// Rule 3 over a batch: a request naming one id the account holds no resource for removes
+/// Rule 3 over a batch: a request naming one value the tag plane reads as no id removes
 /// nothing at all, not even from the ids beside it that do resolve.
 #[tokio::test]
 async fn one_unresolvable_id_leaves_every_other_resource_tagged() {
-    let case = "a batch with one unknown id";
+    let case = "a batch with one value that is no id of a kind the tag plane reads";
     let router = emulator();
     let first = create_resource(&router, case, "elastic-ip").await;
     tag_resource(&router, case, "elastic-ip", &first).await;

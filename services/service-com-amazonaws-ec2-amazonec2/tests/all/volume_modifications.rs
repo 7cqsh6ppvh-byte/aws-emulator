@@ -423,14 +423,14 @@ async fn one_unmodified_volume_refuses_a_request_that_names_several() {
 async fn an_unresolvable_volume_id_is_refused_before_its_modification() {
     let (router, _engine) = super::ec2_query::emulator();
 
-    // Every row is a different way of being unresolvable: the short id form for the unknown
-    // case, and for the malformed case a long-form identifier the mint never handed out, a
-    // wrong prefix, a wrong length, non-hex digits, upper-case hex and no prefix at all.
+    // Every row is a different way of being unresolvable: the two published id forms for the
+    // unknown case, and for the malformed case a wrong prefix, a wrong length, non-hex digits,
+    // upper-case hex and no prefix at all.
     for (case, volume_id, expected) in [
         (
-            "a long-form identifier the mint never handed out",
+            "a long id of the printed form the mint has not reached",
             "vol-0123456789abcdef0",
-            INVALID_VOLUME_ID_MALFORMED,
+            INVALID_VOLUME_ID_NOT_FOUND,
         ),
         ("unknown, short form", "vol-0123abcd", INVALID_VOLUME_ID_NOT_FOUND),
         ("another resource's id", "i-0123456789abcdef0", INVALID_VOLUME_ID_MALFORMED),
@@ -1734,9 +1734,9 @@ mod modify_volume {
     async fn an_unresolvable_volume_id_is_refused() {
         let rows: [(&str, &str, &str); 4] = [
             (
-                "a long-form identifier the mint never handed out",
+                "a long id of the printed form the mint has not reached",
                 "vol-0123456789abcdef0",
-                "InvalidVolumeID.Malformed",
+                "InvalidVolume.NotFound",
             ),
             (
                 "a readable id no volume has (the retired short form)",

@@ -1103,8 +1103,8 @@ pub const MODIFY_VOLUME_ID_PARAMETER: &str = "VOLUME";
 /// space. One of the two sentences this crate answers that code with — the operations whose
 /// subject is the volume itself answer [`malformed_volume_id_message`] — and which one an
 /// operation answers is a fact of that operation, recorded by its caller. What it is answered
-/// FOR is the volume surface's one reading either way ([`volume_id_is_readable`]), so no two
-/// operations disagree about which values are refused.
+/// FOR is the volume id kind's one reading either way ([`volume_id_is_well_formed`]), so no
+/// two operations disagree about which values are refused.
 pub fn modify_volume_unreadable_id<E>(volume_id: &str) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(
         INVALID_VOLUME_ID_MALFORMED,
@@ -1187,6 +1187,16 @@ pub const VOLUME_IDS_PARAMETER: &str = "volumes";
 /// WHICH bad-id code that is belongs to the OPERATION, not to this reader: see
 /// [`invalid_id_parameter_value`].
 ///
+/// It is the printed form and NOTHING beyond it that decides whether this service can read a
+/// volume id, which is what the recorded refusals of THIS id kind carry: a `vol-` id of the
+/// printed long form the account holds no volume under is answered `InvalidVolume.NotFound`
+/// with `The volume '<id>' does not exist.` — by the snapshot a volume is taken into and by
+/// the copy of one alike — whether or not this process's own mint ever handed that identifier
+/// out. Which of the two readings a kind takes is recorded WITH that kind rather than argued
+/// from first principles here: the kinds whose recordings show the stricter one add the decode
+/// clause ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause
+/// and the kinds that read it live), and this kind's recordings show this one.
+///
 /// The rule itself is [`issued_id_is_well_formed`] — the reading `DescribeVolumes` already
 /// holds its `VolumeIds` entries to, and the one every resource kind recorded refusing a
 /// long-form id outside the issued form shares — so the form is defined in exactly one
@@ -1225,7 +1235,7 @@ pub fn require_known_volume<E>(
 }
 
 /// The ONE definition of how this service resolves a volume id a request named: an id it
-/// cannot READ as a volume id ([`volume_id_is_readable`]) is answered as malformed, and a
+/// cannot READ as a volume id ([`volume_id_is_well_formed`]) is answered as malformed, and a
 /// readable one this account holds no volume for as not found — the way the service orders
 /// the two, the FORM question before the EXISTENCE question. Each half has one body: the form
 /// one [`require_readable_volume_id`], the existence one [`require_held_volume`] (where the
@@ -1234,7 +1244,7 @@ pub fn require_volume<'store, E>(
     store: &'store ComAmazonawsEc2Amazonec2State,
     volume_id: &str,
 ) -> Result<&'store VolumeRecord, crate::scaffolded::Scaffolded<E>> {
-    require_readable_volume_id(store, volume_id)?;
+    require_readable_volume_id(volume_id)?;
     require_held_volume(store, volume_id)
 }
 
@@ -1245,7 +1255,7 @@ pub fn require_volume_mut<'store, E>(
 ) -> Result<&'store mut VolumeRecord, crate::scaffolded::Scaffolded<E>> {
     // The malformed half of the rule first, shared with `require_volume` rather than
     // repeated, because the mutable borrow of the store cannot be taken before it.
-    require_readable_volume_id(store, volume_id)?;
+    require_readable_volume_id(volume_id)?;
     let now = Instant::now();
     store
         .volumes
@@ -1254,41 +1264,12 @@ pub fn require_volume_mut<'store, E>(
         .ok_or_else(|| invalid_volume_id_not_found(volume_id))
 }
 
-/// Whether this service can READ `volume_id` as a volume id at all.
-///
-/// Two clauses:
-///
-/// * the printed form EC2 ISSUES ([`volume_id_is_well_formed`]) — `vol-` and one of the two
-///   published digit counts, the long one under a leading `0` and never the all-zero
-///   placeholder;
-/// * the DECODE EC2 makes of a long-form id before it resolves anything: it is an obfuscated
-///   identifier, so a value whose identifier this service never issued names no volume it
-///   could ever have held
-///   ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause and
-///   its reasoning live) — the `vol-0123456789abcdef0` shape documentation examples and
-///   hand-written probes reach for.
-///
-/// The retired SHORT form carries no identifier to decode, so a short-form id the account
-/// holds no volume for is reported absent rather than unreadable; and an id the mint DID hand
-/// out stays readable after the volume is gone, so a deleted volume's own id is resolved and
-/// reported absent. Those two are what keep the NOT-FOUND half of the rule reachable.
-///
-/// The ONE reading of a `VolumeId` this service resolves, so the operations that act on one
-/// named volume cannot answer one value two ways.
-pub fn volume_id_is_readable(
-    store: &ComAmazonawsEc2Amazonec2State,
-    volume_id: &str,
-) -> bool {
-    volume_id_is_well_formed(volume_id) && !store.long_form_id_was_never_issued(volume_id)
-}
-
 /// The first half of that rule on its own: a volume id this service cannot read is refused
 /// BEFORE it is looked up, so both halves of [`require_volume`] exist once each.
 pub fn require_readable_volume_id<E>(
-    store: &ComAmazonawsEc2Amazonec2State,
     volume_id: &str,
 ) -> Result<(), crate::scaffolded::Scaffolded<E>> {
-    if volume_id_is_readable(store, volume_id) {
+    if volume_id_is_well_formed(volume_id) {
         Ok(())
     } else {
         Err(invalid_volume_id_malformed(volume_id))
@@ -1350,21 +1331,6 @@ pub fn malformed_volume_id_message(volume_id: &str) -> String {
         "The volume ID '{}' is malformed",
         echoed_resource_id(volume_id)
     )
-}
-
-/// Refuse a volume id an ATTACH cannot DECODE: HTTP 400 `InvalidParameterValue` with the
-/// volume kind's own malformed sentence ([`malformed_volume_id_message`]).
-///
-/// The sentence is the kind's; the CODE is this operation's, read off its own recorded refusal
-/// — `AttachVolume` answers a value in the printed long form whose identifier the mint never
-/// handed out (a fabricated documentation-shaped id) `InvalidParameterValue`, a value it will
-/// not take, where the operations that resolve a volume as the SUBJECT of a read or a change
-/// answer [`INVALID_VOLUME_ID_MALFORMED`] for the same class
-/// ([`invalid_volume_id_malformed`], which this operation keeps for a value outside the
-/// PRINTED form). A client branches on the code it is answered, so the two are kept apart
-/// rather than folded into one.
-pub fn attach_volume_id_malformed<E>(volume_id: &str) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::invalid_parameter_value(malformed_volume_id_message(volume_id))
 }
 
 /// Refuse a `VolumeId` the Recycle Bin holds no entry for: HTTP 400

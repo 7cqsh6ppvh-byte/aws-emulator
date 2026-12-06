@@ -471,10 +471,10 @@ async fn unresolvable_ids_and_dry_run_are_refused_with_ec2s_own_codes() {
 
     let table: Vec<RefusalRow> = vec![
         (
-            "a long-form identifier the mint never handed out",
+            "a long id of the printed form the mint has not reached",
             indexed("VolumeId", &["vol-0123456789abcdef0"]),
             400,
-            "InvalidVolumeID.Malformed",
+            "InvalidVolume.NotFound",
         ),
         (
             "an unknown short id",

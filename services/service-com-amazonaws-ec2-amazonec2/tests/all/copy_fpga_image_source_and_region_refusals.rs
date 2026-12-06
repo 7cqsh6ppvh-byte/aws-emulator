@@ -10,11 +10,14 @@
 //! * `SourceRegion` — "the Region that contains the source AFI" — has to name a Region, so a
 //!   value that names none is 400 `InvalidParameterValue` with `Region name '<value>' is
 //!   invalid.`, naming the value the request sent and nothing about the identifier beside it;
-//! * the source identifier is resolved by the FORM EC2 issues an AFI id in: a value INSIDE
-//!   that form the account holds no AFI under is a lookup MISS — 400
-//!   `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.` — while only a value
-//!   OUTSIDE the form is the unreadable-id refusal, 400 `InvalidFpgaImageID.Malformed` with
-//!   `Image ID '<id>' is invalid.`.
+//! * the source identifier is resolved by what EC2 can READ as an AFI id: the SHORT printed
+//!   form — whose eight hexadecimal digits ARE the identifier — and a LONG-form identifier
+//!   this service issued are both read, so one of them the account holds no AFI under is a
+//!   lookup MISS (400 `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`), while
+//!   a value it cannot read — one outside the printed form, and a hand-written long-form
+//!   identifier no issue of this kind ever produced, EC2's long id form being an obfuscated
+//!   identifier it decodes before any lookup — is the unreadable-id refusal, 400
+//!   `InvalidFpgaImageID.Malformed` with `Image ID '<id>' is invalid.`.
 //!
 //! So ONE unresolved identifier draws TWO different answers depending only on the
 //! `SourceRegion` member beside it, and the lookup miss is never collapsed into the
@@ -22,12 +25,12 @@
 //! not exist, which is what the codes the rest of the service's AFI operations answer for the
 //! same two causes are for.
 //!
-//! Each table row is a distinct input along what the rule generalises over — which of the two
-//! published id FORMS an unresolved identifier is written in and which digits it carries, the
-//! WAY a value falls outside that form, the WAY a value fails to be a Region code, and which
-//! Region of the partition a resolvable request names — so no row is the specification. The
+//! Each table row is a distinct input along what the rule generalises over — which digits an
+//! unresolved identifier carries and which published form it takes, the WAY a value fails to
+//! be one this service can read, the WAY a value fails to be a Region code, and which Region
+//! of the partition a resolvable request names — so no row is the specification. The
 //! expected codes and sentences are written out here rather than read from the service, and
-//! the id form each row is classified by is spelled out in [`is_in_the_issued_id_form`]
+//! the reading each row is classified by is spelled out in [`reads_as_an_afi_id`]
 //! independently of the service's own reader, so this suite pins the refusals and not the
 //! code that composes them.
 
@@ -58,15 +61,36 @@ const MALFORMED_CODE: &str = "InvalidFpgaImageID.Malformed";
 /// The prefix EC2 issues an Amazon FPGA Image id under.
 const AFI_PREFIX: &str = "afi-";
 
-/// Whether `id` is inside the form EC2 ISSUES an AFI id in: the `afi-` prefix followed by
-/// exactly 8 (the short form) or 17 (the long form) lower-case hexadecimal digits, of which
-/// not every digit is `0` — the all-zero value is the placeholder a client reaches for and no
-/// issue of this kind produces.
+/// Whether `id` is a value this copy can READ as an AFI id, for a value written out BY HAND:
+/// the `afi-` prefix followed by exactly 8 lowercase hexadecimal digits — EC2's SHORT printed
+/// form, whose digits ARE the identifier — of which not every digit is `0`.
 ///
-/// WRITTEN OUT HERE, from EC2's two published resource-id forms as the service's own reader
-/// documents them (`ec2::state::fpga_image_id_is_well_formed`), so a row's classification
-/// does not come from the code under test.
-fn is_in_the_issued_id_form(id: &str) -> bool {
+/// A hand-written LONG-form value is NOT one: EC2's long id form is an obfuscated identifier
+/// the service decodes before it resolves anything, and no issue of this kind ever produced the
+/// identifier such a value carries, so there is nothing to decode. (A long-form id this service
+/// DID issue is read — `super::fpga_image_unresolvable_id_refusals` drives that side, through
+/// an AFI it creates and deletes.)
+///
+/// WRITTEN OUT HERE, from EC2's printed resource-id forms as the service's own reader documents
+/// them (`ec2::state::fpga_image_id_is_readable`), so a row's classification does not come from
+/// the code under test.
+fn reads_as_an_afi_id(id: &str) -> bool {
+    let Some(suffix) = id.strip_prefix(AFI_PREFIX) else {
+        return false;
+    };
+    suffix.len() == 8
+        && suffix
+            .chars()
+            .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit))
+        && suffix.chars().any(|digit| digit != '0')
+}
+
+/// Whether `id` is in one of the two forms EC2 PRINTS an AFI id in: the `afi-` prefix followed
+/// by exactly 8 or 17 lowercase hexadecimal digits, of which not every digit is `0`.
+///
+/// WRITTEN OUT HERE for the same reason [`reads_as_an_afi_id`] is: it classifies the id the
+/// copy MINTS, which is one of this service's own issues and so a value it reads back.
+fn is_in_a_published_id_form(id: &str) -> bool {
     let Some(suffix) = id.strip_prefix(AFI_PREFIX) else {
         return false;
     };
@@ -77,21 +101,17 @@ fn is_in_the_issued_id_form(id: &str) -> bool {
         && suffix.chars().any(|digit| digit != '0')
 }
 
-/// `(case, the identifier)`: every row is inside the issued AFI-id form, and the account
+/// `(case, the identifier)`: every row is one this copy READS as an AFI id, and the account
 /// holds no AFI under any of them.
-const UNRESOLVED_SOURCES: [(&str, &str); 4] = [
-    ("the long id form", "afi-0123456789abcdef0"),
+const UNRESOLVED_SOURCES: [(&str, &str); 3] = [
     ("the short id form", "afi-01234567"),
-    (
-        "a long-form id whose leading digit is above zero",
-        "afi-9876543210fedcba9",
-    ),
     ("a short-form id of the highest digits", "afi-ffffffff"),
+    ("a short-form id of the lowest digits above the placeholder", "afi-00000001"),
 ];
 
-/// `(case, the value)`: every row is OUTSIDE the issued AFI-id form, each for a different
-/// reason, so the copy cannot read any of them as an identifier at all.
-const UNREADABLE_SOURCES: [(&str, &str); 5] = [
+/// `(case, the value)`: every row is one this copy CANNOT read as an AFI id, each for a
+/// different reason, so it can read none of them as an identifier at all.
+const UNREADABLE_SOURCES: [(&str, &str); 7] = [
     ("the prefix alone", "afi-"),
     ("no prefix at all", "0123456789abcdef0"),
     ("another resource kind's prefix", "ami-0123456789abcdef0"),
@@ -100,6 +120,14 @@ const UNREADABLE_SOURCES: [(&str, &str); 5] = [
         "afi-0123456789abcdefg",
     ),
     ("the null id in the long form", "afi-00000000000000000"),
+    (
+        "a hand-written long-form identifier no issue of this kind produced",
+        "afi-0123456789abcdef0",
+    ),
+    (
+        "another hand-written long-form identifier, above every one the mint has reached",
+        "afi-9876543210fedcba9",
+    ),
 ];
 
 /// `(case, the value)`: every row fails to be a Region code, each in a different way.
@@ -160,9 +188,9 @@ async fn a_region_that_names_none_and_a_source_that_is_missing_are_two_refusals(
 
     for (source_case, source_fpga_image_id) in UNRESOLVED_SOURCES {
         assert!(
-            is_in_the_issued_id_form(source_fpga_image_id),
-            "case {source_case:?}: {source_fpga_image_id:?} has to be inside the issued \
-             AFI-id form"
+            reads_as_an_afi_id(source_fpga_image_id),
+            "case {source_case:?}: {source_fpga_image_id:?} has to be a value the copy reads \
+             as an AFI id"
         );
         assert_ne!(
             source_fpga_image_id, stored_id,
@@ -254,10 +282,10 @@ async fn a_region_that_names_none_and_a_source_that_is_missing_are_two_refusals(
     );
 }
 
-/// The source lookup tells a value it cannot READ from an AFI that is MISSING: a value
-/// outside the issued id form is the unreadable-id refusal, one inside it that resolves to no
-/// AFI is the lookup miss, and the two carry different codes and different sentences —
-/// whichever Region of the partition the request named the source in.
+/// The source lookup tells a value it cannot READ from an AFI that is MISSING: a value the
+/// service cannot read as an AFI id is the unreadable-id refusal, one it can read that
+/// resolves to no AFI is the lookup miss, and the two carry different codes and different
+/// sentences — whichever Region of the partition the request named the source in.
 #[tokio::test]
 async fn an_unreadable_source_and_a_missing_source_carry_different_refusals() {
     let (router, engine) = emulator();
@@ -267,9 +295,9 @@ async fn an_unreadable_source_and_a_missing_source_carry_different_refusals() {
     for (region_case, source_region) in REGIONS_OF_THE_PARTITION {
         for (source_case, source_fpga_image_id) in UNREADABLE_SOURCES {
             assert!(
-                !is_in_the_issued_id_form(source_fpga_image_id),
-                "case {source_case:?}: {source_fpga_image_id:?} has to be outside the issued \
-                 AFI-id form"
+                !reads_as_an_afi_id(source_fpga_image_id),
+                "case {source_case:?}: {source_fpga_image_id:?} has to be a value the copy \
+                 cannot read as an AFI id"
             );
             let case = format!("{source_case} out of {region_case}");
             let (status, body) = copy(&router, source_fpga_image_id, source_region).await;
@@ -334,8 +362,8 @@ async fn a_stored_source_named_in_a_region_of_the_partition_is_copied() {
         );
         let copied_id = element(&body, "fpgaImageId").unwrap_or_default();
         assert!(
-            is_in_the_issued_id_form(&copied_id) && copied_id != stored_id,
-            "case {case:?}: the copy is a new AFI of the issued id form, got {copied_id:?} \
+            is_in_a_published_id_form(&copied_id) && copied_id != stored_id,
+            "case {case:?}: the copy is a new AFI of a published id form, got {copied_id:?} \
              in {body}"
         );
 

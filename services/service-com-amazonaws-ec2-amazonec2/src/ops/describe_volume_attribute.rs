@@ -157,8 +157,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::invalid_id_parameter_value`] carries why which of the two codes an
         // operation answers is a fact of that operation), where the operations whose subject
         // is the volume itself answer `InvalidVolumeID.Malformed`. What counts as unreadable
-        // is the volume surface's own reading either way, asked in two halves because the
-        // second needs the store — so the refusal itself is written once.
+        // is the volume id kind's own reading ([`crate::state::volume_id_is_well_formed`]),
+        // asked once, before anything is looked up.
         let unreadable_volume_id = || {
             state::invalid_id_parameter_value(
                 state::VOLUME_ID_PARAMETER,
@@ -181,15 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state::require_service_state(&*self.engine)?;
         let store = store.lock();
-        // The rest of the FORM question, which only the store can answer: a long-form id is
-        // an obfuscated identifier this service decodes before it resolves anything, so one
-        // it never issued is no volume id at all ([`crate::state::volume_id_is_readable`]) —
-        // answered under this operation's own parameter code, so every value it cannot read
-        // carries one code rather than two.
-        if !state::volume_id_is_readable(&store, &input.volume_id) {
-            return Err(unreadable_volume_id());
-        }
-        // "Describes the specified attribute of the specified volume": the second half of
+        // "Describes the specified attribute of the specified volume": the EXISTENCE half of
         // the rule, through the one definition of how this service resolves a volume id,
         // which hands back the volume it resolved.
         let record = state::require_volume(&store, &input.volume_id)?;

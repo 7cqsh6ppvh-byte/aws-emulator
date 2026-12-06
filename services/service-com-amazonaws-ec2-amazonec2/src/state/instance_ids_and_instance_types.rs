@@ -45,35 +45,43 @@ impl ComAmazonawsEc2Amazonec2State {
 }
 
 /// The refusal a tagging call answers for a resource id that names no resource this account
-/// holds.
+/// holds, or `None` when the value is no resource id of a taggable kind at all.
 ///
 /// `CreateTags` and `DeleteTags` act on an id without being told its kind, and the kind is
 /// what decides the refusal: an id of a kind EC2 publishes that EC2 could have ISSUED names a
 /// resource that does not exist, which is that kind's own `Invalid<Kind>.NotFound` — the same
 /// refusal every operation of that resource answers for the id, so a client that deleted a
-/// subnet and then tagged it reads `InvalidSubnetID.NotFound` whichever call it made. A value
-/// that is not an issued id of any such kind is no id at all, which is `InvalidID` ("The
-/// specified ID for the resource you are trying to tag is not valid"): the refusal these calls
-/// answer for a malformed value, and the one this falls back to.
+/// subnet and then tagged it reads `InvalidSubnetID.NotFound` whichever call it made.
 ///
 /// "Could have issued" is the id FORM EC2 hands ids out in
 /// ([`issued_form_id_is_well_formed`]): either published digit count, and for the long form a
 /// leading `0`, so a hand-written 17-digit value — which no mint of any kind produces — is
 /// read as no id rather than as a resource that is gone. That is the distinction a client
 /// verifying a teardown needs: a resource it created and deleted answers its kind's
-/// `NotFound`, while an id it typed answers `InvalidID`.
+/// `NotFound`, while an id it typed answers `InvalidID` ([`untaggable_resource_id`] is where
+/// the `None` of this reader becomes that refusal).
 ///
 /// The kinds are the ones this store holds a taggable resource of
 /// ([`ComAmazonawsEc2Amazonec2State::resource_tags_mut`]) whose own not-found refusal this
 /// crate words, keyed by the printed prefix of their ids.
-pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffolded<E> {
+pub fn missing_taggable_resource<E>(resource_id: &str) -> Option<crate::scaffolded::Scaffolded<E>> {
+    taggable_kind_not_found(resource_id).map(|not_found| not_found(resource_id))
+}
+
+/// The not-found refusal of one taggable kind, as the catalogue below holds it.
+type NotFound<E> = fn(&str) -> crate::scaffolded::Scaffolded<E>;
+
+/// WHICH taggable kind's not-found refusal `resource_id` is due, or `None` when the value is no
+/// issued id of a kind this crate words one for.
+///
+/// The catalogue walk of [`missing_taggable_resource`] on its own, so a caller that only needs
+/// to know WHETHER a kind matched builds no refusal — and so formats no sentence — to find out.
+fn taggable_kind_not_found<E>(resource_id: &str) -> Option<NotFound<E>> {
     // An instance id is read through its own form check, which refuses the placeholder and
     // the long forms EC2 never mints ([`instance_id_is_well_formed`]).
     if instance_id_is_well_formed(resource_id) {
-        return crate::scaffolded::Scaffolded::invalid_instance_id_not_found(resource_id);
+        return Some(crate::scaffolded::Scaffolded::invalid_instance_id_not_found);
     }
-    /// The not-found refusal of one taggable kind, as the catalogue below holds it.
-    type NotFound<E> = fn(&str) -> crate::scaffolded::Scaffolded<E>;
     let kinds: [(&str, NotFound<E>); 27] = [
         ("vpc", invalid_vpc_id_not_found),
         ("subnet", invalid_subnet_id_not_found),
@@ -142,10 +150,38 @@ pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffo
     ];
     for (prefix, not_found) in kinds {
         if issued_form_id_is_well_formed(prefix, resource_id) {
-            return not_found(resource_id);
+            return Some(not_found);
         }
     }
-    crate::scaffolded::Scaffolded::invalid_id(resource_id)
+    None
+}
+
+/// Whether `resource_id` reads as an id of a kind the tag plane knows at all — the question
+/// that tells a resource the account does not HOLD from a value that is no resource id, which
+/// is the only one of the two `DeleteTags` refuses.
+///
+/// The reading is the catalogue's above ([`taggable_kind_not_found`]), so the two tagging calls
+/// cannot read one value two ways: a value either carries a KNOWN kind's prefix in the form EC2
+/// issues that kind's ids in, or it is no id and both calls refuse it `InvalidID`. The question
+/// is answered without building a refusal, so nothing is formatted to answer it.
+///
+/// The catalogue is the limit of what the tag plane knows: a taggable kind this crate words no
+/// tagging-call not-found refusal for — an Elastic IP allocation — is not in it, so a value
+/// under that kind's prefix reads as no id here and both calls answer `InvalidID` where AWS
+/// reports the allocation missing. Closing that is a matter of WORDING that kind's refusal and
+/// adding it to the catalogue, which is where every other kind came from, rather than of
+/// loosening this question.
+pub fn tagging_resource_id_reads_as_an_id(resource_id: &str) -> bool {
+    taggable_kind_not_found::<()>(resource_id).is_some()
+}
+
+/// The refusal a tagging call that must RESOLVE the resource answers for an id that names no
+/// resource this account holds: the kind's own `Invalid<Kind>.NotFound`
+/// ([`missing_taggable_resource`]), or `InvalidID` ("The specified ID for the resource you are
+/// trying to tag is not valid") for a value no kind of the catalogue above claims.
+pub fn untaggable_resource_id<E>(resource_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    missing_taggable_resource(resource_id)
+        .unwrap_or_else(|| crate::scaffolded::Scaffolded::invalid_id(resource_id))
 }
 
 /// Refuse a tag key longer than EC2 documents ([`MAX_TAG_KEY_CHARS`]).

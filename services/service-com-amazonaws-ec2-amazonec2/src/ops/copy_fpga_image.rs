@@ -9,17 +9,20 @@
 //! Three rules this handler keeps:
 //!
 //! 1. a source AFI this copy cannot resolve is told apart by the AFI id kind's
-//!    malformed-before-not-found pair: a value outside the form EC2 ISSUES an AFI id in is
-//!    400 `InvalidFpgaImageID.Malformed`
-//!    ([`crate::state::invalid_fpga_image_id_malformed`]), answered before anything is
-//!    looked up, and an id INSIDE that form the account holds no AFI under is 400
-//!    `InvalidFpgaImageID.NotFound` ([`crate::state::invalid_fpga_image_id_not_found`]) —
-//!    the same reading the attribute operations give an AFI id
-//!    ([`crate::state::require_fpga_image_by_id_shape`]), because an id of the issued form
-//!    is one the service can read and so names a resource that is missing rather than an id
-//!    it cannot read, and because whether THIS process minted the id is a fact of its
-//!    history and not of the request. Which half a request earns is a fact of the ID it
-//!    carried, so the `SourceRegion` member beside it changes neither answer;
+//!    malformed-before-not-found pair, read through the ONE reader every operation that ACTS
+//!    on one named AFI asks ([`crate::state::fpga_image_id_is_readable`], which the delete
+//!    asks too): a value this service cannot READ as an AFI id is 400
+//!    `InvalidFpgaImageID.Malformed` ([`crate::state::invalid_fpga_image_id_malformed`]),
+//!    answered before anything is looked up, and an id it CAN read that the account holds no
+//!    AFI under is 400 `InvalidFpgaImageID.NotFound`
+//!    ([`crate::state::invalid_fpga_image_id_not_found`]). EC2's LONG id form is an
+//!    obfuscated identifier the service decodes ahead of the lookup, so a long-form value no
+//!    issue of this kind ever produced cannot be decoded and is unreadable, while the SHORT
+//!    form carries nothing to decode and reaches the lookup whether or not an AFI is stored
+//!    under it. Which half a request earns is a fact of the ID it carried, so the
+//!    `SourceRegion` member beside it changes neither answer. Both halves sit AFTER the
+//!    `DryRun` probe: a probe that makes no request neither resolves a source nor needs one
+//!    it could resolve;
 //! 2. "The Region that contains the source AFI" (`CopyFpgaImageRequest$SourceRegion`) has
 //!    to name a Region of the account's partition, so a value that names no Region is
 //!    refused with `InvalidParameterValue` rather than copied from. It is VALIDATED ONLY:
@@ -125,7 +128,7 @@ impl From<CopyFpgaImageErrorModeled> for CopyFpgaImageError {
     }
 }
 
-/// Refuse a copy whose `SourceFpgaImageId` is not an AFI id at all: HTTP 400
+/// Refuse a copy whose `SourceFpgaImageId` this service cannot READ as an AFI id: HTTP 400
 /// `InvalidFpgaImageID.Malformed`, naming the id the request sent — the FIRST half of the id
 /// kind's malformed-before-not-found pair, answered before there is anything to look up.
 ///
@@ -137,14 +140,13 @@ fn unreadable_source_fpga_image_id(fpga_image_id: &str) -> CopyFpgaImageError {
     crate::state::invalid_fpga_image_id_malformed(fpga_image_id)
 }
 
-/// Refuse a copy whose `SourceFpgaImageId` is an AFI id of the form EC2 issues that the
+/// Refuse a copy whose `SourceFpgaImageId` is an AFI id this service CAN read that the
 /// account holds no AFI under: HTTP 400 `InvalidFpgaImageID.NotFound`, naming the id the
 /// request sent — the SECOND half of that pair.
 ///
-/// An identifier of the issued form is one the service can READ, so a source it holds no AFI
-/// under is a resource that is MISSING rather than an id it cannot read: that is the one cause
-/// this half states. Which half a request earns is a fact of the id it carried, so the
-/// `SourceRegion` member beside it changes neither answer.
+/// An identifier the service can read names a resource that is MISSING rather than an id it
+/// cannot read: that is the one cause this half states. Which half a request earns is a fact of
+/// the id it carried, so the `SourceRegion` member beside it changes neither answer.
 fn unknown_source_fpga_image_id(fpga_image_id: &str) -> CopyFpgaImageError {
     crate::state::invalid_fpga_image_id_not_found(fpga_image_id)
 }
@@ -189,18 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
             MAX_CLIENT_TOKEN_CHARS, MAX_FPGA_IMAGES, MAX_STORED_BYTES, TRANSITION_DELAY,
-            dry_run_operation, fpga_image_id_is_well_formed, fpga_image_payload_bytes,
+            dry_run_operation, fpga_image_id_is_readable, fpga_image_payload_bytes,
             regions_in_partition_of, request_region, require_service_state,
             resource_limit_exceeded, system_time_to_date_time,
         };
-
-        // Something that is not an AFI id at all names no source AFI, so it is refused
-        // before there is anything to look up — the MALFORMED half of this operation's
-        // malformed-before-not-found pair ([`unreadable_source_fpga_image_id`]), which is
-        // a fact of the request and so comes before the `DryRun` probe below.
-        if !fpga_image_id_is_well_formed(&input.source_fpga_image_id) {
-            return Err(unreadable_source_fpga_image_id(&input.source_fpga_image_id));
-        }
 
         // "The Region that contains the source AFI" (`CopyFpgaImageRequest$SourceRegion`):
         // held to the Region catalog of the account's own partition, plus the Region this
@@ -241,15 +235,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // DryRun asks whether the CALLER MAY make this request — "checks whether you have
         // the required permissions for the action, without actually making the request"
-        // (`CopyFpgaImageRequest$DryRun`) — so it is answered once the request's own members
-        // have been read and before the source is resolved, the token is looked up or
-        // anything is written. It is answered BEFORE the idempotency lookup below, rather
+        // (`CopyFpgaImageRequest$DryRun`) — so it is answered once the request's OWN members
+        // have been read and BEFORE the source id is read back to an AFI, the token is looked
+        // up or anything is written: a probe that makes no request neither resolves a source
+        // nor needs one it could resolve, which is what the recorded contract of this
+        // operation carries — a dry run naming a source id the service cannot read is still
+        // answered the probe. It is answered BEFORE the idempotency lookup below, rather
         // than after it as `CreateFpgaImage` does: a probe that makes no request cannot be a
         // replay of one, so what the token minted is not read on its behalf. Either order
         // answers the probe before any write, so the two handlers agree on what a `DryRun`
         // leaves behind — nothing.
         if input.dry_run == Some(true) {
             return Err(dry_run_operation());
+        }
+
+        // A value this service cannot READ as an AFI id names no source AFI, so it is refused
+        // before there is anything to look up — the MALFORMED half of this operation's
+        // malformed-before-not-found pair ([`unreadable_source_fpga_image_id`]). The reading is
+        // the AFI id kind's own ([`crate::state::fpga_image_id_is_readable`]), the one the
+        // delete of an AFI asks: EC2's long id form is an obfuscated identifier decoded ahead
+        // of the lookup, so a long-form value no issue of this kind ever produced cannot be
+        // decoded, while the short form carries nothing to decode and reaches the lookup below.
+        if !fpga_image_id_is_readable(&store, &input.source_fpga_image_id) {
+            return Err(unreadable_source_fpga_image_id(&input.source_fpga_image_id));
         }
 
         // Idempotency: "Unique, case-sensitive identifier that you provide to ensure the
@@ -288,15 +296,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Region: the store holds the AFIs of the Region this call was signed for, and the
         // `SourceRegion` checked above is validated rather than resolved against.
         //
-        // The source is resolved by the FORM an AFI id is issued in and nothing else: an id
-        // of that form is one the service can read, so a form it holds no AFI under names a
-        // resource that is MISSING and earns the NOT-FOUND half of the pair
-        // ([`unknown_source_fpga_image_id`]) — whether this store ever minted the id or not,
-        // which is a fact of this process's history rather than of the request. The MALFORMED
-        // half is reserved for a value outside that form, which the check at the top of this
-        // handler already answered before anything was looked up. It is the same reading
-        // [`crate::state::require_fpga_image_by_id_shape`] gives an AFI id on the attribute
-        // operations, so a well-formed id nothing is stored under is reported one way here.
+        // The source is resolved by the id the request carried and nothing else: an id this
+        // service can READ that it holds no AFI under names a resource that is MISSING and
+        // earns the NOT-FOUND half of the pair ([`unknown_source_fpga_image_id`]) — the id of
+        // an AFI the account has since removed included. The MALFORMED half is reserved for a
+        // value it cannot read, which the check above already answered before anything was
+        // looked up.
         let source = store
             .fpga_images
             .get(&input.source_fpga_image_id)

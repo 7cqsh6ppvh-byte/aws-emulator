@@ -10,15 +10,13 @@
 //! says so, `InvalidParameterValue`) and only a value the operation CAN read is looked up
 //! and reported with that kind's `Invalid<Kind>.NotFound`. WHICH values an operation can
 //! read, and which sentence each half carries, is a fact of that operation's validator read
-//! off its own recorded refusal — three different screens appear below:
+//! off its own recorded refusal — two different screens appear below:
 //!
-//! * the ISSUED-id screen, which decodes a long-form id (`AttachVolume`): an identifier the
-//!   mint never handed out names no volume that could ever have existed, and that half of the
-//!   screen carries that operation's own code where the printed-form half carries the id
-//!   kind's;
-//! * the published-FORM screen (`DescribeNetworkInterfaces`,
+//! * the published-FORM screen (`AttachVolume`, `DescribeNetworkInterfaces`,
 //!   `DescribeTransitGateways`, the transit gateway attachment describes): the kind's prefix
-//!   and 8 or 17 lowercase hexadecimal digits;
+//!   and 8 or 17 lowercase hexadecimal digits, the long form led by `0` and never the
+//!   all-zero placeholder, so every value inside that form is looked up and the refusal is
+//!   the resource's;
 //! * the ID-SPACE screen (`DescribeIpamPools`, `DescribeInstanceConnectEndpoints`,
 //!   `DescribeVpcEndpoints`): the kind's prefix and lowercase alphanumeric characters, which
 //!   is the character rule `DescribeVpcEndpoints`' own refusal states, so a value of that
@@ -343,13 +341,13 @@ fn transit_gateway_attachment_rows() -> Vec<Row> {
     rows
 }
 
-/// `AttachVolume`: the ISSUED-id screen, in TWO classes — a value outside the PRINTED id form
-/// carries the id kind's own `InvalidVolumeID.Malformed`, while a value inside that form whose
-/// identifier the mint never handed out carries THIS operation's own `InvalidParameterValue`
-/// (the value is one the service will not take). Both carry the volume kind's one sentence.
+/// `AttachVolume`: the ISSUED-id screen — a value outside the PRINTED id form carries the id
+/// kind's own `InvalidVolumeID.Malformed` with that kind's one sentence, while every value
+/// INSIDE that form is READ, so what refuses the request is the resource it then resolves.
 ///
 /// Every row names an instance id no instance of the account has, so a row that is answered
-/// about the VOLUME proves the id's form was read before any resource was resolved.
+/// about the VOLUME proves the id's form was read before any resource was resolved, and a row
+/// answered about the INSTANCE proves the value was read as a volume id.
 fn attach_volume_rows() -> Vec<Row> {
     let instance = "i-0a1b2c3d4e5f60718";
     let attach = |value: &'static str, code: &'static str, case: &'static str| Row {
@@ -375,30 +373,36 @@ fn attach_volume_rows() -> Vec<Row> {
     ] {
         rows.push(attach(value, "InvalidVolumeID.Malformed", case));
     }
-    // Inside the printed form, with an identifier the mint never reached: this operation's own
-    // code.
+    // The other side of the screen: every value INSIDE the printed form is READ — the
+    // documentation-shaped long form, an identifier above this process's mint, and the retired
+    // short form alike — so the call goes on to resolve the instance and the refusal is that
+    // resource's.
     for (case, value) in [
         (
-            "a fabricated documentation-shaped identifier the mint never handed out",
+            "a documentation-shaped long-form id, which the screen reads rather than refuses",
             "vol-0123456789abcdef0",
         ),
-        ("another identifier above the mint", "vol-0fedcba987654321f"),
+        (
+            "an identifier above this process's mint, which the screen reads",
+            "vol-0fedcba987654321f",
+        ),
+        (
+            "a short-form volume id, which the screen reads rather than refuses",
+            "vol-0a1b2c3d",
+        ),
     ] {
-        rows.push(attach(value, ec2::state::INVALID_PARAMETER_VALUE, case));
+        rows.push(Row {
+            case,
+            action: "AttachVolume",
+            params: vec![
+                p("VolumeId", value),
+                p("InstanceId", instance),
+                p("Device", "/dev/sdf"),
+            ],
+            code: "InvalidInstanceID.NotFound",
+            message: format!("The instance ID '{instance}' does not exist"),
+        });
     }
-    // The other side of the screen: a SHORT-form id carries no identifier to decode, so it is
-    // READ — the call goes on to resolve the instance, and the refusal is that resource's.
-    rows.push(Row {
-        case: "a short-form volume id, which the screen reads rather than refuses",
-        action: "AttachVolume",
-        params: vec![
-            p("VolumeId", "vol-0a1b2c3d"),
-            p("InstanceId", instance),
-            p("Device", "/dev/sdf"),
-        ],
-        code: "InvalidInstanceID.NotFound",
-        message: format!("The instance ID '{instance}' does not exist"),
-    });
     rows
 }
 

@@ -987,9 +987,9 @@ async fn describe_volumes_narrows_by_id_filter_and_page() {
     for (case, volume_id, expected_code) in [
         ("unknown, in the retired short form", "vol-00000999", "InvalidVolume.NotFound"),
         (
-            "a long-form identifier the mint never handed out",
+            "a long id of the printed form the mint has not reached",
             "vol-00000000000000999",
-            "InvalidParameterValue",
+            "InvalidVolume.NotFound",
         ),
         ("malformed", "vol-not-hex", "InvalidParameterValue"),
         ("not an id at all", "banana", "InvalidParameterValue"),
