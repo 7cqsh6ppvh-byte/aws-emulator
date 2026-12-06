@@ -2521,6 +2521,13 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// create.
     pub verified_access_group_modification_client_tokens:
         HashMap<String, VerifiedAccessGroupModification>,
+    /// A `ModifyVerifiedAccessGroupPolicy` `ClientToken` and the policy modification it
+    /// applied, so a repeat of the same request applies nothing further and the same token
+    /// carrying a different request is refused instead of rewriting the group's policy twice.
+    /// Separate from [`Self::verified_access_group_modification_client_tokens`] for the reason
+    /// that map is separate from the create's: a token names the request it was given with.
+    pub verified_access_group_policy_client_tokens:
+        HashMap<String, VerifiedAccessGroupPolicyModification>,
     /// A `DeleteVerifiedAccessGroup` `ClientToken` and the group that call removed, newest
     /// LAST, so a retry of the same delete answers what the first one answered instead of an
     /// id that names nothing. The record itself is kept, because the group is gone from
@@ -4478,6 +4485,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             verified_access_groups: BTreeMap::new(),
             verified_access_group_client_tokens: HashMap::new(),
             verified_access_group_modification_client_tokens: HashMap::new(),
+            verified_access_group_policy_client_tokens: HashMap::new(),
             verified_access_group_deletions: VecDeque::new(),
             verified_access_endpoints: BTreeMap::new(),
             verified_access_endpoint_client_tokens: HashMap::new(),

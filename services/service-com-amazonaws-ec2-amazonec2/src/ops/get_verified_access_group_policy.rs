@@ -155,15 +155,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::invalid_verified_access_group_id_not_found(&input.verified_access_group_id)
             })?;
 
-        // "The Verified Access policy document" (`$PolicyDocument`) the group holds: the
-        // document a writer of this group last stored, kept beside the group's modelled view
-        // because that shape carries no member for it. A document that is blank is no policy
-        // at all — the same reading of a policy document every other policy-bearing resource
-        // of this store is given — so there is nothing to show for it.
-        let policy_document = group
-            .policy_document
-            .clone()
-            .filter(|document| !document.trim().is_empty());
+        // The policy the group holds, read through the crate's ONE reading of a stored group
+        // policy — the same one `ModifyVerifiedAccessGroupPolicy` answers through, so the writer
+        // and this reader cannot report one stored policy two ways. A document that is blank is
+        // no policy at all, and a status cannot be in force over a document that is not there.
+        let policy = state::verified_access_group_policy_reported(group);
 
         // DryRun sits AFTER the named group has been resolved and BEFORE anything is
         // reported: the flag asks whether the request WOULD have succeeded, so a request that
@@ -172,13 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state::dry_run_operation());
         }
 
-        // "The status of the Verified Access policy" (`$PolicyEnabled`): a policy is in
-        // effect on the group exactly when the group holds a document for one, so the status
-        // is read off the policy this call reports rather than stored beside it and able to
-        // disagree with it.
+        // This output carries the two members of that reading the model declares for it; the
+        // encryption options beside them are what the modify's own answer reports.
         Ok(GetVerifiedAccessGroupPolicyOutput {
-            policy_enabled: Some(policy_document.is_some()),
-            policy_document,
+            policy_enabled: policy.policy_enabled,
+            policy_document: policy.policy_document,
         })
     }
 }

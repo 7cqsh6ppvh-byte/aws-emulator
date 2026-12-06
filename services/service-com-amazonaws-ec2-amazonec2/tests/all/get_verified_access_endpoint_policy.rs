@@ -120,6 +120,9 @@ fn seed(engine: &engine::InMemoryEngine) -> Fixture {
                 ..VerifiedAccessGroup::default()
             },
             policy_document: Some(GROUP_POLICY.to_string()),
+            // The group was seeded holding a document, so its own policy is in force — the
+            // state a create of a group with a document leaves behind.
+            policy_enabled: true,
         },
         REGION,
         None,

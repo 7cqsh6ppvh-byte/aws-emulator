@@ -444,8 +444,20 @@
 //! describe of the groups cannot report one group differently. The record is the modelled
 //! [`crate::ops::types::VerifiedAccessGroup`] shape the create answers with, plus the
 //! group-level policy document that shape carries no member for
-//! ([`VerifiedAccessGroupRecord::policy_document`]), which `GetVerifiedAccessGroupPolicy`
-//! reports — kept beside the view exactly as an endpoint's own document is.
+//! ([`VerifiedAccessGroupRecord::policy_document`]) and whether that document is in force
+//! ([`VerifiedAccessGroupRecord::policy_enabled`]), which `GetVerifiedAccessGroupPolicy`
+//! reports — kept beside the view exactly as an endpoint's own policy is.
+//!
+//! [`ComAmazonawsEc2Amazonec2State::modify_verified_access_group_policy`] is the one way that
+//! policy CHANGES, on the same terms an endpoint's own policy changes: the members a
+//! `ModifyVerifiedAccessGroupPolicy` request carried
+//! ([`VerifiedAccessGroupPolicyModification::applied_to`]) replace the stored ones, every other
+//! member stays as it was, the group's `LastUpdatedTime` is stamped with the instant the
+//! modification was applied, and the request is kept under the idempotency token it was given
+//! ([`ComAmazonawsEc2Amazonec2State::verified_access_group_policy_modification_for_token`]) so a
+//! repeat of it applies nothing further and the same token carrying a different request is
+//! refused. Both that call and `GetVerifiedAccessGroupPolicy` answer through
+//! [`verified_access_group_policy_reported`], the one reading of a stored group policy.
 //! An endpoint resolves the group it is attached to here, and reads the instance the group
 //! belongs to off that record, so one endpoint cannot name an instance its group does not.
 //!
@@ -3467,6 +3479,13 @@ mod verified_access_trust_provider_modifications;
 /// Everything it declares is re-exported below, so a handler reaches it as
 /// `crate::state::VerifiedAccessGroupModification` like any primitive of this module.
 mod verified_access_group_modifications;
+/// The policy of a stored Verified Access group: what one `ModifyVerifiedAccessGroupPolicy`
+/// request changes about it, the record of that request its idempotency token is kept under, the
+/// one definition of what applying it leaves behind, the one writer that applies it, and the one
+/// reading of a stored policy every report of one answers with — in a file of its own rather than
+/// as more lines here. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::VerifiedAccessGroupPolicyModification` like any primitive of this module.
+mod verified_access_group_policy;
 mod verified_access_endpoint_deletion;
 /// The policy of a stored Verified Access endpoint: what one `ModifyVerifiedAccessEndpointPolicy`
 /// request changes about it, the record of that request its idempotency token is kept under, the
@@ -3613,6 +3632,7 @@ pub use export_image_tasks::*;
 pub use verified_access_trust_provider_attachments::*;
 pub use verified_access_trust_provider_modifications::*;
 pub use verified_access_group_modifications::*;
+pub use verified_access_group_policy::*;
 pub use verified_access_endpoint_deletion::*;
 pub use verified_access_endpoint_policy::*;
 pub use vpc_endpoint_service_private_dns_verification::*;

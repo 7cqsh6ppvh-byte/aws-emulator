@@ -251,6 +251,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // member for it, so it is kept beside the record for
             // `GetVerifiedAccessGroupPolicy` to report.
             policy_document: input.policy_document.clone(),
+            // A create takes no `PolicyEnabled` member, so the document it was given is in
+            // force and a group created without one holds no policy;
+            // `ModifyVerifiedAccessGroupPolicy` is the one call that turns the status off while
+            // the document stays.
+            policy_enabled: input.policy_document.is_some(),
         };
 
         // Both ceilings are asked only of a create that would STORE something: a replay

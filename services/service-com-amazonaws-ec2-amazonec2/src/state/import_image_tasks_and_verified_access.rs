@@ -1983,13 +1983,17 @@ pub struct VerifiedAccessGroupRecord {
     /// the document the create accepted is the one that reader answers with, rather than
     /// dropped on the floor.
     ///
-    /// The STATUS that reader answers beside it is read off this document, because a create
-    /// takes no status of its own: a group holds a policy exactly when it holds a document for
-    /// one. `ModifyVerifiedAccessGroupPolicy` takes `PolicyEnabled` and `PolicyDocument` as
-    /// SEPARATE members, so the writer that implements that operation has to keep the status
-    /// beside this document rather than let it stay derived, or a group whose policy was
-    /// disabled without its document being cleared would report the wrong status.
+    /// Whether that document is in force is the STATUS beside it ([`Self::policy_enabled`]),
+    /// because `ModifyVerifiedAccessGroupPolicy` takes `PolicyEnabled` and `PolicyDocument` as
+    /// SEPARATE members and can turn the status off while the document stays.
     pub policy_document: Option<String>,
+    /// "The status of the Verified Access policy"
+    /// (`GetVerifiedAccessGroupPolicyResult$PolicyEnabled`), the second fact the group shape
+    /// carries no member for: whether the document above is in force. A create takes no member
+    /// for it, so a group the create was given a document for has its policy in force and one
+    /// created without a document has none; `ModifyVerifiedAccessGroupPolicy` is the one call
+    /// that turns it on or off ([`VerifiedAccessGroupPolicyModification`]).
+    pub policy_enabled: bool,
 }
 
 /// The caller-chosen bytes one stored Verified Access group holds for the process's
