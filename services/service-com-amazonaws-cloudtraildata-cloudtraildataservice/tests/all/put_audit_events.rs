@@ -1825,3 +1825,139 @@ async fn ingest_report_and_retire_reach_the_channel_through_one_resolution() {
          event sent to it, got {twin_log:?}"
     );
 }
+
+/// The canonical lowercase hyphenated version-4 UUID this service MINTS an `eventID` in is
+/// the SAME rendering it READS a channel id in, because both come from one implementation
+/// of that form: every id the ingest assigns parses as a version-4 UUID, is spelled exactly
+/// the way the parsed value renders, is unique, and names a channel when it is used as a
+/// channel id — so the write side and the read side of the form cannot drift apart.
+///
+/// Spans what the rule generalises over: how many ids one call mints (one, two, five) and
+/// what the events carry, over several calls rather than one.
+#[tokio::test]
+async fn minted_event_ids_are_the_canonical_uuid_form_the_channel_reader_accepts() {
+    let harness = Harness::new();
+    let arn = channel_arn("5e6f7081-92a3-4b4c-8d5e-6f708192a3b4");
+    harness.register(Channel::from_arn(&arn, "Custom").expect("a channel ARN"));
+
+    let batches: Vec<(&str, Vec<Ev>)> = vec![
+        (
+            "one event, the schema's required content and nothing else",
+            vec![ev("evt-1", AUDIT_EVENT)],
+        ),
+        (
+            "two events, one of them carrying a correct checksum",
+            vec![
+                ev("evt-2", audit_event_with(serde_json::json!({ "eventName": "Logout" }))),
+                ev(
+                    "evt-3",
+                    audit_event_with(serde_json::json!({ "userAgent": "héllo wörld" })),
+                )
+                .signed(),
+            ],
+        ),
+        (
+            "five events of one call, each with its own content",
+            (0..5)
+                .map(|position| {
+                    ev(
+                        format!("evt-4-{position}"),
+                        audit_event_with(serde_json::json!({ "pad": "p".repeat(position) })),
+                    )
+                })
+                .collect(),
+        ),
+    ];
+
+    let mut minted: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (case, batch) in &batches {
+        let reply = harness.put(&arn, None, batch).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with body {}",
+            reply.status, reply.body
+        );
+        let successful = reply.successful();
+        assert_eq!(
+            successful.len(),
+            batch.len(),
+            "case {case:?}: every event of the batch must be accepted, got {successful:?} \
+             and failures {:?}",
+            reply.failed()
+        );
+        for (id, event_id) in successful {
+            // The canonical form, read the way the channel-id reader reads it: the value
+            // parses as a UUID and is spelled exactly as the parsed value renders.
+            let parsed = uuid::Uuid::parse_str(&event_id).unwrap_or_else(|err| {
+                panic!(
+                    "case {case:?} event {id}: eventID must be a UUID, got {event_id:?} \
+                     ({err})"
+                )
+            });
+            assert_eq!(
+                parsed.hyphenated().to_string(),
+                event_id,
+                "case {case:?} event {id}: eventID must be the canonical hyphenated \
+                 rendering of its own UUID, got {event_id:?}"
+            );
+            assert_eq!(
+                parsed.get_version_num(),
+                4,
+                "case {case:?} event {id}: eventID must be a version-4 UUID, got \
+                 {event_id:?}"
+            );
+            assert!(
+                is_modelled_event_id(&event_id),
+                "case {case:?} event {id}: eventID must match the modelled form, got \
+                 {event_id:?}"
+            );
+            assert!(
+                seen.insert(event_id.clone()),
+                "case {case:?} event {id}: eventID {event_id:?} was already minted for \
+                 another event"
+            );
+            minted.push(event_id);
+        }
+    }
+    assert_eq!(
+        minted.len(),
+        8,
+        "every event of every batch must have been assigned an id, got {minted:?}"
+    );
+
+    // The READ of that one form: an id the ingest just minted is a channel id the ARN
+    // reader accepts, so the channel it names is reached by the reference that spells it.
+    for event_id in &minted {
+        let as_channel = channel_arn(event_id);
+        let channel = Channel::from_arn(&as_channel, "Custom").unwrap_or_else(|| {
+            panic!(
+                "case {event_id:?}: a minted event id must be a channel id the ARN reader \
+                 accepts, and {as_channel:?} was rejected"
+            )
+        });
+        harness.register(channel);
+        let reply = harness
+            .put(&as_channel, None, &[ev("evt-read-back", AUDIT_EVENT)])
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code()),
+            (200, String::new()),
+            "case {event_id:?}: the channel whose id is a minted event id must be reached, \
+             got {} with body {}",
+            reply.status,
+            reply.body
+        );
+        let log: Vec<String> = harness
+            .ingest_log(&as_channel)
+            .into_iter()
+            .map(|(source_id, _)| source_id)
+            .collect();
+        assert_eq!(
+            log,
+            vec!["evt-read-back".to_string()],
+            "case {event_id:?}: the event must be stored on the channel the minted id \
+             names, got {log:?}"
+        );
+    }
+}

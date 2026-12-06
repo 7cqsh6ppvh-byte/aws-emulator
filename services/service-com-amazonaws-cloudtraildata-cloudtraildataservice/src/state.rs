@@ -16,8 +16,7 @@
 //! reads those facts back through [`channel_ingestion`] instead of keeping a copy.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 /// How many ingested events one channel retains.
 ///
@@ -180,56 +179,19 @@ pub fn parse_channel_ref(value: &str) -> Option<ChannelRef> {
     }
 }
 
-/// How many event ids this process has minted, so two ids never collide even if two
-/// requests draw the same random bytes in the same nanosecond.
-static EVENT_IDS_MINTED: AtomicU64 = AtomicU64::new(0);
-
 /// A fresh `AuditEventResultEntry$eventID`: the id CloudTrail assigns to an event it
 /// ingested, in the lowercase hyphenated version-4 UUID form the service returns (and
 /// within the member's modelled `^[-_A-Za-z0-9]+$`, `@length 1..128`).
 ///
-/// The 16 bytes are random and carry nothing from the request: `sha2` over the std
-/// hasher's per-instance keys (`RandomState` is seeded by the OS), the monotonic clock
-/// and this process's mint counter, with the version and variant nibbles then set as
-/// RFC 4122 section 4.4 specifies. Only those two nibbles and the hyphenation are
-/// written here; the randomness, the digest and the hex-coding come from crates this
-/// crate already carries. Deriving an id from the event's own content would make two
-/// identical events share one id, which the response's `successful` pairs must not.
+/// Minted through the maintained `uuid` crate, the same API [`is_channel_id`] READS that
+/// canonical rendering with, so the one form this service writes and the form it accepts
+/// have one implementation: the random bytes, the version and variant bits RFC 4122
+/// section 4.4 specifies and the 8-4-4-4-12 hyphenation are all the crate's. The bytes
+/// carry nothing from the request — deriving an id from the event's own content would
+/// make two identical events share one id, which the response's `successful` pairs must
+/// not.
 pub fn new_event_id() -> String {
-    use sha2::Digest as _;
-    use std::hash::BuildHasher as _;
-
-    let entropy = std::collections::hash_map::RandomState::new();
-    let minted = EVENT_IDS_MINTED.fetch_add(1, Ordering::Relaxed);
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(entropy.hash_one(minted).to_be_bytes());
-    hasher.update(entropy.hash_one(u64::MAX - minted).to_be_bytes());
-    hasher.update(minted.to_be_bytes());
-    hasher.update(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or_default()
-            .to_be_bytes(),
-    );
-
-    let digest = hasher.finalize();
-    let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]);
-    // Version 4 in the high nibble of octet 6 and variant 0b10 in the two high bits of
-    // octet 8: what makes the value a well-formed v4 UUID rather than 16 loose bytes.
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-
-    let hex = ::hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
+    ::uuid::Uuid::new_v4().hyphenated().to_string()
 }
 
 /// One ingestion ATTEMPT this service decided the outcome of: one event of one

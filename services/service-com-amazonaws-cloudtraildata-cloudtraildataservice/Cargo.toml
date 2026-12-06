@@ -21,11 +21,8 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Verifies AuditEvent.eventDataChecksum (base64 of the SHA-256 of eventData) and
-# supplies the random bytes of the eventID this service mints.
+# Verifies AuditEvent.eventDataChecksum (base64 of the SHA-256 of eventData).
 sha2 = { workspace = true }
-# Hex-codes those bytes into the eventID's UUID form.
-hex = { workspace = true }
 # The shared ARN parse every service reads its own resource ARNs with, the shared
 # constraint-violation renderer this service states a boundary refusal with, and
 # `iam_authorization` — the one evaluation of IAM policy documents against an action on a
@@ -36,9 +33,11 @@ service-common = { path = "../common" }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The IAM store, for the identity-based policy documents in force on that principal.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
-# Reads the canonical UUID form a channel id is minted in, so a channel ARN's resource
-# suffix is held to that form rather than to a hand-written grammar.
-uuid = { version = "1" }
+# The canonical UUID form a channel id is minted in and an eventID is assigned in: the
+# one implementation of that form, so a channel ARN's resource suffix is held to it
+# rather than to a hand-written grammar and the eventID this service mints is written in
+# it rather than by hand (`v4` is the generator the mint draws from).
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
