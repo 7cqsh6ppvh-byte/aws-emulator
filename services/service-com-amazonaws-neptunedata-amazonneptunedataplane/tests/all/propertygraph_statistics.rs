@@ -12,12 +12,16 @@
 //! is refused with the modelled `StatisticsNotAvailableException` and a delete that found
 //! nothing answers 204 instead of 200.
 //!
-//! The summary endpoint adds one rule of its own: its `mode` is bound to the query string
+//! The summary endpoint adds two rules of its own. Its `mode` is bound to the query string
 //! and its own documentation states the values in upper case ("Mode can take one of two
 //! values: BASIC (the default), and DETAILED") while the model lists them in lower case, so
 //! the value a client sends is matched to the modelled set without regard to ASCII case,
 //! and a value matching none of them is refused with the modelled
 //! `IllegalArgumentException` rather than with an error class this service does not model.
+//! And the summary is computed BY statistics generation, so where the engine holds no
+//! statistics state at all the summary is off with the statistics and the read is refused
+//! with the modelled `BadRequestException` saying so, while a state holding no run yet is
+//! the `StatisticsNotAvailableException` the statistics endpoints answer.
 //!
 //! The tables below span what the rules generalise over: which mode a call names, the CASE
 //! a summary mode is spelled in, how many calls precede a read, and — for a run's counts —
@@ -795,6 +799,33 @@ async fn summary(router: &MultiServiceRouter, mode: Option<&str>) -> Answer {
     call(router, "GET", &uri, None).await
 }
 
+/// Assert a summary read was refused as disabled: the status, the modelled error class and
+/// the message the summary API states when the statistics it is computed by are not in use.
+fn assert_summary_disabled(case: &str, answer: &Answer) {
+    assert_eq!(
+        answer.status, 400,
+        "case {case}: expected HTTP 400, got {} with body {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        answer.error_code(),
+        "BadRequestException",
+        "case {case}: expected the modelled BadRequestException, got {:?}",
+        answer.body
+    );
+    assert_eq!(
+        answer.detailed_message(),
+        "Statistics are disabled, thus summary is also disabled.",
+        "case {case}: expected the summary-disabled message, got {:?}",
+        answer.detailed_message()
+    );
+    assert!(
+        !answer.request_id().is_empty(),
+        "case {case}: the error must name its request, got {:?}",
+        answer.body["requestId"]
+    );
+}
+
 /// A summary read that must succeed, with the `graphSummary` it reported.
 async fn summarised(router: &MultiServiceRouter, case: &str, mode: Option<&str>) -> Value {
     let answer = summary(router, mode).await;
@@ -1188,11 +1219,11 @@ async fn a_detailed_summary_reports_the_graph_the_latest_run_counted() {
 async fn a_summary_is_the_snapshot_of_the_run_that_computed_it() {
     let router = emulator();
 
-    // Before any run there is no computed summary, in either mode — and a read must not
-    // start one.
+    // Before any management call the engine holds no statistics state, so the summary is
+    // disabled along with the statistics, in either mode — and a read must not start one.
     for mode in [None, Some("DETAILED")] {
         let case = format!("before any run, mode {mode:?}");
-        assert_not_available(&case, &summary(&router, mode).await);
+        assert_summary_disabled(&case, &summary(&router, mode).await);
     }
 
     write_graph(
@@ -1240,9 +1271,10 @@ async fn a_summary_is_the_snapshot_of_the_run_that_computed_it() {
         "case second run: the later run must list the labels it then found, got {recounted:?}"
     );
 
-    // And a delete leaves the summary endpoint nothing to answer from.
+    // And a delete leaves the summary endpoint nothing to answer from: the statistics state
+    // it is computed by is gone, so the summary is disabled with it.
     delete(&router).await;
-    assert_not_available(
+    assert_summary_disabled(
         "after a delete",
         &summary(&router, Some("DETAILED")).await,
     );

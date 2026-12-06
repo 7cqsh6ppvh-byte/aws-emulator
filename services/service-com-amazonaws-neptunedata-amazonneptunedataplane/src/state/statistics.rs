@@ -11,10 +11,17 @@
 //! (`refresh` adds a run, `enableAutoCompute`/`disableAutoCompute` set the mode), a read
 //! answers from it, and a delete removes it.
 //!
+//! Whether statistics are IN USE for a dataset is a reading of that same record
+//! ([`StatisticsRecord::is_in_use`]): a record with no run behind it and automatic
+//! generation turned off has none in use and nothing generating any, which is what the graph
+//! summary the statistics compute is refused from (see [`summary_disabled`]).
+//!
 //! A run's counts are REAL: [`characteristic_sets`] reads the stored graph and counts the
 //! distinct predicate signatures in it, so what a statistics read reports follows from what
 //! the graph holds, and a run is a snapshot — later writes to the graph do not change the
-//! counts an earlier run reported, only what the next run computes.
+//! counts an earlier run reported, only what the next run computes. A run counts the GRAPH
+//! SUMMARIES the same way, in both data models (see [`super::graph_summary`] and
+//! [`super::rdf_summary`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +31,7 @@ use crate::ops::types::{
     BadRequestException, IllegalArgumentException, StatisticsNotAvailableException,
 };
 
-use super::{graph_summary::GraphSummaryCounts, PropertyGraph};
+use super::{graph_summary::GraphSummaryCounts, rdf_summary::RdfSummaryCounts, PropertyGraph};
 
 /// The `status` a statistics endpoint reports for a request it served. The member is "the
 /// HTTP return code of the request. If the request succeeded, the code is 200", which the
@@ -45,6 +52,12 @@ pub const AUTO_COMPUTE_DEFAULT: bool = true;
 /// What a request for statistics the engine does not have is told. The refusal names no
 /// value the caller sent, because the request carries none.
 pub const STATISTICS_NOT_AVAILABLE_MESSAGE: &str = "Statistics are not available.";
+
+/// What a GRAPH SUMMARY read is told where DFE statistics are not in use for the data: the
+/// summary is computed by a statistics generation run, so it is off while the statistics it
+/// is computed by are. The refusal names no value the caller sent, because the request
+/// carries none.
+pub const SUMMARY_DISABLED_MESSAGE: &str = "Statistics are disabled, thus summary is also disabled.";
 
 /// The `disableAutoCompute` mode, by its wire spelling: automatic generation off.
 pub const MODE_DISABLE_AUTO_COMPUTE: &str = "disableAutoCompute";
@@ -124,6 +137,11 @@ pub struct StatisticsGeneration {
     /// the labels, the property keys and the structures of the graph as the run found it
     /// (see [`super::graph_summary`]).
     pub summary: GraphSummaryCounts,
+    /// The SAME graph read as RDF statements, which is what `GetRDFGraphSummary` reports:
+    /// the classes, the predicates and the subject structures of the graph as the run found
+    /// it (see [`super::rdf_summary`]). One run counts both, because one run is one snapshot
+    /// of the one stored graph and each summary endpoint reports it for its own data model.
+    pub rdf_summary: RdfSummaryCounts,
 }
 
 /// The statistics state of one dataset: the mode it is generated in, and the latest run.
@@ -158,6 +176,16 @@ impl StatisticsRecord {
         self.latest.is_some()
     }
 
+    /// Whether DFE statistics are IN USE for this data, which is what a graph summary is
+    /// computed by: a run has produced statistics, or automatic generation is on and a run
+    /// will produce them. Neither holds where generation has been turned off and no run has
+    /// produced any, so the summary is disabled along with the statistics then (see
+    /// [`summary_disabled`]).
+    #[must_use]
+    pub fn is_in_use(&self) -> bool {
+        self.is_active() || self.auto_compute
+    }
+
     /// The id of the current generation run, or [`NO_STATISTICS_ID`] when no run has
     /// produced statistics.
     #[must_use]
@@ -167,12 +195,13 @@ impl StatisticsRecord {
             .map_or_else(|| NO_STATISTICS_ID.to_string(), |run| run.statistics_id.clone())
     }
 
-    /// Record a generation run that counted `signatures` and `summary` at `now`, and report
-    /// its id.
+    /// Record a generation run that counted `signatures`, `summary` and `rdf_summary` at
+    /// `now`, and report its id.
     pub fn record_generation(
         &mut self,
         signatures: StatisticsSignatures,
         summary: GraphSummaryCounts,
+        rdf_summary: RdfSummaryCounts,
         now: SystemTime,
     ) -> String {
         let statistics_id = new_statistics_id(now);
@@ -181,6 +210,7 @@ impl StatisticsRecord {
             generated_at: now,
             signatures,
             summary,
+            rdf_summary,
         });
         statistics_id
     }
@@ -282,6 +312,21 @@ pub fn statistics_generation_interrupted(reason: &str) -> BadRequestException {
             "Statistics generation did not finish: {}",
             super::echoed(reason)
         ),
+        request_id: super::new_request_id(),
+    }
+}
+
+/// The `BadRequestException` payload for a graph summary read where the engine holds no DFE
+/// statistics state for the data, so nothing generates the summary the endpoint reports.
+///
+/// `BadRequestException` — "Raised when a request is submitted that cannot be processed" —
+/// is the modelled error that states what happened without blaming a member of the request,
+/// and it is the class a client branches on to stop asking for a summary this cluster does
+/// not compute, as distinct from [`statistics_not_available`], which says a run has yet to
+/// produce the counts.
+pub fn summary_disabled() -> BadRequestException {
+    BadRequestException {
+        detailed_message: SUMMARY_DISABLED_MESSAGE.to_string(),
         request_id: super::new_request_id(),
     }
 }

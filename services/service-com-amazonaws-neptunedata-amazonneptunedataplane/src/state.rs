@@ -34,7 +34,10 @@
 //!   `DeletePropertygraphStatistics` removes the record, so `GetPropertygraphStatistics`
 //!   has nothing to answer from and refuses. A run also counts the whole GRAPH SUMMARY
 //!   (see [`graph_summary`]), which is what `GetPropertygraphSummary` reports: the summary
-//!   a client reads is the one the latest run computed, as of the instant it ran.
+//!   a client reads is the one the latest run computed, as of the instant it ran — and the
+//!   same run counts the RDF reading of that one graph (see [`rdf_summary`]), which is what
+//!   `GetRDFGraphSummary` reports, so the two summary endpoints report one snapshot for
+//!   their two data models.
 //!
 //! `ExecuteGremlinExplainQuery` is what admits a query record for an explain: it reads the
 //! submitted traversal and plans it (see [`gremlin_plan`]), which is work the engine really
@@ -83,6 +86,7 @@ mod ml;
 mod open_cypher;
 mod parse_refusal;
 mod property_graph;
+mod rdf_summary;
 mod statistics;
 
 pub use engine_status::*;
@@ -95,6 +99,7 @@ pub use ml::*;
 pub use open_cypher::*;
 pub use parse_refusal::*;
 pub use property_graph::*;
+pub use rdf_summary::*;
 pub use statistics::*;
 
 /// `CancelGremlinQueryOutput$status` for a cancellation the engine accepted. It reports
@@ -551,16 +556,17 @@ impl ComAmazonawsNeptunedataAmazonneptunedataplaneState {
             }
             StatisticsMode::Refresh => {
                 // The run reads the graph before the record is borrowed to write it, so one
-                // call reads the graph once and writes the statistics once. Both of the
-                // things a run counts — the characteristic sets the statistics endpoints
-                // report and the summary the graph-summary endpoint reports — are counted
-                // HERE, from the graph as it stands at `now`, because both are the snapshot
-                // this one run took.
+                // call reads the graph once and writes the statistics once. Everything a run
+                // counts — the characteristic sets the statistics endpoints report and the
+                // two summaries the graph-summary endpoints report, the property-graph one
+                // and the RDF reading of the same graph — is counted HERE, from the graph as
+                // it stands at `now`, because all of it is the snapshot this one run took.
                 let signatures = characteristic_sets(&self.graph);
                 let summary = graph_summary(&self.graph);
+                let rdf = rdf_summary(&self.graph);
                 Some(
                     self.propertygraph_statistics_record()
-                        .record_generation(signatures, summary, now),
+                        .record_generation(signatures, summary, rdf, now),
                 )
             }
         }

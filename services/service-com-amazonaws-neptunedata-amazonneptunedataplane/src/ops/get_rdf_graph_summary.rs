@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRDFGraphSummary
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRDFGraphSummary`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRDFGraphSummary::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Gets a graph summary for an RDF graph: the classes, the predicate keys and the counts of
+//! quads, subjects and predicates of the graph, as the latest DFE statistics generation run
+//! counted them.
+//!
+//! ## What this operation answers from
+//!
+//! The summary is the SNAPSHOT the latest statistics generation run took, read as RDF
+//! statements ([`crate::state::rdf_summary`] states which statements the one stored graph
+//! stands for, which is the reading a bulk load of RDF writes its statements under), so this
+//! read reports what that run found and changes nothing.
+//!
+//! The summary is computed BY statistics generation, so where no DFE statistics are in use
+//! for the graph — the engine holds no statistics state at all, or holds one whose automatic
+//! generation is off with no run behind it — the summary is off with them, which the modelled
+//! `BadRequestException` states; an engine whose statistics are in use but whose state holds
+//! no generated run yet has nothing computed to report and says so with the modelled
+//! `StatisticsNotAvailableException`, exactly as the statistics endpoints do.
+//! `ManagePropertygraphStatistics(mode=refresh)` is what performs a run over the one stored
+//! graph (`ManageSparqlStatistics`, the RDF route's own management endpoint, is a scaffold
+//! stub with an issue of its own).
+//!
+//! `mode` chooses how much of that snapshot is reported: `detailed` adds `subjectStructures`,
+//! which "is only present when the request mode is DETAILED". The request's own spelling of
+//! the value is resolved to a modelled one at the service boundary
+//! (`crate::service::graph_summary_mode`), so a mode reaching this handler is one of the
+//! modelled values.
 //!
 //! ## Shape of an operation
 //!
@@ -156,6 +174,11 @@ impl<Eng> GetRDFGraphSummary<Eng> {
     }
 }
 
+/// The `statusCode` this operation reports: "the HTTP return code of the request. If the
+/// request succeeded, the code is 200". The member is bound to the response's status, so
+/// the one number states both.
+const SUMMARY_SERVED: i32 = 200;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for GetRDFGraphSummary<Eng>
 {
@@ -173,18 +196,129 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRDFGraphSummary` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRDFGraphSummaryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRDFGraphSummary"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            record_access(ctx, &input.mode, "store-unavailable");
+            return Err(GetRDFGraphSummaryErrorModeled::BadRequestException(
+                crate::state::store_unavailable_bad_request(),
+            )
+            .into());
+        };
+
+        // The value is one of the modelled spellings by the time it reaches here (the
+        // service boundary resolves the request's own case to one and refuses a value that
+        // names no mode), so this refusal is reachable only if that set ever widens; it
+        // names the modes the member accepts rather than guessing which one was meant.
+        let Some(mode) = crate::state::SummaryMode::from_wire(&input.mode) else {
+            record_access(ctx, &input.mode, "unsupported-mode");
+            return Err(GetRDFGraphSummaryErrorModeled::IllegalArgumentException(
+                crate::state::unsupported_graph_summary_mode(&input.mode),
+            )
+            .into());
+        };
+
+        // A read of the one DFE statistics state this engine holds for the stored graph,
+        // cloned out from under the lock so the rendering below is off the critical section
+        // and nothing a later caller sees is changed.
+        let held = state.lock().propertygraph_statistics.clone();
+        let Some(record) = held.filter(crate::state::StatisticsRecord::is_in_use) else {
+            // Either the engine holds no statistics state for this data at all, or the state
+            // it holds has generation turned off with no run behind it: no statistics are in
+            // use, so nothing generates the summary this endpoint reports and it is off with
+            // them.
+            record_access(ctx, &input.mode, "summary-disabled");
+            return Err(GetRDFGraphSummaryErrorModeled::BadRequestException(
+                crate::state::summary_disabled(),
+            )
+            .into());
+        };
+        let Some(run) = record.latest else {
+            // Statistics are in use for this data and generation is on, but no run has
+            // produced any yet, so there is no computed summary to report.
+            record_access(ctx, &input.mode, "statistics-not-available");
+            return Err(
+                GetRDFGraphSummaryErrorModeled::StatisticsNotAvailableException(
+                    crate::state::statistics_not_available(),
+                )
+                .into(),
+            );
+        };
+
+        record_access(ctx, &input.mode, "summary-reported");
+        Ok(GetRDFGraphSummaryOutput {
+            status_code: Some(SUMMARY_SERVED),
+            payload: Some(RDFGraphSummaryValueMap {
+                version: Some(crate::state::GRAPH_SUMMARY_VERSION.to_string()),
+                // "The timestamp ... of the time at which Neptune last computed
+                // statistics": the instant the run that counted this summary ran.
+                last_statistics_computation_time: Some(::aws_smithy_types::DateTime::from(
+                    run.generated_at,
+                )),
+                graph_summary: Some(modelled_summary(&run.rdf_summary, mode)),
+            }),
+        })
     }
+}
+
+/// The modelled summary of the statements `counts` were taken over, reporting the subject
+/// structures only for the mode they are "only present" for.
+fn modelled_summary(
+    counts: &crate::state::RdfSummaryCounts,
+    mode: crate::state::SummaryMode,
+) -> RDFGraphSummary {
+    RDFGraphSummary {
+        num_distinct_subjects: Some(counts.num_distinct_subjects),
+        num_distinct_predicates: Some(counts.num_distinct_predicates()),
+        num_quads: Some(counts.num_quads),
+        num_classes: Some(counts.num_classes()),
+        classes: Some(counts.classes.clone()),
+        predicates: Some(predicate_counts(&counts.predicates)),
+        subject_structures: mode.reports_structures().then(|| {
+            counts
+                .subject_structures
+                .iter()
+                .map(|structure| SubjectStructure {
+                    count: Some(structure.count),
+                    predicates: Some(structure.predicates.clone()),
+                })
+                .collect()
+        }),
+    }
+}
+
+/// Each distinct predicate with how many statements carry it, as the modelled
+/// `LongValuedMapList` spells it: one single-entry map per predicate, in the order the
+/// counts hold them.
+fn predicate_counts(counted: &[(String, i64)]) -> Vec<::std::collections::HashMap<String, i64>> {
+    counted
+        .iter()
+        .map(|(predicate, count)| {
+            let mut entry = ::std::collections::HashMap::with_capacity(1);
+            entry.insert(predicate.clone(), *count);
+            entry
+        })
+        .collect()
+}
+
+/// Record one summary read: what was asked (the method, the URI and the mode), who asked
+/// (the access key the request presented) and how it ended — including every refusal, so a
+/// read that could not be answered leaves a record too.
+///
+/// The mode is rendered with `Debug`, which escapes control characters, so a value carrying
+/// CRLF cannot forge a second line, and no secret is recorded (the access key id is an
+/// identifier, never the signing key).
+fn record_access(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    mode: &str,
+    outcome: &'static str,
+) {
+    let parts = ctx.parts();
+    ::tracing::info!(
+        operation = "GetRDFGraphSummary",
+        method = %parts.method,
+        uri = %parts.uri,
+        mode = ?mode,
+        akid = ?::emulator_server::extract_akid(&parts.headers),
+        outcome,
+        "neptunedata get rdf graph summary"
+    );
 }

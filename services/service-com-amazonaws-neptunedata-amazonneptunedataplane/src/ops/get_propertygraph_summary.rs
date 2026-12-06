@@ -9,10 +9,15 @@
 //!
 //! The summary is the SNAPSHOT the latest statistics generation run took
 //! ([`crate::state::graph_summary`], counted from the one stored graph), so this read
-//! reports what that run found and changes nothing. An engine holding no generated
-//! statistics has no summary to report and says so with the modelled
-//! `StatisticsNotAvailableException`, exactly as `GetPropertygraphStatistics` does;
-//! `ManagePropertygraphStatistics(mode=refresh)` is what produces one.
+//! reports what that run found and changes nothing.
+//!
+//! The summary is computed BY statistics generation, so where no DFE statistics are in use
+//! for the graph — the engine holds no statistics state at all, or holds one whose automatic
+//! generation is off with no run behind it — the summary is off with them, which the modelled
+//! `BadRequestException` states; an engine whose statistics are in use but whose state holds
+//! no generated run yet has nothing computed to report and says so with the modelled
+//! `StatisticsNotAvailableException`, exactly as `GetPropertygraphStatistics` does.
+//! `ManagePropertygraphStatistics(mode=refresh)` is what performs a run.
 //!
 //! `mode` chooses how much of that snapshot is reported: `detailed` adds `nodeStructures`
 //! and `edgeStructures`, which are "only present when the requested mode is DETAILED". The
@@ -209,16 +214,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A @readonly operation: the latest run is read, never written. Cloning it under
-        // the lock keeps the rendering below off the critical section.
-        let latest = state
-            .lock()
-            .propertygraph_statistics
-            .as_ref()
-            .and_then(|record| record.latest.clone());
-        let Some(run) = latest else {
-            // No generation run has produced statistics for this data — none has been asked
-            // for, or a delete removed them — so there is no computed summary to report.
+        // A @readonly operation: the latest run is read, never written. Cloning the state
+        // out from under the lock keeps the rendering below off the critical section.
+        let held = state.lock().propertygraph_statistics.clone();
+        let Some(record) = held.filter(crate::state::StatisticsRecord::is_in_use) else {
+            // Either the engine holds no statistics state for this data at all, or the state
+            // it holds has generation turned off with no run behind it: no statistics are in
+            // use, so nothing generates the summary this endpoint reports and it is off with
+            // them.
+            record_access(ctx, &input.mode, "summary-disabled");
+            return Err(GetPropertygraphSummaryErrorModeled::BadRequestException(
+                crate::state::summary_disabled(),
+            )
+            .into());
+        };
+        let Some(run) = record.latest else {
+            // Statistics are in use for this data and generation is on, but no run has
+            // produced any yet, so there is no computed summary to report.
             record_access(ctx, &input.mode, "statistics-not-available");
             return Err(
                 GetPropertygraphSummaryErrorModeled::StatisticsNotAvailableException(
