@@ -246,11 +246,16 @@ pub fn payment_manager_availability<Eng: Send + Sync + 'static>(
     let Some(control) = control_plane::state::service_state(engine) else {
         return PaymentManagerAvailability::StoreUnavailable;
     };
+    // A manager whose removal the CLOCK has already made due is gone whether or not the
+    // plane that owns it has reclaimed the record yet: the removal was owed at this instant
+    // even if nobody had called, so this read answers for the manager as of now and writes
+    // nothing to another component's store.
+    let now = SystemTime::now();
     let store = control.lock();
     if store
         .payment_managers
         .values()
-        .any(|held| held.payment_manager_arn == payment_manager_arn)
+        .any(|held| held.payment_manager_arn == payment_manager_arn && !held.removal_due(now))
     {
         PaymentManagerAvailability::Held
     } else {

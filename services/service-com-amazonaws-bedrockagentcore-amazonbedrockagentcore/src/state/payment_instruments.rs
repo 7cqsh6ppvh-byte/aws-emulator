@@ -31,7 +31,9 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::ops::types::{PaymentInstrument, PaymentInstrumentDetails, PaymentInstrumentSummary};
+use crate::ops::types::{
+    PaymentInstrument, PaymentInstrumentDetails, PaymentInstrumentSummary, TokenBalance,
+};
 
 use super::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState;
 
@@ -67,6 +69,71 @@ pub const PAYMENT_INSTRUMENT_STATUS_ACTIVE: &str = "ACTIVE";
 /// not to hold a test suite up. It is the span this service's sibling planes already use for
 /// a transition the clock owes ([`super::AB_TEST_PROVISIONING_SPAN`]).
 pub const PAYMENT_INSTRUMENT_LINKING_SPAN: Duration = super::AB_TEST_PROVISIONING_SPAN;
+
+/// `InstrumentBalanceToken`'s one value: the only token an instrument balance is asked for,
+/// because "only tokens supported for X402 payments are returned" (source: smithy_query
+/// query="shape" shape="InstrumentBalanceToken").
+pub const INSTRUMENT_BALANCE_TOKEN_USDC: &str = "USDC";
+
+/// How many decimal places a USDC balance carries: `TokenBalance$decimals` is the "number of
+/// decimal places for the token (e.g., 6 for USDC)" and `TokenBalance$amount` is the "raw
+/// balance in the smallest denomination (e.g., USDC base units where 1 USDC = 1000000)"
+/// (source: smithy_query query="shape" shape="TokenBalance") — six places, so one USDC is
+/// 1000000 base units.
+pub const USDC_DECIMALS: i32 = 6;
+
+/// `CryptoWalletNetwork` for the EVM network family (source: smithy_query query="shape"
+/// shape="CryptoWalletNetwork", values ETHEREUM | SOLANA).
+pub const CRYPTO_WALLET_NETWORK_ETHEREUM: &str = "ETHEREUM";
+
+/// `CryptoWalletNetwork` for the Solana network family, from the same enum.
+pub const CRYPTO_WALLET_NETWORK_SOLANA: &str = "SOLANA";
+
+/// How this plane words a payment instrument it holds none of, beside the manager-level
+/// sentence ([`super::PAYMENT_MANAGER_NOT_FOUND_MESSAGE`]): the instrument level names the
+/// instrument the caller asked for, so a client is told WHICH id resolved to nothing. One
+/// sentence for the instrument level of the plane, so two operations cannot word the same
+/// condition differently; which modelled error carries it is each operation's own choice.
+#[must_use]
+pub fn payment_instrument_not_found(payment_instrument_id: &str) -> String {
+    format!("Payment instrument not found: {payment_instrument_id}")
+}
+
+/// The balance of a token this emulator holds for a wallet nothing has moved funds into or
+/// out of, in that token's smallest denomination.
+///
+/// An embedded crypto wallet's funds live ON the blockchain network it is created against,
+/// which is outside AWS and outside this emulator: no operation of this service credits or
+/// debits one, so the balance every instrument this plane holds reports is the zero it was
+/// created with. The value is the plane's whole account of its instruments' funds, stated
+/// here rather than at each reader of it.
+pub const UNFUNDED_TOKEN_BALANCE: &str = "0";
+
+/// The network FAMILY a blockchain chain belongs to, which is what
+/// `TokenBalance$network` reports: "the blockchain network family (ETHEREUM or SOLANA)"
+/// beside "the specific blockchain chain" the request asked the balance on.
+///
+/// The mapping is the chain enum's own documentation (source: smithy_query query="shape"
+/// shape="BlockchainChainId"): `BASE` is "Base Mainnet (EVM L2)", `BASE_SEPOLIA` is "Base
+/// Sepolia testnet (EVM L2)" and `ETHEREUM` is "Ethereum Mainnet (EVM L1)", all of the EVM
+/// family; `SOLANA` is "Solana Mainnet" and `SOLANA_DEVNET` is "Solana Devnet testnet".
+/// `None` for a chain the model declares none of, which the request boundary refuses before
+/// any handler reads it.
+#[must_use]
+pub fn chain_network(chain: &str) -> Option<&'static str> {
+    match chain {
+        "BASE" | "BASE_SEPOLIA" | "ETHEREUM" => Some(CRYPTO_WALLET_NETWORK_ETHEREUM),
+        "SOLANA" | "SOLANA_DEVNET" => Some(CRYPTO_WALLET_NETWORK_SOLANA),
+        _ => None,
+    }
+}
+
+/// How many decimal places the token `token` carries, or `None` for a token this plane
+/// reports no balance in — which the modelled enum already refuses at the boundary.
+#[must_use]
+pub fn token_decimals(token: &str) -> Option<i32> {
+    (token == INSTRUMENT_BALANCE_TOKEN_USDC).then_some(USDC_DECIMALS)
+}
 
 /// One payment instrument: what `CreatePaymentInstrument` persisted, which is what every
 /// later report of the instrument is built from.
@@ -206,6 +273,26 @@ impl PaymentInstrumentRecord {
     pub fn order_key(&self) -> (SystemTime, u64) {
         (self.created_at, self.seq)
     }
+
+    /// The balance this plane holds for this instrument in `token` on `chain`, as the
+    /// modelled `TokenBalance` a balance read answers with.
+    ///
+    /// The amount is what this emulator has recorded for the wallet
+    /// ([`UNFUNDED_TOKEN_BALANCE`]): the funds of an embedded crypto wallet are held on the
+    /// blockchain network itself, which no operation of this service reaches, so nothing has
+    /// moved into or out of the wallet and the balance is reported in base units of the
+    /// token asked for, with the decimal places that token carries. The network is the
+    /// family the CHAIN the request asked about belongs to, so the three members agree with
+    /// one another whichever chain a caller reads.
+    pub fn token_balance(&self, chain: &str, token: &str) -> Option<TokenBalance> {
+        Some(TokenBalance {
+            amount: UNFUNDED_TOKEN_BALANCE.to_string(),
+            decimals: token_decimals(token)?,
+            token: token.to_string(),
+            network: chain_network(chain)?.to_string(),
+            chain: chain.to_string(),
+        })
+    }
 }
 
 /// Mint a `paymentInstrumentId` for an instrument created at `created_at`.
@@ -315,6 +402,26 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             };
             self.payment_instrument_idempotency.remove(&oldest);
         }
+    }
+
+    /// The payment instrument `payment_instrument_id` names under the manager
+    /// `payment_manager_arn`, drawn on the connector `payment_connector_id` names when a
+    /// request names one — or `None` when this plane holds no such instrument.
+    ///
+    /// The manager and the connector are part of the question, not a filter over the answer:
+    /// an instrument belongs to the manager that created it and draws on one connector, so
+    /// an id read under another manager, or against another connector, addresses no
+    /// instrument of this account rather than that one.
+    pub fn payment_instrument(
+        &self,
+        payment_manager_arn: &str,
+        payment_instrument_id: &str,
+        payment_connector_id: Option<&str>,
+    ) -> Option<&PaymentInstrumentRecord> {
+        self.payment_instruments
+            .get(payment_instrument_id)
+            .filter(|held| held.owned_by(payment_manager_arn))
+            .filter(|held| held.drawn_on(payment_connector_id))
     }
 
     /// The payment instruments `payment_manager_arn` owns, newest first

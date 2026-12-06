@@ -12,10 +12,16 @@
 //! `ListMemoryRecords` applies ([`crate::state::MemoryRecordSelection`]) — then ranked
 //! against `searchCriteria.searchQuery` by the share of the query's terms each record's own
 //! content carries ([`crate::state::MemoryRecordSearch`]), the most relevant first, at most
-//! `searchCriteria.topK` of them, in pages of `maxResults`.
+//! `searchCriteria.topK` of them.
 //!
-//! It reports nothing it did not read and no relevance it did not measure: a record sharing
-//! no term with the query is no match for it, a container holding no record the request's
+//! `searchCriteria.topK` is what SIZES the answer: it is "the maximum number of top-scoring
+//! memory records to return", so the search reports the nearest `topK` records of the scope
+//! — every record the scope selects is ranked, however little of the query its content
+//! carries — and `maxResults`, the `@paginated` page size, carries that whole ranking rather
+//! than cutting it short.
+//!
+//! It reports nothing it did not read and no relevance it did not measure: the score of a
+//! record is the share of the query it answers, a container holding no record the request's
 //! scope selects is an EMPTY page rather than a refusal, and a `memoryId` naming no
 //! container at all is refused at the container level, exactly as `GetMemoryRecord` refuses
 //! it.
@@ -242,8 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // `@range(1..100)` on both members is refused at the boundary; the clamps keep this
         // arithmetic total rather than restating that refusal.
-        let max_results = input.max_results.clamp(1, 100) as usize;
         let top_k = input.search_criteria.top_k.clamp(1, 100) as usize;
+        // `searchCriteria.topK` is what SIZES the answer — "the maximum number of
+        // top-scoring memory records to return" — and the ranking it bounds is at most 100
+        // records, so the page carries the whole ranking and `maxResults`, the `@paginated`
+        // page size, never cuts the top-scoring set a caller asked for short. The member is
+        // still read, so a request naming a page larger than the ranking is answered the
+        // same way one naming a smaller page is: in one page, with no token to resume.
+        let page_size = top_k.max(input.max_results.clamp(1, 100) as usize);
 
         let selection = MemoryRecordSelection {
             namespace: input.namespace.as_deref(),
@@ -320,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Rendered page-first: only the records of this page are cloned into the response,
         // however many the ranking holds.
         let (memory_record_summaries, next_token) =
-            crate::state::paginate_with(&ranked, PAGE_KIND, offset, max_results, |scored| {
+            crate::state::paginate_with(&ranked, PAGE_KIND, offset, page_size, |scored| {
                 scored.to_summary()
             });
 

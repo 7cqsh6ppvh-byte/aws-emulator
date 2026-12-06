@@ -13,15 +13,22 @@
 //! The relevance is read off what the container actually stored: a record's remembered
 //! CONTENT is text, the query is text, and the score is the share of the query's distinct
 //! terms that text carries — so a record carrying everything the query asks about outranks
-//! one carrying half of it, and a record carrying none of it is no match for that query at
-//! all and is not reported. The two sides are tokenised by the ONE free-text tokeniser this
-//! tree already searches stored documents with
+//! one carrying half of it, and one carrying none of it scores zero. The two sides are
+//! tokenised by the ONE free-text tokeniser this tree already searches stored documents with
 //! ([`::service_common::document_text_search::query_terms`]), so a query does not have to
 //! reproduce the record's punctuation or letter case to find it.
 //!
-//! `searchCriteria.topK` then bounds how many of the ranked records exist to be reported —
-//! "the maximum number of top-scoring memory records to return" — and the response pages
-//! over that ranking in pages of `maxResults`.
+//! The search reports the NEAREST records rather than only the ones a term of the query
+//! occurs in: a relevance search answers with "the maximum number of top-scoring memory
+//! records" the request asked for, so how far down the ranking the answer reaches is decided
+//! by `searchCriteria.topK` and not by a relevance floor this plane invented. A record the
+//! request's scope selects is therefore ranked whatever it scores, and a container holding
+//! fewer selected records than `topK` reports all of them, least relevant last.
+//!
+//! `searchCriteria.topK` is what SIZES that answer — "the maximum number of top-scoring
+//! memory records to return" — and it is `@range(min: 1, max: 100)`, so one search's ranking
+//! holds at most [`MAX_RETRIEVED_TOP_K`] records and a page over it carries the whole
+//! ranking.
 //!
 //! # What one search is allowed to cost
 //!
@@ -170,11 +177,16 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// The long-term memory records of the container `memory_id` names that `search`
     /// reports, most relevant first.
     ///
-    /// A record is reported when the request's scope selects it AND its content carries at
-    /// least one term of the query: a record sharing nothing with the query is no match for
-    /// it, so reporting it would be claiming a relevance nothing measured. Of two records
-    /// scoring alike the more recently created one is reported first, which makes the order
-    /// TOTAL — so two pages of one search cannot disagree about where a record sits.
+    /// Every record the request's scope selects is RANKED: a relevance search reports the
+    /// `topK` top-scoring records of that scope, so how far down the ranking it reaches is
+    /// decided by what the request asked for and not by a relevance floor — a record sharing
+    /// no term with the query is the least relevant answer there is, not an absent one, and
+    /// it is reported with the zero its content measured. Of two records scoring alike the
+    /// more recently created one is reported first, which makes the order TOTAL — so two
+    /// reads of one search cannot disagree about where a record sits.
+    ///
+    /// A query naming no term at all measures no relevance against anything, so it ranks
+    /// nothing.
     ///
     /// A container this plane holds no record for reports none, which is not a statement
     /// about whether the CONTAINER exists — that is resolved against the component that
@@ -196,8 +208,9 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
             .records
             .values()
             .filter(|record| search.selection.holds(record))
-            .filter_map(|record| {
-                relevance_of(record, &terms).map(|score| ScoredMemoryRecord { score, record })
+            .map(|record| ScoredMemoryRecord {
+                score: relevance_of(record, &terms),
+                record,
             })
             .collect();
         ranked.sort_by(|left, right| {
@@ -212,7 +225,7 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
 }
 
 /// How relevant `record` is to a query naming `terms`: the share of those terms its content
-/// carries, or `None` for a record carrying none of them.
+/// carries, which is zero for a record carrying none of them.
 ///
 /// The terms of both sides are the shared tokeniser's, so the match is case- and
 /// punctuation-insensitive, and a term counts once however often the content repeats it:
@@ -221,11 +234,11 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
 /// The walk is over the RECORD's terms, looking each one up in the query's set, so scoring
 /// costs this record's own stored content and nothing proportional to the request; the
 /// matched count is the same either way, because a record's terms are distinct.
-fn relevance_of(record: &StoredMemoryRecord, terms: &HashSet<String>) -> Option<f64> {
+fn relevance_of(record: &StoredMemoryRecord, terms: &HashSet<String>) -> f64 {
     let matched = record
         .content_terms()
         .iter()
         .filter(|term| terms.contains(*term))
         .count();
-    (matched > 0).then(|| matched as f64 / terms.len() as f64)
+    matched as f64 / terms.len() as f64
 }

@@ -5,16 +5,17 @@
 //!
 //! The rules under test:
 //!
-//! * a search reports the container's stored records that the request's scope selects and
-//!   whose own content is about the query — the share of the query's distinct terms a
-//!   record's content carries is its `score`, the most relevant record first, and a record
-//!   carrying none of those terms is no match for the query and is not reported;
+//! * a search reports the container's stored records that the request's scope selects,
+//!   ranked by how much of the query each one's own content carries — that share is its
+//!   `score`, the most relevant record first, and a record carrying none of the query's
+//!   terms is the least relevant answer rather than an absent one;
 //! * the scope is the same narrowing a plain listing offers — the exact namespace, the
 //!   namespace hierarchy, the strategy association and the metadata expressions — every
 //!   filter narrowing together, with the strategy and the metadata read off
 //!   `searchCriteria`;
-//! * `searchCriteria.topK` bounds how many of the top-scoring records the search reports,
-//!   and the response pages over that ranking in pages of `maxResults`;
+//! * `searchCriteria.topK` sizes the answer — it is how many of the top-scoring records the
+//!   search reports — and `maxResults`, the `@paginated` page size, carries that whole
+//!   ranking in one page rather than cutting it short;
 //! * each reported summary is what was stored (the same record `GetMemoryRecord` reports)
 //!   plus the relevance this search ranked it by;
 //! * a search is scoped to the container it addresses: a container holding no matching
@@ -257,9 +258,10 @@ fn score_of(body: &Value, fixture: &[(&'static str, String)], label: &str) -> Op
         .and_then(|summary| summary["score"].as_f64())
 }
 
-/// A search reports the records whose content is about the query, ranked by the share of
-/// the query's distinct terms each one carries, and reports no record carrying none of
-/// them.
+/// A search ranks the records its scope selects by the share of the query's distinct terms
+/// each one carries, the most relevant first, and reports the whole ranking a caller asked
+/// for — a record carrying none of the query's terms ranks last rather than going
+/// unreported.
 ///
 /// Rows differ along what the rule generalises over: how many of the query's terms a
 /// record carries, how many terms the query names, the letter case and punctuation it is
@@ -275,26 +277,38 @@ async fn a_search_ranks_the_records_the_query_is_about() {
         (
             "both terms carried by two records, one by a third",
             "window seats",
-            vec!["seat-note", "window-seat", "aisle-seat"],
+            vec!["seat-note", "window-seat", "aisle-seat", "vegetarian"],
         ),
         (
             "the same query in another case, with punctuation",
             "WINDOW, SEATS!",
-            vec!["seat-note", "window-seat", "aisle-seat"],
+            vec!["seat-note", "window-seat", "aisle-seat", "vegetarian"],
         ),
         (
             "two of three terms carried by one record, one of three by two others",
             "seats flights sunglasses",
-            vec!["window-seat", "seat-note", "aisle-seat"],
+            vec!["window-seat", "seat-note", "aisle-seat", "vegetarian"],
         ),
-        ("one term, one record", "vegetarian", vec!["vegetarian"]),
-        ("one term, one record, mid-sentence", "aisle", vec!["aisle-seat"]),
+        (
+            "one term, one record carries it",
+            "vegetarian",
+            vec!["vegetarian", "seat-note", "aisle-seat", "window-seat"],
+        ),
+        (
+            "one term, one record carries it mid-sentence",
+            "aisle",
+            vec!["aisle-seat", "seat-note", "vegetarian", "window-seat"],
+        ),
         (
             "a term three records share",
             "prefers likes vegetarian",
-            vec!["vegetarian", "aisle-seat", "window-seat"],
+            vec!["vegetarian", "aisle-seat", "window-seat", "seat-note"],
         ),
-        ("a query no record is about", "quantum entanglement", vec![]),
+        (
+            "a query no record is about, so every record is equally far from it",
+            "quantum entanglement",
+            vec!["seat-note", "vegetarian", "aisle-seat", "window-seat"],
+        ),
         ("a query naming no term at all", "...", vec![]),
     ];
 
@@ -450,7 +464,7 @@ async fn a_search_narrows_by_the_scope_the_request_asks_for() {
         (
             "no scope at all",
             json!({}),
-            vec!["vegetarian", "aisle-seat", "window-seat"],
+            vec!["vegetarian", "aisle-seat", "window-seat", "seat-note"],
         ),
         (
             "the exact namespace of one record",
@@ -531,27 +545,28 @@ async fn a_search_narrows_by_the_scope_the_request_asks_for() {
     }
 }
 
-/// `searchCriteria.topK` bounds how many of the top-scoring records the search reports,
-/// taking them off the top of the ranking.
+/// `searchCriteria.topK` sizes the answer: the search reports that many top-scoring
+/// records, taking them off the top of the ranking.
 ///
 /// Rows cover the published minimum of `topK` (1, source: smithy_query query="shape"
 /// shape="SearchCriteria" — `@range(min: 1, max: 100)`), the values between it and the
-/// number of matching records, the published maximum (100), and the member left out, which
-/// defaults to 10.
+/// number of records in the scope, the published maximum (100), and the member left out,
+/// which defaults to 10.
 #[tokio::test]
 async fn top_k_bounds_how_many_records_a_search_reports() {
     let router = emulator();
     let fixture = searched_fixture(&router).await;
     // The whole ranking for this query, most relevant first.
-    let ranking = ["seat-note", "window-seat", "aisle-seat"];
+    let ranking = ["seat-note", "window-seat", "aisle-seat", "vegetarian"];
 
     let cases: Vec<(&str, Value, usize)> = vec![
         ("the minimum, one record", json!({"topK": 1}), 1),
         ("two records", json!({"topK": 2}), 2),
-        ("as many as match", json!({"topK": 3}), 3),
-        ("more than match", json!({"topK": 4}), 3),
-        ("the maximum, 100", json!({"topK": 100}), 3),
-        ("no topK at all, the default of 10", json!({}), 3),
+        ("fewer than the scope holds", json!({"topK": 3}), 3),
+        ("as many as the scope holds", json!({"topK": 4}), 4),
+        ("more than the scope holds", json!({"topK": 5}), 4),
+        ("the maximum, 100", json!({"topK": 100}), 4),
+        ("no topK at all, the default of 10", json!({}), 4),
     ];
 
     for (case, extra, expected) in cases {
@@ -572,55 +587,51 @@ async fn top_k_bounds_how_many_records_a_search_reports() {
     }
 }
 
-/// A search pages deterministically over its ranking: whatever the page size, the pages
-/// walk the same most-relevant-first sequence exactly once and the last page carries no
-/// token.
+/// `maxResults` is the `@paginated` page size and never cuts the top-scoring set a caller
+/// asked for short: whatever page size a request names, one call carries the whole ranking
+/// `searchCriteria.topK` sizes and hands back no token to resume.
+///
+/// Rows: the published minimum of `maxResults` (1) and its maximum (100, source:
+/// smithy_query query="operation" operation="RetrieveMemoryRecords" — `@range(min: 1, max:
+/// 100)`), the sizes on either side of the ranking's own length, and the member left out.
 #[tokio::test]
-async fn a_search_pages_over_every_page_size() {
+async fn max_results_does_not_truncate_the_top_scoring_set() {
     let router = emulator();
     let fixture = searched_fixture(&router).await;
-    let ranking: Vec<String> = ["seat-note", "window-seat", "aisle-seat"]
+    let ranking: Vec<String> = ["seat-note", "window-seat", "aisle-seat", "vegetarian"]
         .iter()
         .map(ToString::to_string)
         .collect();
 
-    // Rows: every page size from one record per page to more than the ranking holds, plus
-    // the published maximum of `maxResults` (100) and its minimum (1).
-    for page_size in [1_usize, 2, 3, 4, 100] {
-        let mut collected: Vec<String> = Vec::new();
-        let mut token = Value::Null;
-        let mut pages = 0;
-        loop {
-            let mut extra = json!({"maxResults": page_size});
-            if let Some(value) = token.as_str() {
-                extra["nextToken"] = json!(value);
-            }
-            let (status, page) = retrieve(&router, MEMORY, search("window seats", extra)).await;
-            assert_eq!(
-                status, 200,
-                "page size {page_size}: expected HTTP 200, got {status} with {page:?}"
-            );
-            let now = reported(&page, &fixture);
-            assert!(
-                now.len() <= page_size,
-                "page size {page_size}: expected at most {page_size} records on a page, got {now:?}"
-            );
-            collected.extend(now);
-            token = page["nextToken"].clone();
-            pages += 1;
-            assert!(
-                pages <= ranking.len() + 1,
-                "page size {page_size}: expected the walk to end, got {pages} pages so far \
-                 ({collected:?})"
-            );
-            if token.is_null() {
-                break;
-            }
-        }
+    // (case, what the request carries beside the query)
+    let cases: Vec<(&str, Value)> = vec![
+        ("the minimum page size", json!({"maxResults": 1, "topK": 4})),
+        ("a page smaller than the ranking", json!({"maxResults": 2, "topK": 4})),
+        ("a page as large as the ranking", json!({"maxResults": 4, "topK": 4})),
+        ("a page larger than the ranking", json!({"maxResults": 10, "topK": 4})),
+        ("the maximum page size", json!({"maxResults": 100, "topK": 4})),
+        ("no page size at all", json!({"topK": 4})),
+        (
+            "a page smaller than a topK the default page size covers",
+            json!({"maxResults": 1}),
+        ),
+    ];
+
+    for (case, extra) in cases {
+        let (status, body) = retrieve(&router, MEMORY, search("window seats", extra)).await;
         assert_eq!(
-            collected, ranking,
-            "page size {page_size}: expected every matching record once, most relevant first, \
-             got {collected:?}"
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {body:?}"
+        );
+        let seen = reported(&body, &fixture);
+        assert_eq!(
+            seen, ranking,
+            "case {case:?}: expected the whole ranking in one page, got {seen:?} from {body:?}"
+        );
+        assert!(
+            body["nextToken"].is_null(),
+            "case {case:?}: expected no nextToken on a page carrying the whole ranking, got {:?}",
+            body["nextToken"]
         );
     }
 }
@@ -643,7 +654,8 @@ async fn a_search_is_scoped_to_its_memory_container() {
         vec![
             "seat-note".to_string(),
             "window-seat".to_string(),
-            "aisle-seat".to_string()
+            "aisle-seat".to_string(),
+            "vegetarian".to_string()
         ],
         "case \"the container's ARN spelling\": expected the same ranking, got {body:?}"
     );
@@ -766,6 +778,118 @@ async fn a_search_refuses_a_request_it_cannot_answer() {
             status, 200,
             "case {operator:?}: expected HTTP 200 for an operator that needs no value, got \
              {status} with {body:?}"
+        );
+    }
+}
+
+/// Records a `BatchCreateMemoryRecords` has just written are all retrievable from the
+/// namespace they were written into: a query equal to one record's text reports that record
+/// first, scored above every other record of the scope, and the records it shares no term
+/// with are reported after it rather than left out — so a client polling for its own writes
+/// sees every one of them.
+///
+/// Rows differ along which of the written records the query is taken from (so no row depends
+/// on a record's creation order), and each row checks the whole scope is reported, the
+/// verbatim record leads it, and the scores never rise down the ranking.
+#[tokio::test]
+async fn a_search_reports_every_record_just_written_to_the_namespace() {
+    let router = emulator();
+    // A namespace of this suite's own, so the records below are the whole scope. Their texts
+    // share no term with one another, which is what a client's own notes look like.
+    let namespace = "fresh/facts/actor-7";
+    let written: Vec<(&str, &str)> = vec![
+        ("first", "the parcel weighs eleven kilograms"),
+        ("second", "delivery is expected on tuesday morning"),
+        ("third", "signature required at the front desk"),
+    ];
+
+    let mut ids: Vec<(&str, String)> = Vec::new();
+    for (at, (label, text)) in written.iter().enumerate() {
+        let (status, body) = batch_create(
+            &router,
+            MEMORY,
+            json!({"records": [{
+                "requestIdentifier": format!("fresh-{}", at + 1),
+                "namespaces": [namespace],
+                "content": {"text": text},
+                "timestamp": 1_800_000_000 + at as i64,
+            }]}),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "fixture {label:?}: expected HTTP 201 from BatchCreateMemoryRecords, got {status} \
+             with {body:?}"
+        );
+        ids.push((
+            label,
+            body["successfulRecords"][0]["memoryRecordId"]
+                .as_str()
+                .unwrap_or_else(|| panic!("fixture {label:?}: expected a minted id, got {body:?}"))
+                .to_string(),
+        ));
+    }
+
+    for (label, query) in &written {
+        let wanted = ids
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, id)| id.clone())
+            .expect("the record the query is taken from");
+        let (status, body) = retrieve(
+            &router,
+            MEMORY,
+            search(query, json!({"namespace": namespace, "topK": 3})),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: expected HTTP 200 from RetrieveMemoryRecords, got {status} with \
+             {body:?}"
+        );
+        let summaries = body["memoryRecordSummaries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let reported: Vec<String> = summaries
+            .iter()
+            .map(|summary| {
+                summary["memoryRecordId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        let stored: Vec<String> = ids.iter().map(|(_, id)| id.clone()).collect();
+        let mut sorted_reported = reported.clone();
+        let mut sorted_stored = stored.clone();
+        sorted_reported.sort();
+        sorted_stored.sort();
+        assert_eq!(
+            sorted_reported, sorted_stored,
+            "case {label:?}: expected every record just written to be retrievable, got \
+             {reported:?} from {body:?}"
+        );
+        assert_eq!(
+            reported.first().map(String::as_str),
+            Some(wanted.as_str()),
+            "case {label:?}: expected the record whose text the query is to lead the ranking, \
+             got {reported:?}"
+        );
+        let scores: Vec<f64> = summaries
+            .iter()
+            .map(|summary| summary["score"].as_f64().unwrap_or(f64::NAN))
+            .collect();
+        assert!(
+            scores.windows(2).all(|pair| pair[0] >= pair[1]),
+            "case {label:?}: expected the scores to fall down the ranking, got {scores:?}"
+        );
+        assert!(
+            scores
+                .first()
+                .is_some_and(|best| scores[1..].iter().all(|other| best > other)),
+            "case {label:?}: expected the verbatim record to score above every other record, \
+             got {scores:?}"
         );
     }
 }

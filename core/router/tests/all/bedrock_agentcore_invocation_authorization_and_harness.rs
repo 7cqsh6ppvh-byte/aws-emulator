@@ -603,7 +603,8 @@ impl Probe {
     /// what it addressed does not exist.
     ///
     /// The runtime plane names the alias it looked for and the agent it looked on — one
-    /// sentence for an invocation, a session stop and a harness invocation alike. The
+    /// sentence for an invocation and a session stop alike — while a harness invocation
+    /// names the HARNESS the caller addressed, which is the resource it asked for. The
     /// memory-records API words its container level after the item store the container is
     /// held in, with no variable part at all.
     fn absent_resource_message(self) -> String {
@@ -612,10 +613,11 @@ impl Probe {
             | Self::DeleteMemoryRecord
             | Self::ListMemoryRecords
             | Self::BatchCreateMemoryRecords => "MemoryItem does not exist".to_string(),
-            Self::InvokeAgentRuntime | Self::StopRuntimeSession | Self::InvokeHarness => format!(
+            Self::InvokeAgentRuntime | Self::StopRuntimeSession => format!(
                 "No endpoint or agent found with qualifier 'DEFAULT' for agent '{}'",
                 self.resource()
             ),
+            Self::InvokeHarness => format!("Harness {} not found.", self.resource()),
         }
     }
 }
@@ -1035,8 +1037,9 @@ async fn an_invocation_that_cannot_be_served_is_refused_in_its_own_class(
     );
     assert_eq!(
         message(&refused),
-        format!("No endpoint or agent found with qualifier 'prod' for agent '{configured}'"),
-        "case \"a qualifier naming no endpoint\": expected the alias to be named, got {:?}",
+        format!("Harness {configured} not found."),
+        "case \"a qualifier naming no endpoint\": expected the harness to be named as not \
+         found, got {:?}",
         message(&refused)
     );
 

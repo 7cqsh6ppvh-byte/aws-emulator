@@ -625,13 +625,16 @@ struct Invocation {
     agent: &'static str,
     /// The alias the refusal names: the `qualifier` the request carried, else the default.
     qualifier: &'static str,
+    /// Whether the call addressed a HARNESS, whose refusal names the harness the caller
+    /// asked for rather than the alias and agent a runtime call resolves.
+    harness: bool,
 }
 
 /// The RUNTIME half of the same pre-condition: an invocation of an agent runtime, a stop of
-/// one of its sessions and an invocation of a harness each resolve the agent they address
+/// one of its sessions and an invocation of a harness each resolve the resource they address
 /// against the CONTROL plane that owns it, and refuse an ARN that plane holds nothing for
-/// with 404 `ResourceNotFoundException` — worded, for this half of the plane, by the alias
-/// the request asked for and the agent it asked for it on.
+/// with 404 `ResourceNotFoundException` — worded after the resource the caller addressed:
+/// the alias and the agent for a runtime call, the harness for a harness invocation.
 ///
 /// The rows span what that rule generalises over: which OPERATION invokes (an agent runtime
 /// invocation, a runtime-session stop, a harness invocation), which RESOURCE the request
@@ -659,6 +662,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             body: Some(json!({"prompt": "hello"})),
             agent: ghost_runtime,
             qualifier: "DEFAULT",
+            harness: false,
         },
         Invocation {
             case: "InvokeAgentRuntime on a value that is no ARN at all",
@@ -667,6 +671,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             body: Some(json!({"prompt": "hello"})),
             agent: "not-an-arn",
             qualifier: "DEFAULT",
+            harness: false,
         },
         Invocation {
             case: "StopRuntimeSession on a runtime never created",
@@ -675,6 +680,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             body: None,
             agent: ghost_runtime,
             qualifier: "DEFAULT",
+            harness: false,
         },
         Invocation {
             case: "StopRuntimeSession naming an alias of a runtime never created",
@@ -686,6 +692,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             body: None,
             agent: ghost_runtime,
             qualifier: "prod",
+            harness: false,
         },
         Invocation {
             case: "InvokeHarness on a harness never created",
@@ -697,6 +704,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             })),
             agent: ghost_harness,
             qualifier: "DEFAULT",
+            harness: true,
         },
     ];
     for Invocation {
@@ -706,6 +714,7 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
         body,
         agent,
         qualifier,
+        harness,
     } in rows
     {
         let payload = body.map_or_else(bytes::Bytes::new, |value| {
@@ -737,8 +746,11 @@ async fn an_invocation_naming_an_agent_nothing_created_is_refused_with_404() {
             error_code(&refused).ends_with(RESOURCE_NOT_FOUND),
             "case {case:?}: expected {RESOURCE_NOT_FOUND}, got {refused:?}"
         );
-        let expected =
-            format!("No endpoint or agent found with qualifier '{qualifier}' for agent '{agent}'");
+        let expected = if harness {
+            format!("Harness {agent} not found.")
+        } else {
+            format!("No endpoint or agent found with qualifier '{qualifier}' for agent '{agent}'")
+        };
         assert_eq!(
             message(&refused),
             expected,
