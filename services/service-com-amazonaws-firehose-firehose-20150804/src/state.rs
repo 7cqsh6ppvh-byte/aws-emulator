@@ -628,7 +628,8 @@ pub struct Destination {
 /// A record `PutRecord` / `PutRecordBatch` appended to a stream's buffer.
 #[derive(Debug, Clone)]
 pub struct StoredRecord {
-    /// The `RecordId` the put answered with — unique across this emulator's streams.
+    /// The `RecordId` the put answered with — unique across this emulator's streams, and
+    /// written in the standard base64 alphabet ([`mint_record_id`]).
     pub record_id: String,
     pub data: Vec<u8>,
     pub received_at: SystemTime,
@@ -1026,7 +1027,7 @@ pub(crate) fn room_for(
 /// minted).
 ///
 /// The id is an opaque token, unique for the life of this emulator because the
-/// service-wide counter is part of it.
+/// service-wide counter is part of it ([`mint_record_id`]).
 fn push_record(
     stream: &mut DeliveryStream,
     counter: &mut u64,
@@ -1039,11 +1040,7 @@ fn push_record(
     }
 
     *counter += 1;
-    let nanos = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|since_epoch| since_epoch.as_nanos())
-        .unwrap_or_default();
-    let record_id = format!("{nanos:032x}{counter:016x}");
+    let record_id = mint_record_id(*counter, now);
     stream.buffered_bytes += data.len();
     *buffered_bytes += data.len();
     stream.records.push(StoredRecord {
@@ -1054,6 +1051,56 @@ fn push_record(
         delivery_attempts: 0,
     });
     Some(record_id)
+}
+
+/// How many bytes of opaque material a `RecordId` carries, on top of the ingestion instant
+/// and the ordinal that make it unique ([`mint_record_id`]).
+///
+/// Chosen so the whole token is [`RECORD_ID_BYTES`] bytes: the standard base64 alphabet
+/// writes those as a word far longer than 64 characters, which is the class of token
+/// Firehose hands a producer back, and the material itself is drawn per record so a
+/// producer can read neither a position nor a rate off an id.
+const RECORD_ID_OPAQUE_BYTES: usize = 64;
+
+/// The bytes ONE `RecordId` is the base64 of: the 16-byte ingestion instant, the 8-byte
+/// service-wide ordinal and [`RECORD_ID_OPAQUE_BYTES`] of opaque material.
+///
+/// Not a multiple of three, so the standard alphabet writes the token with `=` padding —
+/// which is the form a Firehose `RecordId` has.
+const RECORD_ID_BYTES: usize = 16 + 8 + RECORD_ID_OPAQUE_BYTES;
+
+/// The `RecordId` an accepted record is answered with: the record's identity written the
+/// way Firehose writes one.
+///
+/// A `RecordId` is an opaque token the ingestion operations hand the producer back for one
+/// accepted record — `PutRecord`'s own `RecordId` and each `PutRecordBatchResponseEntry`'s,
+/// which are the same shape, so both draw from here and a batch entry is indistinguishable
+/// in form from a single put. The model bounds the shape at one character and names no
+/// character set, and Firehose writes the token as a long standard-base64 word (the
+/// alphabet's `A`-`Z`, `a`-`z`, `0`-`9`, `+` and `/`, with `=` padding) rather than as text
+/// that happens to look like an identifier: it is BYTES, encoded, so a producer that
+/// decodes an id gets bytes back and one that sizes a column or a buffer for it sizes it
+/// for the same length AWS hands out.
+///
+/// The bytes are the ingestion instant, the service-wide ordinal `counter` — which is what
+/// makes two ids distinct whatever the clock reports, including two records of ONE batch,
+/// stored at one instant — and opaque material beside them. Encoded by the maintained
+/// base64 implementation rather than by a hand-written alphabet.
+fn mint_record_id(counter: u64, now: SystemTime) -> String {
+    use ::base64::Engine as _;
+
+    let nanos = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since_epoch| since_epoch.as_nanos())
+        .unwrap_or_default();
+    let mut token = Vec::with_capacity(RECORD_ID_BYTES);
+    token.extend_from_slice(&nanos.to_be_bytes());
+    token.extend_from_slice(&counter.to_be_bytes());
+    while token.len() < RECORD_ID_BYTES {
+        token.extend_from_slice(::uuid::Uuid::new_v4().as_bytes());
+    }
+    token.truncate(RECORD_ID_BYTES);
+    ::base64::engine::general_purpose::STANDARD.encode(&token)
 }
 
 /// Why Firehose cannot use the `DeliveryStreamEncryptionConfigurationInput` a caller

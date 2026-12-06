@@ -201,8 +201,9 @@ pub async fn sub_records<'r>(
 /// transformation's entry carries and answers for
 /// ([`crate::state::delivery::lambda_processor`]), and the key a fault reported about one
 /// record is held under — so sub-records sharing their parent's id would be one record to
-/// everything downstream. The ids a put mints carry hexadecimal digits only, so the `-` this
-/// adds appears in no minted id and two sub-record ids cannot collide. It reaches no client:
+/// everything downstream. The ids a put mints are written in the standard base64 alphabet
+/// ([`crate::state::StoredRecord::record_id`]), which holds no `-`, so the one this adds
+/// appears in no minted id and two sub-record ids cannot collide. It reaches no client:
 /// the id a put answers is the one for the record the producer sent, and this one names a
 /// part of it.
 fn sub_record_id(record_id: &str, ordinal: usize) -> String {

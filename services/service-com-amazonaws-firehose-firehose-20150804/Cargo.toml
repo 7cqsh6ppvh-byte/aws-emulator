@@ -98,8 +98,13 @@ snap = "1"
 # The `ZSTD` compression format a destination can ask for. Pure Rust as well, so this codec
 # links no native library either.
 ruzstd = "0.9"
-# The random component of a delivered object's name, which Firehose mints per object.
+# The random component of a delivered object's name, which Firehose mints per object, and
+# the opaque material a minted `RecordId` carries (`state::mint_record_id`).
 uuid = { version = "1", features = ["v4"] }
+# The alphabet a `RecordId` is written in: the token an ingestion operation answers with is
+# bytes encoded in standard base64, padding and all, so it is encoded by a maintained codec
+# rather than by a hand-written alphabet (`state::mint_record_id`).
+base64 = "0.22"
 # The jq program a `MetadataExtraction` processor carries
 # (`MetadataExtractionQuery`, with `JsonParsingEngine` `JQ-1.6`) is run by a maintained
 # jq implementation rather than read by hand. It is an EXECUTION SUBSTRATE: it evaluates a
