@@ -24,8 +24,9 @@
 //!
 //! What ONE request can make this plane do is bounded on every axis the caller chooses: the
 //! ADDRESSES it may read ([`MAX_MULTI_GET_DOCUMENTS`], beside the byte bound every body of
-//! this surface carries, `super::MAX_REQUEST_BODY_BYTES`), the field PATTERNS one address may
-//! narrow its source with and the length of one of them ([`MAX_SOURCE_PATTERNS`],
+//! this surface carries, `super::MAX_REQUEST_BODY_BYTES`), the BYTES the answer may come to
+//! over all of them ([`MAX_ANSWER_BYTES`]), the field PATTERNS one address may narrow its
+//! source with and the length of one of them ([`MAX_SOURCE_PATTERNS`],
 //! [`MAX_SOURCE_PATTERN_CHARACTERS`]), and the PRODUCT of the patterns and the documents they
 //! are matched against over the whole request ([`MAX_SOURCE_NARROWING_WORK`], charged inside
 //! the walk because this plane serves synchronously while this service's store is held).
@@ -98,6 +99,21 @@ const ACTION_REQUEST_VALIDATION_EXCEPTION: &str = "action_request_validation_exc
 /// this surface is ([`super::MAX_REQUEST_BODY_BYTES`]), so this bounds the ADDRESSES a body
 /// within that could name rather than the bytes again.
 const MAX_MULTI_GET_DOCUMENTS: usize = 10_000;
+
+/// The most bytes the whole answer may carry, over every entry.
+///
+/// The emulator's OWN bound, stated for the reason `super::msearch`'s `MAX_ANSWER_BYTES` is:
+/// the addresses are the caller's, each of them is answered with a document of up to
+/// [`ingest::MAX_DOCUMENT_BYTES`], and nothing stops a body naming one such document under
+/// every address it carries — so without this the bytes a small body is answered with would
+/// be that ceiling times a count the body chose, held in this process's heap. The ceiling is
+/// a multiple of what ONE document may run to, so a batch of ordinary documents is answered
+/// and an amplifying one is refused.
+///
+/// It is charged as each entry is built, before that entry joins the answer, because this
+/// plane serves synchronously while this service's store is held: a request past the ceiling
+/// is refused rather than answered with the entries that fitted.
+const MAX_ANSWER_BYTES: usize = 64 * ingest::MAX_DOCUMENT_BYTES;
 
 /// The most field patterns ONE address may narrow its source with.
 ///
@@ -178,10 +194,26 @@ fn multi_get(
     // charged by each address before it narrows anything, so one request cannot hold this
     // service's store for work no bound reaches.
     let mut budget = MAX_SOURCE_NARROWING_WORK;
+    // What the ANSWER has cost so far ([`MAX_ANSWER_BYTES`]), charged by each entry as it is
+    // built, so one body cannot be answered with more document bytes than this plane holds.
+    let mut answered = 0_usize;
     let mut docs: Vec<Value> = Vec::new();
     for address in &addresses {
         match entry(domain, request, address, files, &mut budget) {
-            Ok(entry) => docs.push(entry),
+            Ok(entry) => {
+                answered = answered.saturating_add(super::rendered_bytes(&entry));
+                if answered > MAX_ANSWER_BYTES {
+                    return error(
+                        400,
+                        ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+                        &format!(
+                            "a multi get request answers at most {MAX_ANSWER_BYTES} bytes over \
+                             at most {MAX_MULTI_GET_DOCUMENTS} documents"
+                        ),
+                    );
+                }
+                docs.push(entry);
+            }
             Err(refusal) => return *refusal,
         }
     }
@@ -230,10 +262,14 @@ fn entry(
 /// as its own `error`, which is how the engine reports a failure of ONE document of a batch
 /// — the answer is 200 and the entry carries what stopped it.
 ///
-/// The refusal is stated through [`Refusal::item_error`], the one wording a batch states a
-/// condition in, so a multi-get entry cannot word a condition differently from a bulk item.
+/// The refusal is stated through [`Refusal::failure_error`], which renders the condition the
+/// way the engine renders a failure in full — the exception's type, its reason and the
+/// metadata naming the resource it is about, with the `root_cause` array repeating them — so
+/// a client attributes a failed address from the structured members rather than from the
+/// reason sentence, and a multi-get entry cannot word a condition differently from a bulk
+/// item ([`Refusal::item_error`], the members both carry).
 fn failed(index_name: &str, id: &str, refusal: &Refusal) -> Value {
-    json!({ INDEX: index_name, ID: id, "error": refusal.item_error() })
+    json!({ INDEX: index_name, ID: id, "error": refusal.failure_error() })
 }
 
 /// `view` with the source narrowed to what the address asked for.

@@ -420,7 +420,13 @@ fn index(
                 failed: false,
             }
         }
-        Err(refusal) => failure(action, index_name, &Refusal::of_write(&refusal)),
+        Err(refusal) => failure(
+            action,
+            index_name,
+            // An index the cluster would not create for this write is the missing index the
+            // item's error names, exactly as a read of one names it.
+            &Refusal::of_write(&refusal).naming_index(index_name),
+        ),
     }
 }
 

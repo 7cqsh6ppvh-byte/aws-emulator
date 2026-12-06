@@ -2368,12 +2368,26 @@ pub(super) struct Refusal {
     status: u16,
     error_type: String,
     reason: String,
+    /// What the engine's exception for this condition names BESIDE its type and its reason:
+    /// the metadata identifying the resource the condition is about, which for the one
+    /// condition that names a resource is the index it could not RESOLVE
+    /// ([`index_not_found_metadata`]); `None` for a condition that leaves no index
+    /// unresolved.
+    ///
+    /// Carried on the value rather than built where it is rendered, because the same
+    /// condition is rendered as a whole answer and as one entry's own error inside a batch
+    /// that is 200 however its entries fared: a client reading the structured members has to
+    /// find the same ones either way.
+    unresolved_index: Option<String>,
 }
 
 impl Refusal {
     /// This refusal as the whole answer to one request.
     fn response(&self) -> RtResponse {
-        error(self.status, &self.error_type, &self.reason)
+        rendered(
+            self.status,
+            &json!({ "error": self.failure_error(), "status": self.status }),
+        )
     }
 
     /// The status a bulk item carrying this refusal reports.
@@ -2381,9 +2395,51 @@ impl Refusal {
         self.status
     }
 
-    /// This refusal as the `error` object of one bulk item.
+    /// This refusal as the `error` object of one bulk item: the engine's exception — its
+    /// type, its reason and the metadata naming the resource the condition is about.
     pub(super) fn item_error(&self) -> Value {
-        json!({ "type": self.error_type, "reason": self.reason })
+        let mut stated = Map::new();
+        stated.insert("type".to_string(), json!(self.error_type));
+        stated.insert("reason".to_string(), json!(self.reason));
+        for (member, value) in self
+            .unresolved_index
+            .as_deref()
+            .map(index_not_found_metadata)
+            .into_iter()
+            .flatten()
+        {
+            stated.insert(member, value);
+        }
+        Value::Object(stated)
+    }
+
+    /// This refusal as the engine's FULL failure object: the exception's own members
+    /// ([`Self::item_error`]) with the `root_cause` array repeating them, which is the shape
+    /// the engine renders a failure in — whether it is the whole answer or one entry of a
+    /// batch answer that reports its failures per entry.
+    pub(super) fn failure_error(&self) -> Value {
+        let cause = self.item_error();
+        let mut stated = Map::new();
+        stated.insert("root_cause".to_string(), json!([cause.clone()]));
+        for (member, value) in cause.as_object().into_iter().flatten() {
+            stated.insert(member.clone(), value.clone());
+        }
+        Value::Object(stated)
+    }
+
+    /// This refusal with the metadata an index-not-found names the index it could not
+    /// resolve by, where that IS the condition it states; any other condition is unchanged,
+    /// since the metadata states which index could not be resolved and nothing else leaves
+    /// one unresolved.
+    ///
+    /// The condition reaches this surface from the write path as a type and a message with
+    /// no resource on it ([`Self::of_write`]), so the index it is about is supplied by the
+    /// caller that addressed it.
+    pub(super) fn naming_index(mut self, index_name: &str) -> Self {
+        if self.error_type == ingest::INDEX_NOT_FOUND_EXCEPTION {
+            self.unresolved_index = Some(index_name.to_string());
+        }
+        self
     }
 
     /// The refusal an index's own BLOCK answers an operation with: the engine's
@@ -2394,6 +2450,7 @@ impl Refusal {
             status: block.status,
             error_type: state::index_blocks::CLUSTER_BLOCK_EXCEPTION.to_string(),
             reason: state::index_blocks::blocked_by(index_name, block),
+            unresolved_index: None,
         }
     }
 
@@ -2403,6 +2460,7 @@ impl Refusal {
             status: 400,
             error_type: ingest::ILLEGAL_ARGUMENT_EXCEPTION.to_string(),
             reason: reason.to_string(),
+            unresolved_index: None,
         }
     }
 
@@ -2413,6 +2471,7 @@ impl Refusal {
             status: 400,
             error_type: ingest::MAPPER_PARSING_EXCEPTION.to_string(),
             reason: reason.to_string(),
+            unresolved_index: None,
         }
     }
 
@@ -2423,15 +2482,18 @@ impl Refusal {
             status: 404,
             error_type: DOCUMENT_MISSING_EXCEPTION.to_string(),
             reason: format!("[{id}]: document missing"),
+            unresolved_index: None,
         }
     }
 
-    /// An index the cluster does not hold.
+    /// An index the cluster does not hold, carrying the metadata that names it
+    /// ([`index_not_found_metadata`]).
     pub(super) fn of_index_not_found(index_name: &str) -> Self {
         Self {
             status: 404,
             error_type: ingest::INDEX_NOT_FOUND_EXCEPTION.to_string(),
             reason: ingest::no_such_index(index_name),
+            unresolved_index: Some(index_name.to_string()),
         }
     }
 
@@ -2441,6 +2503,7 @@ impl Refusal {
             status: 400,
             error_type: index_state::INDEX_CLOSED_EXCEPTION.to_string(),
             reason: format!("closed index [{index_name}]"),
+            unresolved_index: None,
         }
     }
 
@@ -2450,6 +2513,7 @@ impl Refusal {
                 status: 503,
                 error_type: "cluster_block_exception".to_string(),
                 reason: message.clone(),
+                unresolved_index: None,
             },
             ingest::WriteRefusal::Rejected {
                 error_type,
@@ -2469,6 +2533,7 @@ impl Refusal {
                 },
                 error_type: (*error_type).to_string(),
                 reason: message.clone(),
+                unresolved_index: None,
             },
         }
     }
@@ -2542,6 +2607,7 @@ fn write_conflict(
                     "[{id}]: version conflict, document already exists (current version [{}])",
                     held.version
                 ),
+                unresolved_index: None,
             });
         }
     }
@@ -2557,11 +2623,13 @@ fn write_conflict(
                 "{required} current document has seqNo [{}] and primary term [{}]",
                 held.seq_no, held.primary_term
             ),
+            unresolved_index: None,
         }),
         None => Some(Refusal {
             status: 409,
             error_type: VERSION_CONFLICT_ENGINE_EXCEPTION.to_string(),
             reason: format!("{required} but no document was found"),
+            unresolved_index: None,
         }),
     }
 }
@@ -2584,12 +2652,14 @@ fn apply_pipeline(
             status: 404,
             error_type: RESOURCE_NOT_FOUND_EXCEPTION.to_string(),
             reason: format!("pipeline [{id}] is missing"),
+            unresolved_index: None,
         });
     };
     let failed = |failed: pipeline::ProcessorError| Refusal {
         status: 400,
         error_type: failed.error_type.to_string(),
         reason: failed.reason,
+        unresolved_index: None,
     };
     // The REQUEST's own script engine, so a pipeline carrying a `script` processor is
     // compiled once and run under one budget however many documents this request pipelines.
@@ -4066,7 +4136,11 @@ fn authorized_document_write(
         // every one of them. The IAM decision this surface takes is the one at its front
         // door ([`iam_refused`]), where a request is decided once, against the resource its
         // own path addresses.
-        Err(refusal) => refused(&refusal),
+        Err(refusal) => Refusal::of_write(&refusal)
+            // The index the request addressed is the one a refusal for a missing index
+            // names, so a write refused for one carries the same metadata a read does.
+            .naming_index(index_name)
+            .response(),
     }
 }
 
@@ -4102,6 +4176,7 @@ fn unreadable_write(indexed: &ingest::Indexed) -> Refusal {
             "[{}]: the document was not readable in index [{}] after it was written",
             indexed.document_id, indexed.index_name
         ),
+        unresolved_index: None,
     }
 }
 
@@ -4571,14 +4646,42 @@ fn wrong_method(request: &Request<'_>, allowed: &str) -> RtResponse {
     )
 }
 
+/// The uuid the engine reports for an index it could not resolve at all: there is no index
+/// to carry one, which it states with this placeholder rather than leaving the member off.
+const UNRESOLVED_INDEX_UUID: &str = "_na_";
+
+/// WHAT KIND of resource an index-not-found names: the index-or-alias the request addressed,
+/// which is how a client tells a missing index from another resource the engine could not
+/// resolve.
+const INDEX_OR_ALIAS_RESOURCE: &str = "index_or_alias";
+
+/// The metadata the engine's index-not-found exception carries beside its type and its
+/// reason: the index it could not resolve, the uuid it has none of, and the kind and the id
+/// of the resource that was addressed.
+///
+/// These are the members a client reads to ATTRIBUTE the failure — which of the indexes a
+/// batch spans was missing, and whether what was missing was an index or alias at all —
+/// rather than parsing them back out of the reason sentence, so they travel with the refusal
+/// wherever it is rendered ([`Refusal::metadata`]).
+fn index_not_found_metadata(index_name: &str) -> Map<String, Value> {
+    let mut metadata = Map::new();
+    metadata.insert("index".to_string(), json!(index_name));
+    metadata.insert("index_uuid".to_string(), json!(UNRESOLVED_INDEX_UUID));
+    metadata.insert(
+        "resource.type".to_string(),
+        json!(INDEX_OR_ALIAS_RESOURCE),
+    );
+    metadata.insert("resource.id".to_string(), json!(index_name));
+    metadata
+}
+
 /// The refusal for an index the domain does not hold.
+///
+/// Rendered from the one statement of that condition ([`Refusal::of_index_not_found`]), so
+/// the whole answer to a read of a missing index and the error ONE entry of a batch carries
+/// for the same missing index name the same members.
 fn index_not_found(index_name: &str) -> RtResponse {
-    indexed_error(
-        404,
-        ingest::INDEX_NOT_FOUND_EXCEPTION,
-        &ingest::no_such_index(index_name),
-        index_name,
-    )
+    Refusal::of_index_not_found(index_name).response()
 }
 
 /// An error naming the index it is about, which is what the engine's index errors carry
@@ -4588,7 +4691,7 @@ fn indexed_error(status: u16, error_type: &str, reason: &str, index_name: &str) 
         "type": error_type,
         "reason": reason,
         "index": index_name,
-        "resource.type": "index_or_alias",
+        "resource.type": INDEX_OR_ALIAS_RESOURCE,
         "resource.id": index_name,
     });
     rendered(

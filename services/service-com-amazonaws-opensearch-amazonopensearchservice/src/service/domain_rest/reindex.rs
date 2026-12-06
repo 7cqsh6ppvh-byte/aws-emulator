@@ -432,9 +432,13 @@ fn copied(
                     written.created = written.created.saturating_add(1);
                 }
             }
-            Err(refusal) => {
-                failures.push(failed(dest, &id, &super::Refusal::of_write(&refusal)))
-            }
+            Err(refusal) => failures.push(failed(
+                dest,
+                &id,
+                // The destination is the index the refusal is about, so a copy refused for a
+                // missing index names it the way every other index-not-found does.
+                &super::Refusal::of_write(&refusal).naming_index(dest),
+            )),
         }
     }
     Copy {
