@@ -73,10 +73,11 @@ const CONTAINER_BUILD_PUBLISHED_AT: f64 = 1_711_463_669.0;
 /// a row of either kind reports exactly what its row holds.
 ///
 /// (case, LensAlias, whether the row is in the catalog's short form)
-const DESCRIPTION_FORMS: [(&str, &str, bool); 3] = [
+const DESCRIPTION_FORMS: [(&str, &str, bool); 4] = [
     ("short-form", "connectedmobility", true),
     ("published-paragraph", "dataanalytics", false),
     ("published-paragraph-of-the-added-row", CONTAINER_BUILD_LENS, false),
+    ("published-paragraph-of-the-devops-lens", "devops", false),
 ];
 
 /// The published prose of three of the best practices the framework lens asks about under

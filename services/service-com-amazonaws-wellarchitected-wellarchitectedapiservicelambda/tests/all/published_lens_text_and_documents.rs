@@ -212,14 +212,14 @@ fn choices_of(projection: &Value) -> BTreeMap<String, Option<String>> {
 
 /// Rule 1: each catalog row is described by its OWN published text, whole.
 ///
-/// The rows differ in the FORM AWS describes the lens with: two lenses published with a
+/// The rows differ in the FORM AWS describes the lens with: three lenses published with a
 /// paragraph — whose last sentence is what a truncation would drop — and one published in
 /// the catalog's short form, which no issue cited.
 #[tokio::test]
 async fn a_catalog_rows_description_is_its_whole_published_text() {
     // (case, LensAlias, the text AWS's lens catalog publishes for the lens, whether that
     // text is a paragraph of more than one sentence)
-    let rows: [(&str, &str, &str, bool); 3] = [
+    let rows: [(&str, &str, &str, bool); 4] = [
         (
             "published-paragraph",
             "containerbuild",
@@ -239,6 +239,15 @@ async fn a_catalog_rows_description_is_its_whole_published_text() {
              well-architected analytics workloads along with recommendations for \
              improvement. The document is intended for IT architects, developers, and team \
              members who build and operate analytics systems.",
+            true,
+        ),
+        (
+            "a-third-published-paragraph",
+            "devops",
+            "The DevOps Lens for the AWS Well-Architected Framework follows the AWS DevOps \
+             Sagas as featured in the Well-Architected DevOps Guidance whitepaper. This \
+             lens provides a focused approach to integrating DevOps principles and \
+             practices into your organization and AWS workloads.",
             true,
         ),
         // A lens AWS describes in the catalog's short form, which this issue did not cite.

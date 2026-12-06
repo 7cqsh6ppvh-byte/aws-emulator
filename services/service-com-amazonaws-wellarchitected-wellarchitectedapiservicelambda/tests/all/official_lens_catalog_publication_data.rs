@@ -339,18 +339,19 @@ fn epoch_seconds(stamp: &str) -> f64 {
 /// last-revision instants, held as that row's data rather than read off the day its
 /// `LensVersion` names.
 ///
-/// The rows span the three cases the catalog holds: a lens AWS has revised SINCE the version
-/// it carries was published (so `UpdatedAt` falls AFTER that day), a lens whose published
-/// instant falls BEFORE the day its version names (so neither instant is derivable from the
-/// version, in either direction), and a lens this catalog carries no published instant for,
-/// which reports the start of the day its version names.
+/// The rows span the cases the catalog holds: a lens AWS has revised SINCE the version
+/// it carries was published (so `UpdatedAt` falls AFTER that day), lenses whose published
+/// instant falls BEFORE the day its version names and INSIDE it at a time of day of its own
+/// (so neither instant is derivable from the version, in either direction), and a lens this
+/// catalog carries no published instant for, which reports the start of the day its version
+/// names.
 ///
 /// SOURCE of the quoted instants: the instants AWS's lens catalog publishes for those
 /// lenses, as `state::OFFICIAL_LENS_CATALOG` carries them per row.
 #[tokio::test]
 async fn list_lenses_reports_each_lenss_own_published_instants() {
     // (LensAlias, CreatedAt, UpdatedAt, whether UpdatedAt falls after the version's day)
-    let rows: [(&str, &str, &str, bool); 3] = [
+    let rows: [(&str, &str, &str, bool); 5] = [
         (
             "wellarchitected",
             "2019-09-13T20:13:30Z",
@@ -361,6 +362,21 @@ async fn list_lenses_reports_each_lenss_own_published_instants() {
             "connectedmobility",
             "2024-03-21T19:50:10Z",
             "2024-03-21T19:50:10Z",
+            false,
+        ),
+        // Published at a time of day INSIDE the day its version names, so its instants
+        // fall after that day's start while naming a time of day of their own.
+        (
+            "dataanalytics",
+            "2024-03-26T13:33:26Z",
+            "2024-03-26T13:33:26Z",
+            true,
+        ),
+        // Published on an EARLIER day than the one its version names.
+        (
+            "devops",
+            "2024-03-21T19:25:23Z",
+            "2024-03-21T19:25:23Z",
             false,
         ),
         // No published instant of its own: the start of the day its version names.

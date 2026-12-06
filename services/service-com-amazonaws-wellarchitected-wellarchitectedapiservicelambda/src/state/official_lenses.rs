@@ -649,10 +649,11 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
         // The day AWS publishes the Data Analytics lens at.
         version: "2024-03-26",
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
+        // of the day the version names.
+        published_at: Some("2024-03-26T13:33:26Z"),
+        revised_at: Some("2024-03-26T13:33:26Z"),
         // The WHOLE paragraph AWS's lens catalog publishes about this lens, both of its
         // sentences: a row carries its lens's published text to its last word, because a
         // paragraph cut back to its first sentence reads as the whole description.
@@ -765,13 +766,20 @@ pub const OFFICIAL_LENS_CATALOG: &[OfficialLens] = &[
     OfficialLens {
         alias: "devops",
         name: "DevOps Lens",
-        version: AUTHORED_CONTENT_REVISION,
+        // The day AWS publishes the DevOps lens at.
+        version: "2024-03-26",
         first_published: None,
-        // The instants AWS's lens catalog publishes for this lens are not among the data
-        // this catalog carries for it, so its row reports the day its version names.
-        published_at: None,
-        revised_at: None,
-        description: "Best practices for DevOps workload",
+        // The instant AWS's lens catalog publishes this lens at, which it has not revised
+        // since: `CreatedAt` and `UpdatedAt` are the same instant, and neither is the start
+        // of the day a version string names.
+        published_at: Some("2024-03-21T19:25:23Z"),
+        revised_at: Some("2024-03-21T19:25:23Z"),
+        // This lens is described in the catalog's LONG form — the whole paragraph AWS's
+        // lens catalog publishes about what the lens follows and what it provides — rather
+        // than in the short form [`CATALOG_DESCRIPTION_PREFIX`] spells: a row's description
+        // is that lens's own published text, carried to its last sentence.
+        description:
+            "The DevOps Lens for the AWS Well-Architected Framework follows the AWS DevOps Sagas as featured in the Well-Architected DevOps Guidance whitepaper. This lens provides a focused approach to integrating DevOps principles and practices into your organization and AWS workloads.",
         content_release: None,
         questions: DEVOPS_LENS_QUESTIONS,
     },

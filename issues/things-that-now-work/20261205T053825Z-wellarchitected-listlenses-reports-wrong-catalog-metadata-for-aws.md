@@ -13,6 +13,15 @@ Issue-Commit: 6ee419f5596e55ab939665f00fb206420dccd441
 
 > _Note: this issue was identified against the code base at commit `6ee419f5596e55ab939665f00fb206420dccd441`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution and remaining residue (read this first)
+
+Both causes are closed as catalog DATA, in `services/service-com-amazonaws-wellarchitected-wellarchitectedapiservicelambda/src/state/official_lenses.rs`:
+
+* Cause 1 (instants synthesised from the version day): the `dataanalytics` row now states the instant AWS's lens catalog publishes for the lens, and the `devops` row its own, so neither is read off `midnight_utc(version)` any more. Replay confirms `$.LensSummaries[3]` (the cited Data Analytics row) no longer diverges.
+* Cause 2 (the DevOps row described with the catalog's short form): the row carries the whole published paragraph, beside the version AWS publishes the lens at. Replay confirms `$.LensSummaries[4]` no longer diverges either.
+
+RESIDUE, for whoever picks the key up next: `$.LensSummaries[5]`..`[15]` still differ. Two reasons, neither reachable from here. (1) The published instants of the remaining rows (`serverless`, `softwareasaservice`, `iot`, `machinelearning`, `financialservices`, `sap`, `migration`, `genai`, `healthcareindustry`, `games`) are quoted neither in this report nor by the replay, which withholds recorded values for a wire step, so those rows keep the day-start fallback the module documents and labels per row rather than an invented instant. (2) The recorded catalog holds SIXTEEN published lenses where this catalog holds fifteen: the sixteenth is the `mergersandacquisitions` alias `AWS_OFFICIAL_LENS_ALIASES` publishes and the content catalog deliberately carries no row for (the same residue the earlier report `20261116T124849Z-wellarchitected-aws-official-lens-content-diverges-from-aws-framework.md` recorded).
+
 ## Operation
 ListLenses
 
