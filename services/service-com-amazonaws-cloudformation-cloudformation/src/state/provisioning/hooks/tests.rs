@@ -59,12 +59,13 @@ fn declaration() -> Value {
     })
 }
 
-/// A declaration activates a Hook exactly when it states one that can be invoked: the type
-/// is the Lambda Hook type, its `HookStatus` is `ENABLED`, and it names the function whose
-/// answer is the verdict.
+/// A declaration activates a Hook exactly when it states one that can be invoked: the type is
+/// one of the two Hook types a template activates, its `HookStatus` is `ENABLED`, and it names
+/// the handler whose answer is the verdict — the function of a Lambda Hook, the rule set of a
+/// Guard Hook.
 ///
 /// The rows differ along what the rule generalises over: the resource type declared, the
-/// status stated, and whether a function is named at all.
+/// status stated, and whether a handler is named at all.
 #[test]
 fn only_an_enabled_hook_naming_a_function_is_activated() {
     let rows: Vec<(&str, StoredResource, bool)> = vec![
@@ -96,12 +97,26 @@ fn only_an_enabled_hook_naming_a_function_is_activated() {
             false,
         ),
         (
-            "a resource of another type carrying the same properties",
+            "a GUARD Hook naming no rule set",
             StoredResource {
                 resource_type: "AWS::CloudFormation::GuardHook".to_string(),
                 ..hook_resource(declaration())
             },
             false,
+        ),
+        (
+            "an enabled GUARD Hook naming its rule set",
+            StoredResource {
+                resource_type: "AWS::CloudFormation::GuardHook".to_string(),
+                properties: ::serde_json::json!({
+                    "Alias": "Private::Sqs::Gh",
+                    "RuleLocation": { "Uri": "s3://rules/encryption.guard" },
+                    "HookStatus": "ENABLED",
+                    "TargetOperations": ["STACK"],
+                }),
+                ..hook_resource(declaration())
+            },
+            true,
         ),
         ("the targeted resource itself", target("AWS::SQS::Queue"), false),
     ];
@@ -344,6 +359,125 @@ fn the_target_filters_decide_which_resource_actions_a_hook_runs_for() {
             targeted,
             "case {case:?}: expected {action}/{point}/{target_name} to be targeted={targeted}, \
              got {hook:?}"
+        );
+    }
+}
+
+/// A Hook is invoked against the stack OPERATION exactly when its `TargetOperations` names the
+/// stack, and then for the actions and points its `TargetFilters` admit — the two dimensions a
+/// stack operation has. A declaration stating explicit `Targets` names resource types, so it
+/// states no stack target at all.
+#[test]
+fn the_target_operations_decide_which_stack_operations_a_hook_runs_for() {
+    struct Row {
+        case: &'static str,
+        properties: Value,
+        action: &'static str,
+        point: &'static str,
+        targeted: bool,
+    }
+    /// A Guard Hook as the enforce-a-rule-set shape declares one: it judges the stack
+    /// OPERATION, so its rule set is evaluated over the template that operation deploys.
+    fn guard_hook(filters: Value, operations: Value) -> Value {
+        let mut declaration = ::serde_json::json!({
+            "Alias": "Private::Enforce::Gh",
+            "RuleLocation": { "Uri": "s3://rules/encryption.guard" },
+            "HookStatus": "ENABLED",
+            "TargetOperations": operations,
+        });
+        if !filters.is_null() {
+            declaration
+                .as_object_mut()
+                .expect("the declaration is an object")
+                .insert("TargetFilters".to_string(), filters);
+        }
+        declaration
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "a stack-target Hook stating no target filters",
+            properties: guard_hook(Value::Null, ::serde_json::json!(["STACK"])),
+            action: "CREATE",
+            point: "PRE_PROVISION",
+            targeted: true,
+        },
+        Row {
+            case: "the same Hook on an UPDATE of the stack",
+            properties: guard_hook(Value::Null, ::serde_json::json!(["STACK"])),
+            action: "UPDATE",
+            point: "PRE_PROVISION",
+            targeted: true,
+        },
+        Row {
+            case: "a stack-target Hook whose filters state only one action",
+            properties: guard_hook(
+                ::serde_json::json!({ "Actions": ["CREATE"] }),
+                ::serde_json::json!(["STACK"]),
+            ),
+            action: "UPDATE",
+            point: "PRE_PROVISION",
+            targeted: false,
+        },
+        Row {
+            case: "a stack-target Hook whose filters state that action",
+            properties: guard_hook(
+                ::serde_json::json!({ "Actions": ["CREATE", "UPDATE"] }),
+                ::serde_json::json!(["STACK"]),
+            ),
+            action: "UPDATE",
+            point: "PRE_PROVISION",
+            targeted: true,
+        },
+        Row {
+            case: "a Hook that targets the RESOURCES of the operation",
+            properties: guard_hook(Value::Null, ::serde_json::json!(["RESOURCE"])),
+            action: "CREATE",
+            point: "PRE_PROVISION",
+            targeted: false,
+        },
+        Row {
+            case: "a Hook that targets both",
+            properties: guard_hook(Value::Null, ::serde_json::json!(["RESOURCE", "STACK"])),
+            action: "CREATE",
+            point: "PRE_PROVISION",
+            targeted: true,
+        },
+        Row {
+            case: "a stack-target Hook stating explicit resource Targets",
+            properties: guard_hook(
+                ::serde_json::json!({
+                    "Targets": [{
+                        "Action": "CREATE",
+                        "InvocationPoint": "PRE_PROVISION",
+                        "TargetName": "AWS::SQS::Queue",
+                    }],
+                }),
+                ::serde_json::json!(["STACK"]),
+            ),
+            action: "CREATE",
+            point: "PRE_PROVISION",
+            targeted: false,
+        },
+    ];
+    for row in rows {
+        let Row {
+            case,
+            properties,
+            action,
+            point,
+            targeted,
+        } = row;
+        let hook = ActivatedHook::read(&StoredResource {
+            resource_type: GUARD_HOOK.to_string(),
+            properties,
+            ..hook_resource(Value::Null)
+        })
+        .expect("an enabled Hook naming its rule set is activated");
+        assert_eq!(
+            hook.targets_stack_operation(action, point),
+            targeted,
+            "case {case:?}: expected the {action}/{point} stack operation to be \
+             targeted={targeted}, got {hook:?}"
         );
     }
 }

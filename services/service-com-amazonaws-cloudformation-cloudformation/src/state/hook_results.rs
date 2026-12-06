@@ -19,16 +19,19 @@
 //!
 //! CloudFormation records a result when it INVOKES a Hook — which happens only for a Hook
 //! the account has activated, at the invocation points that Hook's configuration targets.
-//! Nothing in this emulator can invoke one: a Hook's verdict is produced by running the
-//! Hook's own handler (a Guard rule set, a Lambda function, a registered Hook's handler
-//! package), and no such handler exists here, so recording a status for one would be
-//! reporting work that nothing ran. An account whose Hooks have never been invoked is
-//! exactly what this store holds, and that is what the reads report: the empty list, for
-//! every filter a request can name.
+//! The invocations this emulator makes are the ones whose HANDLER it can really run
+//! ([`crate::state::provisioning::hooks`]): a Lambda Hook's function, and a Guard Hook's
+//! own rule set, evaluated over the target by Guard's engine. Each of those produces a
+//! record here carrying the verdict that handler produced — never a status for work nothing
+//! ran: a Hook whose handler could not be run is recorded as the model's `HOOK_FAILED`
+//! rather than as a pass. An account whose Hooks have never been invoked holds nothing
+//! here, and that is what the reads then report: the empty list, for every filter a request
+//! can name.
 //!
 //! [`crate::state::ComAmazonawsCloudformationCloudformationState::record_hook_result`] is
-//! the one way a record enters the store, so the invocation path that this emulator grows
-//! later — and the suites that cover the reads over records a bound's worth of wire calls
+//! the one way a record enters the store, so the invocation path
+//! ([`crate::state::ComAmazonawsCloudformationCloudformationState::record_hook_invocations`])
+//! — and the suites that cover the reads over records a bound's worth of wire calls
 //! cannot create — write through it rather than reaching into the vector.
 
 use std::time::SystemTime;

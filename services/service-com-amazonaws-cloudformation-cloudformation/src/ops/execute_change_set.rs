@@ -855,6 +855,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let provenance = crate::state::provisioning::StackProvenance {
                 managed_names: managed,
                 hooks,
+                // ...and the OPERATION those Hooks judge, for the ones that judge a stack
+                // operation rather than one of its resources
+                // ([`crate::state::provisioning::StackProvenance::stack_operation`]).
+                stack_operation: Some(stack.stack_hook_operation()),
                 // Executing a change set deploys a template over the resources the stack
                 // already has, so a resource whose change its provider refuses is put back
                 // the way it was — by this deployment where the stack RESTS in the failed
@@ -1035,9 +1039,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the previous template in force and is reported as `UPDATE_FAILED`.
         let unwind = {
             let mut store = state.lock();
+            // The INVOCATION RESULTS of the Hooks this execution invoked, which are records of
+            // the ACCOUNT and Region rather than of the stack
+            // ([`crate::state::ComAmazonawsCloudformationCloudformationState::record_hook_invocations`]).
+            store.record_hook_invocations(
+                &request_region,
+                &stack_id,
+                ::std::time::SystemTime::now(),
+                &materialised.invoked_hooks,
+            );
             match store.resolve_mut(&request_region, &stack_id) {
                 None => None,
                 Some(stack) => {
+                    // The HOOK invocations that judged the OPERATION are recorded FIRST: they
+                    // ran before anything was provisioned, which is what `PRE_PROVISION`
+                    // means, so the stack's event stream carries them ahead of the resources'
+                    // own transitions
+                    // ([`crate::state::StoredStack::record_stack_hook_events`]).
+                    stack.record_stack_hook_events(
+                        ::std::time::SystemTime::now(),
+                        &materialised.stack_hooks,
+                    );
                     // A resource whose owning service has not reported it ready yet holds
                     // this operation open ([`crate::state::stabilising`]), which is what
                     // withholds the transition that would report the resource created.

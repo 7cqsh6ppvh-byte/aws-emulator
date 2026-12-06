@@ -1010,6 +1010,19 @@ pub struct StackProvenance {
     /// resumption, a revert — which asks for no resource action a Hook judges: what those
     /// deploy is the configuration the stack's resources already had.
     pub hooks: Vec<hooks::ActivatedHook>,
+    /// The stack OPERATION those Hooks judge, where this deployment is one a Hook judges
+    /// ([`hooks::StackOperation`]).
+    ///
+    /// A Hook whose `TargetOperations` names the STACK is invoked once per stack OPERATION
+    /// rather than once per resource of it, so its presence here is what says this walk is
+    /// that operation's first pass: it carries the action the operation performs, the status
+    /// its events are recorded under and the processed template it deploys.
+    ///
+    /// Set by the operations that deploy a template a client SUBMITTED (`CreateStack`,
+    /// `UpdateStack`, `ExecuteChangeSet`). `None` for the pass that resumes a withheld
+    /// resource of one of those deployments — the operation has already been judged — and for
+    /// a deployment that puts RECORDS back, which asks for no action a Hook judges.
+    pub stack_operation: Option<hooks::StackOperation>,
     /// Whether this deployment PUTS BACK a configuration the stack's resources already
     /// carried — the rollback of a failed operation, the resumption of one, the revert of a
     /// failed update — rather than deploying a configuration a client submitted.
@@ -1497,6 +1510,25 @@ pub struct Materialised {
     /// they already have and asks their owning services for nothing
     /// ([`super::StoredStack::reverting`] hands them to it).
     pub superseded: Vec<StoredResource>,
+    /// The HOOK INVOCATIONS this deployment made against the stack OPERATION itself, in the
+    /// order they were made: two records per invocation, one as the Hook was invoked and one
+    /// when it had answered ([`hooks::ran_before_stack`]).
+    ///
+    /// They are the STACK's own events rather than a resource's — the invocation judged the
+    /// operation, not one resource of it — so the operation that drove this walk records them
+    /// on the stack ([`super::StoredStack::record_stack_hook_events`]) when it takes the lock
+    /// again, exactly as it records the resource transitions beside them.
+    pub stack_hooks: Vec<hooks::HookInvocation>,
+    /// Every HOOK INVOCATION this deployment made — against the stack operation and against
+    /// its resources — as the invocation RESULT record of each
+    /// ([`hooks::HookInvocationRecord`]).
+    ///
+    /// An invocation result is a record of the ACCOUNT and Region rather than of the stack, so
+    /// the operation that drove this walk writes them into the store
+    /// ([`super::ComAmazonawsCloudformationCloudformationState::record_hook_invocations`]) when
+    /// it takes the lock again, which is what `ListHookResults` and `GetHookResult` then
+    /// report.
+    pub invoked_hooks: Vec<hooks::HookInvocationRecord>,
 }
 
 /// One resource whose creation an owning service accepted and has not finished, or whose
@@ -2585,6 +2617,32 @@ pub async fn reconcile(
     };
     // A deployment the gate above refused deploys nothing: the walk is not entered, and
     // every declaration is recorded as the declaration left it by the tail below.
+    //
+    // ...and the HOOKS that judge the stack OPERATION rather than one of its resources run
+    // HERE, before the walk creates anything: `PRE_PROVISION` is before the operation
+    // provisions, so the verdict of a Hook that judges the whole operation is in before any
+    // owning service is asked for anything — which is what lets a FAIL-mode Hook veto the
+    // DEPLOYMENT, leaving nothing created at all, while a WARN one lets it go ahead with the
+    // refusal recorded ([`hooks::ran_before_stack`]). Nothing is asked of any owning service
+    // for an operation a Hook vetoed, so its reason is CLOUDFORMATION's own diagnostic, on the
+    // stack's own events, exactly as the resolver's above is.
+    if let Some(operation) = stack.stack_operation.as_ref().filter(|_| outcome.failure.is_none())
+    {
+        let (invocations, refused) = Box::pin(hooks::ran_before_stack(
+            ctx,
+            region,
+            stack,
+            operation,
+            declared.as_slice(),
+            &mut outcome.invoked_hooks,
+        ))
+        .await;
+        outcome.stack_hooks = invocations;
+        if let Some(refused) = refused {
+            outcome.failure = Some(refused);
+            outcome.diagnosed = true;
+        }
+    }
     while outcome.failure.is_none() {
         let Some(mut resource) = declared.next() else {
             break;
@@ -3378,6 +3436,7 @@ pub async fn reconcile(
             &deployed_properties,
             reporting.in_progress,
             &mut outcome.transitions,
+            &mut outcome.invoked_hooks,
         ))
         .await
         {

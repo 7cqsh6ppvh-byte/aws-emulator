@@ -145,6 +145,15 @@ async fn resume_pass(
         let now = SystemTime::now();
         let unwinding = {
             let mut store = state.lock();
+            // The INVOCATION RESULTS of the Hooks this pass invoked, which are records of the
+            // ACCOUNT and Region rather than of the stack
+            // ([`crate::state::ComAmazonawsCloudformationCloudformationState::record_hook_invocations`]).
+            store.record_hook_invocations(
+                region,
+                &resumption.stack_id,
+                now,
+                &materialised.invoked_hooks,
+            );
             let Some(stack) = store.resolve_mut(region, &resumption.stack_id) else {
                 continue;
             };

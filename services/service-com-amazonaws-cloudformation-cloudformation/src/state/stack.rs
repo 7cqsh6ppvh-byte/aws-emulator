@@ -4106,6 +4106,10 @@ impl StoredStack {
             // ([`provisioning::StackProvenance::hooks`]), and a deployment that puts records
             // back — which asks for no resource action a Hook judges — leaves them empty.
             hooks: Vec::new(),
+            // ...and so is the OPERATION a stack-target Hook judges: only the call that
+            // deploys a template a client submitted is such an operation, and it fills this in
+            // ([`provisioning::StackProvenance::stack_operation`]).
+            stack_operation: None,
             // What the deployment in flight declares each resource waits for, which is what
             // says whether a resource can be created yet
             // ([`provisioning::StackProvenance::dependencies`]).

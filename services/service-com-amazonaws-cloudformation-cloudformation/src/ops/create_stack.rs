@@ -1169,6 +1169,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // deployment creates are judged by before anything is asked of the services
                 // that own them ([`crate::state::provisioning::hooks`]).
                 hooks: store.activated_hooks(&region),
+                // ...and the OPERATION those Hooks judge, for the ones that judge a stack
+                // operation rather than one of its resources
+                // ([`crate::state::provisioning::StackProvenance::stack_operation`]).
+                stack_operation: Some(stack.stack_hook_operation()),
                 // ...and which of those declarations reads an attribute nothing publishes yet,
                 // so the walk does not create one of them with the member that read left out
                 // ([`crate::state::provisioning::StackProvenance::reads_unpublished_attributes`]).
@@ -1250,11 +1254,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // within a Region", so a name another stack holds is one this create cannot
             // publish ([`crate::state::StoredStack::conflicting_export`]).
             let publishers = store.exporting_stacks(&region);
+            // ...and the INVOCATION RESULTS of the Hooks this deployment invoked, which are
+            // records of the ACCOUNT and Region rather than of the stack
+            // ([`crate::state::ComAmazonawsCloudformationCloudformationState::record_hook_invocations`]).
+            store.record_hook_invocations(&region, &stack_id, now, &materialised.invoked_hooks);
             // Unreachable unless the stack was deleted while its resources were being
             // created: there is then nothing left to record them on.
             let Some(stack) = store.resolve_mut(&region, &stack_id) else {
                 return Ok(output);
             };
+            // The HOOK invocations that judged the OPERATION are recorded FIRST: they ran
+            // before anything was provisioned, which is what `PRE_PROVISION` means, so the
+            // stack's event stream carries them ahead of the resources' own transitions
+            // ([`crate::state::StoredStack::record_stack_hook_events`]).
+            stack.record_stack_hook_events(now, &materialised.stack_hooks);
             // A resource whose owning service has not reported it ready yet holds this
             // operation open ([`crate::state::stabilising`]): recorded BEFORE the events
             // below, since that is what withholds the transition that would report the
