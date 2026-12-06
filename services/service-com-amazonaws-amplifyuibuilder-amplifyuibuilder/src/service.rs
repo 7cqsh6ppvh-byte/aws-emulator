@@ -31,10 +31,6 @@
 //!   status. That same wrapper is the single response path this service's responses
 //!   leave through, so it is also where [`front_door`] finishes each one with the two
 //!   headers AWS's fronting layer adds to every AmplifyUIBuilder response.
-//! - `override_routing_error` — see below: this service renders the framework's own
-//!   routing failure and then finishes it through [`front_door`] too, so a response
-//!   that named no operation declares the same media type and validator as one that
-//!   did.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE words one here: a request that fails the
 //!   model's own input rules is answered with the exception this service's model
@@ -44,9 +40,12 @@
 //!   fronting layer refuses in its own envelope ahead of the modelled error channel
 //!   ([`request_validation`]). See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
-//!   but named no modeled operation. The default returns `None`, so the entry
-//!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
-//!   404, …). Return `Some(resp)` to answer in your own envelope if desired.
+//!   but named no modeled operation. THIS SERVICE keeps the framework's own rendering
+//!   of that failure — the protocol-correct default, which for restJson1 is a 501 —
+//!   and returns it from this seam rather than returning `None`, only so that it, too,
+//!   is finished through [`front_door`]: a response that named no operation declares
+//!   the same media type and carries the same kind of validator as one that did. See
+//!   the inline note on that method.
 //! - `override_framework_error` — how this service words a transport-level
 //!   failure the orchestrator detects up front (e.g. a malformed `aws-chunked`
 //!   body). The default returns `None`, keeping the entry's protocol-correct

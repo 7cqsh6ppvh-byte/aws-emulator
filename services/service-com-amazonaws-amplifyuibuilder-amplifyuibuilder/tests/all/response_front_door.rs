@@ -36,7 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The media type every AmplifyUIBuilder response that carries a JSON representation
 /// declares. Recorded behaviour of the real service, which its model states nowhere.
-const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+pub(crate) const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
 
 /// A SigV4 credential scope naming this service: it is what routes a request to the
 /// amplifyuibuilder service.
@@ -45,8 +45,8 @@ const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
      SignedHeaders=host, Signature=abc";
 
 /// The app and backend environment the cases address.
-const APP_ID: &str = "d1234abcd";
-const ENVIRONMENT: &str = "staging";
+pub(crate) const APP_ID: &str = "d1234abcd";
+pub(crate) const ENVIRONMENT: &str = "staging";
 
 /// A well-formed `Uuid` nothing created, for the not-found row.
 const NEVER_CREATED_ID: &str = "11111111-2222-4333-8444-555555555555";
@@ -56,7 +56,7 @@ const NEVER_CREATED_ID: &str = "11111111-2222-4333-8444-555555555555";
 const THEME_NAME_MAX_LENGTH: usize = 255;
 
 /// One emulator: a router carrying only this service, over one shared engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -66,16 +66,16 @@ fn emulator() -> MultiServiceRouter {
 
 /// What the emulator answered: the status, the two headers under test, and the body
 /// bytes the validator must be a function of.
-struct Answer {
-    status: u16,
-    content_type: Option<String>,
-    etag: Option<String>,
-    body: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) content_type: Option<String>,
+    pub(crate) etag: Option<String>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Answer {
     /// The answer's body as JSON, or `Value::Null` when it carries none.
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         if self.body.is_empty() {
             return Value::Null;
         }
@@ -93,7 +93,12 @@ impl Answer {
     }
 }
 
-async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option<Value>) -> Answer {
+pub(crate) async fn call(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> Answer {
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
     let mut builder = ::http::Request::builder()
         .method(method)
@@ -126,7 +131,7 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
     }
 }
 
-fn components_uri() -> String {
+pub(crate) fn components_uri() -> String {
     format!("/app/{APP_ID}/environment/{ENVIRONMENT}/components")
 }
 
