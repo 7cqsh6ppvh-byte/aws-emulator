@@ -705,6 +705,25 @@ pub const TARGET_RESOURCES: &[TargetResource] = &[
         named: fis::FIS_EXPERIMENT_TEMPLATE,
         denied: None,
     },
+    // `arn:aws:states:::aws-sdk:mq:createTags` applies tags to the resource its
+    // `ResourceArn` names — "The Amazon Resource Name (ARN) of the resource tag"
+    // (`smithy_query(query="operation",operation="CreateTags",model_path="services/
+    // service-com-amazonaws-mq-mq/smithy-model/com-amazonaws-mq-mq.json")`, whose
+    // `ResourceArn` is that operation's one `@required` member and its path label) — so
+    // the member IS the resource `mq:CreateTags` is taken on, whichever kind of this
+    // service's resources the ARN names. It publishes its permission under its own
+    // operation name, so the entry states no action of its own, and every operation of
+    // that model declares `ForbiddenException` for a call its caller may not make, so a
+    // withheld call is reported as that error ([`mq::MQ_FORBIDDEN`]) rather than under the
+    // service's base SDK exception.
+    TargetResource {
+        integration: mq::CREATE_TAGS_INTEGRATION,
+        action: None,
+        member: mq::RESOURCE_ARN_MEMBER,
+        default: None,
+        named: TargetNaming::Arn,
+        denied: Some(mq::MQ_FORBIDDEN),
+    },
     // `arn:aws:states:::aws-sdk:batch:tagResource` applies tags to the resource its
     // `resourceArn` names — "the Amazon Resource Name (ARN) of the resource that tags are
     // added to" (`smithy_query(query="operation",operation="TagResource",

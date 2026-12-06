@@ -4840,6 +4840,9 @@ mod rds;
 /// family alone.
 mod fis;
 
+/// Amazon MQ's own wire facts, reached through the AWS SDK integration family alone.
+mod mq;
+
 /// AWS Batch's own wire facts, reached through the AWS SDK integration family alone.
 mod batch;
 

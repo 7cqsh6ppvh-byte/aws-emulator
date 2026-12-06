@@ -22669,6 +22669,7 @@ dependencies = [
  "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-mq-mq",
  "service-com-amazonaws-rds-amazonrdsv19",
  "service-com-amazonaws-sagemaker-sagemaker",
  "service-com-amazonaws-sfn-awsstepfunctions",

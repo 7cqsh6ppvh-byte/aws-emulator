@@ -164,6 +164,11 @@ service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
 # `GetShardIterator` and `GetRecords` report for that stream's shards, which is what the
 # occurrence's `PutRecord` leaves behind.
 service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
+# Amazon MQ, mounted beside this one on that same engine: a schedule whose UNIVERSAL target
+# names its tag write is asserted where that service holds the effect — the tags `ListTags`
+# reports for the configuration the call acts on — and a call its execution role withholds
+# is asserted on the schedule's dead-letter queue.
+service-com-amazonaws-mq-mq = { workspace = true }
 
 [lints]
 workspace = true

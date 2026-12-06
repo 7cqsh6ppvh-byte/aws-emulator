@@ -119,6 +119,17 @@ pub const SERVICE_APIS: &[ServiceApis] = &[
         read_only: SECURITYAGENT_READ_ONLY,
         required_input: SECURITYAGENT_REQUIRED_INPUT,
     },
+    ServiceApis {
+        service: "mq",
+        operations: MQ_OPERATIONS,
+        read_only: MQ_READ_ONLY,
+        // No operation's required members are held for Amazon MQ yet: every one
+        // of its required input members is bound to the path
+        // (`CreateTags$ResourceArn`, `DescribeBroker$BrokerId`) rather than to
+        // the request document alone, so what a caller's own JSON request has to
+        // carry is not the input shape's `@required` set alone.
+        required_input: &[],
+    },
 ];
 
 /// The APIs of the SDK service `service`, or `None` when this slice holds none
@@ -694,6 +705,62 @@ const SECURITYAGENT_REQUIRED_INPUT: &[(&str, &[&str])] = &[
     ("UpdateTargetDomain", &["TargetDomainId", "VerificationMethod"]),
     ("UpdateThreat", &["AgentSpaceId", "ThreatId"]),
     ("VerifyTargetDomain", &["TargetDomainId"]),
+];
+
+/// Every operation Amazon MQ models.
+///
+/// Source: the operations bound to the service shape of
+/// `services/service-com-amazonaws-mq-mq/smithy-model/com-amazonaws-mq-mq.json`.
+const MQ_OPERATIONS: &[&str] = &[
+    "CreateBroker",
+    "CreateConfiguration",
+    "CreateTags",
+    "CreateUser",
+    "DeleteBroker",
+    "DeleteConfiguration",
+    "DeleteTags",
+    "DeleteUser",
+    "DescribeBroker",
+    "DescribeBrokerEngineTypes",
+    "DescribeBrokerInstanceOptions",
+    "DescribeConfiguration",
+    "DescribeConfigurationRevision",
+    "DescribeSharedResources",
+    "DescribeUser",
+    "ListBrokers",
+    "ListConfigurationRevisions",
+    "ListConfigurations",
+    "ListTags",
+    "ListUsers",
+    "Promote",
+    "RebootBroker",
+    "UpdateBroker",
+    "UpdateConfiguration",
+    "UpdateUser",
+];
+
+/// The Amazon MQ operations whose only effect is their own answer: every broker,
+/// configuration, revision, user, shared-resource and tag READ, and the two
+/// catalogue reads of the engine types and instance options beside them. Each of
+/// the rest creates, updates or deletes a broker, a configuration, a user or a
+/// tag, or moves a broker (`Promote`, `RebootBroker`).
+///
+/// Source: each operation's own documentation in the model named above — the
+/// reads "return information about", "return a list of" or "describe" what they
+/// name and change none of it.
+const MQ_READ_ONLY: &[&str] = &[
+    "DescribeBroker",
+    "DescribeBrokerEngineTypes",
+    "DescribeBrokerInstanceOptions",
+    "DescribeConfiguration",
+    "DescribeConfigurationRevision",
+    "DescribeSharedResources",
+    "DescribeUser",
+    "ListBrokers",
+    "ListConfigurationRevisions",
+    "ListConfigurations",
+    "ListTags",
+    "ListUsers",
 ];
 
 #[cfg(test)]
