@@ -1611,3 +1611,128 @@ async fn the_read_waits_for_the_enrollment_and_the_analysis() {
         }
     }
 }
+
+/// A WALK IS ANCHORED TO THE DATABASE ITS TOKEN NAMED: the selected sequence is derived afresh
+/// on every call, so the page a `nextToken` resumes starts at exactly the database that token
+/// named rather than at a position in it — and a database that was in the sequence at both
+/// calls is reported exactly once however the sequence changed between them.
+///
+/// The rows differ in the page size, which puts the boundary at a different database, and the
+/// change made between the two pages is the one a position cannot survive: a database AHEAD of
+/// the walk's boundary is removed from the analysis, which shifts every position after it. The
+/// same rule over a change to the live Amazon RDS inventory the selection is swept from is in
+/// `core/router/tests/all/compute_optimizer_live_inventory_page_boundary.rs`, where the DB
+/// instances are created and deleted over Amazon RDS's own wire.
+#[tokio::test]
+async fn the_resumed_page_starts_at_the_database_the_token_named() {
+    for page_size in [1_usize, 2] {
+        let case = format!("maxResults={page_size}");
+        let (router, engine, _corpus) = emulator_with_corpus().await;
+        let everything = reported_arns(&get_rds(&router, &case, json!({})).await);
+        assert!(
+            everything.len() > page_size + 1,
+            "case {case:?}: this fixture must hold more databases than the first page reports \
+             for a resume to be observable, got {everything:?}"
+        );
+
+        let first = get_rds(&router, &case, json!({"maxResults": page_size})).await;
+        assert_eq!(
+            reported_arns(&first),
+            everything[..page_size].to_vec(),
+            "case {case:?}: the first page must hold the first {page_size} database(s), got \
+             {first}"
+        );
+        let token = first["nextToken"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {first}"))
+            .to_string();
+        // The database the next page must start at, and the one whose disappearance shifts
+        // every position behind it.
+        let boundary = everything[page_size].clone();
+        forget(&engine, &everything[0]);
+
+        let mut walked: Vec<String> = everything[..page_size].to_vec();
+        let mut next_token = Some(token);
+        let mut pages = 1;
+        while let Some(resume_at) = next_token.clone() {
+            let body = get_rds(
+                &router,
+                &case,
+                json!({"maxResults": page_size, "nextToken": resume_at}),
+            )
+            .await;
+            walked.extend(reported_arns(&body));
+            next_token = body["nextToken"].as_str().map(ToString::to_string);
+            pages += 1;
+            assert!(
+                pages <= everything.len() + 1,
+                "case {case:?}: the walk must terminate, reached {walked:?} in {pages} pages"
+            );
+        }
+
+        assert_eq!(
+            walked, everything,
+            "case {case:?}: the walk must resume at {boundary:?} and report every database the \
+             analysis kept from there on, expected {everything:?}, got {walked:?}"
+        );
+        let unique: BTreeSet<&String> = walked.iter().collect();
+        assert_eq!(
+            unique.len(),
+            walked.len(),
+            "case {case:?}: no database may be reported twice in one walk, got {walked:?}"
+        );
+    }
+}
+
+/// A token naming a database the selection NO LONGER HOLDS names no boundary of this result
+/// set, so the read is refused rather than answered with a page starting somewhere else — or
+/// with an empty final page a caller would read as "there is nothing after this".
+#[tokio::test]
+async fn a_token_whose_database_left_the_analysis_is_refused() {
+    let case = "the database the token names is forgotten";
+    let (router, engine, _corpus) = emulator_with_corpus().await;
+    let everything = reported_arns(&get_rds(&router, case, json!({})).await);
+    let first = get_rds(&router, case, json!({"maxResults": 1})).await;
+    let token = first["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken, got {first}"))
+        .to_string();
+
+    forget(&engine, &everything[1]);
+    let (status, body) = call(
+        &router,
+        "GetRDSDatabaseRecommendations",
+        json!({"maxResults": 1, "nextToken": token}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected the token to be refused with 400, got {status}: {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidParameterValueException",
+        "case {case:?}: expected InvalidParameterValueException, got {body}"
+    );
+    assert!(
+        body["rdsDBRecommendations"].is_null(),
+        "case {case:?}: a refused read reports no page at all, got {body}"
+    );
+}
+
+/// Drop the analysed row the database at `resource_arn` is reported from, the way an analysis
+/// that no longer holds one would: the fixtures above RECORD rows into the findings catalog the
+/// way Compute Optimizer's own analysis writes them, so a row leaving the selection leaves the
+/// same way.
+fn forget(engine: &Arc<engine::InMemoryEngine>, resource_arn: &str) {
+    let state = service_state(&**engine).expect("the engine bears this service's state");
+    let mut guard = state.lock();
+    let before = guard.analysed_resources.len();
+    guard
+        .analysed_resources
+        .retain(|resource| resource.arn_in(REGION) != resource_arn);
+    assert!(
+        guard.analysed_resources.len() < before,
+        "the catalog must hold a row for {resource_arn}"
+    );
+}

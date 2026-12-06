@@ -16,7 +16,7 @@
 //! reader whose page reports only some of the items it reaches), so what this suite pins is
 //! that every reader that used to spell the tail out for itself answers by it.
 //!
-//! Only a cross-service suite can drive all of them at once: four of the six readers below
+//! Only a cross-service suite can drive all of them at once: four of the seven readers below
 //! report an analysis computed over ANOTHER service's resources — the Amazon EBS volumes
 //! Amazon EC2 holds and the `AWS/EBS` utilization published for them, the functions AWS Lambda
 //! holds, the Amazon ECS services ECS holds with the `AWS/ECS` utilization published for them
@@ -24,7 +24,7 @@
 //! them, and each resource is created in the service that OWNS it before Compute Optimizer is
 //! asked about it.
 //!
-//! The rows span what the rule generalises over: the six readers, each walked at the page
+//! The rows span what the rule generalises over: the seven readers, each walked at the page
 //! sizes that split its sequence differently (one item at a time, two at a time, and the whole
 //! sequence in one page), and the token forms a reader cannot resume (another reader's token,
 //! and values no walk of this service minted).
@@ -82,7 +82,7 @@ struct Reader {
     identity: &'static [&'static str],
 }
 
-/// Every reader of this service whose page resumes at a BOUNDARY identifier: the five that
+/// Every reader of this service whose page resumes at a BOUNDARY identifier: the six that
 /// report one recommendation per analysed resource, and the preference reader, whose boundary
 /// is a stored record's key instead of a resource ARN.
 fn readers() -> Vec<Reader> {
@@ -126,6 +126,12 @@ fn readers() -> Vec<Reader> {
             request: json!({"resourceType": "Ec2Instance"}),
             items: "recommendationPreferencesDetails",
             identity: &["scope", "value"],
+        },
+        Reader {
+            operation: "GetRDSDatabaseRecommendations",
+            request: json!({}),
+            items: "rdsDBRecommendations",
+            identity: &["resourceArn"],
         },
     ]
 }
@@ -346,7 +352,8 @@ async fn read(
 /// its analysis due, two preference records written, two Amazon EC2 instances running with the
 /// utilization published for them, two Amazon EBS volumes held with the utilization published
 /// for them, two Lambda functions held, and two Amazon ECS services held with the `AWS/ECS`
-/// utilization published for them.
+/// utilization published for them, beside two analysed databases recorded in the findings
+/// catalog.
 async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -383,6 +390,7 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
     // the fixture moves the stored enrollment instant back instead of waiting for the clock to
     // reach the instant it comes due.
     make_analysis_due(&engine);
+    record_analysed_databases(&engine);
     write_preference_records(&router).await;
     create_functions(&router).await;
     analyse_ecs_services(&router, &engine).await;
@@ -416,6 +424,37 @@ fn make_analysis_due(engine: &Arc<engine::InMemoryEngine>) {
     store.enrollment.last_updated_timestamp = Some(DateTime::from_secs_f64(
         written - compute_optimizer::ANALYSIS_DELAY.as_secs_f64(),
     ));
+}
+
+/// Record two analysed Amazon Aurora or RDS databases into the findings catalog, the way
+/// Compute Optimizer's own analysis of an observed workload would: the database reader reports
+/// one recommendation per catalog row beside the DB instances of the account's Amazon RDS
+/// inventory, and a page boundary is only observable over a sequence of more than one.
+fn record_analysed_databases(engine: &Arc<engine::InMemoryEngine>) {
+    let state = compute_optimizer::service_state(&**engine)
+        .expect("the engine bears Compute Optimizer's state");
+    let mut store = state.lock();
+    for identifier in ["db:tail-primary", "db:tail-replica"] {
+        store
+            .analysed_resources
+            .push(compute_optimizer::AnalysedResource {
+                account_id: ACCOUNT.to_string(),
+                resource_type: compute_optimizer::SOURCE_TYPE_RDS_DB_INSTANCE.to_string(),
+                // The catalog records a resource's REGION-FREE identity; the ARN reported for it
+                // names the region of the endpoint that reports it.
+                arn_service: "rds".to_string(),
+                arn_resource: identifier.to_string(),
+                // An `RDSInstanceFinding` value with nothing to change, so the row needs no
+                // recommendation option of its own.
+                finding: "Optimized".to_string(),
+                finding_reason_codes: Vec::new(),
+                current_performance_risk: "VeryLow".to_string(),
+                current_monthly_cost: 120.0,
+                recommended_monthly_cost: 120.0,
+                inferred_workload_types: Vec::new(),
+                rds_database: None,
+            });
+    }
 }
 
 /// Write one preference record at each of two distinct `ResourceArn` scopes, which is what
@@ -729,7 +768,11 @@ async fn ecs_ok(router: &MultiServiceRouter, operation: &str, body: Value) {
 /// Write datapoints straight into the CloudWatch metric store, the way the AWS service that
 /// OWNS the metric writes them: `PutMetricData` refuses a namespace beginning with `AWS/`, and
 /// the utilization Compute Optimizer analyses is exactly such a series.
-fn seed_series(
+///
+/// `pub(crate)` because `tests/all/` is ONE crate root and the live-inventory paging suite
+/// seeds the same kind of series: a suite that writes its own seeder can drift in what
+/// utilization it publishes, so this one is shared instead.
+pub(crate) fn seed_series(
     engine: &Arc<engine::InMemoryEngine>,
     namespace: &str,
     metric_name: &str,

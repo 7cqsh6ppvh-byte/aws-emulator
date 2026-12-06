@@ -310,12 +310,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::selected_architectures(&requested_architectures),
             &region,
         ));
-        let Some(offset) =
-            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
-        else {
-            return Err(invalid_parameter(
-                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-            ));
+        // WHERE a resumed walk starts: the DATABASE the token names, not a position in the
+        // sequence. The selection below is re-derived from the account's live Amazon RDS
+        // inventory on every call, so the positions of its members shift whenever that
+        // inventory changes between two pages of one walk — and a position would then name a
+        // different database, skipping one the walk never reported or reporting one twice.
+        // Naming the boundary resource itself is what makes a page of this walk resume at
+        // exactly the database it stopped before, which is how this service's other readers
+        // over a live inventory — EC2 instances, EBS volumes, Lambda function versions, Amazon
+        // ECS services — resume theirs ([`crate::state::decode_resource_page_token`]).
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => {
+                match crate::state::decode_resource_page_token(&selection_fingerprint, token) {
+                    Some(resource_arn) => Some(resource_arn),
+                    None => {
+                        return Err(invalid_parameter(
+                            crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                        ))
+                    }
+                }
+            }
         };
 
         // `maxResults` is modelled 0..1000 (the request boundary refuses anything outside
@@ -368,42 +383,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &account_id,
             crate::state::now_secs(),
         );
-        let selected: Vec<RDSDBRecommendation> = analysed
+        // Each selected database with the ARN this endpoint reports it under, which is also the
+        // BOUNDARY the walk below resumes by: the ARN is derived from the analysed row itself
+        // ([`crate::state::AnalysedResource::arn_in`]), so every item of this sequence carries
+        // one and no two items can name the same boundary — the same pairing the instance
+        // reader of this service pages by.
+        let selected: Vec<(String, RDSDBRecommendation)> = analysed
             .iter()
-            .filter(|resource| {
+            .map(|resource| (resource.arn_in(&region), resource))
+            .filter(|(resource_arn, _)| {
                 selected_resources
                     .as_ref()
-                    .is_none_or(|selected| selected.contains(&resource.arn_in(&region)))
+                    .is_none_or(|selected| selected.contains(resource_arn))
             })
-            .map(|resource| {
+            .map(|(resource_arn, resource)| {
                 // How a stored row is reported is the crate's one rule for it
                 // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::rds_recommendation`]),
                 // shared with the EXPORT of these recommendations, so a reported
                 // recommendation and an exported row of the same database cannot disagree.
-                store.rds_recommendation(resource, &region, Some(&requested_architectures))
+                let recommendation =
+                    store.rds_recommendation(resource, &region, Some(&requested_architectures));
+                (resource_arn, recommendation)
             })
-            .filter(|recommendation| {
+            .filter(|(_, recommendation)| {
                 crate::state::rds_recommendation_matches_filters(recommendation, &filters)
             })
             .collect();
 
-        // One page of the selected sequence. A next token is handed out only when the
-        // sequence continues past this page, and it resumes exactly where this page stopped.
-        // A position the selected sequence does not reach names no boundary of THIS result
-        // set, so it is refused rather than answered with an empty final page a caller would
-        // read as "no more recommendations" — the rule this service's boundary-paged readers
-        // apply to a token naming a resource their selection no longer holds.
-        let Some((page, next_token)) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
-        else {
+        // One page, resuming at the database a `nextToken` named, plus the database the next
+        // page starts at when recommendations remain — the tail every boundary-paged reader of
+        // this service shares ([`crate::state::boundary_page`]). A token whose database the
+        // selected sequence no longer holds — it left the inventory, or the analysis moved on —
+        // names no boundary of THIS result set, so it is refused rather than answered with an
+        // empty final page a caller would read as "no more recommendations".
+        let Some((page, next_token)) = crate::state::boundary_page(
+            selected,
+            resume_at.as_deref(),
+            page_size,
+            |(resource_arn, _)| resource_arn.as_str(),
+            |arn| crate::state::encode_resource_page_token(&selection_fingerprint, arn),
+        ) else {
             return Err(invalid_parameter(
                 crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         };
+        let rds_db_recommendations: Vec<RDSDBRecommendation> = page
+            .into_iter()
+            .map(|(_, recommendation)| recommendation)
+            .collect();
 
         Ok(GetRDSDatabaseRecommendationsOutput {
             next_token,
-            rds_db_recommendations: Some(page),
+            rds_db_recommendations: Some(rds_db_recommendations),
             // `errors` describes "errors of the request": the databases an analysis REJECTED,
             // not the ones it has not reached. An ARN of the requested account this service
             // holds no database recommendation for — because nothing analysed it — is simply

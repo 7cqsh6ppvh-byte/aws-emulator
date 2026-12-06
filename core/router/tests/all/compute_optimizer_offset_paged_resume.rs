@@ -17,13 +17,18 @@
 //! `tests/all/compute_optimizer_boundary_paged_page_tail.rs`). What this suite pins is that
 //! every reader that used to spell the resume check out for itself answers by that one rule.
 //!
-//! A cross-service suite is what can drive all five at once: the export-job reader reports the
+//! A reader whose selection is re-swept from ANOTHER service's live inventory on every call is
+//! not one of them: a position in such a sequence names a different resource as soon as that
+//! inventory changes, so those readers page by the boundary resource instead
+//! (`tests/all/compute_optimizer_live_inventory_page_boundary.rs`).
+//!
+//! A cross-service suite is what can drive all four at once: the export-job reader reports the
 //! jobs an `Export*Recommendations` created, and a job's destination is a bucket of the one
 //! object store Amazon S3 holds — "Compute Optimizer does not create the S3 bucket for you" —
 //! so both services are mounted on ONE engine, exactly as `core/router/src/lib.rs` mounts them,
 //! and the destination is created over S3's own wire before any job names it.
 //!
-//! The rows span what the rule generalises over: the five readers, each walked at the page
+//! The rows span what the rule generalises over: the four readers, each walked at the page
 //! sizes that split its sequence differently (one item at a time, two at a time, and the whole
 //! sequence in one page), and the token forms a reader cannot resume (another reader's token,
 //! and values no walk of this service minted).
@@ -40,9 +45,6 @@ use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state as com
 /// The Region every request below is signed for: the SigV4 credential scope is what routes a
 /// request and names the regional endpoint it addressed.
 const REGION: &str = "us-east-1";
-
-/// The one account this emulator presents, and so the account that owns every resource here.
-const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
 /// The sentence this service answers a `nextToken` it cannot resume with, spelled out here
 /// rather than imported from the implementation so a wrong wording cannot make this suite
@@ -72,11 +74,11 @@ struct Reader {
 }
 
 /// Every reader of this service that resolves a `nextToken` into an OFFSET into its selected
-/// sequence: the export-job reader, the organization enrollment reader, and the idle, license
-/// and database recommendation readers.
+/// sequence: the export-job reader, the organization enrollment reader, and the idle and
+/// license recommendation readers.
 ///
-/// The rows select over five unrelated kinds of record — jobs created at a regional endpoint,
-/// the enrollment of an organization's member accounts, and three analyses of observed
+/// The rows select over four unrelated kinds of record — jobs created at a regional endpoint,
+/// the enrollment of an organization's member accounts, and two analyses of observed
 /// workloads — because the rule is about the token a walk hands out, not about what a reader
 /// reports.
 fn readers() -> Vec<Reader> {
@@ -103,12 +105,6 @@ fn readers() -> Vec<Reader> {
             operation: "GetLicenseRecommendations",
             request: json!({}),
             items: "licenseRecommendations",
-            identity: "resourceArn",
-        },
-        Reader {
-            operation: "GetRDSDatabaseRecommendations",
-            request: json!({}),
-            items: "rdsDBRecommendations",
             identity: "resourceArn",
         },
     ]
@@ -325,8 +321,8 @@ async fn read(
 
 /// The emulator every reader above has more than one item to report from: Compute Optimizer and
 /// Amazon S3 on ONE engine, with the account enrolled, its analysis due, three member accounts
-/// recorded for its organization, two analysed databases recorded, and three export jobs
-/// created against a bucket of the object store. The idle resource and license analyses are part
+/// recorded for its organization, and three export jobs created against a bucket of the object
+/// store. The idle resource and license analyses are part
 /// of the store's initial value, as the analysis Compute Optimizer performs over an observed
 /// workload is.
 async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
@@ -350,7 +346,6 @@ async fn analysed_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>
     // the instant it comes due.
     make_analysis_due(&engine);
     record_organization(&engine);
-    record_analysed_databases(&engine);
     create_bucket(&router, BUCKET).await;
     create_export_jobs(&router).await;
     (router, engine)
@@ -396,36 +391,6 @@ fn record_organization(engine: &Arc<engine::InMemoryEngine>) {
         store
             .organization_members
             .insert(compute_optimizer::MemberAccountEnrollment::new(account_id));
-    }
-}
-
-/// Record two analysed Amazon Aurora or RDS databases into the findings catalog, the way
-/// Compute Optimizer's own analysis of an observed workload would: a resume is only observable
-/// over a sequence of more than one.
-fn record_analysed_databases(engine: &Arc<engine::InMemoryEngine>) {
-    let state = compute_optimizer::service_state(&**engine)
-        .expect("the engine bears Compute Optimizer's state");
-    let mut store = state.lock();
-    for identifier in ["db:resume-primary", "db:resume-replica"] {
-        store
-            .analysed_resources
-            .push(compute_optimizer::AnalysedResource {
-                account_id: ACCOUNT.to_string(),
-                resource_type: compute_optimizer::SOURCE_TYPE_RDS_DB_INSTANCE.to_string(),
-                // The catalog records a resource's REGION-FREE identity; the ARN reported for it
-                // names the region of the endpoint that reports it.
-                arn_service: "rds".to_string(),
-                arn_resource: identifier.to_string(),
-                // An `RDSInstanceFinding` value with nothing to change, so the row needs no
-                // recommendation option of its own.
-                finding: "Optimized".to_string(),
-                finding_reason_codes: Vec::new(),
-                current_performance_risk: "VeryLow".to_string(),
-                current_monthly_cost: 120.0,
-                recommended_monthly_cost: 120.0,
-                inferred_workload_types: Vec::new(),
-                rds_database: None,
-            });
     }
 }
 
