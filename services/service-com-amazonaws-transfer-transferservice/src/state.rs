@@ -60,6 +60,7 @@
 
 pub mod as2_connector_requirements;
 pub mod authorization;
+pub mod cloudwatch_logs;
 pub mod connector_delivery;
 pub mod home_directory_mappings;
 pub mod identity_provider;

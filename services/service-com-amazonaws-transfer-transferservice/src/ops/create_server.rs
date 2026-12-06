@@ -402,6 +402,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A server whose logging configuration names a structured destination publishes
+        // to the log group that ARN names, and the model requires "the ARN for an
+        // existing log group": so the group is RESOLVED against the service that owns it
+        // before anything is minted or stored, and a destination CloudWatch Logs reports
+        // no group for is refused with the modelled `InvalidRequestException` (HTTP 400)
+        // rather than leaving behind a server whose logs can never be delivered. See
+        // `crate::state::cloudwatch_logs`.
+        if let Some(refusal) = st::cloudwatch_logs::unresolvable_log_destination(
+            ctx,
+            &region,
+            input
+                .structured_log_destinations
+                .as_deref()
+                .unwrap_or_default(),
+        )
+        .await
+        {
+            return Err(CreateServerErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         let state = st::service_state(&*self.engine).ok_or_else(|| {
             CreateServerErrorModeled::InternalServiceError(InternalServiceError {
                 message: "the transfer service state is unavailable".to_string(),
@@ -557,7 +577,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // build a metric filter on. Done after the store write, since the group's name
         // is the identifier the store minted; see `crate::state::vended_log_group`.
         if logging_role.is_some() {
-            st::vended_log_group::provision(ctx, Self::NAME, &region, &server_id).await;
+            st::vended_log_group::provision(ctx, &region, &server_id).await;
         }
 
         Ok(CreateServerOutput { server_id })

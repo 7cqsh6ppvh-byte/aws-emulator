@@ -722,6 +722,26 @@ mod tests {
             ),
             ("not an arn at all", "aws-waf-logs-guard", None),
             (
+                "a log group of another partition",
+                "arn:aws-us-gov:logs:us-gov-west-1:000000000000:log-group:gov-logs:*",
+                Some("gov-logs"),
+            ),
+            (
+                "a CloudWatch Logs resource of another type",
+                "arn:aws:logs:us-east-1:000000000000:destination:a-destination",
+                None,
+            ),
+            (
+                "a log STREAM, which names no group to write into",
+                "arn:aws:logs:us-east-1:000000000000:log-group:/vended/one:log-stream:one",
+                None,
+            ),
+            (
+                "a log-group arn carrying no name at all",
+                "arn:aws:logs:us-east-1:000000000000:log-group::*",
+                None,
+            ),
+            (
                 "a log group whose name no group may carry",
                 "arn:aws:logs:us-east-1:000000000000:log-group:has a space",
                 None,

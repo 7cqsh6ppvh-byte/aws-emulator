@@ -6,7 +6,9 @@
 //! the workflow so `DescribeWorkflow` and `ListWorkflows` report it from state. A step
 //! that does not carry the details structure its `Type` names, or whose details do not
 //! name what the step acts on, is refused with the modelled `InvalidRequestException`
-//! before anything is persisted (`state::workflow_steps_violation`).
+//! before anything is persisted (`state::workflow_steps_violation`), as is a
+//! `StructuredLogDestinations` entry naming a log group CloudWatch Logs reports absent
+//! (`state::cloudwatch_logs`).
 //!
 //! ## Shape of an operation
 //!
@@ -190,12 +192,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        let region = st::request_region(ctx.parts());
+
+        // A workflow logs to the log group `StructuredLogDestinations` names, and the
+        // model requires "the ARN for an existing log group": so the group is RESOLVED
+        // against the service that owns it before anything is minted or stored, and a
+        // destination CloudWatch Logs reports no group for is refused with the modelled
+        // `InvalidRequestException` (HTTP 400) rather than leaving behind a workflow
+        // whose logs can never be delivered. See `crate::state::cloudwatch_logs`.
+        if let Some(refusal) = st::cloudwatch_logs::unresolvable_log_destination(
+            ctx,
+            &region,
+            input.structured_log_destinations.as_deref().unwrap_or_default(),
+        )
+        .await
+        {
+            return Err(CreateWorkflowErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         let state = st::service_state(&*self.engine).ok_or_else(|| {
             CreateWorkflowErrorModeled::InternalServiceError(InternalServiceError {
                 message: "the transfer service state is unavailable".to_string(),
             })
         })?;
-        let region = st::request_region(ctx.parts());
 
         let mut guard = state.lock();
 

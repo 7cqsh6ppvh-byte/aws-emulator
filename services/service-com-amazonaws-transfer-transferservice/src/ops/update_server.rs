@@ -390,6 +390,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
 
+        // The structured logging destination this update would CONFIGURE is resolved
+        // against the service that owns the log group before anything is written, on the
+        // same rule `CreateServer` holds a destination to: the model requires "the ARN
+        // for an existing log group", so a destination CloudWatch Logs reports no group
+        // for is refused with the modelled `InvalidRequestException` (HTTP 400) and the
+        // server keeps the logging configuration it had. An empty value configures no
+        // destination — it turns structured logging off — so it names no group to
+        // resolve. See `crate::state::cloudwatch_logs`.
+        if let Some(refusal) = st::cloudwatch_logs::unresolvable_log_destination(
+            ctx,
+            &region,
+            input
+                .structured_log_destinations
+                .as_deref()
+                .unwrap_or_default(),
+        )
+        .await
+        {
+            return Err(UpdateServerErrorModeled::InvalidRequestException(refusal).into());
+        }
+
         // The whole store write is one SCOPE, so the guard is released at its end and
         // the provisioning step below — the only await of this handler — cannot hold the
         // store's lock across it. It answers what that step needs: the server this
@@ -597,7 +618,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing, and the logs already in the group stay where they are. See
         // `crate::state::vended_log_group`.
         if configures_logging_role {
-            st::vended_log_group::provision(ctx, Self::NAME, &region, &server_id).await;
+            st::vended_log_group::provision(ctx, &region, &server_id).await;
         }
 
         Ok(UpdateServerOutput { server_id })
