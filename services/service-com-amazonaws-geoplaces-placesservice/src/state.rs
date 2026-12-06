@@ -39,6 +39,8 @@ mod naming;
 pub use naming::*;
 mod seed;
 use seed::seed_catalog;
+mod translations;
+pub use translations::*;
 
 // ---------------------------------------------------------------------------
 // Modeled vocabulary this module names

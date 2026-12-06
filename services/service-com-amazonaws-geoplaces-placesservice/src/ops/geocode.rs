@@ -14,6 +14,12 @@
 //! official names" — a projection of the query onto a result rather than a choice
 //! among the names a record holds — and is answered under the default naming.
 //!
+//! `AddressTranslations` names the address components a result reports the OTHER
+//! names of, under `Translations`: every name the catalog holds for that component
+//! of the result's own address, in every language it holds one, plus the other names
+//! the record for that area is known by
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::translations_of`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -342,14 +348,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let pricing_bucket = state.pricing_bucket(Self::NAME, input.intended_use.as_deref());
 
+        // "Specifies which address components to include translations for": the
+        // names the catalog holds for each of them are read out of the catalog
+        // beside the page's records, since an alternative name belongs to the
+        // record for the AREA a component names rather than to the result's own.
+        // The work is bounded by the page (at most `MAX_RESULTS_CEILING` records)
+        // and by the four components the model names, so no caller's query
+        // enlarges it.
+        let requested_translations = input.address_translations.clone().unwrap_or_default();
+
         // Composing the items is the one part of this handler driven by the LENGTH
         // of the caller's query, so it runs OUTSIDE the catalog lock: the page's
-        // records (at most `MAX_RESULTS_CEILING` of them) are copied out and the
+        // records (at most `MAX_RESULTS_CEILING` of them), and the names the
+        // catalog answers for their address components, are copied out and the
         // guard released, so no caller's query can hold the catalog against the
         // others while its own response is assembled.
-        let page: Vec<(crate::state::PlaceRecord, crate::state::Scored)> = candidates
+        type PagedResult = (
+            crate::state::PlaceRecord,
+            crate::state::Scored,
+            Option<TranslationDetails>,
+        );
+        let page: Vec<PagedResult> = candidates
             .iter()
-            .map(|candidate| (state.places[candidate.index].clone(), *candidate))
+            .map(|candidate| {
+                let place = state.places[candidate.index].clone();
+                let translations = state.translations_of(
+                    &place,
+                    political_view.as_deref(),
+                    &requested_translations,
+                );
+                (place, *candidate, translations)
+            })
             .collect();
         drop(state);
 
@@ -367,7 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let naming = crate::state::AddressNaming::from(input.address_names_mode.as_deref());
         let result_items = page
             .iter()
-            .map(|(place, candidate)| {
+            .map(|(place, candidate, translations)| {
                 // How this query matched THIS place, component by component: what
                 // `MatchScores` and `ParsedQuery` report. Neither is gated behind
                 // `AdditionalFeatures` (whose enum is TimeZone | Access |
@@ -402,6 +431,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     political_view: political_view.clone(),
                     match_scores: Some(match_scores(&explanation)),
                     parsed_query: parsed_query(&explanation),
+                    // "All name translations and alternative names for the
+                    // requested address fields in all available languages",
+                    // reported only for the components the request asked for.
+                    translations: translations.clone(),
                     ..GeocodeResultItem::default()
                 }
             })
