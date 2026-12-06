@@ -1359,6 +1359,24 @@ pub fn configured<C: OptionalMembersOnly>(config: C) -> Option<C> {
     }
 }
 
+/// Write `value` into the record member `member` points at, reporting whether that
+/// CHANGED what a reader of the member sees.
+///
+/// The one statement of "a write of the value already held is a write of nothing" on
+/// this service's records: a member already holding `value` is left exactly as it was
+/// and `false` comes back, so the caller writes no stamp either — the stamp moves with
+/// the change, not with the call ([`StoredCampaign::mark_modified`]). Every writer of a
+/// campaign member decides it here, so two of them cannot disagree about what counts as
+/// a change, and the updates the model declares `@idempotent` are idempotent in what a
+/// later reader sees as well as in what the record holds.
+fn write_member<T: PartialEq>(member: &mut T, value: T) -> bool {
+    if *member == value {
+        return false;
+    }
+    *member = value;
+    true
+}
+
 /// A campaign as stored: everything `CreateCampaign` was given, plus the server's
 /// own id, ARN, lifecycle state and creation instant.
 #[derive(Debug, Clone)]
@@ -1580,13 +1598,11 @@ impl StoredCampaign {
     /// modification to the campaign and moves the stamp — and writing the map the
     /// campaign already holds changes nothing a reader sees, so it leaves the stamp
     /// exactly as it was, the way every other writer of this record treats a write of
-    /// the value already held.
+    /// the value already held ([`write_member`]).
     pub fn set_tags(&mut self, tags: BTreeMap<String, String>, now: SystemTime) {
-        if self.tags == tags {
-            return;
+        if write_member(&mut self.tags, tags) {
+            self.mark_modified(now);
         }
-        self.tags = tags;
-        self.mark_modified(now);
     }
 
     /// Remove the tags `keys` names from this campaign's map, stamping the record when
@@ -1735,9 +1751,15 @@ impl StoredCampaign {
     /// what keeps the record's one representation of a campaign that holds no config at
     /// all — the state a `CreateCampaign` that left the optional member out leaves, and
     /// the one no reader has to tell from an empty structure.
+    ///
+    /// Writing the config the campaign is already configured with changes nothing a
+    /// reader projects, so it leaves the record — the stamp included — exactly as it
+    /// was ([`write_member`]). The comparison is against what the record HOLDS, so a
+    /// config that normalises to the one stored is the same write however it was sent.
     pub fn set_channel_subtype_config(&mut self, config: ChannelSubtypeConfig, now: SystemTime) {
-        self.channel_subtype_config = configured(config);
-        self.mark_modified(now);
+        if write_member(&mut self.channel_subtype_config, configured(config)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Replace this campaign's communication limits override with `config`.
@@ -1747,13 +1769,17 @@ impl StoredCampaign {
     /// overrides nothing, so the record carries no `communicationLimitsOverride` rather
     /// than an empty one — what [`Self::clear_communication_limits`] leaves behind when
     /// the last member goes.
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`].
     pub fn set_communication_limits_override(
         &mut self,
         config: CommunicationLimitsConfig,
         now: SystemTime,
     ) {
-        self.communication_limits_override = configured(config);
-        self.mark_modified(now);
+        if write_member(&mut self.communication_limits_override, configured(config)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Replace this campaign's communication-time config with `config`.
@@ -1761,26 +1787,40 @@ impl StoredCampaign {
     /// The same replacement-and-not-merge rule as [`Self::set_channel_subtype_config`]:
     /// the config is ONE structure, whose `localTimeZoneConfig` is `@required`, so a
     /// channel the new config leaves out is a channel the campaign holds no window for.
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`].
     pub fn set_communication_time_config(
         &mut self,
         config: CommunicationTimeConfig,
         now: SystemTime,
     ) {
-        self.communication_time_config = Some(config);
-        self.mark_modified(now);
+        if write_member(&mut self.communication_time_config, Some(config)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Replace this campaign's entry-limits config with `config`.
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`].
     pub fn set_entry_limits_config(&mut self, config: EntryLimitsConfig, now: SystemTime) {
-        self.entry_limits_config = Some(config);
-        self.mark_modified(now);
+        if write_member(&mut self.entry_limits_config, Some(config)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Replace this campaign's run window with `schedule`, at the precision this
     /// service keeps a `date-time` to ([`stored_schedule`]).
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`] — against the
+    /// window as the record holds it, so a schedule differing from the stored one only
+    /// in a remainder finer than that precision is the same write.
     pub fn set_schedule(&mut self, schedule: Schedule, now: SystemTime) {
-        self.schedule = Some(stored_schedule(schedule));
-        self.mark_modified(now);
+        if write_member(&mut self.schedule, Some(stored_schedule(schedule))) {
+            self.mark_modified(now);
+        }
     }
 
     /// Replace what this campaign is sourced from with `source`.
@@ -1788,16 +1828,26 @@ impl StoredCampaign {
     /// The source is one union, so this is a replacement and not a merge: exactly one
     /// member is in force, and the member the new value does not name is one the
     /// campaign is no longer sourced through.
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`].
     pub fn set_source(&mut self, source: Source, now: SystemTime) {
-        self.source = Some(source);
-        self.mark_modified(now);
+        if write_member(&mut self.source, Some(source)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Associate this campaign with the Connect campaign flow `arn` names, replacing
     /// whatever flow it was associated with.
+    ///
+    /// The same "a write of the value already held writes nothing at all" rule as
+    /// [`Self::set_channel_subtype_config`], decided by [`write_member`]: associating the
+    /// campaign with the flow it is already associated with leaves the record — the stamp
+    /// included — exactly as it was.
     pub fn set_connect_campaign_flow_arn(&mut self, arn: String, now: SystemTime) {
-        self.connect_campaign_flow_arn = Some(arn);
-        self.mark_modified(now);
+        if write_member(&mut self.connect_campaign_flow_arn, Some(arn)) {
+            self.mark_modified(now);
+        }
     }
 
     /// Remove this campaign's entry-limits config, so no reader projects one.
@@ -3380,7 +3430,10 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// caller holds, so two concurrent renames onto one name cannot both pass it.
     /// Renaming a campaign to the name it already carries is accepted and changes
     /// nothing — the campaign is not in conflict with itself — which is what makes
-    /// the rename idempotent. A refusal ([`RenameRejected`]) writes nothing.
+    /// the rename idempotent, the same rule [`write_member`] states for every other
+    /// writer of the record (the uniqueness check below is why the comparison is made
+    /// here rather than through that helper). A refusal ([`RenameRejected`]) writes
+    /// nothing.
     pub fn rename_campaign(
         &mut self,
         campaign: CampaignRef<'_>,

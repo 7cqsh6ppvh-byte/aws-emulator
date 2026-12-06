@@ -27,10 +27,13 @@
 //! projects — its definition, its configuration or its tag map — so every operation
 //! that writes one of those moves it, and a call that is refused or that writes nothing
 //! — a read, a lifecycle move, a removal with nothing to remove, a rename onto the name
-//! the campaign already carries, a tag write leaving the map the campaign already held —
+//! the campaign already carries, a configuration update restating the value the campaign
+//! already holds, a tag write leaving the map the campaign already held —
 //! leaves it exactly as it was. `UpdateCampaignName`, the two channel-subtype-config
 //! operations and the two tagging operations are writers of the campaign as well, so
 //! they are driven here beside the operations the state rule above covers.
+
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::CAMPAIGN_STATE_VALUES;
@@ -765,10 +768,39 @@ async fn stamp_of(router: &Harness, region: &str, id: &str, case: &str) -> Stamp
 /// `/v2/campaigns/{id}`, and the body it carries.
 type Restore = (&'static str, fn() -> Value);
 
+/// Wait until the clock has moved PAST `stamp`'s millisecond, so a write made after this
+/// returns would necessarily leave a later stamp than `stamp`.
+///
+/// The store keeps a `date-time` to the millisecond, so two writes inside one
+/// millisecond leave the same instant — which is what would let a case about a write
+/// that must leave the stamp alone pass without asserting anything. The wait is on that
+/// CONDITION, looked at again until it holds under a deadline generous enough for a
+/// loaded host, never on a span of the clock.
+async fn wait_past(stamp: Stamp, case: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let now = ::aws_smithy_types::DateTime::from(SystemTime::now());
+        let now = Stamp {
+            secs: now.secs(),
+            subsec_nanos: now.subsec_nanos() / 1_000_000 * 1_000_000,
+        };
+        if now > stamp {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the clock never moved past the stamp {stamp:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 /// One operation that WRITES a campaign's definition or configuration.
 ///
-/// `body` is given the attempt number, so an operation whose write is a write only
-/// while the value CHANGES — the rename — can carry a new value each time.
+/// `body` is given the attempt number, so every operation whose write is a write only
+/// while the value CHANGES — the rename, and each configuration update, since a write of
+/// the value the campaign already holds writes nothing at all — carries a new value each
+/// time.
 struct Writer {
     operation: &'static str,
     method: &'static str,
@@ -804,10 +836,19 @@ fn two_channel_config() -> Value {
 /// A well-formed `communicationTimeConfig` carrying a telephony window:
 /// `localTimeZoneConfig` is the shape's one `@required` member.
 fn communication_time_config() -> Value {
+    communication_time_config_closing_at(30)
+}
+
+/// [`communication_time_config`] whose telephony window closes `minute` minutes past
+/// 17:00 — a value of its own per attempt, since restating the config the campaign
+/// already holds writes nothing. `Iso8601Time`'s pattern is `^T\d{2}:\d{2}$`, so the
+/// minute is taken modulo 60 and two-digit.
+fn communication_time_config_closing_at(minute: usize) -> Value {
+    let end_time = format!("T17:{:02}", minute % 60);
     json!({
         "localTimeZoneConfig": {"defaultTimeZone": "America/Chicago"},
         "telephony": {"openHours": {
-            "dailyHours": {"WEDNESDAY": [{"startTime": "T08:30", "endTime": "T17:30"}]}
+            "dailyHours": {"WEDNESDAY": [{"startTime": "T08:30", "endTime": end_time}]}
         }}
     })
 }
@@ -825,6 +866,16 @@ fn entry_limits_config() -> Value {
     json!({"entryLimitsConfig": {"maxEntryCount": 6, "minEntryInterval": "PT30M"}})
 }
 
+/// [`two_channel_config`] whose telephony block dials contact flow number `flow` — a
+/// value of its own per attempt, since restating the config the campaign already holds
+/// writes nothing.
+fn two_channel_config_on_flow(flow: usize) -> Value {
+    let mut config = two_channel_config();
+    config["telephony"]["defaultOutboundConfig"]["connectContactFlowId"] =
+        json!(format!("flow-{flow:04}"));
+    config
+}
+
 /// Every operation that writes a campaign's definition or its configuration: the eight
 /// the configuration rule above covers, the rename, and the two channel-subtype-config
 /// operations, whose model declares no `InvalidCampaignStateException` and which are
@@ -840,7 +891,8 @@ fn campaign_writers() -> Vec<Writer> {
             method: "POST",
             suffix: "/name",
             // A rename onto the name the campaign already carries writes nothing, so
-            // each attempt asks for a name of its own.
+            // each attempt asks for a name of its own — as every row below asks for a
+            // configuration value of its own, for the same reason.
             body: |attempt| json!({"name": format!("stamp-renamed-{attempt}")}),
             restore: None,
         },
@@ -848,10 +900,10 @@ fn campaign_writers() -> Vec<Writer> {
             operation: "UpdateCampaignSource",
             method: "POST",
             suffix: "/source",
-            body: |_| {
+            body: |attempt| {
                 json!({"source": {
                     "customerProfilesSegmentArn":
-                        "arn:aws:profile:us-west-2:000000000000:segment/stamped"
+                        format!("arn:aws:profile:us-west-2:000000000000:segment/stamped-{attempt}")
                 }})
             },
             restore: None,
@@ -862,16 +914,21 @@ fn campaign_writers() -> Vec<Writer> {
             // A window that is still open, so the campaign stays configurable for the
             // next attempt.
             suffix: "/schedule",
-            body: |_| json!({"schedule": {"startTime": instant(60.0), "endTime": instant(7_200.0)}}),
+            body: |attempt| {
+                json!({"schedule": {
+                    "startTime": instant(60.0),
+                    "endTime": instant(7_200.0 + attempt as f64)
+                }})
+            },
             restore: None,
         },
         Writer {
             operation: "UpdateCampaignFlowAssociation",
             method: "POST",
             suffix: "/flow",
-            body: |_| {
+            body: |attempt| {
                 json!({"connectCampaignFlowArn":
-                    "arn:aws:connect:us-west-2:000000000000:instance/i-1/flow/f-1"})
+                    format!("arn:aws:connect:us-west-2:000000000000:instance/i-1/flow/f-{attempt}")})
             },
             restore: None,
         },
@@ -879,7 +936,12 @@ fn campaign_writers() -> Vec<Writer> {
             operation: "UpdateCampaignEntryLimits",
             method: "POST",
             suffix: "/entry-limits",
-            body: |_| entry_limits_config(),
+            body: |attempt| {
+                json!({"entryLimitsConfig": {
+                    "maxEntryCount": attempt + 1,
+                    "minEntryInterval": "PT30M"
+                }})
+            },
             restore: None,
         },
         Writer {
@@ -893,7 +955,13 @@ fn campaign_writers() -> Vec<Writer> {
             operation: "UpdateCampaignCommunicationLimits",
             method: "POST",
             suffix: "/communication-limits",
-            body: |_| json!({"communicationLimitsOverride": communication_limits_override()}),
+            body: |attempt| {
+                json!({"communicationLimitsOverride": {"allChannelSubtypes": {
+                    "communicationLimitsList": [
+                        {"maxCountPerRecipient": attempt + 1, "frequency": 3, "unit": "DAY"}
+                    ]
+                }}})
+            },
             restore: None,
         },
         Writer {
@@ -910,7 +978,9 @@ fn campaign_writers() -> Vec<Writer> {
             operation: "UpdateCampaignCommunicationTime",
             method: "POST",
             suffix: "/communication-time",
-            body: |_| json!({"communicationTimeConfig": communication_time_config()}),
+            body: |attempt| {
+                json!({"communicationTimeConfig": communication_time_config_closing_at(attempt)})
+            },
             restore: None,
         },
         Writer {
@@ -926,7 +996,9 @@ fn campaign_writers() -> Vec<Writer> {
             operation: "UpdateCampaignChannelSubtypeConfig",
             method: "POST",
             suffix: "/channel-subtype-config",
-            body: |_| json!({"channelSubtypeConfig": two_channel_config()}),
+            body: |attempt| {
+                json!({"channelSubtypeConfig": two_channel_config_on_flow(attempt)})
+            },
             restore: None,
         },
         Writer {
@@ -1226,6 +1298,221 @@ async fn a_call_that_writes_no_configuration_leaves_the_last_modified_stamp() {
         assert_eq!(
             after, before,
             "case {case:?}: expected {what} to leave the stamp at {before:?}, got {after:?}"
+        );
+    }
+}
+
+/// One configuration write a case REPLAYS: the request it arrives by, relative to
+/// `/v2/campaigns/{id}`, the value the campaign comes to hold and then has restated to
+/// it, a value that DIFFERS on the wire yet normalises to the stored one where the
+/// member has such a value at all, and a DIFFERENT value for the same member, so the
+/// case can show that a write of something new still moves the stamp.
+struct Restatable {
+    what: &'static str,
+    suffix: &'static str,
+    body: Value,
+    normalising: Option<Value>,
+    changed: Value,
+}
+
+/// A whole second well clear of any clock-owed transition, so no row of the table below
+/// is about a campaign's state: the window it schedules opens in 2099.
+const RESTATED_WINDOW_START: &str = "2099-01-01T00:00:00Z";
+
+/// Every configuration value a request can restate to a campaign.
+///
+/// The rows span what the rule generalises over: which member of the record the write
+/// carries, and the FORM of that value — a bare ARN, each arm of a union, a structure of
+/// a number and a duration, a window of timestamps, a nested map of lists, a list of
+/// limits, a structure holding no member at all, and a channel-subtype config naming one
+/// channel beside one naming two. Every value is fixed text, so a row's `body` is the
+/// same bytes however often it is sent.
+fn restatable_configuration_writes() -> Vec<Restatable> {
+    vec![
+        Restatable {
+            what: "the campaign flow association",
+            suffix: "/flow",
+            body: json!({"connectCampaignFlowArn":
+                "arn:aws:connect:us-west-2:000000000000:instance/i-7/flow/f-7"}),
+            normalising: None,
+            changed: json!({"connectCampaignFlowArn":
+                "arn:aws:connect:us-west-2:000000000000:instance/i-7/flow/f-8"}),
+        },
+        Restatable {
+            what: "a source naming a customer-profiles segment",
+            suffix: "/source",
+            body: json!({"source": {"customerProfilesSegmentArn":
+                "arn:aws:profile:us-west-2:000000000000:segment/restated"}}),
+            normalising: None,
+            changed: json!({"source": {"customerProfilesSegmentArn":
+                "arn:aws:profile:us-west-2:000000000000:segment/restated-two"}}),
+        },
+        Restatable {
+            what: "a source naming an event trigger",
+            suffix: "/source",
+            body: json!({"source": {"eventTrigger": {"customerProfilesDomainArn":
+                "arn:aws:profile:us-west-2:000000000000:domains/d-1"}}}),
+            normalising: None,
+            // The same arm of the union with its optional domain left out, which is a
+            // trigger naming no domain at all.
+            changed: json!({"source": {"eventTrigger": {}}}),
+        },
+        Restatable {
+            what: "a run window",
+            suffix: "/schedule",
+            body: json!({"schedule": {
+                "startTime": RESTATED_WINDOW_START,
+                "endTime": "2099-01-01T01:00:00.250Z"
+            }}),
+            // The record keeps a `date-time` to the millisecond, so a window carrying a
+            // finer remainder names the instant the record already holds: a value that
+            // differs on the wire and writes nothing at all.
+            normalising: Some(json!({"schedule": {
+                "startTime": RESTATED_WINDOW_START,
+                "endTime": "2099-01-01T01:00:00.250999Z"
+            }})),
+            changed: json!({"schedule": {
+                "startTime": RESTATED_WINDOW_START,
+                "endTime": "2099-01-01T02:00:00.250Z"
+            }}),
+        },
+        Restatable {
+            what: "an entry-limits config",
+            suffix: "/entry-limits",
+            body: json!({"entryLimitsConfig": {"maxEntryCount": 6, "minEntryInterval": "PT30M"}}),
+            normalising: None,
+            changed: json!({"entryLimitsConfig": {"maxEntryCount": 7, "minEntryInterval": "P1D"}}),
+        },
+        Restatable {
+            what: "a communication-time config",
+            suffix: "/communication-time",
+            body: json!({"communicationTimeConfig": communication_time_config_closing_at(30)}),
+            normalising: None,
+            changed: json!({"communicationTimeConfig": communication_time_config_closing_at(45)}),
+        },
+        Restatable {
+            what: "a communication-limits override",
+            suffix: "/communication-limits",
+            body: json!({"communicationLimitsOverride": communication_limits_override()}),
+            normalising: None,
+            changed: json!({"communicationLimitsOverride": {"allChannelSubtypes": {
+                "communicationLimitsList": [
+                    {"maxCountPerRecipient": 5, "frequency": 7, "unit": "DAY"}
+                ]
+            }}}),
+        },
+        Restatable {
+            // An override holding no member overrides nothing, so the record carries no
+            // `communicationLimitsOverride` at all — and the campaign of this row holds
+            // none to begin with, so this is the write of a value the record already
+            // holds reached through the EMPTY structure rather than through the same
+            // bytes.
+            what: "a communication-limits override overriding nothing",
+            suffix: "/communication-limits",
+            body: json!({"communicationLimitsOverride": {}}),
+            normalising: None,
+            changed: json!({"communicationLimitsOverride": communication_limits_override()}),
+        },
+        Restatable {
+            what: "a channel-subtype config naming one channel",
+            suffix: "/channel-subtype-config",
+            body: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"agentless": {}},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0042"}
+            }}}),
+            normalising: None,
+            changed: json!({"channelSubtypeConfig": {"telephony": {
+                "outboundMode": {"agentless": {}},
+                "defaultOutboundConfig": {"connectContactFlowId": "flow-0043"}
+            }}}),
+        },
+        Restatable {
+            what: "a channel-subtype config naming two channels",
+            suffix: "/channel-subtype-config",
+            body: json!({"channelSubtypeConfig": two_channel_config_on_flow(7)}),
+            normalising: None,
+            changed: json!({"channelSubtypeConfig": two_channel_config_on_flow(8)}),
+        },
+    ]
+}
+
+/// Restating the configuration value a campaign already holds writes NOTHING: the
+/// campaign — its `lastModifiedTime` included — is left exactly as the write that first
+/// stored that value left it, which is what makes these updates idempotent as the model
+/// declares them. A write of a value the campaign does NOT hold still moves the stamp,
+/// so the rule is about what the call changes rather than about which operation it is.
+#[tokio::test]
+async fn restating_a_configuration_value_leaves_the_last_modified_stamp() {
+    let region = "ap-south-1";
+    let instance = "configuration-stamp-restated";
+    let router = router();
+
+    for (index, row) in restatable_configuration_writes().into_iter().enumerate() {
+        let case = format!("restating {}", row.what);
+        let id = create_campaign_with(
+            &router,
+            region,
+            instance,
+            &format!("stamp-restated-{index}"),
+            json!({}),
+        )
+        .await;
+        let path = format!("/v2/campaigns/{id}{}", row.suffix);
+
+        // The value the campaign comes to hold, written once.
+        let (status, answer) = call(&router, region, "POST", &path, &row.body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the first write expected HTTP 200, got {status} {answer}"
+        );
+        let stored = describe_campaign(&router, region, &id, &case).await;
+        let stamp = stamp_of(&router, region, &id, &case).await;
+
+        // The store keeps the stamp to the millisecond, so the replays below wait for
+        // that millisecond to tick FIRST: from here on, a call that stamped the record
+        // would necessarily leave an instant later than `stamp`, and the assertions are
+        // about what the write did rather than about how fast the host ran it.
+        wait_past(stamp, &case).await;
+
+        // The same value again, twice over, and then a value that differs on the wire
+        // yet names what the record already holds: each is a write of the value already
+        // held, so each leaves the whole campaign — and the stamp beside it — exactly as
+        // the first write left it, however often it arrives.
+        let mut replays = vec![&row.body, &row.body];
+        replays.extend(row.normalising.as_ref());
+        for (replay, value) in replays.into_iter().enumerate() {
+            let (status, answer) = call(&router, region, "POST", &path, value).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: replay {replay} expected HTTP 200, got {status} {answer}"
+            );
+            let after_stamp = stamp_of(&router, region, &id, &case).await;
+            assert_eq!(
+                after_stamp, stamp,
+                "case {case:?}: expected replay {replay} to leave the stamp at {stamp:?}, \
+                 got {after_stamp:?}"
+            );
+            let after = describe_campaign(&router, region, &id, &case).await;
+            assert_eq!(
+                after, stored,
+                "case {case:?}: expected replay {replay} to leave the campaign at {stored}, \
+                 got {after}"
+            );
+        }
+
+        // ...and the same operation still moves the stamp when what it writes is NEW.
+        // The millisecond has already ticked past `stamp`, so one such write is enough:
+        // the stamp it leaves must name a later instant.
+        let (status, answer) = call(&router, region, "POST", &path, &row.changed).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: writing a new value expected HTTP 200, got {status} {answer}"
+        );
+        let moved = stamp_of(&router, region, &id, &case).await;
+        assert!(
+            moved > stamp,
+            "case {case:?}: expected a write of a value the campaign does not hold to move \
+             the stamp past {stamp:?}, got {moved:?}"
         );
     }
 }
