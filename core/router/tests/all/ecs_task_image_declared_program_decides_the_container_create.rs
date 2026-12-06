@@ -4,26 +4,27 @@
 //! container whose program is not in it — driven end to end across the services that own the
 //! facts: Amazon ECS, Amazon ECR and IAM on one engine.
 //!
-//! The RULE under test: **the runtime creates a container by exec'ing the first word of its
-//! argument vector INSIDE the image's own filesystem, and a container whose definition names no
-//! vector runs the one its IMAGE declares — so a container has no process to create when the
-//! image declares no program, and when it declares one the image does not carry; either way
-//! Amazon ECS cannot create the container and the task never starts.** The image declares its
+//! The RULE under test: **a container whose definition names no argument vector runs the one
+//! its IMAGE declares, created out of that vector exactly as out of one the definition names —
+//! so only a container NOTHING names a program for has no process for the runtime to create and
+//! a task of it never starts.** The image declares its
 //! program in the `config` object of the configuration document its manifest's `config`
 //! descriptor references — that object and its `Entrypoint` and `Cmd` members are all optional
 //! in the Docker and OCI image-configuration specifications, so a document naming none of them
-//! names no program; and what a repository of this registry holds of an image is the blobs its
-//! push stored, content addressed by its digest rather than a filesystem anything is exec'd out
-//! of, so a path such an image declares is not there to exec.
+//! names no program, which is what `ContainerOverride$command` calls "the default command from
+//! the Docker image" being absent.
 //!
-//! Such a task reaches `Task$lastStatus` `STOPPED` with `Task$stopCode` `TaskFailedToStart` (the
+//! A task whose container nothing names a program for reaches `Task$lastStatus` `STOPPED` with
+//! `Task$stopCode` `TaskFailedToStart` (the
 //! `TaskStopCode` member for a task that failed before its containers started), a
 //! `Task$stoppedReason` under the container runtime's `CannotStartContainerError` class naming
 //! what the create failed on, the same sentence as the `Container$reason` of the container it
 //! belongs to, NO `Task$startedAt` and no `Container$exitCode` — and still
 //! `Container$imageDigest`, because the manifest WAS fetched and digested before the create was
-//! attempted. A container whose own definition names a command is created out of that vector and
-//! the task runs.
+//! attempted. A container whose image DOES declare a program is created and the task RUNS: it
+//! reports the instant it started, and what the program then did is the container's own
+//! outcome — a program this emulator performs none of produces none, which the container says
+//! in its own `reason` while the task goes on running.
 //!
 //! The same fetch decides the reference FIRST: a reference into a repository of this registry
 //! under a tag it holds no image of resolves to nothing, so the task fails to start with the
@@ -70,6 +71,7 @@ const CAPACITY_INSTANCE_ID: &str = "i-0b1c2d3e4f5061728";
 /// of a task whose essential container ran and exited. Spelled out here rather than imported
 /// from a service crate, so a wrong constant in the implementation cannot make this suite pass.
 const STOPPED: &str = "STOPPED";
+const RUNNING: &str = "RUNNING";
 const TASK_FAILED_TO_START: &str = "TaskFailedToStart";
 const ESSENTIAL_CONTAINER_EXITED: &str = "EssentialContainerExited";
 
@@ -505,15 +507,16 @@ async fn at_status(
     }
 }
 
-/// What the create of a container running the row's image fails on.
+/// What the create of a container running the row's image comes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
     /// The image declares neither member, so nothing names a program for the container at all
     /// and there is nothing to exec.
     NothingToExec,
-    /// The image declares a program, and the path it names is the one the exec resolves — so
-    /// the reason names that first word and nothing after it.
-    NoSuchProgram(&'static str),
+    /// The image declares a program, so the container is created out of it and the task runs.
+    /// The row names the first word of that vector, which is the program the container was to
+    /// run.
+    Started(&'static str),
 }
 
 /// One row of the table: the configuration document the row's image carries, and what the
@@ -539,21 +542,21 @@ const ROWS: &[Row] = &[
         repository: "program/command",
         family: "programcommand",
         configuration: r#"{"architecture":"amd64","os":"linux","config":{"Cmd":["/bin/app","--serve"]},"rootfs":{"type":"layers"}}"#,
-        expected: Expected::NoSuchProgram("/bin/app"),
+        expected: Expected::Started("/bin/app"),
     },
     Row {
         case: "a configuration naming an entry point",
         repository: "program/entrypoint",
         family: "programentrypoint",
         configuration: r#"{"architecture":"amd64","os":"linux","config":{"Entrypoint":["/nonexistent"]},"rootfs":{"type":"layers"}}"#,
-        expected: Expected::NoSuchProgram("/nonexistent"),
+        expected: Expected::Started("/nonexistent"),
     },
     Row {
         case: "a configuration naming both, the entry point first",
         repository: "program/both",
         family: "programboth",
         configuration: r#"{"config":{"Cmd":["--serve"],"Entrypoint":["/usr/local/bin/serve"]}}"#,
-        expected: Expected::NoSuchProgram("/usr/local/bin/serve"),
+        expected: Expected::Started("/usr/local/bin/serve"),
     },
     Row {
         case: "a configuration carrying an empty configuration object",
@@ -581,15 +584,15 @@ const ROWS: &[Row] = &[
 /// The tag every row's image is pushed under.
 const PUSHED_TAG: &str = "pushed";
 
-/// RULE: the runtime creates a container by exec'ing the first word of its argument vector
-/// INSIDE the image's own filesystem, and a container whose definition names no vector runs the
-/// one its IMAGE declares — so a container of an image this registry holds has no process to
-/// create either way: an image declaring neither member names no program at all, and a path an
-/// image declares is not in the content a push stored for it. The task therefore reaches
-/// `STOPPED` under the stop code of a launch that was never made, with a
-/// `CannotStartContainerError` `stoppedReason` naming what the create failed on, the same reason
-/// on the container it belongs to, no `startedAt` — and the manifest digest the fetch resolved,
-/// because the image WAS fetched before the create was attempted.
+/// RULE: a container whose definition names no argument vector runs the one its IMAGE declares,
+/// created out of it exactly as out of one the definition names — so a container of an image
+/// that declares a program STARTS, reporting the instant it started and, where this emulator
+/// performs no such program, saying so in its own `reason` while the task goes on running; and
+/// only a container of an image declaring neither member has no process to create, which stops
+/// its task under the stop code of a launch that was never made, with a
+/// `CannotStartContainerError` `stoppedReason`, the same reason on the container it belongs to,
+/// no `startedAt` — and the manifest digest the fetch resolved either way, because the image WAS
+/// fetched before the create was attempted.
 #[tokio::test]
 async fn an_image_whose_program_is_not_in_it_stops_the_task_before_it_starts() {
     let router = router();
@@ -617,55 +620,89 @@ async fn an_image_whose_program_is_not_in_it_stops_the_task_before_it_starts() {
 
     for (row, digest, task_arn) in &placed {
         let case = row.case;
-        let task = at_status(&router, case, task_arn, STOPPED).await;
-        assert_eq!(
-            task["stopCode"].as_str(),
-            Some(TASK_FAILED_TO_START),
-            "case {case:?}: expected the stop code of a task that never started, got {task}"
-        );
-        let reason = task["stoppedReason"].as_str().unwrap_or_default();
-        assert!(
-            reason.starts_with(CANNOT_START_CLASS),
-            "case {case:?}: expected a {CANNOT_START_CLASS} stop reason, got {reason:?} in \
-             {task}"
-        );
         match row.expected {
-            Expected::NothingToExec => assert!(
-                !reason.contains("exec:"),
-                "case {case:?}: nothing named a program, so the reason names no exec of one, \
-                 got {reason:?}"
-            ),
-            Expected::NoSuchProgram(program) => assert!(
-                reason.contains(&format!("exec: {program:?}")),
-                "case {case:?}: expected the reason to name the program the exec resolved \
-                 ({program}), got {reason:?}"
-            ),
+            Expected::NothingToExec => {
+                let task = at_status(&router, case, task_arn, STOPPED).await;
+                assert_eq!(
+                    task["stopCode"].as_str(),
+                    Some(TASK_FAILED_TO_START),
+                    "case {case:?}: expected the stop code of a task that never started, got \
+                     {task}"
+                );
+                let reason = task["stoppedReason"].as_str().unwrap_or_default();
+                assert!(
+                    reason.starts_with(CANNOT_START_CLASS),
+                    "case {case:?}: expected a {CANNOT_START_CLASS} stop reason, got {reason:?} \
+                     in {task}"
+                );
+                assert!(
+                    !reason.contains("exec:"),
+                    "case {case:?}: nothing named a program, so the reason names no exec of one, \
+                     got {reason:?}"
+                );
+                // `Container$reason` is "additional details about a running or stopped
+                // container", and the detail about a container Amazon ECS could not create is
+                // what kept it from being created.
+                assert_eq!(
+                    task.pointer("/containers/0/reason").and_then(Value::as_str),
+                    Some(reason),
+                    "case {case:?}: the container the create failed for carries the same reason, \
+                     got {task}"
+                );
+                assert!(
+                    task["startedAt"].is_null(),
+                    "case {case:?}: a task Amazon ECS never created the containers of has no \
+                     startedAt, got {task}"
+                );
+                assert!(
+                    task.pointer("/containers/0/exitCode").is_none(),
+                    "case {case:?}: no process ran, so the container reports no exit code, got \
+                     {task}"
+                );
+                assert_eq!(
+                    task.pointer("/containers/0/imageDigest")
+                        .and_then(Value::as_str),
+                    Some(digest.as_str()),
+                    "case {case:?}: the image WAS fetched before the create was attempted, so \
+                     the container reports the digest the registry resolved ({digest}), got \
+                     {task}"
+                );
+            }
+            Expected::Started(program) => {
+                let task = at_status(&router, case, task_arn, RUNNING).await;
+                for member in ["stopCode", "stoppedReason"] {
+                    assert!(
+                        task[member].is_null(),
+                        "case {case:?}: expected no {member} on a task whose container was \
+                         created, got {task}"
+                    );
+                }
+                assert!(
+                    !task["startedAt"].is_null(),
+                    "case {case:?}: a task whose containers were created reports the instant it \
+                     started, got {task}"
+                );
+                // What the program the IMAGE declared then did is the container's own outcome:
+                // this emulator performs no program of that name, so the container produced
+                // none and says so where it reports additional detail about itself.
+                let detail = task
+                    .pointer("/containers/0/reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                assert!(
+                    detail.contains(program),
+                    "case {case:?}: expected the container to name the program its image \
+                     declared ({program}) in what it reports about itself, got {task}"
+                );
+                assert_eq!(
+                    task.pointer("/containers/0/imageDigest")
+                        .and_then(Value::as_str),
+                    Some(digest.as_str()),
+                    "case {case:?}: the container reports the digest the registry resolved \
+                     ({digest}), got {task}"
+                );
+            }
         }
-        // `Container$reason` is "additional details about a running or stopped container", and
-        // the detail about a container Amazon ECS could not create is what kept it from being
-        // created.
-        assert_eq!(
-            task.pointer("/containers/0/reason").and_then(Value::as_str),
-            Some(reason),
-            "case {case:?}: the container the create failed for carries the same reason, got \
-             {task}"
-        );
-        assert!(
-            task["startedAt"].is_null(),
-            "case {case:?}: a task Amazon ECS never created the containers of has no startedAt, \
-             got {task}"
-        );
-        assert!(
-            task.pointer("/containers/0/exitCode").is_none(),
-            "case {case:?}: no process ran, so the container reports no exit code, got {task}"
-        );
-        assert_eq!(
-            task.pointer("/containers/0/imageDigest")
-                .and_then(Value::as_str),
-            Some(digest.as_str()),
-            "case {case:?}: the image WAS fetched before the create was attempted, so the \
-             container reports the digest the registry resolved ({digest}), got {task}"
-        );
     }
 }
 

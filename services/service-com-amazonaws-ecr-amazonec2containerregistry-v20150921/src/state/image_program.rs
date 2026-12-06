@@ -82,6 +82,52 @@ pub fn declared_image_program<Eng: Send + Sync + 'static>(
     resolved_image_program(&store, &reference)
 }
 
+/// The BASE image the image `image` declares it was built ON, and `None` for an image that
+/// declares none and for every reference this registry does not answer for.
+///
+/// An image built on another is "the base image plus the changes the build made", so what the
+/// base provides the derived image provides: its program, and the files it ships. The base is
+/// named in the image's own configuration, under the annotation the OCI image specification
+/// defines for it ([`BASE_IMAGE_ANNOTATION`], "Base Image Name") — which is what a builder
+/// records when it knows the reference its `FROM` named
+/// (`service_com_amazonaws_codebuild_codebuild_20161006`'s `container_image` writes it).
+///
+/// Takes this service's lock itself, and nothing else: the answer is read off the stored
+/// manifest and the stored blob it references.
+pub fn declared_base_image<Eng: Send + Sync + 'static>(engine: &Eng, image: &str) -> Option<String> {
+    let (addressed_registry, reference) = parse_registry_reference(image)?;
+    if addressed_registry != registry_id() {
+        return None;
+    }
+    let state = service_state(engine)?;
+    let configuration = {
+        let store = state.lock();
+        stored_configuration(&store, &reference)
+    }?;
+    configured_base_image(&configuration)
+}
+
+/// The annotation an image's configuration names the image it was built ON under: the OCI
+/// image specification's `org.opencontainers.image.base.name` ("Base Image Name"), which is
+/// where a builder records the reference the document's `FROM` named.
+pub const BASE_IMAGE_ANNOTATION: &str = "org.opencontainers.image.base.name";
+
+/// The base image the bytes of an image CONFIGURATION name: the label
+/// [`BASE_IMAGE_ANNOTATION`] carries, and `None` for a document that carries none.
+fn configured_base_image(configuration: &[u8]) -> Option<String> {
+    if configuration.len() > MAX_CONFIGURATION_BYTES {
+        return None;
+    }
+    let document: serde_json::Value = serde_json::from_slice(configuration).ok()?;
+    let named = document
+        .get("config")?
+        .get("Labels")?
+        .get(BASE_IMAGE_ANNOTATION)?
+        .as_str()?
+        .trim();
+    (!named.is_empty() && named.len() <= MAX_PROGRAM_WORD_BYTES).then(|| named.to_string())
+}
+
 /// The same answer, decided from the stores a caller already holds
 /// ([`registry_pull::PullPlane`]), for a compute service that resolves a pod's or a task's
 /// pulls through that plane rather than through the engine.

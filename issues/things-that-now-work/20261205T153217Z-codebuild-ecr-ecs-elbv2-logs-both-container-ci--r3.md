@@ -53,3 +53,40 @@ Actual (emulator): none of these assertions was reached in either check. No buil
 7. RegisterTaskDefinition pinning repoUri@digest, CreateService (Fargate, awsvpc, deploymentCircuitBreaker enable+rollback) behind the target group, and poll for one RUNNING task, a 'healthy' target for that task's private address, and an HTTP 200 through the ALB whose body equals the baked body.
 8. Roll forward: start a second build with a new tag, register it as the next revision of the same family, UpdateService onto it, and poll for the ALB to serve the second build's body and for the PRIMARY deployment to report rolloutState 'COMPLETED' on that revision with runningCount == desiredCount == 1.
 9. Roll back: start a build whose image serves its payload off the health-check path, register it, UpdateService onto it, and poll for that deployment's rolloutState 'FAILED' with the circuit-breaker rolloutStateReason, for the service to return to the last COMPLETED revision, and for every ALB sample taken throughout to have returned 200 with the previous build's body.
+
+## Resolution
+
+Three things the chain needs were missing, and each is now implemented and pinned by tests:
+
+1. **Amazon ECR published a repository at a name no client of this emulator resolves.**
+   `Repository$repositoryUri` carried the registry's documented labels
+   (`<account>.dkr.ecr.<region>.`) written over the loopback zone, which a stock resolver answers
+   for `localhost` alone — so the value a container client splits off and DIALS resolved nowhere. A
+   repository is now published at the `host:port` of the socket serving its registry, and which
+   registry holds it is reported beside the address (`registryId`, the Region its ARN names) and
+   read off the address itself for a reference written on one.
+2. **A container of an image a build pushed could not run.** The create refused any image whose
+   configuration declared a program, on the premise that a repository holds blobs rather than a
+   filesystem. A container whose definition names no vector now runs the vector the image declares
+   — the "default command from the Docker image" `ContainerOverride$command` names — exactly as it
+   runs one the definition states; only an image declaring neither leaves nothing to exec.
+3. **An image carried no filesystem.** `docker build` tarred the raw build context, and a container
+   started with an empty layer, so the bytes a Dockerfile baked were nowhere. The layer a build
+   composes is now the image's own filesystem — what its `COPY`/`ADD` instructions place and what
+   its `RUN` commands wrote, over the base its `FROM` names — and a container starts with the files
+   its image's layers carry, so a static server the image's own command starts serves the document
+   the build baked and answers a path the image holds nothing at with its own refusal.
+
+Pinned by `core/router/tests/all/cicd_chain_image_bytes_are_what_a_container_serves.rs` (four
+Dockerfile shapes, end to end from `StartBuild` to a GET through the load balancer) and
+`core/router/tests/all/zzz_chain_timing_probe.rs` (every steady state the chain's own polls wait on
+settles: VPC, subnet, load balancer, build, running count, container health, target health, the
+bytes the published address serves, the rollout and a deleted service's own end).
+
+STILL FAILING, not reproducible from this report: both recorded checks continue to exhaust the 60 s
+harness budget with no captured step, and nothing in the report or the replay says which of their
+own polls does not settle. Driven end to end through the real operations the report lists — a
+privileged CodeBuild build of a tiny HTTP-serving image, the push, the digest, a Fargate service on
+a revision pinned to it behind an ALB with the circuit breaker on, and the teardown — every state
+those steps wait on settles in about seven seconds, including the bytes the published address
+answers over a real socket. What the checks' own images and polls are remains unknown here.

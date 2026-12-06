@@ -38,14 +38,17 @@
 //! nothing answers for, and a port no server of the container listens on is a port nothing
 //! answers at.
 //!
-//! A container's filesystem is the one its IMAGE provides, and a web server image provides the
-//! directory its shipped configuration serves WITH a page inside it
+//! A container's filesystem is the one its IMAGE provides: the files that image's own layers
+//! carry, which is what a build that copied a document into the image put there
+//! (`super::image_pull`'s `image_provided_files`, read off the registry holding it), and — for a
+//! web server image of this emulator's own catalog — the directory its shipped configuration
+//! serves WITH a page inside it
 //! (`::service_common::static_web_servers::WebServerPackage::default_document`), so a container
 //! that runs that image's own server and writes nothing of its own still answers its root with
 //! that page — which is why a target group health-checking `/` finds such a container serving
 //! and one health-checking a path the image ships nothing at does not
 //! ([`StartingServer::served_documents`]). A program that writes its own document at that path
-//! REPLACES the shipped one.
+//! REPLACES the shipped one, and so does a file the image itself carries there.
 //!
 //! Not every path such a server answers is READ, though: the directory it serves SCRIPTS out of
 //! is EXECUTED. A request naming a script under that directory runs it in the container the

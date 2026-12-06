@@ -290,13 +290,6 @@ struct Row {
     derived: Derived,
 }
 
-/// The two fixed labels every Amazon ECR registry name carries between the owning account's id
-/// and the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Every authority this emulator
-/// publishes for a repository carries them — they are what say which registry holds it — so
-/// these are spelled out to assert a published authority is one.
-const REGISTRY_LABELS: [&str; 2] = ["dkr", "ecr"];
-
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
 /// out here rather than imported, so an authority published in another zone fails these rows.
@@ -399,34 +392,32 @@ fn authority_and_path<'uri>(case: &str, uri: &'uri str) -> (&'uri str, &'uri str
 }
 
 /// Assert that `uri` is the URI an Amazon ECR registry publishes for `repository`, as the rule
-/// this suite states reads it: the AUTHORITY serving the registry holding it — that registry's
-/// own labels over a zone leading back to this emulator, with the port serving it — and the
-/// repository's own name as the path.
+/// this suite states reads it: the ADDRESS serving the registry holding it — a host leading back
+/// to this emulator, with the port serving that registry — and the repository's own name as the
+/// path.
 fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
     let (authority, path) = authority_and_path(case, uri);
-    // A registry NAME of AWS's own layout: its labels are what a consumer reads the account and
-    // the Region out of.
-    let [dkr, ecr] = REGISTRY_LABELS;
-    assert!(
-        authority.starts_with(&format!("{ACCOUNT}.{dkr}.{ecr}.{}.", row.region)),
-        "case {case:?}: expected the authority of {uri:?} to name the registry {ACCOUNT:?} owns \
-         in {:?} by the labels {ACCOUNT}.{dkr}.{ecr}.{}.<zone>, got {authority:?}",
-        row.region,
-        row.region
-    );
     // An authority a client on this machine resolves and opens a connection to, as it stands:
-    // the zone RFC 6761 reserves for the interface the core binds its listeners on, and the port
-    // the socket serving that registry answers on.
+    // an address of the interface the core binds its listeners on, and the port the socket
+    // serving that registry answers on.
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
         None => (authority, None),
     };
-    let lowered = host.to_ascii_lowercase();
+    let named = host
+        .to_ascii_lowercase()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let loopback = named == LOOPBACK_ZONE
+        || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+        || named
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     assert!(
-        lowered.ends_with(&format!(".{LOOPBACK_ZONE}")) && port.is_some_and(|port| port > 0),
-        "case {case:?}: expected an authority in the zone reserved for the interface this \
-         emulator binds its listeners on, with the port that socket answers on, got \
-         {authority:?} in {uri:?}"
+        loopback && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port that socket answers on, got {authority:?} in {uri:?}"
     );
     // Never the address this emulator's own API is served at: the registry has an authority of
     // its own, which is what makes it say which registry holds the repository.

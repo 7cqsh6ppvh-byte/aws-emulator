@@ -257,9 +257,15 @@ pub fn composed(
              one image is built from"
         ));
     }
-    let archive = archived(&carried)?;
-    let layer = compressed(&archive)?;
     let declared = self::dockerfile::declared(&declaration, build_arguments);
+    // The LAYER this build adds is the image's own filesystem changes: the files the
+    // document's `COPY` and `ADD` instructions place in the image and what its `RUN`
+    // commands wrote ([`composed_filesystem`]), named by the absolute path the image carries
+    // them at. A document that changes no file adds a layer carrying none, which is what an
+    // image declaring only its configuration is.
+    let placed = composed_filesystem(&carried, &declared)?;
+    let archive = archived(&placed)?;
+    let layer = compressed(&archive)?;
     let config = configuration(&archive, &declared, base);
     // The image is built ON its base: the base's own layers, then the one this context
     // composes.
@@ -350,6 +356,243 @@ fn entry_name(context: &str, path: &str) -> String {
         .to_string()
 }
 
+/// The FILESYSTEM the image a build composes carries: the steps the Dockerfile names
+/// performed in order ([`self::dockerfile::FilesystemStep`]), as `(entry name, contents)` in
+/// path order — the names the layer's archive carries, which are the image's absolute paths
+/// without their leading `/`.
+///
+/// `COPY` and `ADD` "copy new files or directories from `<src>` and add them to the filesystem
+/// of the image at the path `<dest>`", where `<src>` is "relative to the source of the context
+/// of the build" — so a source naming a file of the context places that file, and one naming a
+/// DIRECTORY of it places that directory's contents, each under the destination. `RUN` "will
+/// execute any commands ... the resulting committed image will be used for the next step", so a
+/// `RUN` of this build runs in the filesystem the steps before it composed and the image carries
+/// what it wrote ([`performed`]).
+///
+/// `Err` carries what the command reports when the filesystem comes to more than one image may
+/// ([`MAX_IMAGE_BYTES`]).
+fn composed_filesystem(
+    carried: &[(String, String)],
+    declared: &self::dockerfile::Declaration,
+) -> Result<Vec<(String, String)>, String> {
+    let mut placed: BTreeMap<String, String> = BTreeMap::new();
+    for step in declared.filesystem().iter().take(MAX_FILESYSTEM_STEPS) {
+        match step {
+            self::dockerfile::FilesystemStep::Copy {
+                sources,
+                destination,
+                working_directory,
+            } => {
+                for source in sources {
+                    copied_into(
+                        &mut placed,
+                        carried,
+                        source,
+                        destination,
+                        working_directory,
+                        sources.len() > 1,
+                    );
+                }
+            }
+            self::dockerfile::FilesystemStep::Run {
+                command,
+                working_directory,
+            } => performed(
+                &mut placed,
+                command,
+                working_directory,
+                &declared.environment_variables(),
+            ),
+        }
+        let held: usize = placed
+            .iter()
+            .map(|(path, contents)| path.len().saturating_add(contents.len()))
+            .sum();
+        if held > MAX_IMAGE_BYTES {
+            return Err(format!(
+                "no space left on device: the filesystem of an image this build environment \
+                 composes carries at most {MAX_IMAGE_BYTES} bytes"
+            ));
+        }
+    }
+    Ok(placed
+        .into_iter()
+        .map(|(path, contents)| (path.trim_start_matches('/').to_string(), contents))
+        .collect())
+}
+
+/// Place what `source` names in the context into `placed` at `destination`, as one `COPY` or
+/// `ADD` operand does.
+///
+/// `source` is "relative to the source of the context of the build" and `destination` "is an
+/// absolute path, or a path relative to `WORKDIR`". A source naming one FILE of the context is
+/// placed at the destination itself, under the file's own name where the destination names a
+/// directory — one that "ends with a trailing slash", or a destination several sources are
+/// copied into, which the Dockerfile reference requires to be a directory. A source naming a
+/// DIRECTORY of the context places that directory's CONTENTS under the destination, each at its
+/// own path relative to that directory; a source carrying a `*` or a `?` names every entry of
+/// the context its pattern matches ([`matches_pattern`]).
+fn copied_into(
+    placed: &mut BTreeMap<String, String>,
+    carried: &[(String, String)],
+    source: &str,
+    destination: &str,
+    working_directory: &str,
+    several: bool,
+) {
+    let source = normalised(source);
+    let destination = absolute_path(destination, working_directory);
+    let into_a_directory = several || destination.ends_with('/') || destination == "/";
+    let destination = destination.trim_end_matches('/').to_string();
+    if source.contains('*') || source.contains('?') {
+        for (path, contents) in carried {
+            if matches_pattern(&source, path) {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                placed.insert(format!("{destination}/{name}"), contents.clone());
+            }
+        }
+        return;
+    }
+    // A source naming one file of the context: the one entry carrying that very name.
+    if let Some((_, contents)) = carried.iter().find(|(path, _)| path == &source) {
+        let name = source.rsplit('/').next().unwrap_or(&source);
+        let at = match into_a_directory {
+            true => format!("{destination}/{name}"),
+            false => destination,
+        };
+        placed.insert(at, contents.clone());
+        return;
+    }
+    // Otherwise it names a directory of the context — the whole context where it names the
+    // context root — and what is placed is that directory's contents.
+    let under = match source.is_empty() {
+        true => String::new(),
+        false => format!("{source}/"),
+    };
+    for (path, contents) in carried {
+        if let Some(relative) = path.strip_prefix(&under) {
+            placed.insert(format!("{destination}/{relative}"), contents.clone());
+        }
+    }
+}
+
+/// Whether `path` matches `pattern` — the wildcards a shell expands a `COPY` operand with, read
+/// through the workspace's ONE wildcard match
+/// ([`::service_common::posix_shell_session::case_pattern_matches`], over
+/// `service_common::iam_authorization::wildcard_match`): `*` for any run of characters and `?`
+/// for one, case-sensitive as a shell's is.
+///
+/// A `*` stands for a run inside ONE path segment, as a shell's expansion does, so a pattern
+/// matches no entry deeper than the directory it names; a pattern that comparison does not read
+/// (a bracket expression) matches nothing rather than being compared as the literal text it is
+/// not.
+fn matches_pattern(pattern: &str, path: &str) -> bool {
+    let Some((before, _after)) = pattern.rsplit_once('/') else {
+        return !path.contains('/')
+            && ::service_common::posix_shell_session::case_pattern_matches(pattern, path)
+                .unwrap_or(false);
+    };
+    // The segments ahead of the last one are the directory the pattern names: an entry under
+    // another directory is not what it matched, however its own last segment reads.
+    let Some(under) = path.strip_prefix(&format!("{before}/")) else {
+        return false;
+    };
+    !under.contains('/')
+        && ::service_common::posix_shell_session::case_pattern_matches(pattern, path)
+            .unwrap_or(false)
+}
+
+/// Run `command` in `working_directory` over the filesystem `placed`, and keep what it wrote:
+/// what one `RUN` instruction of a build does.
+///
+/// The command runs in the workspace's ONE bounded shell session
+/// ([`::service_common::posix_shell_session`]) over a MACHINE's tree holding the files the steps
+/// before it composed — an image IS such a tree, so a relative path the command names is
+/// resolved against the `WORKDIR` it runs in exactly as it is in a container. A command that
+/// writes a file leaves it in the image, one that reads a file an earlier step placed finds it,
+/// and a command this emulator performs nothing for changes no file, exactly as it changes none
+/// when a buildspec runs it ([`super::build_shell`]). The `WORKDIR` is created before the
+/// command runs, as the instruction's own documentation states ("if the `WORKDIR` doesn't
+/// exist, it will be created").
+///
+/// `environment` is the image's own environment as the instructions before this one set it
+/// ("the environment variables set using `ENV` will persist"), which is what the command's own
+/// references expand against — the variables a `RUN` of a container image sees.
+///
+/// A session that answers no tree leaves the filesystem exactly as the steps before it composed
+/// it: a step that could not run changes no file, rather than taking the image's contents with
+/// it.
+fn performed(
+    placed: &mut BTreeMap<String, String>,
+    command: &str,
+    working_directory: &str,
+    environment: &BTreeMap<String, String>,
+) {
+    use ::service_common::posix_shell_session::{SessionConfig, ShellSession};
+    use ::service_common::posix_shell_volume::{ShellVolume, VolumeLimits};
+
+    let mut tree = ShellVolume::new(VolumeLimits {
+        files: MAX_IMAGE_FILES,
+        bytes: MAX_IMAGE_BYTES,
+        ..VolumeLimits::default()
+    });
+    tree.make_directories(working_directory);
+    for (path, contents) in placed.iter() {
+        if !tree.put_file(path, contents) {
+            ::tracing::debug!(
+                %path,
+                "the filesystem of an image this build composes could not hold a file"
+            );
+        }
+    }
+    let mut session = ShellSession::in_volume(environment.clone(), SessionConfig::default(), tree)
+        .in_directory(working_directory);
+    session.run(command);
+    if let Some(tree) = session.into_volume() {
+        *placed = tree
+            .stored_files()
+            .map(|(path, contents)| (path.to_string(), contents.to_string()))
+            .collect();
+    }
+}
+
+/// How many of a document's FILESYSTEM STEPS one build performs
+/// ([`self::dockerfile::FilesystemStep`]).
+///
+/// CHOSEN for the same reason as [`MAX_IMAGE_BYTES`]: a `RUN` is a command line this process
+/// performs, so how many of them one `docker build` can ask for is bounded here rather than by
+/// the document a caller wrote. Far above the handful of instructions an ordinary Dockerfile
+/// carries; a document naming more is built from the steps up to here, exactly as one past the
+/// instruction ceiling is read up to it ([`self::dockerfile`]).
+const MAX_FILESYSTEM_STEPS: usize = 64;
+
+/// How many FILES the filesystem of one image this environment composes holds.
+///
+/// CHOSEN for the same reason as [`MAX_IMAGE_BYTES`]: the files are a document's and a
+/// command's to write, so how many one image may carry is bounded here. It is the count the
+/// registry reads an image's filesystem back through
+/// (`service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_filesystem`),
+/// so an image this environment composes carries no more files than a container of it is given.
+const MAX_IMAGE_FILES: usize = 256;
+
+/// `path` as the image addresses it: absolute, resolved against `working_directory` where the
+/// instruction wrote it relative ("if `<dest>` ... does not start with a leading slash, it is
+/// considered relative to the working directory"), with the trailing `/` a destination naming a
+/// directory carries kept.
+fn absolute_path(path: &str, working_directory: &str) -> String {
+    let written = path.trim();
+    let joined = match written.starts_with('/') {
+        true => written.to_string(),
+        false => format!("{}/{written}", working_directory.trim_end_matches('/')),
+    };
+    // A trailing `.` segment names the DIRECTORY itself, which is what a destination written
+    // `.` or `./` is — so it leaves the trailing `/` that says the destination is a directory.
+    match joined.strip_suffix('.') {
+        Some(directory) if directory.ends_with('/') => directory.to_string(),
+        _ => joined,
+    }
+}
+
 /// The tar archive of `carried`: the layer's own uncompressed bytes.
 fn archived(carried: &[(String, String)]) -> Result<Vec<u8>, String> {
     let mut builder = ::tar::Builder::new(Vec::new());
@@ -379,6 +622,14 @@ fn compressed(archive: &[u8]) -> Result<Vec<u8>, String> {
         .and_then(|()| encoder.finish())
         .map_err(|error| format!("failed to solve: failed to compress the layer: {error}"))
 }
+
+/// The annotation an image's configuration names the image it was built ON under: the OCI
+/// image specification's `org.opencontainers.image.base.name` ("Base Image Name"), which is
+/// what a builder records when it knows the reference the document's `FROM` named. A compute
+/// service standing in for a container runtime reads it back there
+/// (`service_com_amazonaws_ecr_amazonec2containerregistry_v20150921`'s `image_program`), which
+/// is how what the BASE provides reaches a container of an image built on it.
+const BASE_IMAGE_ANNOTATION: &str = "org.opencontainers.image.base.name";
 
 /// The architecture an image this environment composes states.
 ///
@@ -422,6 +673,24 @@ fn configuration(
         .unwrap_or_default();
     if let Some(declared) = declared.configuration().as_object() {
         config.extend(declared.clone());
+    }
+    // WHICH image this one was built ON, recorded under the annotation the OCI image
+    // specification defines for it ([`BASE_IMAGE_ANNOTATION`], "Base Image Name") — as a
+    // builder that knows the reference its `FROM` named records it. An image built on another
+    // is that base plus the changes this build made, so what the base provides a container of
+    // this image provides: the reference is what says which base that is, whether or not this
+    // environment holds the image itself.
+    if let Some(named) = declared.base() {
+        let mut labels = config
+            .get("Labels")
+            .and_then(::serde_json::Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        labels.insert(
+            BASE_IMAGE_ANNOTATION.to_string(),
+            ::serde_json::json!(named),
+        );
+        config.insert("Labels".to_string(), labels.into());
     }
     ::serde_json::json!({
         "architecture": stated("architecture")
@@ -498,29 +767,195 @@ mod tests {
         }
     }
 
-    /// RULE: an image is addressed by the CONTENT it was built from — the same context
-    /// composes the same digests, and a context differing in any file composes different
-    /// ones.
+    /// The files one image's own layer carries, by the entry name the archive lists them
+    /// under: the layer blob, decompressed and walked as the tar it is — which is what a
+    /// registry hands a container runtime, and what the compute services read an image's
+    /// filesystem out of.
+    fn layer_files(image: &LocalImage) -> BTreeMap<String, String> {
+        use ::std::io::Read as _;
+
+        let blobs = image.layer_blobs();
+        let (blob, _digest) = blobs.last().expect("an image carries a layer");
+        let decoder = ::flate2::read::GzDecoder::new(*blob);
+        let mut archive = ::tar::Archive::new(decoder);
+        let mut read: BTreeMap<String, String> = BTreeMap::new();
+        for entry in archive.entries().expect("the layer reads as an archive") {
+            let mut entry = entry.expect("the layer's members read");
+            let path = entry
+                .path()
+                .expect("a member names a path")
+                .to_string_lossy()
+                .into_owned();
+            let mut contents = String::new();
+            entry
+                .read_to_string(&mut contents)
+                .expect("a member's bytes read as text");
+            read.insert(path, contents);
+        }
+        read
+    }
+
+    /// One row of the filesystem table: the case, the instructions the document states after its
+    /// `FROM`, and the files the image it composes then carries.
+    type FilesystemRow = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
+
+    /// RULE: the layer an image carries is the FILESYSTEM its Dockerfile composes — the files
+    /// its `COPY` and `ADD` instructions place at the paths they name, and what its `RUN`
+    /// commands wrote — and nothing else: a file of the context no instruction places is not a
+    /// file of the image.
+    ///
+    /// The rows differ along what the rule generalises over: which instruction places the file,
+    /// the form it is written in, whether the destination names a file or a directory, whether
+    /// the source names a file, a directory or a pattern, where the `WORKDIR` puts a relative
+    /// destination, and a `--from` source this build environment composes no filesystem for.
+    #[test]
+    fn the_layer_is_the_filesystem_the_document_composes() {
+        // (case, the instructions after the `FROM`, the files the image then carries)
+        let rows: Vec<FilesystemRow> = vec![
+            (
+                "a file copied to a path of its own",
+                "COPY index.html /www/index.html",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "a file copied into a directory",
+                "COPY index.html /www/",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "two files copied into a directory",
+                "COPY index.html app.py /srv/",
+                vec![("srv/app.py", "print(1)"), ("srv/index.html", "served")],
+            ),
+            (
+                "the whole context copied in",
+                "COPY . /app",
+                vec![
+                    ("app/Dockerfile", "<the document>"),
+                    ("app/app.py", "print(1)"),
+                    ("app/index.html", "served"),
+                    ("app/pages/about.html", "about"),
+                ],
+            ),
+            (
+                "a directory of the context, whose CONTENTS are placed",
+                "COPY pages /www",
+                vec![("www/about.html", "about")],
+            ),
+            (
+                "a pattern naming the entries it matches",
+                "COPY *.html /www/",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "a pattern naming one character, which the shared wildcard match reads too",
+                "COPY index.htm? /www/",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "a RUN expanding the environment the document's own ENV set",
+                "ENV BODY=from-the-env\nRUN mkdir -p /www && printf '%s' \"$BODY\" > \
+                 /www/index.html",
+                vec![("www/index.html", "from-the-env")],
+            ),
+            (
+                "an ADD, which places files exactly as a COPY does",
+                "ADD index.html /www/index.html",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "the JSON form, whose operands are paths",
+                "COPY [\"index.html\", \"/www/index.html\"]",
+                vec![("www/index.html", "served")],
+            ),
+            (
+                "a destination relative to the WORKDIR",
+                "WORKDIR /srv/app\nCOPY index.html .",
+                vec![("srv/app/index.html", "served")],
+            ),
+            (
+                "a RUN whose command writes a file",
+                "RUN mkdir -p /www && printf 'from the run' > /www/index.html",
+                vec![("www/index.html", "from the run")],
+            ),
+            (
+                "a RUN in the WORKDIR, over a file a COPY placed",
+                "WORKDIR /www\nCOPY index.html .\nRUN cp index.html copy.html",
+                vec![("www/copy.html", "served"), ("www/index.html", "served")],
+            ),
+            (
+                "a COPY out of another stage, which this build composes no filesystem for",
+                "COPY --from=builder /out/index.html /www/index.html",
+                vec![],
+            ),
+            (
+                "a document that places no file at all",
+                "ENV SERVED_BODY=served",
+                vec![],
+            ),
+        ];
+        for (case, instructions, expected) in rows {
+            let document = format!("FROM scratch\n{instructions}\n");
+            let tree = Tree::of(&[
+                ("Dockerfile", document.as_str()),
+                ("index.html", "served"),
+                ("app.py", "print(1)"),
+                ("pages/about.html", "about"),
+            ]);
+            let image = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+                .unwrap_or_else(|error| panic!("case {case:?}: expected an image, got {error}"));
+            let carried = layer_files(&image);
+            let reported: Vec<(&str, &str)> = carried
+                .iter()
+                .map(|(path, contents)| (path.as_str(), contents.as_str()))
+                .collect();
+            let expected: Vec<(&str, &str)> = expected
+                .iter()
+                .map(|(path, contents)| {
+                    let contents = match *contents {
+                        "<the document>" => document.as_str(),
+                        held => held,
+                    };
+                    (*path, contents)
+                })
+                .collect();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the image to carry {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: an image is addressed by the CONTENT it was built from — the same context and
+    /// document compose the same digests, and a context differing in any file the document
+    /// places in the image composes different ones.
     ///
     /// The rows differ along what the rule generalises over: which files the context holds,
     /// how deep they are, and what they contain.
     #[test]
     fn an_image_is_addressed_by_the_content_it_was_built_from() {
+        /// The document every row below is built from: one that COPIES the whole context into
+        /// the image, so the files of the context are files the image carries.
+        const COPIES_THE_CONTEXT: &str = "FROM scratch\nCOPY . /app";
+
         // (case, the files the tree holds)
         let rows: Vec<(&str, Vec<(&str, &str)>)> = vec![
-            ("the Dockerfile alone", vec![("Dockerfile", "FROM scratch")]),
+            (
+                "the Dockerfile alone",
+                vec![("Dockerfile", COPIES_THE_CONTEXT)],
+            ),
             (
                 "a file beside it",
-                vec![("Dockerfile", "FROM scratch"), ("app.py", "print(1)")],
+                vec![("Dockerfile", COPIES_THE_CONTEXT), ("app.py", "print(1)")],
             ),
             (
                 "the same files with one changed",
-                vec![("Dockerfile", "FROM scratch"), ("app.py", "print(2)")],
+                vec![("Dockerfile", COPIES_THE_CONTEXT), ("app.py", "print(2)")],
             ),
             (
                 "a nested directory",
                 vec![
-                    ("Dockerfile", "FROM scratch"),
+                    ("Dockerfile", COPIES_THE_CONTEXT),
                     ("src/app.py", "print(1)"),
                     ("src/lib/util.py", "pass"),
                 ],

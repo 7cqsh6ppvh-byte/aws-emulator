@@ -56,6 +56,19 @@ pub struct ContainerRecord {
     /// Not a member of `Container`: it is what the pull resolved, which the modelled container
     /// reports as its `imageDigest` and its `image`.
     pub cached_image_source: Option<String>,
+    /// The program the IMAGE this container runs DECLARES, as the registry that served the
+    /// pull reported it
+    /// ([`::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program`]):
+    /// the argument vector a container of that image is exec'd as where nothing else names one
+    /// (`ContainerOverride$command`, "the default command from the Docker image").
+    ///
+    /// `None` until the image has been pulled, for an image that declares no program of its
+    /// own, and for one no registry of this emulator holds — whose program is therefore
+    /// whatever the container's own definition names.
+    ///
+    /// Not a member of `Container`: it is what the pull resolved about the image, which the
+    /// run of the container then performs ([`super::container_runtime::container_program`]).
+    pub image_declared_program: Option<Vec<String>>,
     /// `Container$managedAgents`: "The details of any Amazon ECS managed agents associated
     /// with the container", each in the state the agent last reported for it
     /// (`SubmitTaskStateChange$managedAgents`). Empty until the agent reports one.

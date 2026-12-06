@@ -11,16 +11,15 @@
 //!   container" and `ContainerDefinition$command` "the command that's passed to the
 //!   container", which "overrides the default command from the Docker image" — so a
 //!   container whose definition (and whose launch's `containerOverrides`) names neither runs
-//!   the vector its IMAGE declares, and the runtime creates it by exec'ing that vector's first
-//!   word INSIDE the image. Neither half is there for an image of this registry: one whose
-//!   configuration declares neither member names no program at all, and a path one DOES
-//!   declare is not in the content the push stored for it — so such a container has no process
-//!   for the runtime to create either way. Such a task never runs: it reaches the terminal
-//!   `STOPPED` status with `Task$stopCode` `TaskFailedToStart` ("the stop code indicating why a
-//!   task was stopped") and the container runtime's `CannotStartContainerError`, reported as
-//!   the task's `stoppedReason` and as the `Container$reason` of the container that could not
-//!   be created, with no `startedAt` and no `exitCode` — while the image it DID fetch is still
-//!   reported, by the digest the registry resolved (`Container$imageDigest`);
+//!   the vector its IMAGE declares, and that vector is run exactly as one its definition names
+//!   is. An image of this registry whose configuration declares NEITHER member names no program
+//!   at all, and such a container has no process for the runtime to create: that task never
+//!   runs — it reaches the terminal `STOPPED` status with `Task$stopCode` `TaskFailedToStart`
+//!   ("the stop code indicating why a task was stopped") and the container runtime's
+//!   `CannotStartContainerError`, reported as the task's `stoppedReason` and as the
+//!   `Container$reason` of the container that could not be created, with no `startedAt` and no
+//!   `exitCode` — while the image it DID fetch is still reported, by the digest the registry
+//!   resolved (`Container$imageDigest`);
 //! * a container whose own definition or whose launch's override names the vector is created
 //!   out of that vector instead, so neither of those tasks is stopped as one that failed to
 //!   start;
@@ -375,14 +374,10 @@ enum Outcome {
     /// nothing for the runtime to exec and the container could not be created: the task never
     /// ran.
     NothingToExec,
-    /// The image declares a program, and the path it names is not in the content this registry
-    /// holds of that image — so the exec resolved nothing and the container could not be
-    /// created either. The row names the program the exec was made with.
-    NoSuchProgram(&'static str),
-    /// Nothing states what this image declares, so nothing is claimed about the container: it
-    /// HAS whatever its image names and the task was started. Whether this emulator performs
-    /// that program is another question (a program it performs none of reports no outcome, so
-    /// the task goes on running).
+    /// Nothing states what this image declares, or the program it declares is one this
+    /// emulator performs none of, so nothing is claimed about the container: it HAS whatever
+    /// its image names and the task was started. A program this emulator performs none of
+    /// reports no outcome, so the task goes on running.
     Started,
     /// The container's own program ran and ENDED, so the task is stopped for that exit.
     Ran,
@@ -428,20 +423,22 @@ const ROWS: &[Row] = &[
         expected: Outcome::Ran,
     },
     Row {
-        case: "an image whose configuration declares a command of its own",
+        case: "an image whose configuration declares a command of its own, which is the program \
+               the container runs",
         family: "imagecommand",
         configuration: Some(CONFIGURATION_WITH_A_COMMAND),
         command: None,
         override_command: None,
-        expected: Outcome::NoSuchProgram("sh"),
+        expected: Outcome::Ran,
     },
     Row {
-        case: "an image whose configuration declares an entry point instead",
+        case: "an image whose configuration declares an entry point instead, which this \
+               emulator performs none of",
         family: "imageentrypoint",
         configuration: Some(CONFIGURATION_WITH_AN_ENTRY_POINT),
         command: None,
         override_command: None,
-        expected: Outcome::NoSuchProgram("/usr/bin/app"),
+        expected: Outcome::Started,
     },
     Row {
         case: "an image whose stored document references no configuration at all, so nothing \
@@ -455,10 +452,11 @@ const ROWS: &[Row] = &[
 ];
 
 /// RULE: a container is created by exec'ing the argument vector something named for it — its
-/// definition, its launch's override, or the image's own configuration — inside the image, so a
-/// container nothing named one for and one whose image declares a program the image does not
-/// carry alike cannot be created: the task reaches `STOPPED` with `TaskFailedToStart` and the
-/// runtime's `CannotStartContainerError` having never run.
+/// definition, its launch's override, or the image's own configuration — so a container nothing
+/// named one for, and whose image declares none either, cannot be created: the task reaches
+/// `STOPPED` with `TaskFailedToStart` and the runtime's `CannotStartContainerError` having never
+/// run, while a container whose image DOES declare one runs it exactly as it runs one its
+/// definition named.
 #[tokio::test]
 async fn a_container_with_no_program_at_all_fails_to_start_its_task() {
     let router = emulator_with_ecr_and_iam();
@@ -485,7 +483,7 @@ async fn a_container_with_no_program_at_all_fails_to_start_its_task() {
     for (row, image, task_arn) in &launched {
         let case = row.case;
         match row.expected {
-            Outcome::NothingToExec | Outcome::NoSuchProgram(_) => {
+            Outcome::NothingToExec => {
                 let task = stopped(&router, task_arn, case).await;
                 assert_eq!(
                     string(&task, "stopCode", case),
@@ -534,18 +532,11 @@ async fn a_container_with_no_program_at_all_fails_to_start_its_task() {
                     "case {case:?}: expected the digest the registry resolved {image} to, got \
                      {reported}"
                 );
-                match row.expected {
-                    Outcome::NoSuchProgram(program) => assert!(
-                        reason.contains(&format!("exec: {program:?}")),
-                        "case {case:?}: expected the reason to name the program the exec was \
-                         made with ({program}), got {reason:?}"
-                    ),
-                    _ => assert!(
-                        !reason.contains("exec:"),
-                        "case {case:?}: nothing named a program, so the reason names no exec of \
-                         one, got {reason:?}"
-                    ),
-                }
+                assert!(
+                    !reason.contains("exec:"),
+                    "case {case:?}: nothing named a program, so the reason names no exec of \
+                     one, got {reason:?}"
+                );
             }
             Outcome::Started => {
                 let task = settled(&router, task_arn, case).await;

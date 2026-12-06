@@ -262,10 +262,18 @@ pub struct ContainerLaunch {
     /// `ContainerDefinition$workingDirectory`, which the program's relative paths are
     /// resolved against.
     working_directory: Option<String>,
-    /// The files its IMAGE ships, written into its own layer before its program runs
+    /// The files its IMAGE provides, written into its own layer before its program runs: the
+    /// documented files of an image of this emulator's own catalog
     /// ([`super::container_servers::image_shipped_files`]) — empty for an image this emulator
     /// holds none of.
     shipped_files: Vec<(String, String)>,
+    /// The image the container RUNS ([`ContainerRecord::running_image`]), which is what the
+    /// registry holding it is asked about where the run is started: the files that image
+    /// CARRIES are the rest of the filesystem its program runs over
+    /// (`::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_filesystem`),
+    /// and asking is a read of another service's store, so it is not made under this one's
+    /// lock. `None` for a container whose record names no image.
+    image: Option<String>,
     /// The private address of the elastic network interface the TASK was allocated, which is
     /// where a server this container's program starts is reached
     /// ([`super::container_servers`]) — `None` for a task that holds no interface of its own,
@@ -493,6 +501,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     stored,
                     override_for.and_then(|over| over.command.as_deref()),
                     running_image.as_deref(),
+                    container.image_declared_program.as_deref(),
                 );
                 // The address the task's own interface holds, which is both where a server
                 // this container starts is reached and what the container's HOSTNAME is read
@@ -640,6 +649,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                         .as_deref()
                         .map(super::container_servers::image_shipped_files)
                         .unwrap_or_default(),
+                    // And WHICH image it runs, so the registry holding it can be asked for the
+                    // files that image carries where the run is started — a read of that
+                    // service's store, which this pass cannot make under this one's lock.
+                    image: running_image.clone(),
                     // Where a server this container's program starts is reached: the address
                     // of the interface the task holds, read off the task itself.
                     address,
@@ -924,13 +937,20 @@ fn container_hostname(
 ///
 /// A container whose revision overrides NEITHER the entry point nor the command runs the
 /// command its IMAGE declares — the "default command from the Docker image" that same
-/// member's own documentation names ([`super::container_servers::image_declared_command`]) —
-/// and one that overrides no ENTRY POINT is exec'd as the entry point its image declares,
-/// with the command as that program's arguments
+/// member's own documentation names — and one that overrides no ENTRY POINT is exec'd as the
+/// entry point its image declares, with the command as that program's arguments
 /// ([`super::container_image_entry_points::image_declared_entry_point`]), which is how a
 /// container of an image whose own program takes arguments (the AWS CLI's) declares a command
-/// naming no program at all. An image this emulator knows neither half of adds nothing, so
-/// such a container's program is the vector its definition states and nothing more.
+/// naming no program at all.
+///
+/// WHAT the image declares comes from two places and they answer the same question: the
+/// documented command of an image of this emulator's own catalog
+/// ([`super::container_servers::image_declared_command`]), and `declared` — the vector the
+/// REGISTRY that served the pull reported for the image the container runs
+/// ([`ContainerRecord::image_declared_program`]), which is what an image a client of this
+/// emulator built and pushed declares. An image this emulator knows neither half of adds
+/// nothing, so such a container's program is the vector its definition states and nothing
+/// more.
 ///
 /// The ONE reading of a container's program in this crate: the runs this module starts are
 /// resolved through it, and so is the question of whether a container has any program to run
@@ -940,10 +960,15 @@ pub(super) fn container_program(
     stored: &ContainerDefinition,
     override_command: Option<&[String]>,
     image: Option<&str>,
+    declared: Option<&[String]>,
 ) -> Option<ContainerProgram> {
     let command = override_command.or(stored.command.as_deref());
     let declared = (stored.entry_point.is_none() && command.is_none())
-        .then(|| image.and_then(super::container_servers::image_declared_command))
+        .then(|| {
+            image
+                .and_then(super::container_servers::image_declared_command)
+                .or_else(|| declared.map(<[String]>::to_vec))
+        })
         .flatten();
     let declared_entry_point = stored
         .entry_point
@@ -1057,10 +1082,18 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
         );
         // What the container's IMAGE provides, in place before its program runs — which is
         // what makes a container of a web server image serve its root without a program of
-        // its own having written one, and what lets a program read or copy that page. A write
-        // the layer refuses changes nothing: the file is simply not there, exactly as it is
-        // for an image this emulator holds none of.
-        let filesystem = launch.shipped_files.iter().fold(
+        // its own having written one, and what lets a program read or copy that page. The
+        // files the image PROVIDES come first, read off the registry that holds it
+        // ([`image_provided_files`], a read of that service's store, made here with no guard of
+        // this one held), and the documented files of an image of this emulator's own catalog
+        // over them. A write the layer refuses changes nothing: the file is simply not there,
+        // exactly as it is for an image this emulator holds none of.
+        let provided = launch
+            .image
+            .as_deref()
+            .map(|image| image_provided_files(&**engine, image, &launch.task_arn))
+            .unwrap_or_default();
+        let filesystem = provided.iter().chain(launch.shipped_files.iter()).fold(
             filesystem,
             |mut filesystem, (path, contents)| {
                 use ::service_common::posix_shell_files::ShellFiles as _;

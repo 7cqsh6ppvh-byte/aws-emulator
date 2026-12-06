@@ -61,10 +61,6 @@ use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
 use crate::query_wire::{element, elements, form_encode};
 
-// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
-// publisher cannot drift on which labels a published authority carries.
-use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
-
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
 /// out here rather than imported, so an authority published in another zone fails these rows.
@@ -404,19 +400,16 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
         None => (authority, None),
     };
-    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected the registry's own labels \
-             <registryId>.dkr.ecr.<region>.<zone> in the authority of {uri:?}, got {authority:?}"
-        )
-    });
-    let zone = parts.zone.to_ascii_lowercase();
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = named == LOOPBACK_ZONE
+        || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+        || named
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     assert!(
-        (zone == LOOPBACK_ZONE || zone.ends_with(&format!(".{LOOPBACK_ZONE}")))
-            && port.is_some_and(|port| port > 0),
-        "case {case:?}: expected an authority in the zone reserved for the interface this \
-         emulator binds its listeners on, with the port it answers on, got {authority:?} in \
-         {uri:?}"
+        loopback && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port it answers on, got {authority:?} in {uri:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

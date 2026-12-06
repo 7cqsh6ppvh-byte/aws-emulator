@@ -235,10 +235,9 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 ///
 /// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
 ///   authority and asks it for the repository the path names;
-/// * the authority is the one serving the registry the RECORD is held in — this account's id,
-///   the fixed labels and the RECORD's Region, over the zone and port of the socket the core
-///   opened for that registry — never anything taken from the account, the Region or the zone
-///   of the host the caller happened to address;
+/// * the authority is the one serving the registry the RECORD is held in — the `host:port` of
+///   the socket the core opened for that registry — never anything taken from the account, the
+///   Region or the zone of the host the caller happened to address;
 /// * a client on this machine can reach it: its zone leads back to the interface this
 ///   emulator's listeners are bound on, port included
 ///   (`crate::wire::assert_published_registry_authority`), and names no zone AWS publishes its
@@ -276,24 +275,10 @@ fn assert_repository_address(
              its own endpoints in, which this emulator does not answer in"
         );
     }
-    // The labels name the registry the RECORD is held in: this account, and the Region the
-    // repository was created in, whatever account, Region or zone the caller's own arrival host
-    // named.
-    let host = service_common::data_plane_addressing::host_only(authority);
-    let parts = service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts(host)
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the authority of {uri:?} to carry the registry labels \
-                 {REGISTRY_LABEL_RUN:?}, got {authority:?}"
-            )
-        });
-    assert_eq!(
-        (parts.registry_id, parts.region),
-        (REGISTRY_ID, region),
-        "case {case:?}: expected the authority of {uri:?} to name the account and the Region the \
-         record is held in — nothing of the arrival host ({:?}) — got {authority:?}",
-        pairing.reached
-    );
+    // WHICH registry holds the repository is reported BESIDE the address rather than spelled
+    // into it ([`crate::repository_registry_uri`] reads that identity back), so there is
+    // nothing of the arrival host left in the value: the authority asserted above is the one
+    // serving the registry the record is held in, and nothing else.
     authority.to_string()
 }
 

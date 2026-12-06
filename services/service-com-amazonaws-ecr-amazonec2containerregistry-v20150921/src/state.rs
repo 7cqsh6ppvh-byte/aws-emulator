@@ -3095,7 +3095,7 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.registry_sockets
             .get(region)
-            .map(registry_socket::RegistrySocket::authority)
+            .map(registry_socket::RegistrySocket::address)
     }
 
     /// The Region of the registry a request that arrived at `authority` ADDRESSES: the Region
@@ -3103,20 +3103,17 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// no one registry — the emulator's own front door, which answers for every registry this
     /// emulator holds.
     ///
-    /// Either spelling of one registry's socket is read: the authority that registry is
-    /// PUBLISHED at ([`registry_socket::published_registry_authority`]) and the `host:port` that
-    /// name resolves to, which a client that resolves no name at all dials. A request that
-    /// arrived at either addresses that registry, exactly as a request addressed to
+    /// Either way of writing one registry's socket is read: the address that registry is
+    /// PUBLISHED at ([`registry_socket::published_registry_authority`]) is that socket's own
+    /// `host:port`, which a client that resolves no name at all dials. A request that arrived
+    /// there addresses that registry, exactly as a request addressed to
     /// `<account>.dkr.ecr.<region>.<zone>` addresses the registry that name names
     /// ([`dialled_registry_region`]). The comparison is case-insensitive, as a host is.
     pub fn region_served_at(&self, authority: &str) -> Option<String> {
         let addressed = authority.trim();
         self.registry_sockets
             .iter()
-            .find(|(_region, socket)| {
-                socket.authority().eq_ignore_ascii_case(addressed)
-                    || socket.address().eq_ignore_ascii_case(addressed)
-            })
+            .find(|(_region, socket)| socket.address().eq_ignore_ascii_case(addressed))
             .map(|(region, _socket)| region.clone())
     }
 
@@ -4662,6 +4659,11 @@ pub mod registry_pull;
 /// not glob re-exported, so a caller names what it asks the registry) here, so it is reached
 /// as `crate::state::image_program::…` like every other part of this store.
 pub mod image_program;
+/// The FILES an image this registry holds carries — its layers' own entries, which are the
+/// filesystem a container of that image starts with — in `state/image_filesystem.rs`. Declared
+/// (and not glob re-exported, so a caller names what it asks the registry) here, so it is
+/// reached as `crate::state::image_filesystem::…` like every other part of this store.
+pub mod image_filesystem;
 /// The `AWS/ECR` metric this registry publishes about the pulls its data plane serves, in
 /// `state/pull_metrics.rs`. Declared (and not glob re-exported, so a caller names the
 /// publication it makes) here, so it is reached as `crate::state::pull_metrics::…` like

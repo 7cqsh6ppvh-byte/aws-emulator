@@ -186,9 +186,13 @@ fn pull_and_verify_commands(base: &str, verified: &str) -> Vec<String> {
 
 /// The commands that PULL `base` and push the image built on it as `derived`: the sequence a
 /// build layering an image on a private base image runs.
+///
+/// The document both sets a configuration member and PLACES a file in the image — a `COPY` of
+/// the context's own Dockerfile — so the layer this build composes is a filesystem change of
+/// its own rather than the empty one a document that places nothing composes.
 fn pull_and_build_commands(base: &str, derived: &str) -> Vec<String> {
     vec![
-        format!("printf \"FROM {base}\\nENV LAYERED=yes\\n\" > Dockerfile"),
+        format!("printf \"FROM {base}\\nENV LAYERED=yes\\nCOPY Dockerfile /layered\\n\" > Dockerfile"),
         login_command(),
         format!("docker pull {base}"),
         format!("docker build -t {derived} ."),

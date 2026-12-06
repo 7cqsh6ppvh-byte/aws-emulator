@@ -58,12 +58,6 @@ use crate::query_wire::{form_encode, opt_element, outputs_of};
 /// published under.
 const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
 
-/// The two fixed labels every Amazon ECR registry name carries between the owning account's id
-/// and the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here so a value that
-/// lost them, or ordered them differently, fails these rows.
-const REGISTRY_LABELS: [&str; 2] = ["dkr", "ecr"];
-
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
 /// out here rather than imported, so an authority published in another zone fails these rows.
@@ -432,26 +426,33 @@ fn read_image<'image>(case: &str, image: &'image str) -> ReadImage<'image> {
     ReadImage { authority, path }
 }
 
-/// Assert that `authority` is the AUTHORITY this emulator serves the registry of `region` at:
-/// that registry's own documented labels — the owning account, the fixed labels and `region` —
-/// over the zone RFC 6761 reserves for the interface the core binds its listeners on, carrying
-/// the port that socket answers on — the value a consumer RESOLVES and DIALS.
+/// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at: a
+/// host leading back to the interface the core binds its listeners on, carrying the port that
+/// socket answers on — the value a consumer RESOLVES and DIALS.
+///
+/// WHICH registry that is comes from the repository's own record rather than from labels in the
+/// address: a socket serves ONE registry, and Amazon ECR reports the account and the Region
+/// beside the repository, which is what the rows below hold the image against.
 fn assert_names_the_registry(case: &str, authority: &str, region: &str) {
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
         None => (authority, None),
     };
-    let [dkr, ecr_label] = REGISTRY_LABELS;
-    let lowered = host.to_ascii_lowercase();
+    let named = host
+        .to_ascii_lowercase()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let loopback = named == LOOPBACK_ZONE
+        || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+        || named
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     assert!(
-        lowered.starts_with(&format!("{ACCOUNT}.{dkr}.{ecr_label}.{region}.")),
-        "case {case:?}: expected the registry of {region:?} to be named by \
-         {ACCOUNT}.{dkr}.{ecr_label}.{region}.<zone>, got {authority:?}"
-    );
-    assert!(
-        lowered.ends_with(&format!(".{LOOPBACK_ZONE}")) && port.is_some_and(|port| port > 0),
-        "case {case:?}: expected an authority in the zone reserved for the interface this \
-         emulator binds its listeners on, with the port that socket answers on, got {authority:?}"
+        loopback && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected the registry of {region:?} to be published at an address of the \
+         interface this emulator binds its listeners on, with the port that socket answers on, \
+         got {authority:?}"
     );
     assert!(
         !authority.to_ascii_lowercase().ends_with(".amazonaws.com"),

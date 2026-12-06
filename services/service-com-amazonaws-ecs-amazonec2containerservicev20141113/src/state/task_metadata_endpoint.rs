@@ -515,6 +515,7 @@ mod tests {
             network_bindings: Vec::new(),
             image_digest: None,
             cached_image_source: None,
+            image_declared_program: None,
             managed_agents: Vec::new(),
             essential: true,
             depends_on: Vec::new(),

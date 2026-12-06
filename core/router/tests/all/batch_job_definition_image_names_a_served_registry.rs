@@ -58,10 +58,6 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
-// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
-// publisher cannot drift on which labels a published authority carries.
-use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
-
 /// The account id this emulator mints every identity and every registry id from.
 const ACCOUNT: &str = ::engine::EMULATOR_ACCOUNT_ID;
 
@@ -378,10 +374,9 @@ fn host_and_port(authority: &str) -> (&str, Option<u16>) {
 }
 
 /// Assert that `address` is published on an authority a client OPENS A CONNECTION to — the
-/// registry of `region`'s own documented labels over the zone and port of the socket answering
-/// for it, which leads back to the interface this emulator binds its listeners on and is never
-/// the address this emulator's own API is served at (`served_base`) — and answer that
-/// authority.
+/// `host:port` of the socket answering for the registry of `region`, which leads back to the
+/// interface this emulator binds its listeners on and is never the address this emulator's own
+/// API is served at (`served_base`) — and answer that authority.
 ///
 /// An address a service hands a client is one the client RESOLVES and DIALS; the composition
 /// itself is Amazon ECR's own rule and its own suites' subject
@@ -396,17 +391,6 @@ fn assert_dialable_authority(
 ) -> String {
     let (authority, _path) = authority_and_path(case, address);
     let (host, port) = host_and_port(authority);
-    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected {address:?} to be published on an authority carrying the \
-             registry's own labels <registryId>.dkr.ecr.<region>.<zone>, got {authority:?}"
-        )
-    });
-    assert_eq!(
-        parts.region, region,
-        "case {case:?}: expected the authority of {address:?} to name the registry of \
-         {region:?}, got {authority:?}"
-    );
     assert!(
         leads_back_to_this_emulator(host) && port.is_some_and(|port| port > 0),
         "case {case:?}: expected {address:?} to be published on an authority that leads back to \

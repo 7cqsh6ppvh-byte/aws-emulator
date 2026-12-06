@@ -64,10 +64,6 @@ use smithy_server_runtime::MultiServiceRouter;
 // (`all/query_wire.rs`: "Nothing new should write another one — call this module").
 use crate::query_wire::{element, elements, form_encode};
 
-// The one reading of a registry host's layout is Amazon ECR's own, so this suite and the
-// publisher cannot drift on which labels a published authority carries.
-use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::registry_host_parts as ecr_registry_host_parts;
-
 /// The DNS zone a resolver answers with the LOOPBACK interface — the interface the core binds
 /// its listeners on — which RFC 6761 reserves `localhost` and every name under it for. Spelled
 /// out here rather than imported, so an authority published in another zone fails these rows.
@@ -120,8 +116,8 @@ const MANIFEST: &str = concat!(
 /// reserves so that nothing resolves it.
 ///
 /// No address Amazon ECR publishes for a repository is a name in it — what it publishes is the
-/// registry's own labels over the zone and port of the socket the core opened for that registry
-/// — so this is what a published authority is asserted NOT to be ([`assert_served_authority`]).
+/// `host:port` of the socket the core opened for that registry — so this is what a published
+/// authority is asserted NOT to be ([`assert_served_authority`]).
 fn unserved_authority() -> &'static str {
     ::smithy_server_runtime::UNSERVED_URL_BASE
         .split_once("://")
@@ -129,33 +125,31 @@ fn unserved_authority() -> &'static str {
 }
 
 /// Assert `authority` — the authority Amazon ECR published a repository at — is one a client on
-/// this machine RESOLVES AND OPENS A CONNECTION to: the registry's own documented labels
-/// (`<registryId>.dkr.ecr.<region>.<zone>`) over a zone RFC 6761 reserves for the interface the
-/// core binds its listeners on, carrying the port that socket answers on, and never a name this
-/// emulator reports while it is served on no port ([`unserved_authority`]) or one AWS serves.
+/// this machine RESOLVES AND OPENS A CONNECTION to: an address of the interface the core binds
+/// its listeners on, carrying the port the socket serving that registry answers on, and never a
+/// name this emulator reports while it is served on no port ([`unserved_authority`]) or one AWS
+/// serves.
 ///
 /// `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 /// image `push` and `pull` operations", so the authority ahead of its first `/` is RESOLVED and
-/// DIALLED, and its labels are what say which registry holds the repository — reported beside it
-/// as well, by `registryId` and the Region the ARN names, which is what this suite's rows then
-/// spend.
+/// DIALLED — which is why it is an address rather than a name AWS serves. WHICH registry holds
+/// the repository is reported beside it, by `registryId` and the Region the ARN names, which is
+/// what this suite's rows then spend.
 fn assert_served_authority(case: &str, authority: &str) {
     let (host, port) = match authority.rsplit_once(':') {
         Some((host, port)) => (host, port.parse::<u16>().ok()),
         None => (authority, None),
     };
-    let parts = ecr_registry_host_parts(host).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected a published authority carrying the registry's own labels \
-             <registryId>.dkr.ecr.<region>.<zone>, got {authority:?}"
-        )
-    });
-    let zone = parts.zone.to_ascii_lowercase();
+    let named = host.trim_start_matches('[').trim_end_matches(']');
+    let loopback = named == LOOPBACK_ZONE
+        || named.ends_with(&format!(".{LOOPBACK_ZONE}"))
+        || named
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
     assert!(
-        (zone == LOOPBACK_ZONE || zone.ends_with(&format!(".{LOOPBACK_ZONE}")))
-            && port.is_some_and(|port| port > 0),
-        "case {case:?}: expected an authority in the zone reserved for the interface this \
-         emulator binds its listeners on, with the port it answers on, got {authority:?}"
+        loopback && port.is_some_and(|port| port > 0),
+        "case {case:?}: expected an address of the interface this emulator binds its listeners \
+         on, with the port it answers on, got {authority:?}"
     );
     assert!(
         !authority.contains(unserved_authority()),

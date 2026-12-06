@@ -6,7 +6,7 @@
 //! # The rule this module implements
 //!
 //! "A Dockerfile is a text document that contains all the commands a user could call on the
-//! command line to assemble an image" (Dockerfile reference). Two things about an image
+//! command line to assemble an image" (Dockerfile reference). Three things about an image
 //! follow from that document and from the values a build was given for it:
 //!
 //! * the image CONFIGURATION — "`ENV` sets the environment variable … The environment
@@ -15,6 +15,11 @@
 //!   the specified network ports", and `WORKDIR` and `USER` the directory and the user it
 //!   runs as. Those are members of the image configuration document a registry stores beside
 //!   the layers;
+//! * the image's FILESYSTEM — `COPY` and `ADD` "copy new files or directories from `<src>`
+//!   and add them to the filesystem of the image at the path `<dest>`", and `RUN` "will
+//!   execute any commands … the resulting committed image will be used for the next step", so
+//!   those three are the instructions that decide which files the image carries
+//!   ([`Declaration::filesystem`], performed by [`super::container_image`]);
 //! * the image's HISTORY — the image configuration's `history` array, whose entries carry
 //!   `created_by`, "the command which created the layer". The instruction recorded there is
 //!   the one that RAN, so it carries the values a build argument was given.
@@ -36,12 +41,14 @@
 //!
 //! # What is NOT read
 //!
-//! This module reads the document; it runs none of it. A `RUN`, `COPY` or `ADD` is recorded
-//! in the history as the instruction that ran and performs nothing else — nothing in this
-//! emulator executes a shell inside an image ([`super::container_image`]), so the layer an
-//! instruction would add is not one. What the document's own `FROM` names IS read
+//! This module reads the document; it performs none of it. The steps a `RUN`, `COPY` or `ADD`
+//! names are collected here and PERFORMED where the image is composed
+//! ([`super::container_image`]), which is what holds the image's filesystem; the instruction
+//! is recorded in the history either way. A `COPY --from` names another build stage or another
+//! image, a filesystem this build environment does not compose, so it carries no step. What
+//! the document's own `FROM` names IS read
 //! ([`Declaration::base`]), because an image is built ON its base: the image the build
-//! environment HOLDS under that reference is the one the build stacks its context on. Nothing
+//! environment HOLDS under that reference is the one the build stacks its own layer on. Nothing
 //! here opens a file or reaches the host: it computes over the text it is handed.
 //!
 //! # Bounds
@@ -153,6 +160,43 @@ pub struct Declaration {
     /// and the platform option the instruction may carry left off — `None` for a document that
     /// states none.
     base: Option<String>,
+    /// The changes the document makes to the image's own FILESYSTEM, in document order
+    /// ([`FilesystemStep`]).
+    filesystem: Vec<FilesystemStep>,
+}
+
+/// One change a Dockerfile makes to the FILESYSTEM of the image built from it, resolved
+/// against the build arguments in force where the instruction sits.
+///
+/// An image is a filesystem (the Docker and OCI image specifications describe its layers as
+/// "a changeset of the filesystem"), and these are the instructions that change it: `COPY`
+/// and `ADD` "copy new files or directories from `<src>` and add them to the filesystem of
+/// the image at the path `<dest>`", and `RUN` "will execute any commands ... the resulting
+/// committed image will be used for the next step". Every other instruction states something
+/// about the image's CONFIGURATION rather than its files ([`Declaration::configuration`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesystemStep {
+    /// `COPY <src>... <dest>` / `ADD <src>... <dest>`: the sources, as the instruction names
+    /// them relative to the build context, and the destination inside the image.
+    Copy {
+        /// The sources the instruction names, in the order it names them.
+        sources: Vec<String>,
+        /// The path inside the image the instruction places them at.
+        destination: String,
+        /// The `WORKDIR` in force where the instruction sits, which a relative destination is
+        /// resolved against ("if `<dest>` ... does not start with a leading slash, it is
+        /// considered relative to the working directory").
+        working_directory: String,
+    },
+    /// `RUN <command>`: a command line the build runs in the image's own filesystem, whose
+    /// writes the image then carries.
+    Run {
+        /// The command line, as the instruction wrote it.
+        command: String,
+        /// The `WORKDIR` in force where the instruction sits, which is the directory the
+        /// command runs in.
+        working_directory: String,
+    },
 }
 
 impl Declaration {
@@ -199,6 +243,30 @@ impl Declaration {
     #[must_use]
     pub fn base(&self) -> Option<&str> {
         self.base.as_deref()
+    }
+
+    /// The changes this document makes to the image's FILESYSTEM, in document order — what
+    /// the image's own layer carries ([`super::container_image`] performs them).
+    #[must_use]
+    pub fn filesystem(&self) -> &[FilesystemStep] {
+        &self.filesystem
+    }
+
+    /// The image's own ENVIRONMENT, as the `ENV` instructions set it: "the environment
+    /// variables set using `ENV` will persist … in the resulting image", so these are the
+    /// variables a `RUN` of this document expands its references against
+    /// ([`super::container_image`] runs one with them in force) and a container of the image
+    /// runs with.
+    ///
+    /// Read off the same entries the configuration carries ([`Self::configuration`]), each
+    /// `KEY=value`, so one spelling of the environment states both.
+    #[must_use]
+    pub fn environment_variables(&self) -> BTreeMap<String, String> {
+        self.environment
+            .iter()
+            .filter_map(|entry| entry.split_once('='))
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
     }
 
     /// The `history` array of the image configuration document: one entry per instruction
@@ -321,6 +389,21 @@ pub fn declared(document: &str, build_arguments: &BTreeMap<String, String>) -> D
                 }
             }
             FROM_INSTRUCTION => declaration.base = base_image(&resolved),
+            // The two instructions that put FILES in the image, and the one that RUNS a
+            // command whose writes it then carries ([`FilesystemStep`]). The `WORKDIR` in
+            // force is kept with each, because that is what a relative path in it is resolved
+            // against.
+            "COPY" | "ADD" => {
+                if let Some(step) = copied(&resolved, declaration.working_directory.as_deref()) {
+                    declaration.filesystem.push(step);
+                }
+            }
+            "RUN" => declaration.filesystem.push(FilesystemStep::Run {
+                command: run_command(&resolved),
+                working_directory: in_working_directory(
+                    declaration.working_directory.as_deref(),
+                ),
+            }),
             "WORKDIR" => declaration.working_directory = Some(resolved.clone()),
             "USER" => declaration.user = Some(resolved.clone()),
             // Every other instruction is recorded as the instruction that ran and states
@@ -341,6 +424,90 @@ fn base_image(arguments: &str) -> Option<String> {
         .split_whitespace()
         .find(|word| !word.starts_with("--"))
         .map(str::to_string)
+}
+
+/// The step a `COPY` or an `ADD` makes, and `None` for an instruction that names no source
+/// and destination pair to make one of.
+///
+/// "COPY [OPTIONS] <src> ... <dest>": the operands are the words that are not options, the
+/// LAST of them is the destination and the ones before it are the sources, in both the shell
+/// form and the JSON form the instruction may be written in ([`words_or_shell`] reads either).
+///
+/// An instruction carrying `--from` copies out of ANOTHER BUILD STAGE or another image rather
+/// than out of the build context — a filesystem this build environment does not compose — so
+/// it places no file here and is recorded as the instruction that ran and nothing more, like
+/// every instruction this reading does not perform.
+fn copied(arguments: &str, working_directory: Option<&str>) -> Option<FilesystemStep> {
+    let words = operand_words(arguments);
+    if words
+        .iter()
+        .any(|word| word.starts_with("--from=") || word == "--from")
+    {
+        return None;
+    }
+    let mut operands = words
+        .into_iter()
+        .filter(|word| !word.starts_with("--"))
+        .collect::<Vec<String>>();
+    let destination = operands.pop()?;
+    if operands.is_empty() || destination.is_empty() {
+        return None;
+    }
+    Some(FilesystemStep::Copy {
+        sources: operands,
+        destination,
+        working_directory: in_working_directory(working_directory),
+    })
+}
+
+/// The command line a `RUN` runs: the instruction's own arguments in the shell form, and the
+/// words of the JSON form joined by a space, which is the one command line either form names.
+fn run_command(arguments: &str) -> String {
+    let trimmed = arguments.trim();
+    if trimmed.starts_with('[') {
+        return operand_words(trimmed).join(" ");
+    }
+    trimmed.to_string()
+}
+
+/// The OPERANDS an instruction names: the strings of the JSON array form, and otherwise the
+/// words of the line, each without the one pair of quotes it may be written in.
+///
+/// `COPY`, `ADD` and `RUN` may each be written in either form ("COPY [\"<src>\", ... ,
+/// \"<dest>\"] (this form is required for paths containing whitespace)"), and the operands are
+/// PATHS and words rather than a command line a shell is handed — which is what makes this
+/// reading the one for them and [`words_or_shell`] the one for `CMD` and `ENTRYPOINT`, whose
+/// shell form IS a line `/bin/sh -c` is given.
+fn operand_words(written: &str) -> Vec<String> {
+    let written = written.trim();
+    if written.starts_with('[') {
+        if let Ok(::serde_json::Value::Array(entries)) =
+            ::serde_json::from_str::<::serde_json::Value>(written)
+        {
+            let words: Vec<String> = entries
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_string))
+                .collect();
+            if words.len() == entries.len() {
+                return words;
+            }
+        }
+    }
+    split_outside_quotes(written)
+        .into_iter()
+        .map(|word| unquoted(&word).to_string())
+        .collect()
+}
+
+/// The directory an instruction's relative paths are resolved against: the `WORKDIR` in force,
+/// and the filesystem's root for a document that has stated none — which is the directory a
+/// build starts in.
+fn in_working_directory(working_directory: Option<&str>) -> String {
+    let stated = working_directory.unwrap_or_default().trim();
+    if stated.is_empty() {
+        return "/".to_string();
+    }
+    stated.to_string()
 }
 
 /// The instructions `document` states: its lines with the comments and the blank lines
