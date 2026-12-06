@@ -369,17 +369,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // combination of policy type and target resource type"), so an accepted
         // policy cannot be mutated into a shape AWS would never have created.
         // Both facts are the policy's OWN, neither of which an update can change
-        // — a custom policy's `ResourceTypes` and `PolicyType` as the
+        // — the kind of default policy the record holds, which decides both,
+        // else a custom policy's `ResourceTypes` and `PolicyType` as the
         // replacement restates them (the type was carried onto a replacement
-        // stating none above), or the kind of default policy the record holds,
-        // which decides both — and the members are read wherever this request
-        // stated them, the request body's `Exclusions` included. The target is
+        // stating none above) or, for a request stating no replacement at all,
+        // as the configuration the policy already holds states them — and the
+        // members are read wherever this request stated them, the request body's
+        // `Exclusions` included. The target is
         // judged first, as at create. Judged before the first write, so a
         // refused update leaves the stored policy exactly as it was.
         let configuration = crate::state::WrittenConfiguration {
             default_policy_resource_type: policy.default_policy_type.as_deref(),
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
+            // A request stating no replacement configuration asks for no change
+            // of either fact, so they are read from the configuration the policy
+            // already holds — the reading its own stored target and type are
+            // reported by. Without it a request that states only a body-level
+            // member would be judged against no target at all and a policy that
+            // is not a default policy could be updated into the very
+            // combination a create refuses for it.
+            stored_details: policy.policy_details.as_ref(),
         };
         if let Some(refusal) = configuration
             .target_resource_type_violation()

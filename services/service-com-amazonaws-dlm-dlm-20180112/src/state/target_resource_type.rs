@@ -188,10 +188,11 @@ impl WrittenConfiguration<'_> {
     /// states is one the target resource type admits.
     ///
     /// The members judged are the ones listed in this module's documentation,
-    /// and they are judged against the target the request itself states: a
-    /// request that states a member documented for the other target is refused
-    /// naming the target it stated and every member refused for it, and nothing
-    /// else of the request.
+    /// and they are judged against the target of the policy the request writes:
+    /// the one the request itself states for a create, and for an update the
+    /// one the addressed policy holds, which it cannot change. A request that
+    /// states a member documented for the other target is refused naming that
+    /// target and every member refused for it, and nothing else of the request.
     ///
     /// Both write paths run it before the first write, so neither an accepted
     /// create nor an accepted update can leave a policy carrying such a member.
@@ -210,11 +211,17 @@ impl WrittenConfiguration<'_> {
     /// `ResourceTypes` names. The two are ALTERNATIVES, by the kind of policy —
     /// the same reading a stored policy's target is reported by
     /// ([`super::LifecyclePolicyRecord::target_resource_types`]).
+    ///
+    /// The configuration read is the one the facts are the policy's own in
+    /// ([`WrittenConfiguration::judged_details`]): the replacement this request
+    /// states, else the configuration the policy already holds, so an update
+    /// that states no replacement is judged against the target the policy keeps
+    /// rather than against no target at all.
     fn targets(&self) -> Vec<&str> {
         if let Some(resource_type) = self.default_policy_resource_type {
             return vec![resource_type];
         }
-        self.details
+        self.judged_details()
             .and_then(|details| details.resource_types.as_deref())
             .map(|types| types.iter().map(String::as_str).collect())
             .unwrap_or_default()

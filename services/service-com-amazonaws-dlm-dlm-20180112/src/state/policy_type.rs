@@ -283,13 +283,15 @@ impl WrittenConfiguration<'_> {
     ///
     /// On an update the type the addressed policy holds is carried onto a
     /// replacement configuration stating none
-    /// ([`super::carry_over_policy_type`]) before this runs, so the type read
-    /// here is the policy's own either way.
+    /// ([`super::carry_over_policy_type`]) before this runs, and a request
+    /// stating no replacement is read from the configuration the policy already
+    /// holds ([`WrittenConfiguration::judged_details`]), so the type read here
+    /// is the policy's own either way.
     fn managed_policy_type(&self) -> &str {
         if let Some(resource_type) = self.default_policy_resource_type {
             return default_policy_managed_type(Some(resource_type));
         }
-        self.details
+        self.judged_details()
             .and_then(|details| details.policy_type.as_deref())
             .unwrap_or(SNAPSHOT_POLICY_TYPE)
     }

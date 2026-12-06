@@ -461,6 +461,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             default_policy_resource_type: default_policy_kind.as_deref(),
             body_exclusions: input.exclusions.as_ref(),
             details: input.policy_details.as_ref(),
+            // A create writes a policy that holds no configuration yet, so the
+            // facts judged are the ones this request states.
+            stored_details: None,
         };
         if let Some(refusal) = configuration
             .target_resource_type_violation()

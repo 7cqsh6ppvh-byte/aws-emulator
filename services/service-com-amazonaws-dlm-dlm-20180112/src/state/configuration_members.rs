@@ -76,6 +76,22 @@ pub struct WrittenConfiguration<'request> {
     pub body_exclusions: Option<&'request Exclusions>,
     /// The configuration structure the request states, if any.
     pub details: Option<&'request PolicyDetails>,
+    /// The configuration the policy this request writes ALREADY holds, for a
+    /// request that updates an existing policy.
+    ///
+    /// The facts the dimensions are judged on are the policy's OWN — what it
+    /// targets and what it manages, neither of which an update may change — so
+    /// a request stating no replacement structure is judged against the
+    /// configuration the policy keeps, exactly as the stored policy's own reads
+    /// read it ([`super::LifecyclePolicyRecord::target_resource_types`],
+    /// [`super::LifecyclePolicyRecord::policy_type`]). `None` for a create,
+    /// which writes a policy that holds no configuration yet.
+    ///
+    /// It states those facts only: WHERE this request states a member is read
+    /// from [`Self::details`] and [`Self::body_exclusions`] alone, so a member
+    /// the stored configuration carries is never refused as one this request
+    /// stated.
+    pub stored_details: Option<&'request PolicyDetails>,
 }
 
 /// One configuration member whose documentation admits some values of the member
@@ -113,6 +129,23 @@ impl RestrictedMember {
 }
 
 impl WrittenConfiguration<'_> {
+    /// The configuration the FACTS a dimension is judged on are read from: the
+    /// replacement structure this request states, else the one the policy it
+    /// writes already holds ([`Self::stored_details`]).
+    ///
+    /// A replacement is "the configuration of the lifecycle policy" and so
+    /// restates those facts itself (a custom policy's replacement is refused
+    /// without `ResourceTypes` — [`super::omitted_configuration_members`] — and
+    /// carries the policy's type by then —
+    /// [`super::carry_over_policy_type`]); a request stating none asks for no
+    /// change of configuration, so the policy's stored one states them.
+    ///
+    /// Never read to decide WHERE a request states a member: that is the
+    /// request's own statement ([`Self::details`]).
+    pub(super) fn judged_details(&self) -> Option<&PolicyDetails> {
+        self.details.or(self.stored_details)
+    }
+
     /// The members of `table` this request states that a policy whose deciding
     /// member is `stated` does not admit, in the order the table declares them —
     /// empty when every member it states is one that policy admits.
