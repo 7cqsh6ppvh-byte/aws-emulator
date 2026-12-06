@@ -51,6 +51,10 @@ pub use arns::*;
 mod delivery_option_ids;
 pub use delivery_option_ids::*;
 
+/// What an entity's details hold once a change has been applied to them.
+mod details_merge;
+pub use details_merge::*;
+
 /// The only catalog this service serves.
 ///
 /// Every operation's `Catalog` member documents "Fixed value: AWSMarketplace",
@@ -2540,7 +2544,10 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         // The details each entity this change set touches would end up holding,
         // carried across the changes the same way, for the same reason: the
         // merge is what a `Json` member has to report afterwards, so the change
-        // that takes it past the bound is the one that reports it.
+        // that takes it past the bound is the one that reports it. Carried
+        // through the merge the write path itself performs
+        // ([`merge_change_details`]), so the length judged here is the one the
+        // entity would report.
         let mut entity_details: HashMap<String, Map<String, Value>> = HashMap::new();
         for (index, change) in record.changes.iter().enumerate() {
             let details = change.details_value();
@@ -2557,9 +2564,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
                     .unwrap_or_default()
             });
             if let Some(members) = details.as_ref().and_then(Value::as_object) {
-                for (key, member) in members {
-                    merged.insert(key.clone(), member.clone());
-                }
+                merge_change_details(merged, members);
             }
             // What the entity would report: the merge, plus the ids applying
             // assigns to the delivery options it carries that have none yet.
@@ -2613,6 +2618,10 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// Either way the entity's revision counts change SETS, so it advances by
     /// one per entity this call writes, whatever number of this set's changes
     /// reached that entity.
+    ///
+    /// What each change leaves the entity holding is the merge
+    /// ([`merge_change_details`]), the same one the verdict above was reached
+    /// on.
     ///
     /// Applying a change is also where the catalog EVALUATES what the change
     /// submitted: a delivery option of a product one of its security frameworks
@@ -2680,9 +2689,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
                         entry.visibility = visibility;
                     }
                     if let Value::Object(held) = &mut entry.details {
-                        for (key, value) in members {
-                            held.insert(key, value);
-                        }
+                        merge_change_details(held, &members);
                     }
                 }
             }
@@ -3799,10 +3806,11 @@ const MINTED_DELIVERY_OPTION_ID_LENGTH: usize =
 /// lets the merge be judged against [`DETAILS_JSON_LIMIT`] while the change set
 /// is still only a plan.
 ///
-/// Measured on the MERGED details rather than on one change's own, because a
-/// change carrying [`DELIVERY_OPTIONS_DETAIL_MEMBER`] replaces the list the
-/// merge held: what still needs ids is whatever the merge carries at that
-/// point, and an option already holding an id grows by nothing.
+/// Measured on the MERGED details rather than on one change's own, because the
+/// options a change submits are merged into the ones the entity already carries
+/// ([`merge_change_details`]): what still needs ids is whatever the merge carries
+/// at that point, and an option already holding an id — every option the entity
+/// held before this change — grows by nothing.
 pub fn applied_details_growth(details: &Map<String, Value>) -> usize {
     let Some(options) = details
         .get(DELIVERY_OPTIONS_DETAIL_MEMBER)
@@ -3812,7 +3820,6 @@ pub fn applied_details_growth(details: &Map<String, Value>) -> usize {
     };
     options
         .iter()
-        .take(MAX_DELIVERY_OPTIONS_PER_CHANGE)
         .filter(|option| {
             option.is_object() && submitted_delivery_option_id(option).is_none()
         })
