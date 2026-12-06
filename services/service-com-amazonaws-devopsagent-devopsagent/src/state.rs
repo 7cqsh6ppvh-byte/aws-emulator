@@ -498,6 +498,10 @@ pub fn content_length_violation(content: &AssetContent, member: &str) -> Option<
 /// A Trigger is the schedule of a goal, so the goal is the resource actually
 /// resolved and the one the refusal names. The fixed text is "Goal not found: ";
 /// the identifier is taken verbatim from the request.
+///
+/// An operation addressed to the GOAL itself resolves the goal as its own target and
+/// words its refusal after it ([`goal_resource_not_found_message`]), so the two
+/// wordings belong to the two planes and neither stands in for the other.
 pub fn goal_not_found_message(goal_id: &str) -> String {
     format!("Goal not found: {goal_id}")
 }

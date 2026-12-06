@@ -133,6 +133,32 @@ impl GoalRecord {
         }
     }
 
+    /// Apply the schedule state `state` to this goal, at the instant `now`.
+    ///
+    /// `GoalScheduleInput` carries the schedule's state and nothing else, so an
+    /// update names the state the goal's evaluations run under and leaves the
+    /// expression they run on as it stands; a goal that was evaluated on no schedule
+    /// at all comes to be evaluated on one in that state, with no expression of its
+    /// own.
+    ///
+    /// Every accepted update moves the goal to its next revision: `Goal$version` is
+    /// the goal's "version number for optimistic locking", so the revision a caller
+    /// read is not the one the next write is applied over, and `updatedAt` is the
+    /// instant this write happened.
+    pub fn apply_schedule_state(&mut self, state: &str, now: SystemTime) {
+        match &mut self.evaluation_schedule {
+            Some(schedule) => schedule.state = state.to_string(),
+            None => {
+                self.evaluation_schedule = Some(GoalSchedule {
+                    state: state.to_string(),
+                    expression: None,
+                })
+            }
+        }
+        self.updated_at = now;
+        self.version = self.version.saturating_add(1);
+    }
+
     /// The modelled `Goal` for this record, in the agent space `agent_space_arn`
     /// names.
     ///
@@ -158,6 +184,22 @@ impl GoalRecord {
             evaluation_schedule: self.evaluation_schedule.clone(),
         }
     }
+}
+
+/// The refusal message an operation addressed to the GOAL ITSELF answers with when
+/// the `goalId` it was given is well formed but names no goal in the agent space the
+/// caller reached.
+///
+/// A not-found refusal is worded after the resource the operation resolved: this one
+/// resolved the goal and names it by the identifier the request carried, taken
+/// verbatim from the request — "Goal <goalId> not found", with no parent clause,
+/// because the space is already known to the caller.
+///
+/// The trigger plane resolves a goal only to reach the schedule the Trigger IS, and
+/// words its own missing-resource refusal differently: see
+/// [`super::goal_not_found_message`].
+pub fn goal_resource_not_found_message(goal_id: &str) -> String {
+    format!("Goal {goal_id} not found")
 }
 
 /// The goal a pagination token this service issued over one agent space's goals

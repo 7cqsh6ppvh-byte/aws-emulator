@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateGoal
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateGoal`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateGoal::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the schedule state the request names onto a stored goal in
+//! [`crate::state`], mints the goal's next revision and reports the record as it now
+//! stands, so `ListGoals` reads back exactly what this operation applied.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +148,101 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateGoal` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateGoalErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateGoal"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateGoalErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+        // A goal reports the agent space it belongs to by ARN, which is minted in the
+        // region this request was signed for.
+        let region = crate::state::region_of(ctx);
+
+        // A goal is named by a goal identifier, a form `goalId`'s own target (`String`)
+        // does not express — so an identifier without that form is refused as invalid
+        // BEFORE anything is looked up or written, rather than reported as an absent
+        // resource: it names no goal in any agent space. The member the refusal names is
+        // the goal identifier the service validates.
+        if !crate::state::is_goal_id(&input.goal_id) {
+            return Err(UpdateGoalErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::pattern_validation_message(
+                        crate::state::GOAL_ID_PATH,
+                        crate::state::GOAL_ID_PATTERN,
+                    ),
+                    field_list: Some(vec![ValidationExceptionField {
+                        path: crate::state::GOAL_ID_PATH.to_string(),
+                        message: crate::state::pattern_constraint_message(
+                            crate::state::GOAL_ID_PATTERN,
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+
+        // `@idempotencyToken`: a repeat carrying the token a previous update of THIS
+        // goal recorded reports the goal as it stands and applies nothing a second
+        // time, so it mints no further revision. A token names a previous REQUEST, and
+        // the goal that request addressed is part of it, so the same token presented
+        // for another goal is a different request: it applies, and the token comes to
+        // name that goal.
+        let replayed = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.replayed_id(Self::NAME, token, now))
+            .is_some_and(|goal_id| goal_id == input.goal_id);
+
+        // A goal is reachable only through the agent space that owns it, and the caller
+        // is authorised against that space before anything inside it can be known, so
+        // an `agentSpaceId` that resolves to no space fails CLOSED rather than
+        // disclosing which spaces exist; only inside a space the caller reached is a
+        // missing goal reported as one.
+        let space = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .ok_or_else(|| {
+                UpdateGoalErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                })
+            })?;
+        let agent_space_arn = crate::state::agent_space_arn(&region, &space.agent_space_id);
+        let goal = space.goals.get_mut(&input.goal_id).ok_or_else(|| {
+            UpdateGoalErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::goal_resource_not_found_message(&input.goal_id),
+            })
+        })?;
+
+        // `evaluationSchedule` is the one member this update can change — "update goal
+        // schedule state" — so a request that names one applies that state, and one
+        // that names none changes nothing at all: it neither moves `updatedAt` nor
+        // mints a revision, and reports the goal as it already stands.
+        let applied = match input.evaluation_schedule.as_ref().filter(|_| !replayed) {
+            Some(schedule) => {
+                goal.apply_schedule_state(&schedule.state, now);
+                true
+            }
+            None => false,
+        };
+        // The response is read back off the stored record, so what the caller sees is
+        // what was persisted.
+        let output = UpdateGoalOutput {
+            goal: goal.to_api(&agent_space_arn),
+        };
+
+        // The token names the goal this update APPLIED to, so a repeat carrying it is
+        // recognised as the same request. Recorded only once something was applied: a
+        // request that was refused, or that named no schedule and so changed nothing,
+        // left nothing for a repeat to replay — so a later request under that token is
+        // a request of its own and applies.
+        if let Some(token) = input.client_token.as_deref() {
+            if applied {
+                store.record_client_token(Self::NAME, token, &input.goal_id, now);
+            }
+        }
+
+        Ok(output)
     }
 }
