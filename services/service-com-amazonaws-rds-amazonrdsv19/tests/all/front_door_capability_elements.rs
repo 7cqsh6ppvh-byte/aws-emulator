@@ -13,7 +13,10 @@
 //! renders on that record — `MinorEngineVersion`, `SupportsRDSProxy` and `SupportsCluster` on
 //! every engine-version record (plus `SupportsEnhancedBinlog` and
 //! `SupportsChangeDataCaptureStreams` on a record of an engine whose storage a cluster
-//! manages), and `SupportsOptimizedReads`, `SupportsOptimizedWrites` and
+//! manages, whatever its own server keeps), the two version components and the two upgrade
+//! capabilities on each UPGRADE TARGET of a record of an engine whose own control plane states
+//! the line a release belongs to, and `SupportsOptimizedReads`,
+//! `SupportsOptimizedWrites` and
 //! `RequiresCustomProcessorFeatures` on every option — each answered for the engine, the
 //! engine version and the instance class the record itself names, and each a definite boolean
 //! rather than an absence a client cannot read.
@@ -124,7 +127,8 @@ struct EngineRow {
     /// RDS for MariaDB, RDS for Microsoft SQL Server, RDS for MySQL and RDS for PostgreSQL.
     rds_proxy: bool,
     /// Whether this engine's storage is managed by its CLUSTER, so its versions carry the
-    /// two binary-log elements.
+    /// two binary-log elements — the Aurora editions, and the graph engine of a sibling
+    /// control plane, whose instances are members of a cluster that owns their storage.
     cluster_engine: bool,
 }
 
@@ -183,7 +187,10 @@ const ENGINES: &[EngineRow] = &[
         case: "the graph engine of a sibling control plane",
         engine: "neptune",
         rds_proxy: false,
-        cluster_engine: false,
+        // Its instances are members of a cluster that owns their storage, so its records
+        // carry the two binary-log elements — both unsupported, since its server keeps no
+        // binary log.
+        cluster_engine: true,
     },
 ];
 
@@ -254,14 +261,15 @@ struct BinlogRow {
     ///
     /// Source: "Setting up Aurora MySQL enhanced binary log", which publishes the enhanced
     /// binary log from Aurora MySQL version 3.03.1; a change-data-capture stream is read off
-    /// that same log, and an Aurora PostgreSQL version has no binary log at all.
+    /// that same log, and neither an Aurora PostgreSQL version nor a release of the graph
+    /// engine has a binary log at all.
     offered: bool,
 }
 
 /// The release dimension of the two binary-log capabilities: a release of the line that
 /// predates them, the first published release of the line that offers them, a later release
-/// of that line, and an engine of the other Aurora edition, which offers neither at any
-/// release.
+/// of that line, an engine of the other Aurora edition, which offers neither at any release,
+/// and two releases of the graph engine, whose cluster keeps no binary log at all.
 const BINLOG_RELEASES: &[BinlogRow] = &[
     BinlogRow {
         case: "an Aurora MySQL 5.7 release, which predates the capability",
@@ -293,6 +301,18 @@ const BINLOG_RELEASES: &[BinlogRow] = &[
         version: "17.9",
         offered: false,
     },
+    BinlogRow {
+        case: "the oldest release of the graph engine, whose server keeps no binary log",
+        engine: "neptune",
+        version: "1.1.1.0",
+        offered: false,
+    },
+    BinlogRow {
+        case: "the current release of the graph engine",
+        engine: "neptune",
+        version: "1.4.8.0",
+        offered: false,
+    },
 ];
 
 /// A cluster engine's version reports the binary-log capabilities of its own release.
@@ -309,6 +329,60 @@ async fn a_cluster_engine_version_reports_the_binary_log_capabilities_of_its_rel
             assert_element(&case, record, "SupportsChangeDataCaptureStreams", expected);
         }
     }
+}
+
+/// The engine whose own published numbering states the LINE a release belongs to, so each
+/// upgrade target of one of its records carries that line and the release within it.
+const GRAPH_ENGINE: &str = "neptune";
+
+/// The two upgrade capabilities an upgrade target of that engine reports, and what each of
+/// them reports.
+///
+/// Sources: that control plane upgrades a cluster IN PLACE and restores a snapshot on the
+/// version the snapshot holds, so no target is reached by upgrading a snapshot; and a global
+/// database of it is upgraded cluster by cluster, so no target is reached by one upgrade of the
+/// global database.
+const GRAPH_TARGET_FLAGS: [(&str, &str); 2] = [
+    ("SupportsSnapshotUpgrade", "false"),
+    ("SupportsGlobalMinorVersionUpgrade", "false"),
+];
+
+/// Every upgrade target of a graph-engine record states the TARGET's own release: the line it
+/// belongs to and the release within that line, which recompose into the version the target
+/// names, plus the two upgrade capabilities of reaching it.
+#[tokio::test]
+async fn an_upgrade_target_of_the_graph_engine_states_its_own_release() {
+    let router = emulator();
+
+    // Every release the engine publishes, and every target of each of them, rather than one
+    // row: the elements are the TARGET's own, so each of them is read back against the
+    // version that target names.
+    let records = engine_versions(&router, GRAPH_ENGINE, GRAPH_ENGINE, None).await;
+    let mut targets_seen = 0usize;
+    for record in &records {
+        let version = text(record, "EngineVersion");
+        for target in subtrees(record, "UpgradeTarget") {
+            targets_seen += 1;
+            let target_version = text(&target, "EngineVersion");
+            let case = format!("{GRAPH_ENGINE} {version} -> {target_version}");
+            let major = text(&target, "MajorEngineVersion");
+            let minor = text(&target, "MinorEngineVersion");
+            assert_eq!(
+                format!("{major}.{minor}"),
+                target_version,
+                "case {case:?}: the two version components are the two halves of the \
+                 target's own version, got {major:?} and {minor:?} in {target}"
+            );
+            for (element, expected) in GRAPH_TARGET_FLAGS {
+                assert_element(&case, &target, element, expected);
+            }
+        }
+    }
+    assert!(
+        targets_seen > 0,
+        "case \"the graph engine\": its catalogue publishes upgrade paths, so the report must \
+         carry upgrade targets to read, got none in {records:?}"
+    );
 }
 
 /// One orderable combination and the optimization elements it reports.

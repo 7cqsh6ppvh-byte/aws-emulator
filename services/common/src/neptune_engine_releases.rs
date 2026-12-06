@@ -14,6 +14,12 @@
 /// The build of a release that has not been patched since it shipped: its first.
 pub const FIRST_BUILD: &str = "R1";
 
+/// The engine this module is about, as `Engine` spells it: the graph engine of the Amazon
+/// Neptune control plane, which is one of the engines the shared `rds` Query front door
+/// answers for. It is not a value the Amazon RDS model's own `Engine` member lists, so every
+/// reader of it names this one constant rather than its own copy of the word.
+pub const ENGINE: &str = "neptune";
+
 /// The build the engine publishes for a version whose current release is NOT its first.
 ///
 /// Source: the engine's published engine releases, which name a release `<version>.R<build>`
@@ -60,6 +66,30 @@ fn is_an_engine_version(value: &str) -> bool {
         && parts
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The published LINE `engine_version` belongs to and the RELEASE within that line — the
+/// `("1.4", "8.0")` of `1.4.8.0` — or `None` for a value this engine does not write a version
+/// as.
+///
+/// The engine writes a version as four numeric parts and publishes the FIRST TWO of them as
+/// that version's major version, which is what every `MajorEngineVersion` of this engine's
+/// own catalogue names (`neptune1.4` is the DB parameter group family of the `1.4` line), so
+/// the two halves of the string are the line and the release within it. One reading, for every
+/// report that states either half of a version of this engine.
+pub fn version_line_and_release(engine_version: &str) -> Option<(&str, &str)> {
+    if !is_an_engine_version(engine_version) {
+        return None;
+    }
+    let mut parts = engine_version.splitn(3, '.');
+    let (Some(first), Some(second), Some(release)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    // The line is the first two parts as the version itself writes them, taken from the
+    // version string rather than rebuilt, so the two halves cannot be spelled differently.
+    let line = engine_version.get(..first.len() + 1 + second.len())?;
+    Some((line, release))
 }
 
 #[cfg(test)]
@@ -117,6 +147,33 @@ mod tests {
                 build_of(&version.to_ascii_uppercase()),
                 *expected,
                 "case {version:?}: a version's build does not depend on its case"
+            );
+        }
+    }
+
+    /// A version's two halves are the line it belongs to and the release within that line,
+    /// and a value written some other way names neither.
+    #[test]
+    fn a_version_names_its_own_line_and_the_release_within_it() {
+        // Rows differ along what the rule generalises over: a release of each published line,
+        // a release whose own numbers carry more than one digit, and the forms that are no
+        // version of this engine at all (three parts, five parts, a non-numeric part, empty).
+        let cases: &[(&str, Option<(&str, &str)>)] = &[
+            ("1.1.1.0", Some(("1.1", "1.0"))),
+            ("1.2.0.2", Some(("1.2", "0.2"))),
+            ("1.3.4.0", Some(("1.3", "4.0"))),
+            ("1.4.8.0", Some(("1.4", "8.0"))),
+            ("1.4.10.12", Some(("1.4", "10.12"))),
+            ("1.4.8", None),
+            ("1.4.8.0.R1", None),
+            ("1.4.x.0", None),
+            ("", None),
+        ];
+        for (version, expected) in cases {
+            let read = version_line_and_release(version);
+            assert_eq!(
+                read, *expected,
+                "case {version:?}: expected the line and release {expected:?}, got {read:?}"
             );
         }
     }

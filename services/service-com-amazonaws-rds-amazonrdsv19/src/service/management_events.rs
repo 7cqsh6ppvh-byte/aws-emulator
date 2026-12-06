@@ -30,7 +30,8 @@ use service_common::management_events::{
     AuditedResource, ManagementEventLog, RecordedSession, ServedApiCall,
 };
 use service_common::query_decimal_floats::DecimalFloatsOperation;
-use crate::service::recorded_response_members::CatalogElementsOperation;
+use service_common::rds_front_door_catalog_elements::DoorRecordState;
+use crate::service::recorded_response_members::{CatalogElementsOperation, DoorRecords};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries: this service's endpoint prefix
@@ -226,23 +227,33 @@ const fn mutates() -> CallKind {
 ///   the Data API HTTP endpoint flag (see
 ///   [`service_common::rds_front_door_catalog_elements`]). It is applied to EVERY operation
 ///   rather than to the reports that answer those records today, because what carries
-///   the elements is the RECORD, not the call that reports it.
+///   the elements is the RECORD, not the call that reports it. One element of a DB CLUSTER
+///   SNAPSHOT record is the size this service measured when the copy was taken, which no
+///   response member carries, so each operation is wrapped with the reader that seam asks for
+///   it through ([`super::recorded_response_members::DoorRecords`]).
 macro_rules! audited {
     (
-        $table:expr, $engine:expr,
+        $table:expr, $engine:expr, $records:expr,
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
     ) => {{
         $(
-            $table.serve_behind(
-                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                $kind(),
-                |operation, pre_dispatch| {
-                    DecimalFloatsOperation::new(
-                        CatalogElementsOperation::new(operation, pre_dispatch),
-                        pre_dispatch,
-                    )
-                },
-            );
+            {
+                let records = ::std::sync::Arc::clone($records);
+                $table.serve_behind(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                    $kind(),
+                    move |operation, pre_dispatch| {
+                        DecimalFloatsOperation::new(
+                            CatalogElementsOperation::with_state(
+                                operation,
+                                pre_dispatch,
+                                records,
+                            ),
+                            pre_dispatch,
+                        )
+                    },
+                );
+            }
         )*
     }};
 }
@@ -260,9 +271,12 @@ macro_rules! audited {
 /// resource.
 pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
     let recorder = Arc::new(RdsAudit::new(Arc::clone(engine)));
+    // The reader the response seam answers a record's state-held element from, built once over
+    // the same shared engine every operation below is constructed from.
+    let records: Arc<dyn DoorRecordState> = Arc::new(DoorRecords::new(Arc::clone(engine)));
     let mut table = AuditedTable::new(recorder, QUERY_ENVELOPE);
     audited!(
-        table, engine,
+        table, engine, &records,
         add_role_to_db_cluster::AddRoleToDBCluster => mutates,
         add_role_to_db_instance::AddRoleToDBInstance => mutates,
         add_source_identifier_to_subscription::AddSourceIdentifierToSubscription => mutates,

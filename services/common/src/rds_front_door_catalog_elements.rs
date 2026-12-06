@@ -12,14 +12,34 @@
 //! client addressed: the recorded wire of a catalog read carries `MinorEngineVersion`,
 //! `SupportsRDSProxy` and `SupportsCluster` on EVERY engine-version record — and
 //! `SupportsEnhancedBinlog` and `SupportsChangeDataCaptureStreams` beside them on a record of
-//! an engine whose storage a CLUSTER manages — `MajorEngineVersion`, `MinorEngineVersion` and
-//! `SupportsSnapshotUpgrade` on each upgrade target of a document-engine record, and
+//! an engine whose storage a CLUSTER manages — `MajorEngineVersion` and `MinorEngineVersion`
+//! on each upgrade target of a record of the two engines whose own control plane publishes the
+//! line a release belongs to, with `SupportsSnapshotUpgrade` beside them and
+//! `SupportsGlobalMinorVersionUpgrade` on the graph engine's, and
 //! `SupportsOptimizedReads`, `SupportsOptimizedWrites` and `RequiresCustomProcessorFeatures`
 //! on every orderable option — elements
 //! `smithy_query(query="shape",shape="DBEngineVersion,UpgradeTarget,OrderableDBInstanceOption")`
 //! finds in NONE of the three models. A client that branches on one of them reads absence
 //! where the door answers an explicit value, and cannot tell "this engine does not offer
 //! it" from "the service did not answer".
+//!
+//! The same gap is open on the door's DB CLUSTER record, which the recorded wire renders
+//! `DocdbAnalyticsEnabled` and `DBActivityStreamStatus` on, and on its DB CLUSTER SNAPSHOT
+//! record, which carries `FullSnapshotSizeInBytes` — three more names
+//! `smithy_query(query="shape",shape="DBCluster,DBClusterSnapshot")` finds in none of the
+//! three models:
+//!
+//! * the analytics flag says whether the cluster runs the analytics engine of the document
+//!   control plane, which no create or modify of this door offers a member to enable — so it
+//!   reports off on every cluster this door answers with
+//!   ([`CLUSTER_DOCDB_ANALYTICS_ENABLED`]), the same way the instance element below does;
+//! * the activity-stream element reports the state of the cluster's DATABASE ACTIVITY STREAM,
+//!   which the record already states under the one name a model declares
+//!   (`DBCluster$ActivityStreamStatus`, `stopped` for a cluster no stream was ever started
+//!   on), so it is read off the record rather than answered a second time;
+//! * the snapshot element reports the full size of the data the snapshot holds, which the
+//!   service that took it measured when the copy was taken and keeps on its own record of it
+//!   — a number no response member carries, so it is read through [`DoorRecordState`].
 //!
 //! The same gap is open on the door's DB INSTANCE record, which the recorded wire renders
 //! `HttpEndpointEnabled` on — a name
@@ -96,13 +116,22 @@
 //! service that reaches its output as a `&dyn SerializableStruct` instead wraps it with
 //! [`CatalogElementsRef`].
 //!
+//! One element is not on the record the response carries — the full size of a snapshot's data,
+//! which the service measured when the copy was taken — so a service whose records carry it
+//! passes a reader of its own store beside the operation
+//! ([`CatalogElementsOperation::with_state`], [`DoorRecordState`]).
+//!
 //! # What is NOT published here
 //!
 //! A member a view's model DOES declare stays with the handler that projects the record, and
-//! the elements the wire renders on the UPGRADE TARGETS of an engine this door answers from
-//! its own tables are not written: no recorded answer for them has been read back for those
-//! engines yet, and the report that carries them is the one that owns the question. The seam
-//! for them is this one, keyed on their own record ([`DoorRecord::UpgradeTarget`]).
+//! the elements the wire renders on the UPGRADE TARGETS of an engine whose release numbering
+//! does not state the LINE a release belongs to are not written: a target carries no
+//! `MajorEngineVersion` of its own to read the line off, this door's own engines each number
+//! their releases their own way, and no recorded answer for their targets has been read back —
+//! so the report that carries them is the one that owns the question. The seam for them is
+//! this one, keyed on their own record ([`DoorRecord::UpgradeTarget`]).
+
+use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeSerializer};
@@ -123,8 +152,10 @@ const FRONT_DOOR_NAMESPACE: &str = "com.amazonaws.rds";
 enum PublishedElement {
     /// A boolean capability flag.
     Flag(&'static Schema, bool),
-    /// A string-valued element (a version component).
+    /// A string-valued element (a version component, a resource's state).
     Text(&'static Schema, String),
+    /// A count of bytes.
+    Size(&'static Schema, i64),
 }
 
 impl PublishedElement {
@@ -133,6 +164,7 @@ impl PublishedElement {
         match self {
             Self::Flag(schema, value) => serializer.write_boolean(schema, *value),
             Self::Text(schema, value) => serializer.write_string(schema, value),
+            Self::Size(schema, value) => serializer.write_long(schema, *value),
         }
     }
 
@@ -140,7 +172,9 @@ impl PublishedElement {
     /// record already carries one.
     fn member_name(&self) -> Option<&'static str> {
         match self {
-            Self::Flag(schema, _) | Self::Text(schema, _) => schema.member_name(),
+            Self::Flag(schema, _) | Self::Text(schema, _) | Self::Size(schema, _) => {
+                schema.member_name()
+            }
         }
     }
 }
@@ -224,6 +258,13 @@ element_schema!(
     ShapeType::Boolean,
     2
 );
+element_schema!(
+    TARGET_GLOBAL_MINOR_VERSION_UPGRADE,
+    "UpgradeTarget",
+    "SupportsGlobalMinorVersionUpgrade",
+    ShapeType::Boolean,
+    3
+);
 
 // One orderable instance option.
 element_schema!(
@@ -246,6 +287,15 @@ element_schema!(
     "RequiresCustomProcessorFeatures",
     ShapeType::Boolean,
     2
+);
+
+// One DB cluster snapshot.
+element_schema!(
+    SNAPSHOT_FULL_SIZE_IN_BYTES,
+    "DBClusterSnapshot",
+    "FullSnapshotSizeInBytes",
+    ShapeType::Long,
+    0
 );
 
 // One DB instance.
@@ -346,6 +396,28 @@ impl RecordScope {
     }
 }
 
+/// What a record of this door reports that is kept by the SERVICE rather than written on the
+/// record.
+///
+/// One element this door publishes is a number the response carries nowhere: the full size of
+/// the data a DB CLUSTER SNAPSHOT holds, which the service that took the snapshot measured
+/// when the copy was taken and keeps on its own record of it. The elements are published at
+/// the serialize seam, which sees the response alone, so a service that answers with such a
+/// record hands this door one reader of its own store
+/// ([`CatalogElementsOperation::with_state`]); a service that hands it none publishes the
+/// elements that are read off the record and leaves this one absent, rather than reporting a
+/// size nothing measured.
+pub trait DoorRecordState: Send + Sync + 'static {
+    /// `FullSnapshotSizeInBytes` of the DB cluster snapshot named by `snapshot_arn`: the full
+    /// size, in bytes, of the data that snapshot holds, or `None` for an ARN this service
+    /// keeps no snapshot record for.
+    ///
+    /// Addressed by ARN because that is what the record itself names the snapshot by across
+    /// every region a service keeps records in; an identifier alone is unique only within one
+    /// of them.
+    fn snapshot_full_size_in_bytes(&self, snapshot_arn: &str) -> Option<i64>;
+}
+
 /// A record this front door publishes elements of its own on: one of its published catalogs,
 /// one DB instance, or one DB cluster.
 ///
@@ -359,6 +431,8 @@ enum DoorRecord {
     UpgradeTarget,
     /// `OrderableDBInstanceOption` — one orderable (version, class, storage type).
     OrderableOption,
+    /// `DBClusterSnapshot` — one DB cluster snapshot, whatever operation answers with it.
+    DbClusterSnapshot,
     /// `DBInstance` — one DB instance, whatever operation answers with it.
     DbInstance,
     /// `DBCluster` — one DB cluster, whatever operation answers with it.
@@ -372,6 +446,7 @@ impl DoorRecord {
             "DBEngineVersion" => Some(Self::EngineVersion),
             "UpgradeTarget" => Some(Self::UpgradeTarget),
             "OrderableDBInstanceOption" => Some(Self::OrderableOption),
+            "DBClusterSnapshot" => Some(Self::DbClusterSnapshot),
             "DBInstance" => Some(Self::DbInstance),
             "DBCluster" => Some(Self::DbCluster),
             _ => None,
@@ -398,17 +473,32 @@ impl DoorRecord {
     /// ([`INSTANCE_HTTP_ENDPOINT_ENABLED`]), which no member of the record narrows, so every
     /// instance of every engine carries it. A DB CLUSTER record is answered the same way for
     /// its two capability flags, and from the cluster's OWN stream state for the third — which
-    /// only the record a cluster READ answers with carries (see this module's header).
+    /// only the record a cluster READ answers with carries (see this module's header). A DB
+    /// CLUSTER SNAPSHOT record is answered from the resource itself too: the size the service
+    /// that took the snapshot measured when the copy was taken ([`DoorRecordState`]), so a
+    /// snapshot this service keeps no record of carries that one element nowhere rather than a
+    /// size nothing measured.
     fn published_elements(
         self,
         identity: &RecordIdentity,
         scope: RecordScope,
+        state: Option<&dyn DoorRecordState>,
     ) -> Vec<PublishedElement> {
         if self == Self::DbInstance {
             return vec![PublishedElement::Flag(
                 &INSTANCE_HTTP_ENDPOINT,
                 INSTANCE_HTTP_ENDPOINT_ENABLED,
             )];
+        }
+        if self == Self::DbClusterSnapshot {
+            let size = identity
+                .db_cluster_snapshot_arn
+                .as_deref()
+                .zip(state)
+                .and_then(|(arn, state)| state.snapshot_full_size_in_bytes(arn));
+            return size
+                .map(|size| vec![PublishedElement::Size(&SNAPSHOT_FULL_SIZE_IN_BYTES, size)])
+                .unwrap_or_default();
         }
         if self == Self::DbCluster {
             let mut published = vec![
@@ -446,15 +536,16 @@ impl DoorRecord {
                     version,
                     identity.major_engine_version.as_deref(),
                 ),
-                // An upgrade target of such a record: see this module's header.
-                Self::UpgradeTarget => Vec::new(),
+                // An upgrade target of such a record: the version components of the TARGET's
+                // own release, and the two upgrade capabilities of reaching it.
+                Self::UpgradeTarget => front_door_target_elements(engine, version),
                 Self::OrderableOption => front_door_option_elements(
                     engine,
                     version,
                     identity.db_instance_class.as_deref(),
                 ),
-                // Answered above, where a DB instance record leaves this function.
-                Self::DbInstance | Self::DbCluster => Vec::new(),
+                // Answered above, where a record of a resource leaves this function.
+                Self::DbInstance | Self::DbCluster | Self::DbClusterSnapshot => Vec::new(),
             };
         };
         match self {
@@ -495,8 +586,8 @@ impl DoorRecord {
                     catalog.options.requires_custom_processor_features,
                 ),
             ],
-            // Answered above, where a DB instance record leaves this function.
-            Self::DbInstance | Self::DbCluster => Vec::new(),
+            // Answered above, where a record of a resource leaves this function.
+            Self::DbInstance | Self::DbCluster | Self::DbClusterSnapshot => Vec::new(),
         }
     }
 }
@@ -563,7 +654,7 @@ fn front_door_version_elements(
         &VERSION_CLUSTER,
         is_deployed_as_a_cluster(engine),
     ));
-    if publishes_a_binary_log(engine) {
+    if storage_is_managed_by_a_cluster(engine) {
         published.push(PublishedElement::Flag(
             &VERSION_ENHANCED_BINLOG,
             offers_enhanced_binlog(engine, version),
@@ -575,6 +666,54 @@ fn front_door_version_elements(
     }
     published
 }
+
+/// The elements an UPGRADE TARGET of a record of such an engine carries: the two version
+/// components of the TARGET's own release, and the two upgrade capabilities of reaching it.
+///
+/// A target names the engine and the version it is a target OF and nothing else of the
+/// release, so the line that release belongs to is read from the control plane that publishes
+/// the engine's release numbering — the GRAPH engine of a sibling control plane
+/// ([`crate::neptune_engine_releases::version_line_and_release`]), whose version IS its line
+/// plus its release. Every other engine of this door numbers its releases its own way and
+/// publishes the line only on the engine-version record (`MajorEngineVersion`, which an
+/// upgrade target carries no member for), so a target of one carries none of these elements
+/// rather than a line guessed from the version text.
+fn front_door_target_elements(engine: &str, version: &str) -> Vec<PublishedElement> {
+    if !engine.eq_ignore_ascii_case(crate::neptune_engine_releases::ENGINE) {
+        return Vec::new();
+    }
+    let Some((line, release)) = crate::neptune_engine_releases::version_line_and_release(version)
+    else {
+        return Vec::new();
+    };
+    vec![
+        PublishedElement::Text(&TARGET_MAJOR, line.to_string()),
+        PublishedElement::Text(&TARGET_MINOR, release.to_string()),
+        PublishedElement::Flag(&TARGET_SNAPSHOT_UPGRADE, GRAPH_ENGINE_UPGRADES_A_SNAPSHOT),
+        PublishedElement::Flag(
+            &TARGET_GLOBAL_MINOR_VERSION_UPGRADE,
+            GRAPH_ENGINE_UPGRADES_A_GLOBAL_DATABASE_IN_ONE_REQUEST,
+        ),
+    ]
+}
+
+/// Whether an upgrade target of the graph engine reports that a SNAPSHOT can be upgraded
+/// straight to it (`SupportsSnapshotUpgrade`).
+///
+/// That control plane upgrades a cluster IN PLACE — `ModifyDBCluster$EngineVersion` with
+/// `AllowMajorVersionUpgrade` is the step it publishes — and its restore brings a snapshot
+/// back on the version the snapshot holds, so no target of it is reached by upgrading a
+/// snapshot. The document engine of the other sibling control plane states the same of every
+/// one of its targets ([`crate::docdb_engine_catalog::VERSION_CAPABILITIES`]).
+const GRAPH_ENGINE_UPGRADES_A_SNAPSHOT: bool = false;
+
+/// Whether an upgrade target of the graph engine reports that a GLOBAL DATABASE's clusters can
+/// be moved to it in one request (`SupportsGlobalMinorVersionUpgrade`).
+///
+/// A global database of that control plane is upgraded cluster by cluster — its secondary
+/// clusters are detached, the primary is upgraded and the secondaries are created again — so
+/// no target of it is reached by one upgrade of the global database itself.
+const GRAPH_ENGINE_UPGRADES_A_GLOBAL_DATABASE_IN_ONE_REQUEST: bool = false;
 
 /// The elements an ORDERABLE OPTION of such an engine carries: the two optimizations of the
 /// combination, and whether an order of it must supply processor features.
@@ -678,15 +817,30 @@ pub fn is_deployed_as_a_cluster(engine: &str) -> bool {
 /// server is MySQL is Aurora MySQL.
 const BINARY_LOG_ENGINE: &str = "aurora-mysql";
 
-/// The other Aurora edition, whose server keeps no binary log: its records carry the two
-/// binary-log elements too (the door writes them for every Aurora engine version), with both
-/// unsupported.
-const OTHER_CLUSTER_ENGINE: &str = "aurora-postgresql";
+/// The engines of this door whose storage a CLUSTER manages, as `Engine` spells them: both
+/// Aurora editions, and the GRAPH engine of the sibling control plane this door answers for
+/// ([`crate::neptune_engine_releases::ENGINE`]), whose instances are likewise members of a
+/// cluster that owns their storage.
+///
+/// A record of any of them carries the two binary-log elements, whatever its own server
+/// keeps: the door renders them on a record of a cluster-managed engine and reports them
+/// UNSUPPORTED where that engine keeps no binary log to enhance or to read a stream off —
+/// which is what a record of the engines whose server is not MySQL carries. The document
+/// engine of the other sibling control plane is answered from its own catalog
+/// ([`published_catalog`]) and so never reaches this list.
+const CLUSTER_MANAGED_STORAGE_ENGINES: [&str; 3] = [
+    BINARY_LOG_ENGINE,
+    "aurora-postgresql",
+    crate::neptune_engine_releases::ENGINE,
+];
 
 /// Whether a record of `engine` carries the two binary-log elements at all: an engine whose
-/// storage a CLUSTER manages, which is where the recorded wire renders them.
-fn publishes_a_binary_log(engine: &str) -> bool {
-    engine.eq_ignore_ascii_case(BINARY_LOG_ENGINE) || engine.eq_ignore_ascii_case(OTHER_CLUSTER_ENGINE)
+/// storage a CLUSTER manages ([`CLUSTER_MANAGED_STORAGE_ENGINES`]), which is where the
+/// recorded wire renders them.
+fn storage_is_managed_by_a_cluster(engine: &str) -> bool {
+    CLUSTER_MANAGED_STORAGE_ENGINES
+        .iter()
+        .any(|named| engine.eq_ignore_ascii_case(named))
 }
 
 /// The first Aurora MySQL version that publishes the ENHANCED BINARY LOG ("Setting up Aurora
@@ -698,7 +852,8 @@ const FIRST_ENHANCED_BINLOG_VERSION: &str = "8.0.mysql_aurora.3.03.1";
 /// (`SupportsEnhancedBinlog`).
 ///
 /// A binary log is a MySQL mechanism, so the capability is Aurora MySQL's alone — an Aurora
-/// PostgreSQL version has no binary log to enhance — and it is the VERSION's: Aurora
+/// PostgreSQL version has no binary log to enhance, and neither has a version of the graph
+/// engine of the sibling control plane — and it is the VERSION's: Aurora
 /// publishes it from [`FIRST_ENHANCED_BINLOG_VERSION`], so an earlier build of the same
 /// engine reports it unsupported rather than inheriting it from a later one.
 #[must_use]
@@ -836,15 +991,17 @@ pub fn instance_class_has_local_nvme_storage(name: &str) -> bool {
 }
 
 /// What a record says about ITSELF, read off the members it writes: which engine it is a
-/// record of, which release of it, the line that release belongs to and — for an orderable
-/// option — the DB instance class it is an option of.
+/// record of, which release of it, the line that release belongs to, and — for a record of
+/// one resource — the DB instance class it is an option of, the state of its activity stream
+/// or the snapshot it is a record of.
 ///
 /// Each is a modelled member of the record that carries it (`Engine`, `EngineVersion` on all
-/// three; `MajorEngineVersion` on an engine-version record of the view whose model declares
-/// it; `DBInstanceClass` on an option), so the elements this module adds are answered from
-/// the record's own content rather than from the request that asked for it — one report
-/// carries records of several engines, versions and classes, and a record is projected the
-/// same way whichever call reports it.
+/// three catalog records; `MajorEngineVersion` on an engine-version record of the view whose
+/// model declares it; `DBInstanceClass` on an option; `ActivityStreamStatus` on a DB cluster;
+/// `DBClusterSnapshotArn` on a DB cluster snapshot), so the elements this module adds
+/// are answered from the record's own content rather than from the request that asked for it —
+/// one report carries records of several engines, versions and classes, and a record is
+/// projected the same way whichever call reports it.
 #[derive(Debug, Default)]
 struct RecordIdentity {
     /// `Engine`.
@@ -858,6 +1015,9 @@ struct RecordIdentity {
     /// `ActivityStreamStatus`, the state of the record's own database activity stream, which
     /// only a cluster record of the view that models the stream carries.
     activity_stream_status: Option<String>,
+    /// `DBClusterSnapshotArn`, which only a DB cluster snapshot carries: the snapshot whose
+    /// measured size the door reads ([`DoorRecordState`]).
+    db_cluster_snapshot_arn: Option<String>,
     /// The names of the members the record itself wrote, out of the ones this module can
     /// publish ([`PUBLISHED_ELEMENTS`]) — what says an element is already the record's own.
     /// Only those names are kept: a record writes dozens of members and a handful of them are
@@ -868,7 +1028,7 @@ struct RecordIdentity {
 /// Every element schema this module can write, which is the whole set the name guard has to
 /// recognise on a record — the guard reads the names off these schemas rather than restating
 /// them, so an element added above cannot escape it.
-const PUBLISHED_ELEMENTS: [&Schema; 15] = [
+const PUBLISHED_ELEMENTS: [&Schema; 17] = [
     &VERSION_MINOR,
     &VERSION_RDS_PROXY,
     &VERSION_CLUSTER,
@@ -877,6 +1037,7 @@ const PUBLISHED_ELEMENTS: [&Schema; 15] = [
     &TARGET_MAJOR,
     &TARGET_MINOR,
     &TARGET_SNAPSHOT_UPGRADE,
+    &TARGET_GLOBAL_MINOR_VERSION_UPGRADE,
     &OPTION_OPTIMIZED_READS,
     &OPTION_OPTIMIZED_WRITES,
     &OPTION_CUSTOM_PROCESSOR_FEATURES,
@@ -884,6 +1045,7 @@ const PUBLISHED_ELEMENTS: [&Schema; 15] = [
     &CLUSTER_DOCDB_ANALYTICS,
     &CLUSTER_CUSTOM_DATA_GROUP,
     &CLUSTER_ACTIVITY_STREAM_STATUS,
+    &SNAPSHOT_FULL_SIZE_IN_BYTES,
 ];
 
 impl RecordIdentity {
@@ -896,6 +1058,9 @@ impl RecordIdentity {
             Some("MajorEngineVersion") => self.major_engine_version = Some(value.to_string()),
             Some("DBInstanceClass") => self.db_instance_class = Some(value.to_string()),
             Some("ActivityStreamStatus") => self.activity_stream_status = Some(value.to_string()),
+            Some("DBClusterSnapshotArn") => {
+                self.db_cluster_snapshot_arn = Some(value.to_string());
+            }
             _ => {}
         }
         self.note_written(schema);
@@ -936,22 +1101,29 @@ pub struct CatalogElements<T> {
     /// The schema of that output's own shape, which is what says whether the output IS one of
     /// the records this door publishes elements on.
     schema: &'static Schema,
+    /// The reader of the serving service's own store, for the one element a record carries
+    /// that the response does not ([`DoorRecordState`]); `None` for a service that hands the
+    /// door none.
+    state: Option<Arc<dyn DoorRecordState>>,
 }
 
 impl<T: SerializableStruct> SerializableStruct for CatalogElements<T> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        let state = self.state.as_deref();
         let scope = RecordScope::of(self.schema);
         match DoorRecord::of(self.schema) {
             Some(record) => PublishedDoorRecord {
                 record,
                 inner: &self.output,
                 scope,
+                state,
             }
             .serialize_members(s),
             None => self.output.serialize_members(&mut CatalogSerializer {
                 inner: s,
                 noting: None,
                 scope,
+                state,
             }),
         }
     }
@@ -972,24 +1144,31 @@ impl SerializableStruct for CatalogElementsRef<'_> {
         ScopedStruct {
             inner: self.0,
             scope: RecordScope::Answer,
+            state: None,
         }
         .serialize_members(s)
     }
 }
 
 /// One borrowed structure nested under a wrapped output, serialized with the same rule and
-/// with the scope of the output it is part of.
-struct ScopedStruct<'a> {
+/// with the scope of the output it is part of, carrying the store reader down with it so a
+/// record nested under the output reaches it too.
+struct ScopedStruct<'a, 's> {
+    /// The structure as the handler built it.
     inner: &'a dyn SerializableStruct,
+    /// Which answer of this door the structure is part of.
     scope: RecordScope,
+    /// The store reader, as [`CatalogElements`] holds it.
+    state: Option<&'s dyn DoorRecordState>,
 }
 
-impl SerializableStruct for ScopedStruct<'_> {
+impl SerializableStruct for ScopedStruct<'_, '_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         self.inner.serialize_members(&mut CatalogSerializer {
             inner: s,
             noting: None,
             scope: self.scope,
+            state: self.state,
         })
     }
 }
@@ -1000,16 +1179,18 @@ impl SerializableStruct for ScopedStruct<'_> {
 ///
 /// The record's `Engine`, `EngineVersion` and activity-stream state are read as the record
 /// writes them, so the added elements are a function of the record itself.
-struct PublishedDoorRecord<'a> {
+struct PublishedDoorRecord<'a, 's> {
     /// Which record this is.
     record: DoorRecord,
     /// The record as the handler built it.
     inner: &'a dyn SerializableStruct,
     /// Which answer of this door the record is part of.
     scope: RecordScope,
+    /// The store reader, for the one element that is not read off the record.
+    state: Option<&'s dyn DoorRecordState>,
 }
 
-impl SerializableStruct for PublishedDoorRecord<'_> {
+impl SerializableStruct for PublishedDoorRecord<'_, '_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
         let mut identity = RecordIdentity::default();
         {
@@ -1017,10 +1198,14 @@ impl SerializableStruct for PublishedDoorRecord<'_> {
                 inner: &mut *s,
                 noting: Some(&mut identity),
                 scope: self.scope,
+                state: self.state,
             };
             self.inner.serialize_members(&mut noting)?;
         }
-        for element in self.record.published_elements(&identity, self.scope) {
+        for element in self
+            .record
+            .published_elements(&identity, self.scope, self.state)
+        {
             if identity.already_wrote(element.member_name()) {
                 continue;
             }
@@ -1033,21 +1218,24 @@ impl SerializableStruct for PublishedDoorRecord<'_> {
 /// The serializer a wrapped output is walked with: every call is forwarded to the codec's
 /// own serializer unchanged, except a STRUCTURE, which is re-entered — as a published
 /// catalog record when its shape is one, and as a plain pass-through otherwise.
-struct CatalogSerializer<'a, 'n> {
+struct CatalogSerializer<'a, 'n, 's> {
     inner: &'a mut dyn ShapeSerializer,
     /// Where the members written at THIS level are noted, while the level is a catalog
     /// record's own; `None` everywhere else, so a nested list or structure notes nothing.
     noting: Option<&'n mut RecordIdentity>,
     /// Which answer of this door the records written through this serializer are part of.
     scope: RecordScope,
+    /// The store reader, carried down every level so a record at any depth reaches it.
+    state: Option<&'s dyn DoorRecordState>,
 }
 
-impl ShapeSerializer for CatalogSerializer<'_, '_> {
+impl ShapeSerializer for CatalogSerializer<'_, '_, '_> {
     fn write_struct(
         &mut self,
         schema: &Schema,
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
+        let state = self.state;
         match DoorRecord::of(schema) {
             Some(record) => self.inner.write_struct(
                 schema,
@@ -1055,6 +1243,7 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
                     record,
                     inner: value,
                     scope: self.scope,
+                    state,
                 },
             ),
             None => self.inner.write_struct(
@@ -1062,6 +1251,7 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
                 &ScopedStruct {
                     inner: value,
                     scope: self.scope,
+                    state,
                 },
             ),
         }
@@ -1072,12 +1262,14 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         schema: &Schema,
         write_elements: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
+        let state = self.state;
         let scope = self.scope;
         self.inner.write_list(schema, &|inner| {
             write_elements(&mut CatalogSerializer {
                 inner,
                 noting: None,
                 scope,
+                state,
             })
         })
     }
@@ -1087,12 +1279,14 @@ impl ShapeSerializer for CatalogSerializer<'_, '_> {
         schema: &Schema,
         write_entries: &dyn Fn(&mut dyn ShapeSerializer) -> Result<(), SerdeError>,
     ) -> Result<(), SerdeError> {
+        let state = self.state;
         let scope = self.scope;
         self.inner.write_map(schema, &|inner| {
             write_entries(&mut CatalogSerializer {
                 inner,
                 noting: None,
                 scope,
+                state,
             })
         })
     }
@@ -1179,6 +1373,9 @@ pub struct CatalogElementsOperation<O> {
     /// The protocol envelope the framework renders a pre-dispatch failure of this operation
     /// in — the same value the generated shim passes.
     pre_dispatch: PreDispatchProtocol<'static>,
+    /// The reader of the serving service's own store, for the one element a record carries
+    /// that the response does not ([`DoorRecordState`]).
+    state: Option<Arc<dyn DoorRecordState>>,
 }
 
 impl<O> CatalogElementsOperation<O> {
@@ -1188,6 +1385,21 @@ impl<O> CatalogElementsOperation<O> {
         Self {
             operation,
             pre_dispatch,
+            state: None,
+        }
+    }
+
+    /// The same, with the reader the serving service answers the one element that is not on
+    /// the record from ([`DoorRecordState`]).
+    pub fn with_state(
+        operation: O,
+        pre_dispatch: PreDispatchProtocol<'static>,
+        state: Arc<dyn DoorRecordState>,
+    ) -> Self {
+        Self {
+            operation,
+            pre_dispatch,
+            state: Some(state),
         }
     }
 }
@@ -1214,6 +1426,7 @@ impl<O: Operation> Operation for CatalogElementsOperation<O> {
             .map(|output| CatalogElements {
                 output,
                 schema: O::OUTPUT_SCHEMA,
+                state: self.state.clone(),
             })
     }
 }
@@ -1249,8 +1462,8 @@ mod tests {
         instance_class_family, instance_class_has_local_nvme_storage, instance_class_purpose,
         is_deployed_as_a_cluster, minor_release, offers_change_data_capture_streams,
         offers_enhanced_binlog, offers_optimized_reads, offers_optimized_writes,
-        offers_rds_proxy, DoorRecord, PublishedElement, RecordIdentity, RecordScope,
-        ACTIVITY_STREAM_STOPPED,
+        offers_rds_proxy, storage_is_managed_by_a_cluster, DoorRecord, PublishedElement,
+        RecordIdentity, RecordScope, ACTIVITY_STREAM_STOPPED,
     };
 
     /// The elements `record` publishes for a record that wrote `written` and reports
@@ -1270,7 +1483,7 @@ mod tests {
             identity.written.insert(name);
         }
         record
-            .published_elements(&identity, scope)
+            .published_elements(&identity, scope, None)
             .into_iter()
             .filter(|element| !identity.already_wrote(element.member_name()))
             .map(|element| {
@@ -1278,6 +1491,7 @@ mod tests {
                 let text = match &element {
                     PublishedElement::Flag(_, value) => value.to_string(),
                     PublishedElement::Text(_, value) => value.clone(),
+                    PublishedElement::Size(_, value) => value.to_string(),
                 };
                 (name, text)
             })
@@ -1533,6 +1747,12 @@ mod tests {
                 false,
             ),
             (
+                "a release of the graph engine, whose cluster keeps no binary log",
+                "neptune",
+                "1.4.8.0",
+                false,
+            ),
+            (
                 "an engine whose DB instance owns its storage",
                 "mysql",
                 "8.0.39",
@@ -1549,6 +1769,33 @@ mod tests {
                 offers_change_data_capture_streams(engine, version),
                 expected,
                 "case {case:?}: a change-data-capture stream is read off that same log"
+            );
+        }
+    }
+
+    /// Which engines' records carry the two binary-log elements at all: the ones whose
+    /// storage a CLUSTER manages, whatever their own server keeps.
+    #[test]
+    fn the_binary_log_elements_are_published_on_a_cluster_managed_engine() {
+        // Rows differ along what the rule generalises over: the cluster engine whose server
+        // keeps a binary log, the one whose server does not, the cluster engine of a sibling
+        // control plane, and engines whose DB instance owns its storage.
+        for (case, engine, published) in [
+            ("Aurora MySQL", "aurora-mysql", true),
+            ("Aurora PostgreSQL", "aurora-postgresql", true),
+            ("the graph engine", "neptune", true),
+            ("the graph engine, however spelled", "NEPTUNE", true),
+            ("RDS for MySQL", "mysql", false),
+            ("RDS for PostgreSQL", "postgres", false),
+            ("RDS for Oracle", "oracle-se2", false),
+            ("a Microsoft SQL Server edition", "sqlserver-se", false),
+            ("RDS Custom for SQL Server", "custom-sqlserver-ee", false),
+        ] {
+            assert_eq!(
+                storage_is_managed_by_a_cluster(engine),
+                published,
+                "case {case:?}: expected the binary-log elements to be published {published} \
+                 for {engine}"
             );
         }
     }

@@ -893,6 +893,28 @@ impl DbSnapshotRecord {
 }
 
 impl ComAmazonawsRdsAmazonrdsv19State {
+    /// The full size, in BYTES, of the data the DB cluster snapshot `snapshot_arn` names
+    /// holds, or `None` for an ARN this store keeps no cluster snapshot for.
+    ///
+    /// The number this store already measured where the copy was taken
+    /// ([`DbClusterSnapshotRecord::data_bytes`]), read back rather than measured again: the
+    /// copy never changes after the snapshot was taken. It is what the front door publishes as
+    /// `FullSnapshotSizeInBytes` on a snapshot record — a member no view of this door models,
+    /// so the element is written at the shared serialize seam, which addresses the snapshot by
+    /// the ARN the record itself carries
+    /// (`::service_common::rds_front_door_catalog_elements::DoorRecordState`).
+    ///
+    /// The ARN's own region field is what the lookup goes to ([`arn_region`]), so the answer
+    /// is the size of the snapshot that record is OF rather than of a same-named snapshot in
+    /// another region, and the work is bounded by one region's snapshot quota.
+    pub fn cluster_snapshot_data_bytes(&self, snapshot_arn: &str) -> Option<i64> {
+        let region = arn_region(snapshot_arn)?;
+        self.cluster_snapshots_in(region)
+            .into_iter()
+            .find(|record| record.arn() == snapshot_arn)
+            .map(|record| record.data_bytes)
+    }
+
     /// Whether this store already holds a DB cluster snapshot under `key` in `region` —
     /// what every operation that MINTS one is held to, since a second snapshot under one
     /// identifier would overwrite the cluster state the first one holds.

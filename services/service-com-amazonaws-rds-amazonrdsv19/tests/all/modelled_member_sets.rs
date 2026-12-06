@@ -15,16 +15,18 @@
 //! Those names are therefore asserted in BOTH directions here: present on a record the door
 //! publishes them on, and absent on a record it does not — the two binary-log elements on an
 //! engine whose storage a CLUSTER manages and on no other, and the upgrade-target elements on
-//! a record of the engine whose own control plane publishes the capability catalog they are
-//! read from. A name no projection publishes at all stays absent everywhere.
+//! a record of an engine whose own control plane publishes the line a release belongs to.
+//! A name no projection publishes at all stays absent everywhere.
 //!
-//! The DB CLUSTER and DB INSTANCE records are the projections of a stored resource the door
-//! publishes such an element on: the Data API HTTP endpoint flag on an instance, which no
-//! model of the door declares on the instance shape and the recorded wire renders on every
-//! instance envelope; and on a cluster the analytics flag the recorded wire renders on every
-//! cluster envelope beside the activity-stream state it renders on the record a cluster READ
-//! reports and on no other answer. Each is asserted here in both directions; what the
-//! instance's flag reports is pinned by `db_instance_data_api_endpoint_element.rs`.
+//! The DB CLUSTER, DB CLUSTER SNAPSHOT and DB INSTANCE records are the projections of a stored
+//! resource the door publishes such an element on: the Data API HTTP endpoint flag on an
+//! instance, which no model of the door declares on the instance shape and the recorded wire
+//! renders on every instance envelope; on a cluster the analytics flag the recorded wire
+//! renders on every cluster envelope beside the activity-stream state it renders on the record
+//! a cluster READ reports and on no other answer; and on a snapshot the full size of the data
+//! it holds. Each is asserted here in both directions; what the instance's flag reports is
+//! pinned by `db_instance_data_api_endpoint_element.rs` and what the cluster's and the
+//! snapshot's report by `front_door_resource_record_elements.rs`.
 //!
 //! The table spans what that rule generalises over: the six shapes whose declared member
 //! set this service projects from its own state or from its reference catalogue
@@ -58,9 +60,14 @@ struct MemberSet {
 /// elements below are read from, as its `Engine` member spells it.
 const DOCUMENT_ENGINE: &str = "docdb";
 
+/// The other engine of a sibling control plane this door serves, whose published version IS
+/// the line a release belongs to plus the release within it.
+const GRAPH_ENGINE: &str = "neptune";
+
 /// The engines of this door whose storage a CLUSTER manages, which is where the two
-/// binary-log elements are published.
-const CLUSTER_ENGINES: [&str; 2] = ["aurora-mysql", "aurora-postgresql"];
+/// binary-log elements are published: both Aurora editions, and the graph engine of a sibling
+/// control plane, whose instances are members of a cluster that owns their storage.
+const CLUSTER_ENGINES: [&str; 3] = ["aurora-mysql", "aurora-postgresql", "neptune"];
 
 /// The elements the FRONT DOOR publishes on an engine-version record of EVERY engine it
 /// serves though `DBEngineVersion` declares no member for them; see this module's header.
@@ -73,12 +80,18 @@ const FRONT_DOOR_VERSION_ELEMENTS: &[&str] =
 const FRONT_DOOR_CLUSTER_VERSION_ELEMENTS: &[&str] =
     &["SupportsEnhancedBinlog", "SupportsChangeDataCaptureStreams"];
 
-/// The same, on each upgrade target of such a record.
+/// The same, on each upgrade target of a record of an engine whose own control plane
+/// publishes the LINE a release belongs to — the document engine, whose shared catalog carries
+/// it, and the graph engine, whose version IS its line plus its release.
 const FRONT_DOOR_TARGET_ELEMENTS: &[&str] = &[
     "MajorEngineVersion",
     "MinorEngineVersion",
     "SupportsSnapshotUpgrade",
 ];
+
+/// The one target element published on the GRAPH engine's targets alone: whether a global
+/// database's clusters can be moved to that target in one request.
+const FRONT_DOOR_GRAPH_TARGET_ELEMENTS: &[&str] = &["SupportsGlobalMinorVersionUpgrade"];
 
 /// The same, on an orderable option of every engine it serves.
 const FRONT_DOOR_OPTION_ELEMENTS: &[&str] = &[
@@ -101,6 +114,10 @@ const FRONT_DOOR_CLUSTER_ELEMENTS: &[&str] = &["DocdbAnalyticsEnabled"];
 /// other answer: the activity-stream state the door renders beside the modelled
 /// `ActivityStreamStatus` under its own internal name.
 const FRONT_DOOR_CLUSTER_READ_ELEMENTS: &[&str] = &["DBActivityStreamStatus"];
+
+/// The same, on a DB CLUSTER SNAPSHOT record: the full size of the data the snapshot holds.
+/// What it REPORTS is pinned by `front_door_resource_record_elements.rs`.
+const FRONT_DOOR_SNAPSHOT_ELEMENTS: &[&str] = &["FullSnapshotSizeInBytes"];
 
 /// `DBEngineVersion`: the identity and family of a version, and the capability flags a
 /// client gates on. The undeclared names are the ones no projection of this service
@@ -232,7 +249,7 @@ const CLUSTER_SNAPSHOT: MemberSet = MemberSet {
         "StorageEncryptionType",
         "CustomDataGroupPresent",
     ],
-    undeclared: &["FullSnapshotSizeInBytes"],
+    undeclared: &[],
 };
 
 /// Assert one envelope carries every declared member of its shape and no undeclared name.
@@ -336,7 +353,13 @@ async fn an_engine_version_entry_names_the_members_the_model_and_the_door_carry(
                 assert_front_door_elements(
                     &case,
                     FRONT_DOOR_TARGET_ELEMENTS,
-                    engine == DOCUMENT_ENGINE,
+                    engine == DOCUMENT_ENGINE || engine == GRAPH_ENGINE,
+                    &target,
+                );
+                assert_front_door_elements(
+                    &case,
+                    FRONT_DOOR_GRAPH_TARGET_ELEMENTS,
+                    engine == GRAPH_ENGINE,
                     &target,
                 );
             }
@@ -505,5 +528,25 @@ async fn a_cluster_an_instance_and_a_snapshot_name_only_the_members_the_model_de
         &format!("{snapshot_case} (create)"),
         &CLUSTER_SNAPSHOT,
         &taken[0],
+    );
+    assert_front_door_elements(
+        &format!("{snapshot_case} (create)"),
+        FRONT_DOOR_SNAPSHOT_ELEMENTS,
+        true,
+        &taken[0],
+    );
+    // Each record carries its OWN elements: the cluster's are not on the snapshot, and the
+    // snapshot's not on the cluster.
+    assert_front_door_elements(
+        &format!("{snapshot_case} (create)"),
+        FRONT_DOOR_CLUSTER_ELEMENTS,
+        false,
+        &taken[0],
+    );
+    assert_front_door_elements(
+        &format!("{case} (describe)"),
+        FRONT_DOOR_SNAPSHOT_ELEMENTS,
+        false,
+        &ready,
     );
 }
