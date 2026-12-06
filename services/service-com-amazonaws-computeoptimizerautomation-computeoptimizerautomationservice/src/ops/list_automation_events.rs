@@ -183,12 +183,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selects out of), so this listing and `ListAutomationEventSummaries`
         // cannot drift apart over which events they report, which requests they
         // refuse or how they word the refusal. A selection neither can
-        // evaluate — a filter carrying no value to select on, or a window whose
-        // exclusive end does not come after its start — is refused there, with
-        // the only client-input error this operation declares, rather than
-        // answered with an empty page the caller cannot have meant. Both bounds
-        // are modelled as `timestamp`, so the generated request walk has already
-        // read them into the instants they name.
+        // evaluate — a filter carrying no value to select on, a filter carrying
+        // a value its member documents as not valid for the dimension it
+        // selects on, or a window whose exclusive end does not come after its
+        // start — is refused there, with the only client-input error this
+        // operation declares, rather than answered with an empty page the caller
+        // cannot have meant. Both bounds are modelled as `timestamp`, so the
+        // generated request walk has already read them into the instants they
+        // name.
         let selection = crate::state::EventSelection::resolve(
             &filters,
             input.organizational_unit_ids.as_deref(),

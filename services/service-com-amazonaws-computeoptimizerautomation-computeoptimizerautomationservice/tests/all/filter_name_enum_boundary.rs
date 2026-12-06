@@ -100,6 +100,21 @@ fn accepted_name<'a>(declared: &[&'a str]) -> &'a str {
         .unwrap_or_else(|| panic!("an operation that filters declares at least one filter name"))
 }
 
+/// The value to probe the filter `name` with: one the dimension it selects on
+/// CAN hold, selecting nothing out of a store that holds nothing.
+///
+/// A dimension whose own filter member documents which values are valid for it
+/// refuses a value outside that set instead of selecting nothing, so a probe of
+/// that dimension has to come from the set — the rule itself is asserted in
+/// [`crate::documented_filter_value_sets`]. Every other dimension documents no
+/// value set, so an account id nothing in this store carries probes it.
+fn probe_value(name: &str) -> &'static str {
+    match name {
+        "EventStatus" => "Complete",
+        _ => "111111111111",
+    }
+}
+
 /// A filter list holding `name` at `position` (1 based) — preceded by filters
 /// the operation accepts, and followed by a second offending filter when
 /// `repeated`, so a list with more than one filter outside the set is reported
@@ -107,7 +122,7 @@ fn accepted_name<'a>(declared: &[&'a str]) -> &'a str {
 fn filters_with(name: &str, position: usize, repeated: bool, declared: &[&str]) -> Value {
     let accepted = accepted_name(declared);
     let mut filters: Vec<Value> = (1..position)
-        .map(|_| json!({"name": accepted, "values": ["111111111111"]}))
+        .map(|_| json!({"name": accepted, "values": [probe_value(accepted)]}))
         .collect();
     filters.push(json!({"name": name, "values": ["x"]}));
     if repeated {
@@ -258,7 +273,7 @@ async fn a_declared_filter_name_reaches_the_listing_it_narrows() {
             let answer = call_ok(
                 &router,
                 operation,
-                &json!({"filters": [{"name": name, "values": ["111111111111"]}]}),
+                &json!({"filters": [{"name": name, "values": [probe_value(name)]}]}),
                 &case,
             )
             .await;

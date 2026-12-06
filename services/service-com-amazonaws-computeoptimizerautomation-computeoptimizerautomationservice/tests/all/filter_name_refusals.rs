@@ -281,6 +281,21 @@ async fn paired_listings_refuse_the_same_filter_list_the_same_way() {
     }
 }
 
+/// The value to probe the filter `name` with: one the dimension it selects on
+/// CAN hold, selecting nothing out of a store that holds nothing.
+///
+/// A dimension whose own filter member documents which values are valid for it
+/// refuses a value outside that set instead of selecting nothing, so a probe of
+/// that dimension has to come from the set — the rule itself is asserted in
+/// [`crate::documented_filter_value_sets`]. Every other dimension documents no
+/// value set, so an account id nothing in this store carries probes it.
+fn probe_value(name: &str) -> &'static str {
+    match name {
+        "EventStatus" => "Complete",
+        _ => "111111111111",
+    }
+}
+
 /// Positive control: every name a value set declares is accepted by the
 /// operations typed on that set, so the refusals above are about the name being
 /// outside the set and not about carrying a filter list at all.
@@ -297,7 +312,7 @@ async fn every_declared_filter_name_is_accepted() {
             call_ok(
                 &router,
                 operation,
-                &json!({"filters": [{"name": name, "values": ["111111111111"]}]}),
+                &json!({"filters": [{"name": name, "values": [probe_value(name)]}]}),
                 &case,
             )
             .await;

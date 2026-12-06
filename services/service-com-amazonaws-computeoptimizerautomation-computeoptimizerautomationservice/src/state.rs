@@ -29,6 +29,7 @@ use crate::ops::types::{
     OptInRequiredException, OrganizationConfiguration, OrganizationScope, PreviewResult,
     RecommendedAction, RecommendedActionFilter, ResourceDetails, ResourceTagsCriteriaCondition,
     Schedule, StringCriteriaCondition, Tag, COMPARISON_OPERATOR_VALUES, ENROLLMENT_STATUS_VALUES,
+    EVENT_STATUS_VALUES,
     ORGANIZATION_ENROLLMENT_CONFIGURATION_TYPE_VALUES, ORGANIZATION_RULE_MODE_VALUES,
     ORGANIZATION_TARGET_TYPE_VALUES,
     RECOMMENDED_ACTION_TYPE_VALUES, RULE_APPLY_ORDER_VALUES,
@@ -688,10 +689,16 @@ pub trait SelectionFilter: Clone {
     fn filter_values(&self) -> &[String];
     /// The same filter carrying `values` instead.
     fn with_filter_values(self, values: Vec<String>) -> Self;
+    /// The values this filter's OWN member documents as valid for the dimension
+    /// [`Self::filter_name`] names, or `None` when the member documents no value
+    /// set for it — see [`documented_event_filter_values`] and
+    /// [`no_documented_filter_values`], which is where each filter member's
+    /// documentation is read.
+    fn documented_filter_values(&self) -> Option<&'static [&'static str]>;
 }
 
 macro_rules! impl_selection_filter {
-    ($($shape:ident),+ $(,)?) => {
+    ($($shape:ident => $documented:path),+ $(,)?) => {
         $(impl SelectionFilter for $shape {
             fn filter_name(&self) -> &str {
                 &self.name
@@ -705,11 +712,58 @@ macro_rules! impl_selection_filter {
                 self.values = values;
                 self
             }
+
+            fn documented_filter_values(&self) -> Option<&'static [&'static str]> {
+                $documented(&self.name)
+            }
         })+
     };
 }
 
-impl_selection_filter!(AutomationEventFilter, Filter, RecommendedActionFilter);
+impl_selection_filter!(
+    AutomationEventFilter => documented_event_filter_values,
+    Filter => no_documented_filter_values,
+    RecommendedActionFilter => no_documented_filter_values,
+);
+
+/// The values `AutomationEventFilter$values` documents as valid for the
+/// dimension `name` selects on, or `None` for a dimension it documents none for.
+///
+/// The member documents ONE closed value set: "Valid values for the
+/// `EventStatus` filter are Ready, InProgress, Complete, Failed, Cancelled,
+/// RollbackReady, RollbackInProgress, RollbackComplete, and RollbackFailed"
+/// (`smithy_query(query="doc",shape="AutomationEventFilter",member="values")`) —
+/// which is exactly the value set of the `EventStatus` shape a stored event's
+/// status is one of, so the set is named here by that shape's GENERATED,
+/// model-derived constant rather than spelled out, and it moves with the model.
+///
+/// For `ResourceType`, `EventType` and `AccountId` the same member documents
+/// only HOW a value is compared — it "must exactly match the corresponding field
+/// of the automation event, including case" — and no set of valid values, so a
+/// value of those dimensions that matches nothing is a condition the store
+/// merely does not meet rather than one the service can tell the caller nothing
+/// could ever meet.
+fn documented_event_filter_values(name: &str) -> Option<&'static [&'static str]> {
+    match name {
+        "EventStatus" => Some(EVENT_STATUS_VALUES),
+        _ => None,
+    }
+}
+
+/// The reading of a filter member that documents NO valid-value set for any of
+/// its dimensions, so no value of it can be refused against one.
+///
+/// `Filter$values` documents "The list of values to filter by for the specified
+/// filter field"
+/// (`smithy_query(query="doc",shape="Filter",member="values")`), and
+/// `RecommendedActionFilter$values` documents how each of its dimensions is
+/// matched — exactly, anywhere inside a composite, as "a number of days", as
+/// `true` or `false`
+/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`) —
+/// and enumerates valid values for none of them.
+fn no_documented_filter_values(_name: &str) -> Option<&'static [&'static str]> {
+    None
+}
 
 /// A listing's filter list as the SELECTION it performs, for a page token to
 /// digest: every filter's alternatives as the values that filter COMPARES
@@ -796,30 +850,74 @@ fn restart_needed_filter_value(value: &str) -> Option<bool> {
 }
 
 /// Why this listing's `filters` cannot narrow it, if they cannot: one of them
-/// carries no value to select on.
+/// carries no value to select on, or one carries a value its own member
+/// documents as not valid for the dimension it selects on.
 ///
 /// A filter's `values` are the alternatives it accepts for its dimension, and
 /// every filter evaluator of this service requires ALL of the request's filters
 /// to hold ([`rule_matches_filters`], [`event_matches_filters`],
-/// [`recommended_action_matches_filters`]), so a filter carrying no value states
-/// a condition nothing can satisfy: the request is refused under the floor every
-/// caller-supplied value list of this service is held to
-/// ([`empty_value_list_violation`]) rather than answered with an empty page that
-/// reads as an authoritative result set. The three filter shapes all target
-/// `FilterValues`, which bounds its MEMBER at `length(1..255)` and carries no
-/// `@length` of its own
-/// (`smithy_query(query="shape",shape="FilterValues,Filter,AutomationEventFilter,RecommendedActionFilter")`),
-/// so the protocol boundary admits the empty list — `@required` is satisfied by
-/// one — and the check lives here, once, for every operation that filters. The
-/// report names the offending filter by its position in the list, counted from
-/// one, exactly as the boundary's own refusal of a filter `name` does.
+/// [`recommended_action_matches_filters`]), so EITHER of those states a
+/// condition nothing can satisfy: the request is refused rather than answered
+/// with an empty page that reads as an authoritative result set — the one
+/// outcome a caller cannot tell apart from "the account holds nothing like
+/// that".
+///
+/// * A filter carrying no value at all is refused under the floor every
+///   caller-supplied value list of this service is held to
+///   ([`empty_value_list_violation`]). The three filter shapes all target
+///   `FilterValues`, which bounds its MEMBER at `length(1..255)` and carries no
+///   `@length` of its own
+///   (`smithy_query(query="shape",shape="FilterValues,Filter,AutomationEventFilter,RecommendedActionFilter")`),
+///   so the protocol boundary admits the empty list — `@required` is satisfied
+///   by one — and the check lives here. The report names the offending filter by
+///   its position in the list, counted from one, exactly as the boundary's own
+///   refusal of a filter `name` does.
+/// * A filter value outside the set its member DOCUMENTS as valid for that
+///   dimension is refused the way this service refuses every other value outside
+///   a modelled value set the protocol boundary admitted
+///   ([`invalid_enum_value_message`]): a `FilterValue` is a plain string bounded
+///   by a `@length` and a `@pattern`, so the generated request walk cannot judge
+///   it and the refusal belongs here, exactly as `UpdateEnrollmentConfiguration`
+///   refuses a `status` the same member's prose excludes
+///   ([`SETTABLE_ENROLLMENT_STATUSES`]). Which values a dimension documents is
+///   read off each filter member's own documentation
+///   ([`SelectionFilter::documented_filter_values`]), so a dimension whose
+///   member enumerates no value set keeps selecting nothing for a value nothing
+///   carries.
+///
+/// One home for both clauses, so every operation that filters — over rules, over
+/// recommended actions and over events — judges a filter list the same way and
+/// words the refusal the same way.
 pub fn filters_violation<F: SelectionFilter>(filters: &[F]) -> Option<String> {
     filters.iter().enumerate().find_map(|(index, filter)| {
         empty_value_list_violation(
             &format!("filters.{}.member.values", index + 1),
             filter.filter_values().len(),
         )
+        .or_else(|| undocumented_filter_value_violation(filter))
     })
+}
+
+/// The refusal for the FIRST value of `filter` that lies outside the set its
+/// member documents as valid for the dimension it selects on, or `None` when the
+/// member documents no such set or every value is in it.
+///
+/// The message is this service's own wording for a value outside a modelled
+/// value set ([`invalid_enum_value_message`]): the dimension the value was sent
+/// for, the value exactly as sent — a caller that sent several of them needs to
+/// know which one is being refused — and the valid values, so the caller is told
+/// what to send instead.
+fn undocumented_filter_value_violation<F: SelectionFilter>(filter: &F) -> Option<String> {
+    let documented = filter.documented_filter_values()?;
+    let refused = filter
+        .filter_values()
+        .iter()
+        .find(|value| !documented.contains(&value.as_str()))?;
+    Some(invalid_enum_value_message(
+        filter.filter_name(),
+        refused,
+        documented,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1118,11 +1216,15 @@ pub fn constraint_report(member: &str, requirement: &str) -> String {
 /// `StepType`, `ResourceType`, `SavingsEstimationMode`,
 /// `AutoEnrollMemberAccounts`, `OrganizationRuleModeSourceType`,
 /// `OrganizationEnrollmentConfigurationStatus` —
-/// appear in RESPONSES only, so no request can be refused against one, and
-/// naming a type here cannot be ambiguous (`EventType` happens to share
+/// are the target of no input member, so the boundary refuses no request against
+/// one, and naming a type here cannot be ambiguous (`EventType` happens to share
 /// `RecommendedActionType`'s value set, and
 /// `OrganizationEnrollmentConfigurationStatus` `RuleStatus`'s; neither is a
-/// request parameter).
+/// request parameter). A request can still CARRY a value of such a set on a
+/// plain string member whose prose states the set — a listing filter's
+/// `EventStatus` value — and that is judged where that member's documentation is
+/// read ([`filters_violation`]), through the same wording
+/// ([`invalid_enum_value_message`]).
 ///
 /// Each value set is the GENERATED, model-derived constant for that shape, so no
 /// value list is spelled here: the set a request is refused against and the set
@@ -1189,17 +1291,25 @@ fn same_value_set(declared: &[&str], refused: &[String]) -> bool {
             .all(|value| declared.contains(&value.as_str()))
 }
 
-/// The `InvalidParameterValueException` message for a value outside an enum
-/// parameter type's modelled value set.
+/// The `InvalidParameterValueException` message for a value outside a modelled
+/// value set the protocol boundary admitted.
 ///
-/// Built from the request and the model and from nothing else: the TYPE whose
-/// set the value missed, the value exactly as the request sent it (bounded by
-/// the framework's echo cap on a violation's value), and that type's modelled
-/// values in the order the model declares them — which is the order the
-/// violation carries them in. The rejected value IS named here, unlike in the
-/// generic report: it is the token the caller has to replace, and a caller that
-/// sent a list of them needs to know which one was refused.
-fn invalid_enum_value_message(enum_type: &str, value: &str, valid: &[String]) -> String {
+/// Built from the request and the model and from nothing else: the TYPE (or, for
+/// a filter value, the dimension) whose set the value missed, the value exactly
+/// as the request sent it (bounded by the framework's echo cap on a violation's
+/// value), and that set's modelled values. The rejected value IS named here,
+/// unlike in the generic report: it is the token the caller has to replace, and a
+/// caller that sent a list of them needs to know which one was refused.
+///
+/// Both refusals of that shape are worded here, so a caller parses one body
+/// whether the value arrived on an enum-typed member and was caught by the
+/// boundary ([`enum_parameter_rejection`], which enumerates the values in the
+/// order the violation carries them, i.e. the model's declaration order) or on a
+/// plain string member a handler judges against a set the model states in prose
+/// ([`undocumented_filter_value_violation`], which enumerates the generated
+/// constant for that set).
+fn invalid_enum_value_message<S: AsRef<str>>(enum_type: &str, value: &str, valid: &[S]) -> String {
+    let valid: Vec<&str> = valid.iter().map(AsRef::as_ref).collect();
     format!(
         "Invalid {enum_type} value: {value}. Valid values: {}",
         valid.join(", ")
@@ -3472,7 +3582,9 @@ pub const DATE_MEMBER_REQUIREMENT: &str =
 /// and a name outside it never gets this far: the member is typed on that set,
 /// so the generated request walk refuses the request before the handler runs.
 /// Neither does a filter carrying no value, which selects nothing and is refused
-/// by [`filters_violation`] instead.
+/// by [`filters_violation`] instead — as is an `EventStatus` value outside the
+/// set that filter's member documents as valid, so every status compared here is
+/// one an event can carry.
 pub fn event_matches_filters(event: &StoredEvent, filters: &[AutomationEventFilter]) -> bool {
     filters.iter().all(|filter| {
         let field: Option<&str> = match filter.name.as_str() {

@@ -113,8 +113,10 @@ impl<'req> EventSelection<'req> {
     /// inside, each as the request spells it, then the window those bounds
     /// describe.
     ///
-    /// * a filter carrying no value states a condition nothing satisfies, and
-    ///   the protocol boundary admits one ([`filters_violation`]);
+    /// * a filter carrying no value states a condition nothing satisfies, and so
+    ///   does a filter carrying a value its member documents as not valid for
+    ///   the dimension it selects on; the protocol boundary admits both
+    ///   ([`filters_violation`]);
     /// * a bound naming no instant is refused on its own member
     ///   ([`WindowBound::read`]);
     /// * a window whose exclusive end does not come after its start can hold no

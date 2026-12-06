@@ -213,10 +213,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selects out of), so this summary and `ListAutomationEvents` cannot
         // drift apart over which events they report, which requests they refuse
         // or how they word the refusal. A selection neither can evaluate — a
-        // filter carrying no value to select on, a window bound naming no
-        // instant, or a window whose exclusive end does not come after its
-        // start — is refused there rather than summarised as a window the caller
-        // did not ask for.
+        // filter carrying no value to select on, a filter carrying a value its
+        // member documents as not valid for the dimension it selects on, a
+        // window bound naming no instant, or a window whose exclusive end does
+        // not come after its start — is refused there rather than summarised as
+        // a window the caller did not ask for.
         //
         // This operation's bounds are modelled as plain STRINGS, so the
         // framework hands them over unparsed and the shared home reads each into
