@@ -206,6 +206,28 @@ pub enum ResourceChangeError {
     Validation(ValidationException),
 }
 
+impl ResourceChangeError {
+    /// This error as the error channel of the operation that asked: `conflict` and
+    /// `validation` are that operation's own `ConflictException` and `ValidationException`
+    /// constructors, and the one the arm names is handed back.
+    ///
+    /// Which class each arm is answered with is ONE rule, the same for every operation that
+    /// changes a subscription's resource set, so it is stated here rather than once per
+    /// handler: an operation names only its own two constructors, and an arm added to this
+    /// enum, or a change of which class an arm answers with, is made in a single place
+    /// instead of having to be repeated in each handler that could drift from it.
+    pub fn into_operation_error<Error>(
+        self,
+        conflict: impl FnOnce(ConflictException) -> Error,
+        validation: impl FnOnce(ValidationException) -> Error,
+    ) -> Error {
+        match self {
+            Self::Conflict(exception) => conflict(exception),
+            Self::Validation(exception) => validation(exception),
+        }
+    }
+}
+
 impl ResourceChangeRefusal {
     /// The modelled error for a request against the subscription `arn` names.
     ///

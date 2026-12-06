@@ -340,18 +340,18 @@ fn resolve<'store>(
 /// This operation's answer to a resource change the rule refuses: the conflict for a
 /// request the record's own pending state refuses, the business-rule failure for one its
 /// resources or its timing refuse — the same classes `DisassociateResourcesFromSubscription`
-/// answers, because it is the same rule.
+/// answers, because it is the same rule, which is why the choice between them is the one
+/// [`crate::state::ResourceChangeError::into_operation_error`] makes for both operations and
+/// this names only this operation's own two variants.
 fn refused(
     refusal: crate::state::ResourceChangeRefusal,
     arn: &str,
 ) -> AssociateResourcesToSubscriptionError {
-    match refusal.into_modelled(arn) {
-        crate::state::ResourceChangeError::Conflict(conflict) => {
-            AssociateResourcesToSubscriptionErrorModeled::ConflictException(conflict)
-        }
-        crate::state::ResourceChangeError::Validation(validation) => {
-            AssociateResourcesToSubscriptionErrorModeled::ValidationException(validation)
-        }
-    }
-    .into()
+    refusal
+        .into_modelled(arn)
+        .into_operation_error(
+            AssociateResourcesToSubscriptionErrorModeled::ConflictException,
+            AssociateResourcesToSubscriptionErrorModeled::ValidationException,
+        )
+        .into()
 }

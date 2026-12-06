@@ -222,21 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // change refuses one. The stored set is untouched on every refusing path.
         let retained = match crate::state::plan_resource_removal(record, &resource_arns) {
             Ok(retained) => retained,
-            Err(refusal) => {
-                return Err(match refusal.into_modelled(&arn) {
-                    crate::state::ResourceChangeError::Conflict(conflict) => {
-                        DisassociateResourcesFromSubscriptionErrorModeled::ConflictException(
-                            conflict,
-                        )
-                    }
-                    crate::state::ResourceChangeError::Validation(validation) => {
-                        DisassociateResourcesFromSubscriptionErrorModeled::ValidationException(
-                            validation,
-                        )
-                    }
-                }
-                .into());
-            }
+            Err(refusal) => return Err(refused(refusal, &arn)),
         };
 
         // The answer carries "the details of the subscription with the specified resources
@@ -259,4 +245,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             e_tag: record.etag(),
         })
     }
+}
+
+/// This operation's answer to a resource change the rule refuses: the conflict for a
+/// request the record's own pending state refuses, the business-rule failure for one its
+/// resources or its timing refuse — the same classes `AssociateResourcesToSubscription`
+/// answers, because it is the same rule, which is why the choice between them is the one
+/// [`crate::state::ResourceChangeError::into_operation_error`] makes for both operations and
+/// this names only this operation's own two variants.
+fn refused(
+    refusal: crate::state::ResourceChangeRefusal,
+    arn: &str,
+) -> DisassociateResourcesFromSubscriptionError {
+    refusal
+        .into_modelled(arn)
+        .into_operation_error(
+            DisassociateResourcesFromSubscriptionErrorModeled::ConflictException,
+            DisassociateResourcesFromSubscriptionErrorModeled::ValidationException,
+        )
+        .into()
 }
