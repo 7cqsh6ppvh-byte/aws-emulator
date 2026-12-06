@@ -25,8 +25,9 @@
 //!    position at all.
 //! 3. A `ConnectionName` the addressed Data Catalog holds no connection under is the connection
 //!    read's own miss, an `EntityName` the source holds no object under is the entity miss, and
-//!    a request carrying no value for the connection at all is refused by the layer in front of
-//!    the service.
+//!    a request carrying no value for the connection at all is served from the native Data
+//!    Catalog instead ([`crate::catalog_entity_records`]), so it earns that read's refusals and
+//!    not a refusal for the member.
 //! 4. A connection whose source is outside this emulator has no connector here, so the read
 //!    reports a federation failure rather than an empty segment.
 //! 5. `SelectedFields` projects each record to the fields the request asked for, and nothing
@@ -490,8 +491,11 @@ async fn a_preview_read_that_names_no_source_no_connection_or_no_entity_is_refus
         );
     }
 
-    // A request that names no connection names no data source, and that member is required by
-    // the layer in front of the service: its own validation report answers such a request.
+    // A request that names no connection is NOT refused for the member: it names no source
+    // outside the catalog, which is what asks the native Data Catalog itself
+    // (`crate::catalog_entity_records` is that read's own suite), so what it earns here is that
+    // read's refusal of a name that is no qualified table of the catalog — never the front-end
+    // layer's report over the connection's own member.
     let (status, refused) = call(
         &router,
         "GetEntityRecords",
@@ -500,18 +504,23 @@ async fn a_preview_read_that_names_no_source_no_connection_or_no_entity_is_refus
     .await;
     assert_eq!(
         status, 400,
-        "a request naming no connection must be refused, got {refused}"
+        "a request naming no connection asks the catalog, got {refused}"
     );
     assert!(
-        error_code(&refused).ends_with("ValidationException"),
-        "expected the front-end ValidationException, got {} in {refused}",
+        error_code(&refused).ends_with("InvalidInputException"),
+        "expected the catalog read's own refusal, got {} in {refused}",
         error_code(&refused)
     );
     assert_eq!(
+        error_message(&refused),
+        "Invalid entityName, please provide \"DatabaseName\".\"TableName\" as entityName.",
+        "expected the sentence that states the qualified form, got {refused}"
+    );
+    assert_ne!(
         constraint_message(&refused),
         "1 validation error detected: Value null at 'name' failed to satisfy constraint: \
          Member must not be null",
-        "expected the missing-connection report, got {refused}"
+        "the connection is not a member this read requires, got {refused}"
     );
 
     // A connection whose source is outside this emulator has no connector here, so the read

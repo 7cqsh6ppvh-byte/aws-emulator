@@ -1766,6 +1766,53 @@ pub const INVALID_ENTITY_ORDER_BY: &str =
     "OrderBy is not an ordering of the preview data; an ordering names the fields to order \
      the records by, separated by commas, each optionally followed by ASC or DESC.";
 
+/// A preview read served from the NATIVE Data Catalog (`GetEntityRecords` carrying no value
+/// for the connection, so the entity is one of the catalog's own tables) whose `EntityName` is
+/// not the QUALIFIED name of a table of a database: one half alone, three halves, a half
+/// naming nothing, a quote that never closes
+/// ([`super::catalog_entity_name`]).
+///
+/// RECORDED CONSTANT, and the whole message: it names the FORM an entity name of the catalog
+/// is written in and nothing of the value the request sent, so a client sees the same sentence
+/// whichever malformed name it asked with. The class is the operation's modelled
+/// `InvalidInputException` ("the input provided was not valid"), the class a caller branches
+/// on to re-qualify the name it built — not the generic input-constraint refusal, which the
+/// member carries no constraint for.
+pub const INVALID_CATALOG_ENTITY_NAME: &str =
+    "Invalid entityName, please provide \"DatabaseName\".\"TableName\" as entityName.";
+
+/// A preview read served from the NATIVE Data Catalog whose `EntityName` IS the qualified name
+/// of a table and addresses one the catalog does not hold: a database holding no table of that
+/// name, and a database the catalog holds nothing under at all
+/// ([`super::read_catalog_entity_records`]'s caller resolves the pair before it reads).
+///
+/// RECORDED CONSTANT, and the whole message: ONE wording whichever half of the pair missed,
+/// naming NOTHING of the request — the same reading of a catalog address the table read itself
+/// is held to ([`TABLE_ENTITY_NOT_FOUND`], which names neither table nor database). What it
+/// states is the advice of the layer that serves the preview, carrying the catalog read's own
+/// miss after it as the cause the preview was refused for, so a client sees one sentence
+/// whichever of the two halves it got wrong.
+pub const CATALOG_ENTITY_NOT_FOUND: &str =
+    "Entity Not Found. Please check that the table exists and you have permission to access \
+     it. For cross-account access, please set up a Lake Formation Resource link: Entity Not \
+     Found";
+
+/// The same read of a table the catalog DOES hold, whose data this emulator could not take:
+/// an object layout it does not read, an object the store did not serve, or data past the
+/// bounds and the wall clock one read of a table's data is given
+/// ([`super::read_catalog_entity_records`]).
+///
+/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
+/// `FederationSourceException`, the class this read already reports a data source it could not
+/// read in, under the `FederationSourceErrorCode` that states the source's answer was not one
+/// the connector could read ([`super::FEDERATION_SOURCE_INVALID_RESPONSE`]) — and the sentence
+/// names the kind of source the preview would have been read from, as the connection-type
+/// sentence beside it does ([`connection_did_not_reach_the_source`]). WHY it could not be read
+/// goes to this service's own log and never to the client. A location holding nothing to read
+/// is NOT this condition: a table of no rows previews no records.
+pub const CATALOG_ENTITY_DATA_NOT_READ: &str =
+    "Unable to read the data behind the table the entityName names.";
+
 /// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name the
 /// service holds no connection type under — whichever namespace that name is in: a name in
 /// the CUSTOM namespace (one carrying the prefix a registration must name its type with,

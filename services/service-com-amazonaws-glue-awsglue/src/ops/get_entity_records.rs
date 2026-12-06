@@ -1,21 +1,34 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetEntityRecords
-//! IMPLEMENTED: reports the PREVIEW DATA the data source behind the named connection holds
-//! for ONE of its entities — one record per object of that entity, read through the source's
-//! own read of them and rendered as the JSON document its fields make — and refuses a
-//! `ConnectionName` the addressed Data Catalog holds no connection under with the modelled
-//! `EntityNotFoundException`, as it refuses an `EntityName` the source holds no object under.
+//! IMPLEMENTED: reports the PREVIEW DATA behind ONE entity — one record per object of that
+//! entity, rendered as the JSON document its fields make — out of EITHER of the two sources
+//! the operation reads ("this API is used to query preview data from a given connection type
+//! or from a native Amazon S3 based Glue Data Catalog"), which is decided by whether the
+//! request names a connection at all:
 //!
-//! A request carrying NO VALUE for `ConnectionName` names no data source at all, and the layer
-//! in front of this service requires that member even though the model marks it optional: such
-//! a request is refused with that layer's own 400 `ValidationException` carrying its validation
-//! report over the member ([`crate::state::messages::entity_read_names_no_connection`]), before
-//! the catalog is resolved — the rule the entity listing of the same source is held to
-//! ([`crate::ops::list_entities`]).
+//! * a request that NAMES one is served from the data source behind that connection, read
+//!   through the source's own read of its objects, and refuses a `ConnectionName` the
+//!   addressed Data Catalog holds no connection under with the modelled
+//!   `EntityNotFoundException`, as it refuses an `EntityName` the source holds no object
+//!   under; and
+//! * a request that names NONE is served from the native Data Catalog itself, where the entity
+//!   is one of the catalog's own tables, addressed by the QUALIFIED two-part name of that
+//!   table ([`crate::state::catalog_entity_name`]) — a value not in that form names no table
+//!   of any database, which is refused with the modelled `InvalidInputException` and the one
+//!   sentence this service states that form in
+//!   ([`crate::state::messages::INVALID_CATALOG_ENTITY_NAME`]), and never with the generic
+//!   input-constraint refusal of the layer in front of this service, which the optional member
+//!   carries no constraint for. The records are the ROWS behind the stored table
+//!   ([`crate::state::read_catalog_entity_records`]).
 //!
-//! An entity is an object of the SOURCE, not a record of this service, so what can be read of
-//! one is decided by the connector behind the connection
+//! The other two entity reads have no such catalog source: `DescribeEntity` models the
+//! connection as REQUIRED, and `ListEntities` leaves it optional and is refused by the layer in
+//! front of this service when a request carries no value for it
+//! ([`crate::ops::list_entities`]) — so neither reads the catalog's own tables.
+//!
+//! An entity of a CONNECTION is an object of the SOURCE, not a record of this service, so what
+//! can be read of one is decided by the connector behind the connection
 //! ([`crate::state::connector_entities`], and the records themselves through the source's own
 //! read of its objects): a connection whose source is another service of this emulator is read
 //! through that service's own answer, and one whose source is outside this emulator has no
@@ -131,6 +144,29 @@ fn page_token_scope(
     crate::state::listing_scope(operation, &[catalog_id, region, connection, entity])
 }
 
+/// The same for a read served from the native Data Catalog: the set being paged is the rows of
+/// ONE table of ONE database of that catalog, in the Region the request is served in, named as
+/// the catalog keys the pair — so a token minted while paging one table's records resolves
+/// against no other table, and against no entity of a connection either, because the part a
+/// connection name fills carries nothing here.
+fn catalog_page_token_scope(
+    operation: &str,
+    catalog_id: &str,
+    region: &str,
+    entity: &crate::state::CatalogEntityName,
+) -> String {
+    crate::state::listing_scope(
+        operation,
+        &[
+            catalog_id,
+            region,
+            "",
+            &crate::state::fold_name(&entity.database_name),
+            &crate::state::fold_name(&entity.table_name),
+        ],
+    )
+}
+
 /// The modelled refusal a source whose records could not be read is reported with.
 ///
 /// Both conditions are federation failures — the read is of another system — so both answer
@@ -161,6 +197,33 @@ fn federation_refusal(
         message: Some(crate::state::messages::connection_did_not_reach_the_source(
             connection_type,
         )),
+    })
+    .into()
+}
+
+/// The modelled refusal a read served from the native Data Catalog answers when the table's
+/// own data could not be read: the same `FederationSourceException` a connection's source that
+/// answered something unusable earns, under the same `FederationSourceErrorCode`, because the
+/// condition is the same one — the preview would have come from a data store this read did not
+/// get a usable answer out of. The sentence names the source the preview was of
+/// ([`crate::state::messages::CATALOG_ENTITY_DATA_NOT_READ`]) and `detail` goes to this
+/// service's own log, never to the client.
+fn catalog_source_refusal(
+    entity: &crate::state::CatalogEntityName,
+    detail: &str,
+) -> GetEntityRecordsError {
+    ::tracing::debug!(
+        operation = "GetEntityRecords",
+        database = %entity.database_name,
+        table = %entity.table_name,
+        detail = %detail,
+        "a Glue entity read did not read the data behind a Data Catalog table"
+    );
+    GetEntityRecordsErrorModeled::FederationSourceException(FederationSourceException {
+        federation_source_error_code: Some(
+            crate::state::FEDERATION_SOURCE_INVALID_RESPONSE.to_string(),
+        ),
+        message: Some(crate::state::messages::CATALOG_ENTITY_DATA_NOT_READ.to_string()),
     })
     .into()
 }
@@ -257,20 +320,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // "The name of the connection that contains the connection type credentials": the
-        // connection is what names the data source the preview data is queried from, so a
-        // request carrying no value for it names no source at all. The member is optional in
-        // the model and the layer in FRONT of this service requires it, so such a request is
-        // refused with that layer's own 400 `ValidationException` carrying the validation
-        // report over the member — not with this operation's `InvalidInputException`, which is
-        // the class a caller catches for a value the SERVICE judged. Decided from the request
-        // alone, so it is answered before the catalog is resolved and before the store is read.
-        let Some(connection_name) = input.connection_name.as_deref() else {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                crate::state::messages::entity_read_names_no_connection(),
-            ));
-        };
-
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(invalid_input(
                 "the Glue Data Catalog store is unavailable".to_string(),
@@ -297,8 +346,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
-        // Whether the caller may read this catalog at all is decided BEFORE the connection
-        // is looked up: a `CatalogId` of another account is reachable only through that
+        // Whether the caller may read this catalog at all is decided BEFORE the entity is
+        // resolved in it: a `CatalogId` of another account is reachable only through that
         // catalog's own resource policy (see `crate::state::catalog_refusal`).
         let catalog_refusal =
             crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
@@ -320,108 +369,234 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let token_scope = page_token_scope(
-            Self::NAME,
-            &catalog_id,
-            &region,
-            connection_name,
-            &input.entity_name,
-        );
-        // Read-only, and the store is released before the source is read: the stored
-        // definition says WHICH source to read, and the source itself is what holds the
-        // records.
-        let (connection_type, cursor) = {
-            let store = state.lock();
-            // The connection is resolved out of the catalog the request named exactly as a
-            // read of it resolves one, so a name that catalog holds nothing under earns that
-            // read's miss.
-            let Some(entry) = store.connection(&catalog_id, connection_name) else {
-                return Err(entity_not_found(
-                    crate::state::messages::connection_not_found(connection_name, &catalog_id),
-                ));
-            };
-            let connection_type = entry
-                .definition
-                .connection_type
-                .clone()
-                .unwrap_or_default();
-            // "A continuation token, included if this is a continuation call": the token names
-            // the position the previous segment stopped at. It is opaque and bound to THIS
-            // entity's records ([`crate::state::pagination`]), so a value this store did not
-            // mint for it — a forged cursor, one minted for another entity or connection, or
-            // by another process — names no position and is refused rather than resolved
-            // against a position that happens to address an object.
-            let cursor = match input.next_token.as_deref() {
-                Some(token) => {
-                    let Some(cursor) =
-                        crate::state::decode_page_token(&store.page_tokens, &token_scope, token)
-                    else {
-                        return Err(invalid_input(
-                            crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
-                        ));
-                    };
-                    Some(cursor)
-                }
-                None => None,
-            };
-            (connection_type, cursor)
+        let read = EntityRead {
+            operation: Self::NAME,
+            catalog_id,
+            region,
+            input: &input,
+            filter,
+            ordering,
         };
 
-        // A connection whose source is outside this emulator has no connector here, so there
-        // are no records to query: that is the federation failure it is, never an empty
-        // segment.
-        let Some(source) = crate::state::entity_source(&connection_type) else {
-            return Err(federation_refusal(
-                &connection_type,
-                &crate::state::EntitySourceRefusal::NoConnectorHere,
-            ));
-        };
+        // "This API is used to query preview data from a given connection type or from a
+        // native Amazon S3 based Glue Data Catalog": WHICH of the two serves this read is
+        // decided by the connection name — "the name of the connection that contains the
+        // connection type credentials" is the only member naming a source outside the catalog,
+        // so a request carrying no value for it asks the catalog itself.
+        match read.input.connection_name.as_deref() {
+            Some(connection_name) => {
+                records_of_the_connection(ctx, &state, &read, connection_name).await
+            }
+            None => records_of_the_catalog(ctx, &state, &read).await,
+        }
+    }
+}
 
-        // "The API version of the SaaS connector": the member names a version of the API a
-        // SaaS connector calls, which is what selects between two versions of ONE SaaS
-        // application's API. No source served here is reached that way
-        // ([`crate::state::reached_through_a_saas_api`]), so there is no such version to
-        // select between: the records reported are the same whatever the member carries.
-        //
-        // "Connector options that are required to query the data" (`ConnectionOptions`): the
-        // options are the CONNECTOR's own, and the connector served here queries its source
-        // through that service's own read, which takes none of them — so the records reported
-        // are the object's own whatever options the request carries, and a connector that
-        // needed one would read it against its own list.
+/// What ONE preview read asks, resolved once from the request and read by whichever of the two
+/// sources serves it.
+struct EntityRead<'request> {
+    /// This operation's name, as the framework names it: what every token this read mints is
+    /// scoped by.
+    operation: &'static str,
+    /// The catalog the read is served against, as this service resolved it from the request.
+    catalog_id: String,
+    /// The Region the request was served in.
+    region: String,
+    /// The request itself.
+    input: &'request GetEntityRecordsInput,
+    /// The `FilterPredicate`, already read.
+    filter: Option<crate::state::EntityRecordFilter>,
+    /// The `OrderBy`, already read.
+    ordering: Option<crate::state::EntityRecordOrdering>,
+}
 
-        let query = crate::state::RecordQuery {
-            entity_name: &input.entity_name,
+impl<'request> EntityRead<'request> {
+    /// What this read asks of the source serving it, resuming at the position `cursor` names.
+    ///
+    /// ONE reading of the request for both sources, so a `Limit`, a projection, a filter and an
+    /// ordering mean the same thing whichever source answers.
+    fn query(&'request self, cursor: Option<&'request str>) -> crate::state::RecordQuery<'request> {
+        crate::state::RecordQuery {
+            entity_name: &self.input.entity_name,
             // "Limits the number of records fetched with the request", whose modelled range
             // (1..1000) is already applied before this handler runs.
-            limit: usize::try_from(input.limit).unwrap_or_default(),
-            after: cursor.as_deref(),
-            selected_fields: input.selected_fields.as_deref(),
-            filter: filter.as_ref(),
-            ordering: ordering.as_ref(),
-        };
-        // "Name of the entity that we want to query the preview data from the given connection
-        // type": the records are the source's own, so a name the source holds no object under
-        // is a miss — decided by that read and not by this service.
-        let Some(page) = crate::state::read_entity_records(ctx, &region, source, &query)
-            .await
-            .map_err(|refusal| federation_refusal(&connection_type, &refusal))?
-        else {
+            limit: usize::try_from(self.input.limit).unwrap_or_default(),
+            after: cursor,
+            selected_fields: self.input.selected_fields.as_deref(),
+            filter: self.filter.as_ref(),
+            ordering: self.ordering.as_ref(),
+        }
+    }
+}
+
+/// The answer a read served from the data source behind the connection the request names.
+///
+/// "The API version of the SaaS connector": the member names a version of the API a SaaS
+/// connector calls, which is what selects between two versions of ONE SaaS application's API.
+/// No source served here is reached that way ([`crate::state::reached_through_a_saas_api`]), so
+/// there is no such version to select between: the records reported are the same whatever the
+/// member carries.
+///
+/// "Connector options that are required to query the data" (`ConnectionOptions`): the options
+/// are the CONNECTOR's own, and the connector served here queries its source through that
+/// service's own read, which takes none of them — so the records reported are the object's own
+/// whatever options the request carries, and a connector that needed one would read it against
+/// its own list.
+async fn records_of_the_connection(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    state: &::engine::ServiceState<crate::state::ComAmazonawsGlueAwsglueState>,
+    read: &EntityRead<'_>,
+    connection_name: &str,
+) -> Result<GetEntityRecordsOutput, GetEntityRecordsError> {
+    let token_scope = page_token_scope(
+        read.operation,
+        &read.catalog_id,
+        &read.region,
+        connection_name,
+        &read.input.entity_name,
+    );
+    // Read-only, and the store is released before the source is read: the stored definition
+    // says WHICH source to read, and the source itself is what holds the records.
+    let (connection_type, cursor) = {
+        let store = state.lock();
+        // The connection is resolved out of the catalog the request named exactly as a read of
+        // it resolves one, so a name that catalog holds nothing under earns that read's miss.
+        let Some(entry) = store.connection(&read.catalog_id, connection_name) else {
             return Err(entity_not_found(
-                crate::state::messages::source_entity_not_found(&input.entity_name),
+                crate::state::messages::connection_not_found(connection_name, &read.catalog_id),
             ));
         };
+        let connection_type = entry
+            .definition
+            .connection_type
+            .clone()
+            .unwrap_or_default();
+        let cursor = resume_position(&store, &token_scope, read.input.next_token.as_deref())?;
+        (connection_type, cursor)
+    };
 
-        // "A continuation token, present if the current segment is not the last": the source's
-        // own read says where the next segment resumes, and the position it named travels
-        // inside a token only this store can resolve.
-        let next_token = page.resume_from.map(|position| {
-            crate::state::encode_page_token(&state.lock().page_tokens, &token_scope, &position)
-        });
+    // A connection whose source is outside this emulator has no connector here, so there are no
+    // records to query: that is the federation failure it is, never an empty segment.
+    let Some(source) = crate::state::entity_source(&connection_type) else {
+        return Err(federation_refusal(
+            &connection_type,
+            &crate::state::EntitySourceRefusal::NoConnectorHere,
+        ));
+    };
 
-        Ok(GetEntityRecordsOutput {
-            // "A list of the requested objects", one record per object of this segment.
-            records: Some(page.records),
-            next_token,
-        })
+    let query = read.query(cursor.as_deref());
+    // "Name of the entity that we want to query the preview data from the given connection
+    // type": the records are the source's own, so a name the source holds no object under is a
+    // miss — decided by that read and not by this service.
+    let Some(page) = crate::state::read_entity_records(ctx, &read.region, source, &query)
+        .await
+        .map_err(|refusal| federation_refusal(&connection_type, &refusal))?
+    else {
+        return Err(entity_not_found(
+            crate::state::messages::source_entity_not_found(&read.input.entity_name),
+        ));
+    };
+    Ok(answered(state, &token_scope, page))
+}
+
+/// The answer a read served from the NATIVE Data Catalog: the entity is one of the catalog's
+/// own tables and the records are the rows behind it.
+async fn records_of_the_catalog(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    state: &::engine::ServiceState<crate::state::ComAmazonawsGlueAwsglueState>,
+    read: &EntityRead<'_>,
+) -> Result<GetEntityRecordsOutput, GetEntityRecordsError> {
+    // A table of the catalog lives in a database, so the entity is addressed by the qualified
+    // name of that pair and by nothing else: a value that is not in that form names no table of
+    // any database, which is decided from the request alone and so is answered before anything
+    // is resolved.
+    let Some(entity) = crate::state::catalog_entity_name(&read.input.entity_name) else {
+        return Err(invalid_input(
+            crate::state::messages::INVALID_CATALOG_ENTITY_NAME.to_string(),
+        ));
+    };
+
+    let token_scope =
+        catalog_page_token_scope(read.operation, &read.catalog_id, &read.region, &entity);
+    // Read-only, and the store is released before the table's data is read: the stored table
+    // says WHERE its rows live and how they are laid out, and Amazon S3 is what holds them.
+    let (plan, cursor) = {
+        let store = state.lock();
+        let Some(plan) = store
+            .database(&read.region, &read.catalog_id, &entity.database_name)
+            .and_then(|database| {
+                database
+                    .tables
+                    .get(&crate::state::fold_name(&entity.table_name))
+            })
+            .map(crate::state::CatalogEntityPlan::of)
+        else {
+            // The catalog holds nothing at this address, and WHICH half of the pair it holds
+            // nothing for is not part of the refusal: the preview answers one sentence for the
+            // whole address, as the catalog's own table read does.
+            return Err(entity_not_found(
+                crate::state::messages::CATALOG_ENTITY_NOT_FOUND.to_string(),
+            ));
+        };
+        let cursor = resume_position(&store, &token_scope, read.input.next_token.as_deref())?;
+        (plan, cursor)
+    };
+
+    let query = read.query(cursor.as_deref());
+    // Each condition is answered in the class it belongs to: a position no segment wrote is
+    // the token refusal, as a token this store did not mint is, and data the read could not
+    // take is the source failure.
+    let page = crate::state::read_catalog_entity_records(ctx, &read.region, &plan, &query)
+        .await
+        .map_err(|refusal| match refusal {
+            crate::state::CatalogRecordsRefusal::PositionIsNoRow => {
+                invalid_input(crate::state::messages::INVALID_PAGINATION_TOKEN.to_string())
+            }
+            crate::state::CatalogRecordsRefusal::DataNotRead(detail) => {
+                catalog_source_refusal(&entity, &detail)
+            }
+        })?;
+    Ok(answered(state, &token_scope, page))
+}
+
+/// Where this segment resumes, read off the `NextToken` the request carries.
+///
+/// "A continuation token, included if this is a continuation call": the token names the position
+/// the previous segment stopped at. It is opaque and bound to the set being paged
+/// ([`crate::state::pagination`]), so a value this store did not mint for THAT set — a forged
+/// cursor, one minted for another entity, connection or table, or by another process — names no
+/// position and is refused rather than resolved against a position that happens to address a
+/// record.
+fn resume_position(
+    store: &crate::state::ComAmazonawsGlueAwsglueState,
+    token_scope: &str,
+    next_token: Option<&str>,
+) -> Result<Option<String>, GetEntityRecordsError> {
+    match next_token {
+        Some(token) => crate::state::decode_page_token(&store.page_tokens, token_scope, token)
+            .map(Some)
+            .ok_or_else(|| {
+                invalid_input(crate::state::messages::INVALID_PAGINATION_TOKEN.to_string())
+            }),
+        None => Ok(None),
+    }
+}
+
+/// The answer ONE segment of records makes.
+///
+/// "A continuation token, present if the current segment is not the last": the read that served
+/// the segment says where the next one resumes, and the position it named travels inside a token
+/// only this store can resolve.
+fn answered(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsGlueAwsglueState>,
+    token_scope: &str,
+    page: crate::state::RecordPage,
+) -> GetEntityRecordsOutput {
+    GetEntityRecordsOutput {
+        // "A list of the requested objects", one record per object of this segment.
+        records: Some(page.records),
+        next_token: page.resume_from.map(|position| {
+            crate::state::encode_page_token(&state.lock().page_tokens, token_scope, &position)
+        }),
     }
 }

@@ -591,7 +591,10 @@ fn decoded_binary_length(cell: &str) -> Option<i64> {
 /// A Hive-style reader resolves a cell it cannot parse as the column's type to NULL, so
 /// only the two literals of the type are values; the comparison ignores case, because the
 /// cell is data written by whoever wrote the object.
-fn parse_boolean(cell: &str) -> Option<bool> {
+///
+/// Visible to the readings beside this one ([`super::catalog_entity_records`]), so a cell of
+/// a boolean column reads the same way whichever reading of the table's data takes it.
+pub(super) fn parse_boolean(cell: &str) -> Option<bool> {
     let cell = cell.trim();
     if cell.eq_ignore_ascii_case("true") {
         return Some(true);

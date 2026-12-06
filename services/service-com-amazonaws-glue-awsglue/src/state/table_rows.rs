@@ -86,28 +86,75 @@ impl TableRows {
     }
 }
 
+/// Why one read of a table's data resolved no rows: the two conditions a caller tells
+/// apart, because they are not the same answer.
+///
+/// Nothing is STORED to read, and the data is there and this read could not TAKE it: a read
+/// that reports the rows of a table has no rows to report in either case, but only the
+/// second is a read that failed — the first is a table whose data location holds nothing,
+/// which is a table of no rows.
+#[derive(Debug, Clone)]
+pub enum TableDataUnread {
+    /// The table states no storage location, or no object lies under the one it states, so
+    /// there is no data behind the table at all.
+    NothingStored(String),
+    /// The data is there and this read could not take it: a layout it does not read, an
+    /// object the store did not serve, data past the bounds one read admits, or a read that
+    /// ran out of the time it is given.
+    NotTaken(String),
+}
+
+impl TableDataUnread {
+    /// Why the data could not be read, for the caller's own log and the reason it reports.
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        match self {
+            Self::NothingStored(detail) | Self::NotTaken(detail) => detail,
+        }
+    }
+}
+
 /// Read every row of the table `plan` describes out of the emulator's own Amazon S3.
 ///
 /// Awaited with NO store guard held. `Err` is why the data could not be read, for the
-/// caller to report as the reason the work it was read for produced nothing.
+/// caller to report as the reason the work it was read for produced nothing — the two
+/// conditions flattened into that one reason, for a caller that answers the same either way
+/// ([`read_table_rows_outcome`] is the same read for one that does not).
 pub async fn read_table_rows(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     plan: &TableDataPlan,
 ) -> Result<TableRows, String> {
+    read_table_rows_outcome(ctx, region, plan)
+        .await
+        .map_err(|unread| unread.detail().to_string())
+}
+
+/// The same read, answering WHICH of the two conditions left it with no rows.
+pub async fn read_table_rows_outcome(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    plan: &TableDataPlan,
+) -> Result<TableRows, TableDataUnread> {
     let Some(location) = plan
         .location
         .as_deref()
         .map(str::trim)
         .filter(|location| !location.is_empty())
     else {
-        return Err("the table states no storage location, so it points at no data".to_string());
+        return Err(TableDataUnread::NothingStored(
+            "the table states no storage location, so it points at no data".to_string(),
+        ));
     };
     if !plan.layout.text_input_format {
-        return Err("the table's input format is not one whose objects are lines of text".to_string());
+        return Err(TableDataUnread::NotTaken(
+            "the table's input format is not one whose objects are lines of text".to_string(),
+        ));
     }
     let Some((bucket, prefix)) = split_s3_location(location) else {
-        return Err("the table's location does not name an Amazon S3 bucket".to_string());
+        return Err(TableDataUnread::NotTaken(
+            "the table's location does not name an Amazon S3 bucket".to_string(),
+        ));
     };
 
     // How many reads run at once is bounded, and so is the wait for a permit, so a caller
@@ -119,7 +166,11 @@ pub async fn read_table_rows(
     .await
     {
         Ok(Ok(permit)) => permit,
-        _ => return Err("no free reader took the table's data".to_string()),
+        _ => {
+            return Err(TableDataUnread::NotTaken(
+                "no free reader took the table's data".to_string(),
+            ))
+        }
     };
     let client = s3_client(ctx, region);
     let read = ::tokio::time::timeout(
@@ -131,9 +182,9 @@ pub async fn read_table_rows(
 
     match read {
         Ok(rows) => rows,
-        Err(_elapsed) => {
-            Err("the table's data was not read inside the time one read is given".to_string())
-        }
+        Err(_elapsed) => Err(TableDataUnread::NotTaken(
+            "the table's data was not read inside the time one read is given".to_string(),
+        )),
     }
 }
 
@@ -143,10 +194,14 @@ async fn collect_rows(
     bucket: &str,
     prefix: &str,
     plan: &TableDataPlan,
-) -> Result<TableRows, String> {
-    let objects = list_objects(client, bucket, prefix).await?;
+) -> Result<TableRows, TableDataUnread> {
+    let objects = list_objects(client, bucket, prefix)
+        .await
+        .map_err(TableDataUnread::NotTaken)?;
     if objects.is_empty() {
-        return Err("the table's location holds no object".to_string());
+        return Err(TableDataUnread::NothingStored(
+            "the table's location holds no object".to_string(),
+        ));
     }
     let mut rows = TableRows {
         columns: plan.columns.clone(),
@@ -161,11 +216,17 @@ async fn collect_rows(
         .map(|(position, column)| (fold_name(column), position))
         .collect();
     for key in objects {
-        let bytes = read_object(client, bucket, &key).await?;
+        let bytes = read_object(client, bucket, &key)
+            .await
+            .map_err(TableDataUnread::NotTaken)?;
         if plan.layout.json {
-            read_json_lines(&bytes, plan, &by_folded_name, &mut rows).await?;
+            read_json_lines(&bytes, plan, &by_folded_name, &mut rows)
+                .await
+                .map_err(TableDataUnread::NotTaken)?;
         } else {
-            read_delimited(&bytes, plan, &mut rows).await?;
+            read_delimited(&bytes, plan, &mut rows)
+                .await
+                .map_err(TableDataUnread::NotTaken)?;
         }
     }
     Ok(rows)

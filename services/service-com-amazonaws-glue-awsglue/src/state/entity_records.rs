@@ -80,7 +80,10 @@ impl RecordQuery<'_> {
     /// How many records one segment carries: at least one, so a read always makes progress.
     /// The modelled range (`Limit`, 1..1000) is what bounds it from above, and is applied
     /// before this handler runs.
-    fn segment_size(&self) -> usize {
+    ///
+    /// Visible to the readings beside this one ([`super::catalog_entity_records`]), so every
+    /// source a preview read is served from carries the same number of records per segment.
+    pub(super) fn segment_size(&self) -> usize {
         self.limit.max(1)
     }
 }
@@ -306,7 +309,10 @@ fn attribute_document(value: &AttributeValue, depth: usize) -> Document {
 /// The JSON number the text of a numeric attribute spells: whole where it spells a whole
 /// number, so a number beyond the range a float holds exactly is reported exactly, and
 /// otherwise the real number it spells. Text that is no number at all carries no value.
-fn number_document(number: &str) -> Document {
+///
+/// Visible to the reading beside this one ([`super::catalog_entity_records`]), so a number a
+/// record carries renders the same way whichever source the record came from.
+pub(super) fn number_document(number: &str) -> Document {
     if let Ok(whole) = number.parse::<u64>() {
         return Document::Number(Number::PosInt(whole));
     }
@@ -331,7 +337,10 @@ fn base64_text(bytes: &[u8]) -> String {
 /// value for is a member the record does not carry.
 ///
 /// A request that selects nothing reports every field each record carries.
-fn projected(record: Document, selected: Option<&[String]>) -> Document {
+///
+/// Visible to the reading beside this one ([`super::catalog_entity_records`]), so the
+/// projection is the same whichever source the records came from.
+pub(super) fn projected(record: Document, selected: Option<&[String]>) -> Document {
     let Some(selected) = selected else {
         return record;
     };
