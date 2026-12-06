@@ -193,9 +193,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // constraint — the same clause the boundary walk states for every other member,
         // stated here because this label is judged AFTER the authorization above (see
         // [`crate::service::instance_authorization`]).
-        if let Some(message) =
-            crate::service::instance_authorization::flow_name_refusal(&input.flow_name)
-        {
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_INTEGRATION_FLOW_NAME,
+            "flowName",
+            &input.flow_name,
+        ) {
             return Err(
                 GetDataIntegrationFlowExecutionErrorModeled::ValidationException(
                     ValidationException {

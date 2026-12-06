@@ -190,6 +190,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside an authorized instance, the namespace NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]). It precedes the removal, so a name
+        // outside its shape takes nothing out of the store.
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
+            "name",
+            &input.name,
+        ) {
+            return Err(DeleteDataLakeNamespaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A namespace the instance comes with is not a caller's to remove — the `name`
         // member documents that those go only with the instance — so such a delete is a
         // bad request rather than a removal or a not-found.

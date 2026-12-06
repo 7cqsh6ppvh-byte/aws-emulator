@@ -1267,3 +1267,333 @@ async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
          behind, got {body}"
     );
 }
+
+/// The published maximum length of `DataLakeNamespaceName`
+/// (`smithy_query(query="operation", operation="CreateDataLakeNamespace")`, the same source
+/// as [`NAMESPACE_NAME_PATTERN`]).
+const NAMESPACE_NAME_MAX_LENGTH: usize = 50;
+
+/// One route that carries a resource NAME label: the operation, its HTTP method, its URI as
+/// the model's `http` trait spells it, a body its `@required` members admit, and the member
+/// path the REQUEST spells that label at.
+type NameRoute = (
+    &'static str,
+    &'static str,
+    String,
+    Option<Value>,
+    &'static str,
+);
+
+/// The URI the four data-integration flow operations are addressed at.
+fn flow_path(instance_id: &str, name: &str) -> String {
+    format!("/api/data-integration/instance/{instance_id}/data-integration-flows/{name}")
+}
+
+/// The URI `ListDataIntegrationFlowExecutions` is addressed at.
+fn flow_executions_path(instance_id: &str, flow_name: &str) -> String {
+    format!(
+        "/api-data/data-integration/instance/{instance_id}/data-integration-flows/{flow_name}\
+         /executions"
+    )
+}
+
+/// Every route whose URI carries a label of `DataIntegrationFlowName`, addressed at
+/// `instance_id` with `name` as that label.
+///
+/// SOURCE of the list: the operations whose `http` URI carries a flow name
+/// (`smithy_query(query="digest", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`)
+/// — the four flow routes, which spell the label `name`, and the two flow-execution routes,
+/// which spell it `flowName`.
+fn flow_name_routes(instance_id: &str, name: &str) -> Vec<NameRoute> {
+    let path = flow_path(instance_id, name);
+    vec![
+        (
+            "CreateDataIntegrationFlow",
+            "PUT",
+            path.clone(),
+            Some(minimal_flow_body()),
+            "name",
+        ),
+        ("GetDataIntegrationFlow", "GET", path.clone(), None, "name"),
+        (
+            "UpdateDataIntegrationFlow",
+            "PATCH",
+            path.clone(),
+            Some(minimal_flow_body()),
+            "name",
+        ),
+        ("DeleteDataIntegrationFlow", "DELETE", path, None, "name"),
+        (
+            "GetDataIntegrationFlowExecution",
+            "GET",
+            flow_execution_path(instance_id, name, VALID_EXECUTION_ID),
+            None,
+            "flowName",
+        ),
+        (
+            "ListDataIntegrationFlowExecutions",
+            "GET",
+            flow_executions_path(instance_id, name),
+            None,
+            "flowName",
+        ),
+    ]
+}
+
+/// Every route whose URI carries a label of `DataLakeNamespaceName`, addressed at
+/// `instance_id` with `name` as that label — the four data-lake namespace routes, from the
+/// same digest, each spelling the label `name`.
+///
+/// The data-lake DATASET routes are NOT here: they answer an `instanceId` this account does
+/// not hold with their own not-found rather than the gateway's authorization refusal, so
+/// that refusal is not what precedes their labels.
+fn namespace_name_routes(instance_id: &str, name: &str) -> Vec<NameRoute> {
+    let path = namespace_path(instance_id, name);
+    vec![
+        (
+            "CreateDataLakeNamespace",
+            "PUT",
+            path.clone(),
+            Some(json!({})),
+            "name",
+        ),
+        ("GetDataLakeNamespace", "GET", path.clone(), None, "name"),
+        (
+            "UpdateDataLakeNamespace",
+            "PATCH",
+            path.clone(),
+            Some(json!({ "description": "the orders namespace" })),
+            "name",
+        ),
+        ("DeleteDataLakeNamespace", "DELETE", path, None, "name"),
+    ]
+}
+
+/// The forms a resource name a caller spells in a URI takes, each one a client could really
+/// send: a name both label shapes admit, one each shape admits and the other does not, an
+/// alphabet neither admits, a percent-escaped character outside both, and a value past each
+/// shape's published maximum length.
+///
+/// The same table drives every name-bearing route, because the rule under test does not
+/// depend on what the name says.
+fn resource_name_forms() -> Vec<(&'static str, String)> {
+    vec![
+        ("a name both label shapes admit", "orders".to_string()),
+        (
+            "a name only the flow shape admits",
+            "orders-flow".to_string(),
+        ),
+        (
+            "a name only the namespace shape admits",
+            "orders_flow".to_string(),
+        ),
+        ("a name carrying uppercase", "Orders".to_string()),
+        ("a name carrying a dot", "orders.flow".to_string()),
+        (
+            "a name whose escaped character is outside both shapes",
+            "orders%20flow".to_string(),
+        ),
+        (
+            "a name past the longest a flow name may be",
+            "f".repeat(FLOW_NAME_MAX_LENGTH + 1),
+        ),
+        (
+            "a name past the longest a namespace name may be",
+            "z".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+        ),
+    ]
+}
+
+/// RULE: a resource NAME addresses a resource INSIDE an instance, so an instance-scoped
+/// call is authorized against that instance before its name label is judged — a well-formed
+/// `instanceId` naming no instance of this account is `AccessDeniedException` (HTTP 403)
+/// with the gateway's one sentence, whatever the name says and whether or not the name's own
+/// shape admits it.
+///
+/// The rows span EVERY route of this service that carries a resource-name label
+/// ([`flow_name_routes`], [`namespace_name_routes`]: two resources, four HTTP methods,
+/// reads, a listing, creates, updates and deletes, over two URI prefixes and two label
+/// spellings) crossed with every form such a name takes ([`resource_name_forms`]) and with
+/// two `instanceId`s that name no instance — so neither the route, nor the name, nor the
+/// instance decides the answer.
+#[tokio::test]
+async fn every_name_bearing_route_authorizes_the_instance_before_it_judges_the_name() {
+    let emulator = Emulator::new();
+
+    for unknown in [UNKNOWN_INSTANCE, OTHER_UNKNOWN_INSTANCE] {
+        for (form, name) in resource_name_forms() {
+            let routes = flow_name_routes(unknown, &name)
+                .into_iter()
+                .chain(namespace_name_routes(unknown, &name));
+            for (operation, method, path, request, member) in routes {
+                let case = format!("{operation} at {unknown} with {form}");
+                let (status, error_type, body) =
+                    emulator.send_detailed(method, &path, request).await;
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (403, "AccessDeniedException"),
+                    "case {case:?}: expected 403 AccessDeniedException, got {status} with {body}"
+                );
+                // The header a restJson1 client resolves the error SHAPE from must name it too.
+                assert!(
+                    error_type.contains("AccessDeniedException"),
+                    "case {case:?}: expected an x-amzn-errortype naming AccessDeniedException, \
+                     got {error_type:?}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message,
+                    expected_authorization_failure(unknown),
+                    "case {case:?}: expected the gateway's authorization sentence, got \
+                     {message:?}"
+                );
+                // And it does not send the caller to correct the name instead: neither the
+                // label nor a constraint clause is mentioned at all.
+                assert!(
+                    !message.contains(&format!("'{member}'"))
+                        && !message.contains("failed to satisfy constraint"),
+                    "case {case:?}: the refusal must not be about the name label, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE, the other half: authorizing the instance first moves WHEN a name label is judged,
+/// not whether it is — inside an instance this account holds, a name outside the shape its
+/// label targets is still `ValidationException` (HTTP 400) stating that member and the
+/// requirement it broke, and a refused write persists nothing.
+///
+/// The rows cross the two label shapes of this surface — `DataIntegrationFlowName`
+/// (`@length 1..256`, `@pattern` [`FLOW_NAME_PATTERN`]) and `DataLakeNamespaceName`
+/// (`@length 1..50`, `@pattern` [`NAMESPACE_NAME_PATTERN`]) — with the constraint classes a
+/// name can break, over every route that carries a label of each.
+#[tokio::test]
+async fn inside_a_live_instance_a_name_outside_its_shape_is_refused_at_its_own_member() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+    let outside = |pattern: &str| {
+        format!(
+            "Member must satisfy regular expression pattern: {}",
+            published(pattern)
+        )
+    };
+    let too_long = |max: usize| format!("Member must have length less than or equal to {max}");
+
+    // Rows: (case, the name sent, the routes carrying a label of its shape, the requirement
+    // the clause must state).
+    type Routes = fn(&str, &str) -> Vec<NameRoute>;
+    let rows: Vec<(&str, String, Routes, String)> = vec![
+        (
+            "a flow name carrying an underscore",
+            "orders_flow".to_string(),
+            flow_name_routes,
+            outside(FLOW_NAME_PATTERN),
+        ),
+        (
+            "a flow name carrying a dot",
+            "orders.flow".to_string(),
+            flow_name_routes,
+            outside(FLOW_NAME_PATTERN),
+        ),
+        (
+            "a flow name one character past the published maximum length",
+            "f".repeat(FLOW_NAME_MAX_LENGTH + 1),
+            flow_name_routes,
+            too_long(FLOW_NAME_MAX_LENGTH),
+        ),
+        (
+            "a namespace name carrying uppercase",
+            "Orders".to_string(),
+            namespace_name_routes,
+            outside(NAMESPACE_NAME_PATTERN),
+        ),
+        (
+            // A hyphen is inside the flow shape and outside this one, which is what makes
+            // each label's own shape the one it is held to.
+            "a namespace name carrying a hyphen",
+            "orders-2026".to_string(),
+            namespace_name_routes,
+            outside(NAMESPACE_NAME_PATTERN),
+        ),
+        (
+            "a namespace name one character past the published maximum length",
+            "z".repeat(NAMESPACE_NAME_MAX_LENGTH + 1),
+            namespace_name_routes,
+            too_long(NAMESPACE_NAME_MAX_LENGTH),
+        ),
+    ];
+
+    let mut refused_names: Vec<String> = Vec::new();
+    for (form, name, routes, requirement) in rows {
+        refused_names.push(name.clone());
+        for (operation, method, path, request, member) in routes(&instance_id, &name) {
+            let case = format!("{operation} with {form}");
+            let (status, error_type, body) = emulator.send_detailed(method, &path, request).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+            );
+            // The header a restJson1 client resolves the error SHAPE from must name it too.
+            assert!(
+                error_type.contains("ValidationException"),
+                "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+                 {error_type:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message,
+                one_error(&clause(member, &requirement)),
+                "case {case:?}: expected the member-and-requirement wording, got {message:?}"
+            );
+        }
+    }
+
+    // A refused write created nothing: neither listing of the instance reports a resource
+    // under any of the names above.
+    for (listing, path) in [
+        ("ListDataIntegrationFlows", list_flows_path(&instance_id)),
+        (
+            "ListDataLakeNamespaces",
+            format!("/api/datalake/instance/{instance_id}/namespaces"),
+        ),
+    ] {
+        let (status, body) = emulator.send("GET", &path, None).await;
+        assert_eq!(
+            status, 200,
+            "case {listing:?}: expected 200, got {status} with {body}"
+        );
+        let reported = body.to_string();
+        for name in &refused_names {
+            assert!(
+                !reported.contains(name.as_str()),
+                "case {listing:?}: a refused write must persist nothing, but {name:?} is in \
+                 {reported}"
+            );
+        }
+    }
+}
+
+/// RULE, the control for the two above: a name the shape its label targets ADMITS is not
+/// refused about that label at all, so the check holds back only the names the model refuses
+/// — on every route that carries one.
+#[tokio::test]
+async fn inside_a_live_instance_a_name_each_shape_admits_is_never_refused_about_the_label() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.given_instance().await;
+
+    let routes = flow_name_routes(&instance_id, FLOW_NAME)
+        .into_iter()
+        .chain(namespace_name_routes(&instance_id, NAMESPACE_NAME));
+    for (operation, method, path, request, member) in routes {
+        let (status, _, body) = emulator.send_detailed(method, &path, request).await;
+        let message = error_message(&body);
+        assert!(
+            !message.contains(&format!("'{member}'")),
+            "case {operation:?}: a name the shape admits must not be refused about the label, \
+             got {status} with {body}"
+        );
+    }
+}

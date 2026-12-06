@@ -186,6 +186,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside an authorized instance, the flow NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]).
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_INTEGRATION_FLOW_NAME,
+            "name",
+            &input.name,
+        ) {
+            return Err(UpdateDataIntegrationFlowErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let UpdateDataIntegrationFlowInput {
             instance_id,
             name,

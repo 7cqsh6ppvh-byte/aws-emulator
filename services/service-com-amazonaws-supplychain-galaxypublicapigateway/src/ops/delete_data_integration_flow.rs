@@ -67,6 +67,10 @@
 //! * `ResourceNotFoundException` (HTTP 404) — Request references a resource which does not
 //!   exist.
 //! * `ThrottlingException` (HTTP 429) — Request was denied due to request throttling.
+//! * `ValidationException` (HTTP 400) — The input does not satisfy the constraints specified
+//!   by an AWS service. Widened in through `extra_errors` (see the `#[operation_error]` note
+//!   below): the shape is one this SERVICE models for every operation of it, while this
+//!   operation's own `errors` list omits it.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -82,13 +86,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-supplychain-galaxypubli
 // here — hence the `DeleteDataIntegrationFlowError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.supplychain#DeleteDataIntegrationFlow")]
+// `ValidationException` is widened in through `extra_errors`: this SERVICE models it for
+// every operation of it (`smithy_query(query="service_info")`: `common_errors`), while this
+// operation's own `errors` list omits the shape — so a refused input is answered with the
+// service's own 400 rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.supplychain#DeleteDataIntegrationFlow",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum DeleteDataIntegrationFlowErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -173,6 +185,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(DeleteDataIntegrationFlowErrorModeled::AccessDeniedException(
                 AccessDeniedException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // Inside an authorized instance, the flow NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]). It precedes the removal, so a name
+        // outside its shape takes nothing out of the store.
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_INTEGRATION_FLOW_NAME,
+            "name",
+            &input.name,
+        ) {
+            return Err(DeleteDataIntegrationFlowErrorModeled::ValidationException(
+                ValidationException {
                     message: Some(message),
                 },
             )

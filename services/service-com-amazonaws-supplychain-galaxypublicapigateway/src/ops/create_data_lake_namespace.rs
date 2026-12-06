@@ -186,6 +186,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Inside an authorized instance, the namespace NAME is held to its own modelled
+        // constraint — the same clause the boundary walk states for every other member,
+        // stated here because this label is judged AFTER the authorization above (see
+        // [`crate::service::instance_authorization`]). The modelled constraint precedes the
+        // service's own documented rules for the name, as the boundary walk preceded them.
+        if let Some(message) = crate::service::instance_authorization::resource_name_refusal(
+            &crate::service::instance_authorization::DATA_LAKE_NAMESPACE_NAME,
+            "name",
+            &input.name,
+        ) {
+            return Err(CreateDataLakeNamespaceErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // The reserved-prefix rule the `name` member documents. The model's `@pattern`
         // cannot express it, so it is refused here with the modelled 400.
         if crate::state::namespace_name_is_reserved(input.name.as_str()) {
