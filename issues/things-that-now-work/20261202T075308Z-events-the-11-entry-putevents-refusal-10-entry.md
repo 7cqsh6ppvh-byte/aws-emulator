@@ -36,3 +36,56 @@ Actual: no response was graded — the replay reports `[mismatch] events.put-eve
 3. PutEvents with 11 entries, all on that bus with that source -> expect HTTP 400 ValidationException with the entries-length message, and expect no message for any of the 11 markers on the queue.
 4. PutEvents with exactly 10 such entries -> expect FailedEntryCount 0, 10 distinct EventIds, and all 10 markers received from the queue.
 5. Replay check events.put-events-entries-over-ten-rejected-whole-and-exactly-ten-delivers.
+
+## Resolution
+
+The one cause is DECLINED: both halves this check grades are already served as recorded, and
+the replay key is the check's OWN 60 s whole-check cap falling inside its `_drain` long poll —
+not a divergence of status, code, message or delivery.
+
+Measured on the emulator a customer STARTS (the built binary, its own TLS port, every call
+signed), over the wiring the check builds (a custom bus, an `ENABLED` rule whose pattern names
+the published source, a queue granting `events.amazonaws.com` `sqs:SendMessage` scoped by
+`ArnEquals` on `aws:SourceArn` to that rule's ARN, that queue as the rule's one target) and with
+the receives made the way the check makes them (`MaxNumberOfMessages` 10, `WaitTimeSeconds` 5):
+
+* the liveness entry is handed to the FIRST look, 4 ms after the publication that routed it;
+* a request of 11 entries is refused in 8 ms — HTTP 400 `ValidationException`, message
+  `1 validation error detected: Value '[PutEventsRequestEntry(time=null, source=…,
+  resources=null, detailType=…, eventGroupId=null, detail=…, eventBusName=…, traceHeader=null,
+  kmsKeyIdentifier=null, internalMetadata=null), …]' at 'entries' failed to satisfy constraint:
+  Member must have length less than or equal to 10`, every value echoed from the request — and
+  the look that follows it hands nothing over;
+* a request of exactly 10 entries answers in 20 ms with `FailedEntryCount` 0 and ten distinct
+  non-empty `EventId`s, and all ten are handed to the next look;
+* the same figures hold on an emulator loaded first with 150 queues holding undrained messages,
+  a 600-message backlog and 60 further buses with rules and queue targets: the whole exchange
+  costs about 90 ms of emulator work, and every other second it spends is the consumer's own
+  wait — an empty long poll answers after exactly the 5 s the request named.
+
+So nothing the emulator does consumes the check's budget. What does is the check's own windows:
+its steps include a drain for the ABSENCE of the refused request's entries and a hold window
+afterwards ("no marker from the refused 11-entry request may arrive late"), each a wait for
+something that must never arrive, and such a window runs to its end exactly when the emulator
+behaves correctly. The only emulator behaviour that would end one early is publishing entries of
+a request AWS refuses whole — the opposite of this contract — so there is nothing to implement.
+The same key was investigated step for step and declined on the same grounds in
+`issues/things-that-now-work/20261126T052918Z-events-2-net-new-causes-a-custom-bus.md` and
+`issues/things-that-now-work/20261201T091607Z-events-putevents-does-not-enforce-the-modelled-10.md`.
+
+Where the contract lives, and what holds it: `Entries` targets `PutEventsRequestEntryList`,
+modelled `@length(min: 1, max: 10)`, so the request-boundary constraint walk this service serves
+`PutEvents` through (`crate::service`'s `QuotingSubmittedValues`) refuses a longer list before
+the handler runs, wording the clause through the one envelope builder every refusal of this
+service uses over the member list `crate::ops::put_events::PRINTED_ENTRY_MEMBERS` states; an
+admitted batch is routed and delivered entry by entry by `crate::ops::put_events`. Pinned by
+`tests/all/put_events_entry_count_limit.rs`, `tests/all/client_error_wording.rs`,
+`tests/all/put_events_entry_bound_is_request_scoped.rs`,
+`tests/all/put_events_entry_boundary_delivers_each_entry_once.rs` and — over a socket, against
+the started binary — `core/router/tests/all/events_custom_bus_delivery_for_a_long_polling_consumer.rs`.
+Added here: `tests/all/put_events_refused_batch_leaves_the_accepted_one_alone.rs`, which pins the
+one thing none of them could show apart — the ATTRIBUTION: one bus, one rule and one queue see a
+refused over-bound request AND an accepted one in the same exchange, so the consumer receives
+exactly the accepted request's entries, the queue then holds nothing waiting and nothing in
+flight, and nothing of the refused request arrives afterwards.
+
