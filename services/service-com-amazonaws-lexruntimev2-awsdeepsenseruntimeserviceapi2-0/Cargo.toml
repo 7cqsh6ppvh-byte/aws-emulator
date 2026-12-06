@@ -26,6 +26,12 @@ aws-sdk-lambda = { version = "1", default-features = false }
 # reading a turn reports rather than inventing one. Only the generated client is
 # needed — the emulator supplies the transport.
 aws-sdk-comprehend = { version = "1", default-features = false }
+# chrono: the normalized form a built-in slot type resolves what the user said
+# into — `AMAZON.Time` "converts words that represent times into time values", so
+# `state::built_in_slot_types` reads a time with this crate's own parser rather
+# than a hand-rolled one, and a conversation log record carries the instant its
+# turn was taken.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

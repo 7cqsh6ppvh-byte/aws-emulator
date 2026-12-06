@@ -18673,6 +18673,7 @@ dependencies = [
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
  "bytes",
+ "chrono",
  "flate2",
  "http",
  "serde_json",

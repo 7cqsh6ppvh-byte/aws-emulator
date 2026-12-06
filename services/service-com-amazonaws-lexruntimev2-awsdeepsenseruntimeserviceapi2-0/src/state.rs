@@ -20,7 +20,9 @@
 
 pub mod bot_definition;
 pub mod bot_model;
+pub mod built_in_slot_types;
 pub mod code_hook;
+pub mod conversation_log;
 pub mod headers;
 pub mod nlu;
 pub mod sentiment;
@@ -118,6 +120,30 @@ pub const TEXT_MEDIA_TYPE: &str = "text/plain";
 /// `text/plain; charset=utf-8` and no other text value, so no other charset and
 /// no other parameter is one of the accepted values.
 const TEXT_CHARSET_PARAMETER: &str = "charset=utf-8";
+
+/// The CANONICAL spelling of a media type: the type itself, then each parameter
+/// it carries after a `; `.
+///
+/// A media type writes its parameters with that space, which is how the member
+/// that takes one spells every value it accepts (`text/plain; charset=utf-8`
+/// among them, `RecognizeUtteranceRequest$responseContentType`). The spelling
+/// without the space names the SAME value — [`response_format`] reads the two as
+/// one — so a value that arrived either way is REPORTED in this one form rather
+/// than as the request happened to write it, and a reader comparing it to the
+/// published literal byte for byte sees that literal.
+///
+/// Held here beside [`response_format`] because the value travels through more
+/// than one operation and the content type a turn reports has to read the same
+/// whichever of them carried it.
+pub fn canonical_media_type(value: &str) -> String {
+    let mut parts = value.trim().split(';').map(str::trim);
+    let mut canonical = parts.next().unwrap_or_default().to_string();
+    for parameter in parts.filter(|parameter| !parameter.is_empty()) {
+        canonical.push_str("; ");
+        canonical.push_str(parameter);
+    }
+    canonical
+}
 
 /// The answer a `responseContentType` asks for, for a value that is one of the
 /// ones the member accepts.
@@ -1044,6 +1070,32 @@ impl Session {
     /// "application information passed between Amazon Lex V2 and a client
     /// application", so an omitted key is not a deletion).
     pub fn merge_session_state(&mut self, supplied: SessionState, now: SystemTime) {
+        self.fold_session_state(supplied, now, AttributeFold::Merge);
+    }
+
+    /// Apply the dialog state a CODE HOOK returned, which is folded in the same
+    /// way with one difference: the attribute map it carries IS the session's new
+    /// map.
+    ///
+    /// "The `sessionState` field … is the state of the conversation after the
+    /// Lambda function runs" — the function is handed the whole map and answers
+    /// with the whole map, so a key it does not return is a key it dropped, and
+    /// the stored set is replaced wholesale rather than merged over. That is what
+    /// lets a function that clears or rotates session state do it; a reply
+    /// carrying NO map says nothing about the attributes, so the ones the
+    /// conversation holds stand.
+    pub fn apply_code_hook_session_state(&mut self, supplied: SessionState, now: SystemTime) {
+        self.fold_session_state(supplied, now, AttributeFold::Replace);
+    }
+
+    /// Fold `supplied` into the stored dialog state, with `attributes` deciding
+    /// what a supplied attribute map does to the stored one.
+    fn fold_session_state(
+        &mut self,
+        supplied: SessionState,
+        now: SystemTime,
+        attributes: AttributeFold,
+    ) {
         if let Some(dialog_action) = supplied.dialog_action {
             self.session_state.dialog_action = Some(dialog_action);
         }
@@ -1059,10 +1111,17 @@ impl Session {
         if let Some(runtime_hints) = supplied.runtime_hints {
             self.session_state.runtime_hints = Some(runtime_hints);
         }
-        if let Some(attributes) = supplied.session_attributes {
-            let mut stored = self.session_state.session_attributes.take().unwrap_or_default();
-            merge_attributes(&mut stored, attributes);
-            self.session_state.session_attributes = Some(stored);
+        if let Some(supplied_attributes) = supplied.session_attributes {
+            let folded = match attributes {
+                AttributeFold::Merge => {
+                    let mut stored =
+                        self.session_state.session_attributes.take().unwrap_or_default();
+                    merge_attributes(&mut stored, supplied_attributes);
+                    stored
+                }
+                AttributeFold::Replace => supplied_attributes,
+            };
+            self.session_state.session_attributes = Some(folded);
         }
         if let Some(contexts) = supplied.active_contexts {
             self.set_active_contexts(contexts, now);
@@ -1161,6 +1220,23 @@ pub fn merge_attributes(stored: &mut HashMap<String, String>, supplied: HashMap<
     for (key, value) in supplied {
         stored.insert(key, value);
     }
+}
+
+/// What a supplied `sessionAttributes` map does to the one the session holds.
+///
+/// The two answers belong to the two writers of that map. A CLIENT sends the
+/// attributes of one turn beside its utterance — they are "application
+/// information passed between Amazon Lex V2 and a client application", read and
+/// written across the turns of a conversation, so a key it does not send is a key
+/// it says nothing about and the stored one survives. A CODE HOOK is handed the
+/// whole map and answers with the whole map, so what it returns IS the session's
+/// attribute set and a key it leaves out is a key it dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttributeFold {
+    /// Key by key, the client's way.
+    Merge,
+    /// Wholesale, the code hook's way.
+    Replace,
 }
 
 /// What Amazon Lex V2 answers when the session a request addresses is not one it

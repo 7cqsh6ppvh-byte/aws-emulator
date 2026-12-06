@@ -30,6 +30,7 @@
 use crate::ops::types::{
     ActiveContext, ActiveContextTimeToLive, Button, ImageResponseCard, Message, Value,
 };
+use crate::state::built_in_slot_types;
 use crate::state::FALLBACK_INTENT;
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 
@@ -74,6 +75,12 @@ pub const SLOT_CONSTRAINT_REQUIRED: &str = "Required";
 /// If there is no resolution list, null is returned"
 /// (`SlotValueSelectionSetting$resolutionStrategy`).
 pub const RESOLUTION_STRATEGY_TOP_RESOLUTION: &str = "TopResolution";
+
+/// The `obfuscationSetting.obfuscationSettingType` that obscures a slot's value
+/// in the conversation logs: "if the value of the `obfuscationSetting` parameter
+/// is `DefaultObfuscation`, slot values are obfuscated in the log output"
+/// (`CreateSlot`'s own documentation), against the `None` the same enum admits.
+const OBFUSCATION_DEFAULT: &str = "DefaultObfuscation";
 
 /// `PlainText`, and the three other members of the runtime's
 /// `MessageContentType` enum (`MESSAGE_CONTENT_TYPE_VALUES`): which one a
@@ -243,6 +250,17 @@ pub struct ModelSlot {
     /// The custom slot type the slot elicits values for, or `None` for a slot
     /// whose type is one Amazon Lex supplies (`AMAZON.*`) or that names none.
     pub slot_type: Option<ModelSlotType>,
+    /// The BUILT-IN slot type the slot elicits values for, as the slot references
+    /// it (`AMAZON.Time`), or `None` for a slot whose type is one the bot declares
+    /// or that names none. What such a type makes of the words a user said is
+    /// Amazon's own and not part of the bot ([`super::built_in_slot_types`]).
+    pub built_in_slot_type: Option<String>,
+    /// Is the slot's value OBFUSCATED in the conversation logs? `obfuscationSetting`
+    /// "determines whether Amazon Lex obscures slot values in conversation logs",
+    /// and "the default is to obscure the values" applies to the setting's own
+    /// `DefaultObfuscation`, so a slot that names no setting at all obscures
+    /// nothing ([`super::conversation_log`]).
+    pub obfuscated: bool,
     /// The constituent sub slots the slot's `subSlotSetting.slotSpecifications`
     /// declares, by name, for a COMPOSITE slot — empty for a slot that declares
     /// none, which is every slot whose value is elicited on its own. A
@@ -333,7 +351,8 @@ impl ModelSlotType {
 /// The value a slot holds for what the user said, or `None` when nothing
 /// resolves and the slot therefore stays unfilled.
 ///
-/// The slot type's own `resolutionStrategy` decides:
+/// The slot's TYPE decides. For a type the bot declares, its own
+/// `resolutionStrategy` does:
 ///
 /// * [`RESOLUTION_STRATEGY_TOP_RESOLUTION`] returns "the first value in the
 ///   resolution list as the slot type value. If there is no resolution list,
@@ -342,17 +361,41 @@ impl ModelSlotType {
 ///   a word the slot type declares nowhere resolves to nothing;
 /// * every other strategy "returns the value entered by the user", so the words
 ///   stand as the interpreted value and the canonical value, where the slot type
-///   declares one, is reported beside it as the resolution.
+///   declares one, is reported beside it as a further resolution.
 ///
-/// A slot whose type is one Amazon Lex supplies, or that names no type, has no
-/// declared vocabulary in the bot this emulator holds — the values of a built-in
-/// slot type are Amazon's own and are not part of the bot — so the answer stands
-/// as the user gave it, which is what the `OriginalValue` strategy does.
-pub fn resolve_slot_value(slot_type: Option<&ModelSlotType>, said: &str) -> Option<Value> {
+/// For a type Amazon Lex SUPPLIES the bot holds no vocabulary at all, and the
+/// meaning is that type's own ([`super::built_in_slot_types`]): a type that
+/// normalizes its values reports the normalized reading as the interpreted value
+/// with the candidate readings beside it, and words it cannot read are no value
+/// of it, so the slot stays unfilled. A type whose values are the words
+/// themselves, and a slot that names no type at all, leave the answer as the user
+/// gave it.
+///
+/// Whatever decided it, `resolvedValues` is never empty for a value this returns
+/// and its first entry is the interpreted one: "a list of values that Amazon Lex
+/// V2 determines are possible resolutions for the user input. The first value
+/// matches the interpretedValue" (`Value$resolvedValues`).
+pub fn resolve_slot_value(slot: &ModelSlot, said: &str) -> Option<Value> {
     let said = said.trim();
     if said.is_empty() {
         return None;
     }
+    if let Some(built_in) = slot.built_in_slot_type.as_deref() {
+        if let Some(reading) = built_in_slot_types::interpret(built_in, said) {
+            return Some(Value {
+                original_value: Some(said.to_string()),
+                interpreted_value: reading.interpreted,
+                resolved_values: Some(reading.resolved),
+            });
+        }
+        // A type that normalizes its values and could not read these words has
+        // no value for them at all; one whose values are the words leaves them
+        // standing, below.
+        if built_in_slot_types::normalizes(built_in) {
+            return None;
+        }
+    }
+    let slot_type = slot.slot_type.as_ref();
     let canonical = slot_type.and_then(|slot_type| slot_type.canonical(said));
     let top_resolution = slot_type.is_some_and(|slot_type| {
         slot_type.resolution_strategy == RESOLUTION_STRATEGY_TOP_RESOLUTION
@@ -368,8 +411,19 @@ pub fn resolve_slot_value(slot_type: Option<&ModelSlotType>, said: &str) -> Opti
     Some(Value {
         original_value: Some(said.to_string()),
         interpreted_value: said.to_string(),
-        resolved_values: canonical.map(|canonical| vec![canonical.to_string()]),
+        resolved_values: Some(resolutions(said, canonical)),
     })
+}
+
+/// The resolutions of a value the user's own words stand as: that reading first,
+/// then the declared value the slot type resolves them to where it declares one
+/// of another spelling.
+fn resolutions(said: &str, canonical: Option<&str>) -> Vec<String> {
+    let mut resolved = vec![said.to_string()];
+    if let Some(canonical) = canonical.filter(|canonical| *canonical != said) {
+        resolved.push(canonical.to_string());
+    }
+    resolved
 }
 
 /// Why a call cannot be served against the bot and locale it addresses.
@@ -690,6 +744,17 @@ fn elicitation_order(
                     control_plane.slot_type(bot_id, bot_version, locale_id, slot_type_id)
                 })
                 .map(slot_type_model),
+            built_in_slot_type: slot
+                .slot_type_id
+                .as_deref()
+                .filter(|slot_type_id| lexmodels::state::is_built_in_slot_type(slot_type_id))
+                .map(str::to_string),
+            obfuscated: slot
+                .obfuscation_setting
+                .as_ref()
+                .is_some_and(|setting| {
+                    setting.obfuscation_setting_type == OBFUSCATION_DEFAULT
+                }),
             sub_slots: sub_slot_names(slot),
             elicitation_code_hook: slot
                 .value_elicitation_setting

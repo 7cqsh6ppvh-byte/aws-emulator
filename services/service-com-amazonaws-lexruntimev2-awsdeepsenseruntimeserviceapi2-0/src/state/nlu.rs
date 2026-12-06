@@ -439,7 +439,7 @@ fn plan_turn(
         // put in the slot's position.
         for (slot_name, words) in &captures {
             if let Some(slot) = authored.slot(slot_name) {
-                if let Some(value) = resolve_slot_value(slot.slot_type.as_ref(), words) {
+                if let Some(value) = resolve_slot_value(slot, words) {
                     slots.insert(slot.name.clone(), filled(value));
                 }
             }
@@ -449,7 +449,7 @@ fn plan_turn(
         // it is what the user said for that slot.
         if recognized.is_none() {
             if let Some(slot) = eliciting(state).and_then(|slot| authored.slot(&slot)) {
-                if let Some(value) = resolve_slot_value(slot.slot_type.as_ref(), text) {
+                if let Some(value) = resolve_slot_value(slot, text) {
                     slots.insert(slot.name.clone(), filled(value));
                 }
             }

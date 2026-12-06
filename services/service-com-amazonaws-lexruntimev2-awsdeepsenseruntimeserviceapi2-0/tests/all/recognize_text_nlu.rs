@@ -802,21 +802,25 @@ async fn the_resolution_strategy_decides_what_an_answer_resolves_to() {
             Some(ORIGINAL_VALUE),
             "big",
             Some("big"),
-            Some(vec!["large"]),
+            // "The first value matches the interpretedValue"
+            // (`Value$resolvedValues`): the word the user said is what the slot
+            // was interpreted as, so it leads the resolutions and the declared
+            // value it also resolves to follows it.
+            Some(vec!["big", "large"]),
         ),
         (
             "OriginalValue keeps a word outside the declared values",
             Some(ORIGINAL_VALUE),
             "gigantic",
             Some("gigantic"),
-            None,
+            Some(vec!["gigantic"]),
         ),
         (
             "a slot type with no selection setting resolves as OriginalValue does",
             None,
             "gigantic",
             Some("gigantic"),
-            None,
+            Some(vec!["gigantic"]),
         ),
     ];
 

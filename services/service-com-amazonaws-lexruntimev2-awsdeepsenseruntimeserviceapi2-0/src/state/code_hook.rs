@@ -461,12 +461,15 @@ fn ready_for_fulfillment(turn: &Turn) -> bool {
 
 /// Apply `reply` to the stored session and report the turn as it now stands.
 ///
-/// The reply is folded in the way a dialog state supplied WITH an utterance is
-/// ([`super::Session::merge_session_state`]), so one rule covers both: a member
-/// the reply carries overrides the stored one and a member it omits leaves what
-/// the conversation holds. The messages are the reply's own where it returned
-/// any — "the messages are ordered based on the order that you returned the
-/// messages from your Lambda function" (`RecognizeTextResponse$messages`).
+/// The reply is folded the way a dialog state supplied WITH an utterance is
+/// ([`super::Session::apply_code_hook_session_state`]), with one difference that
+/// belongs to the function: a member the reply carries overrides the stored one
+/// and a member it omits leaves what the conversation holds, but the
+/// `sessionAttributes` it carries REPLACE the stored set rather than merging into
+/// it — the function is handed the whole map and answers with the whole map. The
+/// messages are the reply's own where it returned any — "the messages are ordered
+/// based on the order that you returned the messages from your Lambda function"
+/// (`RecognizeTextResponse$messages`).
 ///
 /// The interpretations of the turn are NOT the hook's to change: they are what
 /// the recognition made of the utterance, so they are carried over from the
@@ -495,7 +498,7 @@ fn record_reply(
             }),
             ..supplied
         };
-        session.merge_session_state(supplied, now);
+        session.apply_code_hook_session_state(supplied, now);
     }
     if let Some(messages) = reply.messages.clone() {
         session.messages = messages;
@@ -606,7 +609,11 @@ fn code_hook_event(
         "messageVersion": MESSAGE_VERSION,
         "invocationSource": invocation_source,
         "inputMode": INPUT_MODE_TEXT,
-        "responseContentType": response_content_type,
+        // The content type the turn will be answered in, in the canonical
+        // media-type spelling ([`super::canonical_media_type`]): a function
+        // comparing it to the published literal reads that literal, whichever
+        // spelling of the same value the request happened to ask for.
+        "responseContentType": super::canonical_media_type(response_content_type),
         "sessionId": turn.session_id,
         "inputTranscript": transcript,
         // The bot object: the alias the turn was ADDRESSED to and the version
@@ -671,7 +678,12 @@ fn code_hook_event(
 /// One modelled structure as the JSON an event carries, written with the
 /// service's own `restJson1` codec and the model's own schema — so the member
 /// names a function reads are the wire names, `@jsonName` included.
-fn struct_json(
+///
+/// The conversation log writes the SAME turn as JSON
+/// ([`super::conversation_log`]), so it writes it through this one serializer
+/// rather than a second copy of it: a member cannot read one way in the event and
+/// another in the log.
+pub(crate) fn struct_json(
     member: &str,
     schema: &Schema,
     value: &dyn SerializableStruct,
@@ -687,7 +699,7 @@ fn struct_json(
 /// One modelled LIST member of this service's turn, as the JSON an event
 /// carries. The schema is read off the operation that reports the member in a
 /// BODY, so the event and the response describe the same value the same way.
-fn list_json<T: SerializableStruct>(
+pub(crate) fn list_json<T: SerializableStruct>(
     member: &str,
     elements: &[T],
 ) -> Result<Value, CodeHookFailed> {
@@ -881,6 +893,8 @@ mod tests {
             max_retries: 2,
             failure_messages: Vec::new(),
             slot_type: None,
+            built_in_slot_type: None,
+            obfuscated: false,
             sub_slots: Vec::new(),
             elicitation_code_hook: elicitation,
         }

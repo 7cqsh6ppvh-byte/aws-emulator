@@ -405,6 +405,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         .map_err(code_hook_failed)?;
 
+        // The CONVERSATION LOG the addressed alias configures: with text logging
+        // enabled, every turn appends its own record to the log group the alias
+        // was pointed at, with the slots the bot marked obfuscated masked in that
+        // copy alone ([`crate::state::conversation_log`], which the sibling
+        // `RecognizeUtterance` delivers the same way). Best effort and last: the
+        // turn is already decided, so a destination that takes nothing loses the
+        // record and does not fail the turn.
+        crate::state::conversation_log::log_turn(
+            &*self.engine,
+            ctx,
+            &key,
+            &model,
+            now,
+            &input.text,
+            &turn,
+        )
+        .await;
+
         Ok(RecognizeTextOutput {
             messages: Some(turn.messages),
             session_state: Some(turn.session_state),

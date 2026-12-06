@@ -632,6 +632,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await
         .map_err(code_hook_failed)?;
 
+        // The CONVERSATION LOG the addressed alias configures: the same record
+        // the sibling `RecognizeText` appends, so a turn is logged the same way
+        // whichever encoding carried the utterance
+        // ([`crate::state::conversation_log`]).
+        crate::state::conversation_log::log_turn(
+            &*self.engine,
+            ctx,
+            &key,
+            &model,
+            now,
+            &transcript,
+            &turn,
+        )
+        .await;
+
         // --- the response, encoded as the model documents ---
 
         let turn_schema = super::types::RECOGNIZE_TEXT_OUTPUT_SCHEMA;
