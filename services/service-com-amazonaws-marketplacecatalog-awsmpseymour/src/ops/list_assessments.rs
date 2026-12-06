@@ -362,9 +362,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
         // "The response includes only the latest published assessment of each
         // entity": a request filtering by `EntityIds` is answered one
-        // assessment per entity it named, the latest one — which, the page
-        // being ordered newest first, is the FIRST the order reaches for that
-        // entity. An entity with no assessment at all contributes none.
+        // assessment per entity it named, the latest one that has PUBLISHED
+        // what it found — which, the page being ordered newest first, is the
+        // FIRST such record the order reaches for that entity. An assessment
+        // whose run has not finished has published nothing: it reports no
+        // result and no control results
+        // (`crate::state::AssessmentRecord::is_published`), so it is neither
+        // what this member selects nor something that can stand in front of
+        // the assessment the entity HAS published. An entity with no published
+        // assessment contributes none, whether it holds no assessment at all
+        // or only a run still in flight.
         if input
             .assessment_target_filter
             .as_ref()
@@ -373,7 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut reported: ::std::collections::HashSet<&str> =
                 ::std::collections::HashSet::new();
             matched.retain(|record| match record.entity_id.as_deref() {
-                Some(entity_id) => reported.insert(entity_id),
+                Some(entity_id) => record.is_published(now) && reported.insert(entity_id),
                 None => false,
             });
         }

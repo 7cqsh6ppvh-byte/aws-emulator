@@ -1992,18 +1992,29 @@ impl AssessmentRecord {
         self.runs_until.is_some_and(|due| now < due)
     }
 
+    /// Whether this assessment has PUBLISHED what it found as of `now`.
+    ///
+    /// A run that has finished reports its overall result and its control
+    /// results ([`Self::reported_result`], [`Self::reported_controls`]); one
+    /// still running reports neither, so it has published no finding a reader
+    /// can be answered with — which is what a projection selecting an
+    /// entity's published assessments asks.
+    pub fn is_published(&self, now: SystemTime) -> bool {
+        !self.is_running(now)
+    }
+
     /// The `AssessmentResult` a report carries: the overall result once the run
     /// has finished, and nothing while it is still running — the model
     /// publishes `PASS` and `FAIL` alone, so an assessment that has reached
     /// neither reports no result rather than one it did not establish.
     pub fn reported_result(&self, now: SystemTime) -> Option<String> {
-        (!self.is_running(now)).then(|| self.result.clone())
+        self.is_published(now).then(|| self.result.clone())
     }
 
     /// The `ControlAssessments` a report carries: one per control once the run
     /// has finished, and none while it is still running.
     pub fn reported_controls(&self, now: SystemTime) -> Vec<ControlAssessment> {
-        if self.is_running(now) {
+        if !self.is_published(now) {
             return Vec::new();
         }
         self.controls.clone()
@@ -2044,7 +2055,9 @@ impl AssessmentRecord {
     /// to list", so it selects an assessment of ANY entity it names — one
     /// entity's assessments being what each of its entries selects. Which of
     /// those assessments a page then carries is the list's own decision ("the
-    /// response includes only the latest published assessment of each entity").
+    /// response includes only the latest published assessment of each entity"),
+    /// which is answered over the records that have published a finding
+    /// ([`Self::is_published`]).
     pub fn matches_target(&self, filter: &AssessmentTargetFilter) -> bool {
         let entity = filter
             .entity_id
