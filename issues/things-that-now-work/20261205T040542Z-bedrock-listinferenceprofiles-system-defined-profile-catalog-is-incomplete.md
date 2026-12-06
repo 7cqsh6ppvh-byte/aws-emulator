@@ -49,3 +49,29 @@ Expected vs actual, stated as behavior: AWS = one InferenceProfileSummary per Be
 4. Compare the returned list to the fixture's recorded response: count the summaries (recorded response carries at least 93; the emulator returns far fewer) and look up index [7] — the recording has inferenceProfileId 'us.meta.llama3-1-70b-instruct-v1:0' while the emulator has 'us.meta.llama3-2-11b-instruct-v1:0'.
 5. Search the returned list for 'us.meta.llama3-3-70b-instruct-v1:0' (recorded at index [8]): it is absent from the emulator's catalog entirely.
 6. Every index from [2] to [92] diverges this way, which is the reported mismatch.
+
+## Resolution
+
+The published catalogue is no longer a hand-written list: Amazon Bedrock publishes one
+`SYSTEM_DEFINED` cross-region inference profile per catalogued foundation model that answers
+with a turn of TEXT (`outputModalities` == `["TEXT"]`), in each geography that holds at
+least two of the regions that model is offered in, and `ListInferenceProfiles` reports every
+one of them in a total order (published name, then profile id). The membership is derived
+from the published model rows, so a model the catalogue gains or loses moves the profile set
+with it; `CROSS_REGION_MODELS` now states only what AWS publishes of its own for a
+particular profile (a narrower region set, or its own instants). The region's catalogue went
+from 15 profiles to 94, among them the profiles over the models the catalogue offers through
+a cross-region profile ALONE, which previously had none at all and so could not be invoked.
+
+Residue, deliberately left: the replay key
+`bedrock|ListInferenceProfiles|2xx->2xx|$.inferenceProfileSummaries[*]` still reports the
+same 83 recorded summaries as unmatched, because the replay pairs a recorded summary with a
+served one only on FULL content equality, and (1) a served summary's name and description are
+read off its model's published row, whose own members are still diverging from the recording
+under the open issue
+`20261206T001322Z-bedrock-listfoundationmodels-model-catalog-body-diverges-from-aws.md`, and
+(2) each profile's recorded `createdAt`/`updatedAt`, and the recording's listing order, are
+recording values the replay withholds. What this issue asks for behaviourally — one summary
+per Bedrock-defined profile, carrying that profile's own identity, model fan-out and
+lifecycle instants — is served and covered by
+`tests/all/published_cross_region_profile_catalogue.rs`.

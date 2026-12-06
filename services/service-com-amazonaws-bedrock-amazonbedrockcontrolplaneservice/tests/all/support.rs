@@ -156,6 +156,137 @@ pub fn profile_model_id(profile_arn: &str) -> String {
         .unwrap_or_default()
 }
 
+// ---------------------------------------------------------------------------------------
+// The published cross-region inference profile catalogue, as the RULE derives it.
+// ---------------------------------------------------------------------------------------
+//
+// Which `SYSTEM_DEFINED` profiles Amazon Bedrock publishes follows from the published MODEL
+// rows: one per catalogued model that answers with a turn of TEXT, in each geography that
+// holds at least two of the regions that model is offered in. The derivation lives here
+// because more than one suite states what the profile listing must hold, and an
+// expectation read off that listing constrains nothing — the expected set has to come from
+// the model catalogue instead.
+
+/// The geography `region` belongs to, or `None` when no cross-region profile is published
+/// there — the crate's own lookup, so a suite's reading of which regions a geography routes
+/// within cannot drift from the catalogue's.
+pub fn inference_profile_geography_of(
+    region: &str,
+) -> Option<&'static bedrock::state::InferenceProfileGeography> {
+    bedrock::state::inference_profile_geography(region)
+}
+
+/// How many regions of `region`'s geography a profile over `model_id` routes to: the
+/// regions of that geography which hold a copy of the model — every one of them unless AWS
+/// publishes a narrower set for the model (`crate::state`'s `CROSS_REGION_MODELS`), because
+/// the model catalogue publishes the same rows in every region it serves.
+pub fn routed_region_count(region: &str, model_id: &str) -> usize {
+    let Some(geography) = inference_profile_geography_of(region) else {
+        return 0;
+    };
+    bedrock::state::CROSS_REGION_MODELS
+        .iter()
+        .find(|row| row.model_id == model_id)
+        .map_or(geography.regions.len(), |row| {
+            geography
+                .regions
+                .iter()
+                .filter(|geography_region| row.regions.contains(*geography_region))
+                .count()
+        })
+}
+
+/// The `inferenceProfileId` of every cross-region inference profile Amazon Bedrock must
+/// publish in `region`, in id order, derived from what `ListFoundationModels` publishes
+/// there and from the rows this service offers no longer whose published profiles outlive
+/// them (`crate::state`'s `PAST_END_OF_LIFE_MODELS`).
+///
+/// A model carries a profile while it ANSWERS WITH A TURN OF TEXT (`outputModalities` is
+/// `["TEXT"]`) and is not the `:`-qualified spelling of a model already published — that
+/// names the same model, and one model carries one profile per geography.
+pub async fn published_profile_ids_by_rule(emu: &Emulator, region: &str) -> Vec<String> {
+    let Some(geography) = inference_profile_geography_of(region) else {
+        return Vec::new();
+    };
+    let listing = emu
+        .call_in_region(region, "GET", "/foundation-models", None)
+        .await;
+    assert_eq!(
+        listing.status, 200,
+        "case {region:?}: ListFoundationModels must answer 200, got {} {:?}",
+        listing.status, listing.body
+    );
+    let mut rows: Vec<(String, Vec<String>)> = listing
+        .get("modelSummaries")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| {
+            (
+                row.get("modelId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                row.get("outputModalities")
+                    .and_then(Value::as_array)
+                    .map(|modalities| {
+                        modalities
+                            .iter()
+                            .map(|modality| modality.as_str().unwrap_or_default().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
+    rows.extend(bedrock::state::PAST_END_OF_LIFE_MODELS.iter().map(|model| {
+        (
+            model.model_id.to_string(),
+            model
+                .output_modalities
+                .iter()
+                .map(|modality| (*modality).to_string())
+                .collect(),
+        )
+    }));
+
+    let published: Vec<String> = rows.iter().map(|(model_id, _)| model_id.clone()).collect();
+    let mut expected: Vec<String> = rows
+        .iter()
+        .filter(|(model_id, output_modalities)| {
+            output_modalities.len() == 1
+                && output_modalities[0] == "TEXT"
+                && !qualified_spelling_of_another(model_id, &published)
+                && routed_region_count(region, model_id)
+                    >= bedrock::state::MIN_CROSS_REGION_ROUTED_REGIONS
+        })
+        .map(|(model_id, _)| format!("{}.{model_id}", geography.prefix))
+        .collect();
+    expected.sort();
+    expected.dedup();
+    expected
+}
+
+/// Whether `model_id` is the `:`-qualified spelling of another published model id, read at
+/// a `:` boundary so one id is never taken for the prefix of another.
+///
+/// Deliberately a SECOND reading of the rule the service applies, written from the model
+/// ids `ListFoundationModels` reports rather than calling the crate's own predicate: it is
+/// the oracle the catalogue is checked against, and an oracle that calls the code under test
+/// asserts nothing. It must track the rule — a change to which models carry a published
+/// profile has to be made here as well, and the suites fail until it is.
+fn qualified_spelling_of_another(model_id: &str, published: &[String]) -> bool {
+    let mut candidate = model_id;
+    while let Some((base, _)) = candidate.rsplit_once(':') {
+        if published.iter().any(|model_id| model_id == base) {
+            return true;
+        }
+        candidate = base;
+    }
+    false
+}
+
 /// The WHOLE projection of the published catalog row `model` that a listing
 /// (`ListFoundationModels`) and a read (`GetFoundationModel`) must both report for it in
 /// `region`: the ten members `FoundationModelSummary`/`FoundationModelDetails` declare

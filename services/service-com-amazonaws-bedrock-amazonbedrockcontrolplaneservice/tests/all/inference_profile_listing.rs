@@ -36,7 +36,8 @@
 use serde_json::{json, Value};
 
 use crate::support::{
-    date_time_seconds, emulator, foundation_model_arn, label, Emulator, Reply, ACCOUNT, REGION,
+    date_time_seconds, emulator, foundation_model_arn, label, published_profile_ids_by_rule,
+    Emulator, Reply, ACCOUNT, REGION,
 };
 
 // ---------------------------------------------------------------------------------------
@@ -81,13 +82,20 @@ const GEOGRAPHIES: &[(&str, &str, &[&str])] = &[
     ("us", "US", &["us-east-1", "us-east-2", "us-west-2"]),
 ];
 
-/// The base models that catalog publishes a cross-region profile for, each with the brand
-/// its published name carries and the regions the model is offered in — the provider's name
-/// and the model's name as `ListFoundationModels` reports them, the model's name alone for
-/// a model AWS publishes itself: `(modelId, brand, regions)`, in `modelId` order. The
-/// listing reports them in `inferenceProfileName` order, which [`published_in`] sorts them
-/// into.
-const CROSS_REGION_MODELS: &[(&str, &str, &[&str])] = &[
+/// The published cross-region profiles this suite PINS, each with the brand its published
+/// name carries and the regions the model is offered in — the provider's name and the
+/// model's name as `ListFoundationModels` reports them, the model's name alone for a model
+/// AWS publishes itself: `(modelId, brand, regions)`, in `modelId` order. The listing
+/// reports them in `inferenceProfileName` order, which [`pinned_in`] sorts them into.
+///
+/// The rows are the ones `crate::state`'s `CROSS_REGION_MODELS` publishes facts of its own
+/// for — a narrower region set than the catalogue offers the model in, or an instant of its
+/// own — so they span models offered in one geography, in two and in all of them. Which
+/// models carry a published profile AT ALL is the rule
+/// `tests/all/published_cross_region_profile_catalogue.rs` asserts over the whole
+/// catalogue; this suite checks that each pinned row is reported member for member, in the
+/// place name order puts it.
+const PINNED_CROSS_REGION_MODELS: &[(&str, &str, &[&str])] = &[
     ("amazon.nova-lite-v1:0", "Nova Lite", EVERY_REGION),
     ("amazon.nova-micro-v1:0", "Nova Micro", EVERY_REGION),
     ("amazon.nova-pro-v1:0", "Nova Pro", EVERY_REGION),
@@ -249,15 +257,15 @@ fn routed_regions(geography_regions: &[&'static str], model_regions: &[&str]) ->
         .collect()
 }
 
-/// The `SYSTEM_DEFINED` summaries the catalog publishes in `region`, in
-/// `inferenceProfileName` order — what the listing must report, member for member, beside
-/// the `description`, `createdAt` and `updatedAt` a published profile carries, which the
-/// row below asserts on their own.
-fn published_in(region: &str) -> Vec<Value> {
+/// The pinned `SYSTEM_DEFINED` summaries the catalog publishes in `region`, in
+/// `inferenceProfileName` order — what the listing must report for each of them, member
+/// for member, beside the `description`, `createdAt` and `updatedAt` a published profile
+/// carries, which the row below asserts on their own.
+fn pinned_in(region: &str) -> Vec<Value> {
     let Some((prefix, label, regions)) = geography_of(region) else {
         return Vec::new();
     };
-    let mut profiles: Vec<Value> = CROSS_REGION_MODELS
+    let mut profiles: Vec<Value> = PINNED_CROSS_REGION_MODELS
         .iter()
         .filter_map(|(model_id, model_label, model_regions)| {
             let routed = routed_regions(regions, model_regions);
@@ -302,6 +310,24 @@ fn published_description(model_label: &str, routed: &[&str]) -> String {
         [leading @ .., last] => format!("{} and {last}", leading.join(", ")),
     };
     format!("Routes requests to {model_label} in {regions}.")
+}
+
+/// The string member `name` of one summary, empty when it carries none.
+fn text_of(row: &Value, name: &str) -> String {
+    row.get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The `inferenceProfileId`s Amazon Bedrock publishes in `region`, as the listing reports
+/// them.
+async fn published_ids(emu: &Emulator, region: &str) -> Vec<String> {
+    let listing = list_in_region(emu, region, &format!("type={TYPE_SYSTEM_DEFINED}")).await;
+    summaries(region, &listing)
+        .iter()
+        .map(|row| text_of(row, "inferenceProfileId"))
+        .collect()
 }
 
 /// One listed summary without the three members a published profile computes rather than
@@ -626,16 +652,43 @@ async fn the_published_cross_region_profiles_of_the_region_are_listed() {
             "case {case:?}: the listing must answer 200, got {} {:?}",
             listing.status, listing.body
         );
-        let expected = published_in(region);
         let listed: Vec<Value> = summaries(case, &listing)
             .iter()
             .map(without_published_metadata)
             .collect();
+        for expected in pinned_in(region) {
+            assert!(
+                listed.contains(&expected),
+                "case {case:?}: the published profile {:?} of {region} must be reported \
+                 member for member, got {listed:?}",
+                expected.get("inferenceProfileId")
+            );
+        }
+        // And the listing is in `inferenceProfileName` order, with the profile's own id
+        // breaking a tie, so the order is TOTAL and a page boundary falls at one row.
+        let order: Vec<(String, String)> = listed
+            .iter()
+            .map(|row| {
+                (
+                    text_of(row, "inferenceProfileName"),
+                    text_of(row, "inferenceProfileId"),
+                )
+            })
+            .collect();
+        let mut sorted = order.clone();
+        sorted.sort();
         assert_eq!(
-            listed, expected,
-            "case {case:?}: the published profiles of {region} must be reported member for \
-             member, in inferenceProfileName order, got {:?}",
-            listing.body
+            order, sorted,
+            "case {case:?}: the published profiles must be reported in \
+             (inferenceProfileName, inferenceProfileId) order, got {order:?}"
+        );
+        let mut ids: Vec<String> = order.iter().map(|(_, id)| id.clone()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(
+            ids.len(),
+            order.len(),
+            "case {case:?}: each published profile is listed once, got {order:?}"
         );
         // A published profile carries the three members the table above leaves to this row:
         // the description stating which model it routes and to which regions, and its own
@@ -651,19 +704,25 @@ async fn the_published_cross_region_profiles_of_the_region_are_listed() {
                 .to_string();
             let (_, _, geography_regions) = geography
                 .unwrap_or_else(|| panic!("case {case:?}: a listed profile has a geography"));
-            let (model_label, routed) = CROSS_REGION_MODELS
+            // A pinned row's description is compared against the brand and regions the
+            // table states. Every row's description is checked against the model its own
+            // profile routes to in `tests/all/published_profile_names_and_instants.rs` (the
+            // brand the model is published under) and in
+            // `tests/all/published_routing_metadata.rs` (the regions it names).
+            if let Some((model_label, routed)) = PINNED_CROSS_REGION_MODELS
                 .iter()
                 .find(|(model_id, _, _)| id.ends_with(&format!(".{model_id}")))
                 .map(|(_, model_label, model_regions)| {
                     (*model_label, routed_regions(geography_regions, model_regions))
                 })
-                .unwrap_or_else(|| panic!("case {case:?}: {id:?} must be a catalogued model"));
-            assert_eq!(
-                summary.get("description").and_then(Value::as_str),
-                Some(published_description(model_label, &routed).as_str()),
-                "case {case:?}: the published description must name the model and the \
-                 regions it routes to, got {summary:?}"
-            );
+            {
+                assert_eq!(
+                    summary.get("description").and_then(Value::as_str),
+                    Some(published_description(model_label, &routed).as_str()),
+                    "case {case:?}: the published description must name the model and the \
+                     regions it routes to, got {summary:?}"
+                );
+            }
             let created = summary
                 .get("createdAt")
                 .and_then(Value::as_str)
@@ -687,20 +746,28 @@ async fn the_published_cross_region_profiles_of_the_region_are_listed() {
 
     // A published profile is an `inference-profile` ARN of the region it was listed in, so
     // the same profile of two regions of one geography differs only in that field.
-    let here = published_in("us-west-2");
-    let there = published_in("us-east-2");
+    let here = published_ids(&emu, "us-west-2").await;
+    let there = published_ids(&emu, "us-east-2").await;
     assert_eq!(
-        here.len(),
-        CROSS_REGION_MODELS
+        here, there,
+        "case \"two regions of one geography\": the same profiles are published in either, \
+         got {here:?} and {there:?}"
+    );
+    let pinned_here = pinned_in("us-west-2");
+    let pinned_there = pinned_in("us-east-2");
+    assert_eq!(
+        pinned_here.len(),
+        PINNED_CROSS_REGION_MODELS
             .iter()
             .filter(|(_, _, model_regions)| {
                 routed_regions(&["us-east-1", "us-east-2", "us-west-2"], model_regions).len()
                     >= MIN_ROUTED_REGIONS
             })
             .count(),
-        "case \"the us geography\": one published profile per cross-region model the \
-         geography holds at least two regions of, got {here:?}"
+        "case \"the us geography\": one published profile per pinned cross-region model the \
+         geography holds at least two regions of, got {pinned_here:?}"
     );
+    let (here, there) = (pinned_here, pinned_there);
     for (left, right) in here.iter().zip(there.iter()) {
         assert_eq!(
             left.get("inferenceProfileId"),
@@ -780,19 +847,26 @@ async fn every_profile_states_the_toolbox_it_is_bound_to() {
 #[tokio::test]
 async fn a_published_profile_is_a_model_source_a_create_accepts() {
     let emu = emulator();
-    let published = published_in(REGION);
+    // Every published profile of the region, as the listing reports it: the rows walked
+    // below are a SAMPLE of it spread across the catalogue — one profile per stride, plus
+    // the last — because an account may hold only so many profiles of its own
+    // (`MAX_INFERENCE_PROFILES_PER_ACCOUNT`), and each row here mints one.
+    let published = published_ids(&emu, REGION).await;
     assert!(
         !published.is_empty(),
         "case {REGION:?}: the catalog must publish profiles in this region"
     );
+    let last = published.len() - 1;
+    let sampled: Vec<(usize, String)> = published
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| index % 7 == 0 || *index == last)
+        .map(|(index, id)| (index, id.clone()))
+        .collect();
 
-    for (index, summary) in published.iter().enumerate() {
-        let case = format!("published profile {index}");
-        let source = summary
-            .get("inferenceProfileArn")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+    for (index, profile_id) in sampled {
+        let case = format!("published profile {index} ({profile_id})");
+        let source = system_profile_source(REGION, &profile_id);
         let arn = given_profile_in(&emu, REGION, &format!("from-published-{index}"), &source).await;
         let read = get(&emu, &arn).await;
         assert_eq!(
@@ -802,10 +876,6 @@ async fn a_published_profile_is_a_model_source_a_create_accepts() {
         );
         // The model behind the geography prefix, as the published profile's own id carries
         // it, tracked as a `FoundationModelArn` of this region.
-        let profile_id = summary
-            .get("inferenceProfileId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         let model_id = profile_id
             .split_once('.')
             .map(|(_, model_id)| model_id)
@@ -831,28 +901,31 @@ async fn the_type_filter_reports_only_the_profiles_of_that_type() {
     for index in 0..3 {
         created.push(given_profile(&emu, &format!("typed-{index}"), &source).await);
     }
-    let published: Vec<String> = published_in(REGION)
+    // The ARNs of the published profiles the RULE says this region holds, derived from what
+    // `ListFoundationModels` publishes rather than read off the listing under test, so the
+    // rows below constrain the set they compare against.
+    let mut published: Vec<String> = published_profile_ids_by_rule(&emu, REGION)
+        .await
         .iter()
-        .map(|summary| {
-            summary
-                .get("inferenceProfileArn")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        })
+        .map(|id| system_profile_source(REGION, id))
         .collect();
+    published.sort();
 
-    // (case, the query, the ARNs the listing must report). An absent `typeEquals` filters
-    // nothing, so it reports both sets; each value the filter admits reports one of them.
-    // A published profile was created by no call, so it is ordered ahead of the created
-    // ones.
-    let both: Vec<String> = published.iter().chain(created.iter()).cloned().collect();
+    // (case, the query, the ARNs the listing must report, as a SET). An absent `typeEquals`
+    // filters nothing, so it reports both sets; each value the filter admits reports one of
+    // them. What a row here is about is the MEMBERSHIP of each filter's answer: that a
+    // published profile is ordered ahead of the created ones, and in which order each of
+    // the two sets is reported, is asserted by this suite's own ordering rows.
+    let mut both: Vec<String> = published.iter().chain(created.iter()).cloned().collect();
+    both.sort();
+    let mut created_only = created.clone();
+    created_only.sort();
     let rows: Vec<(&str, String, Vec<String>)> = vec![
         ("no filter at all", String::new(), both),
         (
             "the type a caller's profile carries",
             format!("type={TYPE_APPLICATION}"),
-            created.clone(),
+            created_only,
         ),
         (
             "the type Amazon Bedrock defines",
@@ -868,9 +941,10 @@ async fn the_type_filter_reports_only_the_profiles_of_that_type() {
             "case {case:?}: the listing must answer 200, got {} {:?}",
             listing.status, listing.body
         );
+        let mut reported = listed_arns(case, &listing);
+        reported.sort();
         assert_eq!(
-            listed_arns(case, &listing),
-            expected,
+            reported, expected,
             "case {case:?}: the listing must report exactly the profiles of that type, got {:?}",
             listing.body
         );
@@ -893,6 +967,25 @@ async fn the_type_filter_reports_only_the_profiles_of_that_type() {
             );
         }
     }
+
+    // A published profile was created by no call, so the UNFILTERED listing reports every
+    // published profile ahead of the account's own, and those follow in creation order —
+    // the interleaving the set comparisons above deliberately do not pin.
+    let unfiltered = listed_arns("no filter at all", &list(&emu, "").await);
+    let (published_head, created_tail) = unfiltered.split_at(published.len());
+    let mut head = published_head.to_vec();
+    head.sort();
+    assert_eq!(
+        head, published,
+        "case \"no filter at all\": the published profiles must be reported first, got \
+         {unfiltered:?}"
+    );
+    assert_eq!(
+        created_tail.to_vec(),
+        created,
+        "case \"no filter at all\": the account's own profiles follow, in creation order, got \
+         {unfiltered:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------
@@ -953,7 +1046,7 @@ async fn the_pages_partition_the_listing() {
     let all = listed_arns("the whole listing", &whole);
     assert_eq!(
         all.len(),
-        7 + published_in(REGION).len(),
+        7 + published_profile_ids_by_rule(&emu, REGION).await.len(),
         "the whole listing must report every profile of this region, got {:?}",
         whole.body
     );

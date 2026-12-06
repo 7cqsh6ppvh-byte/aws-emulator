@@ -1,0 +1,4 @@
+# `tests/all/main.rs` is an automod directory, so every `.rs` file left here is compiled as
+# a test module. This one name is reserved for a scratch module written while working on a
+# suite, so such a file can never ride along into a commit; a real suite is never named it.
+zz_scratch.rs

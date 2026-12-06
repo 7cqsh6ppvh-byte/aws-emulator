@@ -276,13 +276,19 @@ pub const INFERENCE_PROFILE_GEOGRAPHIES: &[InferenceProfileGeography] = &[
     },
 ];
 
-/// One base model this emulator's Amazon Bedrock publishes a cross-region inference
-/// profile for, with the regions that model is offered in.
+/// What Amazon Bedrock publishes for the cross-region inference profile over ONE base
+/// model, where that profile's published facts are not the ones the rule gives it.
 ///
 /// The regions travel WITH the model because they are what a published profile reports and
 /// describes: a profile fans a request out to the regions of its geography that hold a copy
 /// of its own model, which is a per-model published fact and not a property of the
 /// geography — two models of one geography are offered in different subsets of it.
+///
+/// A row here is the EXCEPTION rather than the membership: which models carry a published
+/// profile follows from the model catalogue ([`cross_region_routable`]), and a model with no
+/// row here carries the profile that rule gives it
+/// ([`published_cross_region_profiles`]) — offered in every region this catalogue serves,
+/// published the day cross-region routing reached it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CrossRegionModel {
     /// The `modelId` of the base model, a row of the published catalogues
@@ -303,8 +309,9 @@ pub struct CrossRegionModel {
     /// cross-region routing for its model is turned on, which is no earlier than the
     /// capability's own first day ([`CROSS_REGION_PROFILES_PUBLISHED_AT`]) and no earlier
     /// than the model's launch ([`FoundationModel::start_of_life_time`]) — and need be
-    /// neither of those days, so no rule computes it from the model and every row states
-    /// its own.
+    /// neither of those days, which is why a profile AWS publishes an instant of its own
+    /// for carries a row here instead of the day the rule would give it
+    /// ([`cross_region_profile_publication`]).
     pub published_at: &'static str,
     /// The instant the profile's record last changed: its `updatedAt`.
     ///
@@ -317,25 +324,25 @@ pub struct CrossRegionModel {
     pub last_revised_at: &'static str,
 }
 
-/// The base models this emulator's Amazon Bedrock publishes a cross-region inference
-/// profile for, in `modelId` order.
+/// The cross-region inference profiles AWS publishes facts of its OWN for, in `modelId`
+/// order: a narrower set of regions than the catalogue offers the model in, or an instant
+/// the rule does not give the profile.
 ///
-/// The models AWS lists as supported for cross-region inference on "Supported Regions and
-/// models for inference profiles", with the regions that page publishes each model in,
-/// restricted to the ids a published row is carried for ([`published_row`]) so no
-/// published profile routes to a model this service knows nothing about — an id with no row
-/// publishes no profile rather than one naming a model nothing describes. A profile OUTLIVES
-/// the offering of its model: AWS publishes one over a model past its end of life as readily
-/// as over one it still offers, so a row here may name either ([`PAST_END_OF_LIFE_MODELS`]).
-/// A SUBSET of what AWS offers, spanning three
-/// providers and models offered in one geography as well as in all of them, and CLOSED
-/// under [`DEFAULT_PROMPT_ROUTERS`]: every model a published router routes between has a
-/// profile here, because that profile is what the router reports as its target.
+/// The regions are the ones "Supported Regions and models for inference profiles" publishes
+/// for those models, and the instants the ones each of those profiles reports. Every other
+/// profile is published by the rule alone ([`published_cross_region_profiles`]), so this
+/// table is the exceptions and NOT the membership: a model absent from it still carries a
+/// published profile, and a row for a model no published catalogue carries
+/// ([`published_row`]) publishes none, rather than one naming a model nothing describes.
 ///
-/// The ids, the regions and the two instants of each profile are written here; everything
-/// else a profile reports about its model — the brand its name carries, the regions it
-/// routes to — is read off that model's published row or computed from the geography, so
-/// the two catalogs cannot disagree about one model.
+/// Each row names a model one of the published catalogues carries: one this control plane
+/// offers, or one it offers no longer whose profile AWS goes on publishing
+/// ([`PAST_END_OF_LIFE_MODELS`]) — a profile OUTLIVES the offering of its model.
+///
+/// Only the regions and the two instants are written here; everything else a profile
+/// reports about its model — the brand its name carries, the regions it routes to — is read
+/// off that model's published row or computed from the geography, so the two catalogs cannot
+/// disagree about one model.
 pub const CROSS_REGION_MODELS: &[CrossRegionModel] = &[
     CrossRegionModel {
         model_id: "amazon.nova-lite-v1:0",
@@ -534,19 +541,41 @@ pub const CROSS_REGION_PROFILES_PUBLISHED_AT: &str = "2024-08-26T00:00:00Z";
 /// be published there: a profile that could reach one region only would route across none.
 pub const MIN_CROSS_REGION_ROUTED_REGIONS: usize = 2;
 
-/// The regions of `geography` a profile for `model` routes invocations to, in the
-/// geography's own region order: the regions of the geography that hold a copy of the
-/// model.
+/// How many regions one profile may route to: `InferenceProfileModels` is
+/// `@length(min: 1, max: 5)`
+/// (`smithy_query(query="shape",shape="InferenceProfileModels")`) and a published profile
+/// reports one model per region it routes to, so a geography routes within at most this
+/// many regions.
+pub const MAX_CROSS_REGION_ROUTED_REGIONS: usize = 5;
+
+// A profile over a model offered everywhere routes to every region of its geography
+// ([`every_cross_region_region`]), so a geography carrying more regions than
+// `InferenceProfileModels` admits entries would publish a summary the shape refuses. The
+// bound belongs to the geography table, so it is checked where that table is written.
+const _: () = {
+    let mut index = 0;
+    while index < INFERENCE_PROFILE_GEOGRAPHIES.len() {
+        assert!(
+            INFERENCE_PROFILE_GEOGRAPHIES[index].regions.len() <= MAX_CROSS_REGION_ROUTED_REGIONS,
+            "a geography routes within at most InferenceProfileModels' five entries"
+        );
+        index += 1;
+    }
+};
+
+/// The regions of `geography` a profile over a model offered in `model_regions` routes
+/// invocations to, in the geography's own region order: the regions of the geography that
+/// hold a copy of the model.
 #[must_use]
 pub(super) fn cross_region_routed_regions(
     geography: &InferenceProfileGeography,
-    model: &CrossRegionModel,
+    model_regions: &[&str],
 ) -> Vec<&'static str> {
     geography
         .regions
         .iter()
         .copied()
-        .filter(|region| model.regions.contains(region))
+        .filter(|region| model_regions.contains(region))
         .collect()
 }
 
@@ -684,28 +713,30 @@ pub(super) fn region_list(regions: &[&str]) -> String {
 /// Every system-defined inference profile Amazon Bedrock publishes in `region`, as the
 /// `InferenceProfileSummary` a listing carries, in `inferenceProfileName` order — the
 /// order a listing reports them in, because a published profile is created by no call and
-/// so has nothing else to be ordered by.
+/// so has nothing else to be ordered by; two profiles published under one name are ordered
+/// by their ids, so the order is total and a page boundary falls at one row.
 ///
-/// A profile is published in the regions of its own geography, so a region belonging to no
-/// geography this catalog carries has none, and so does a geography holding fewer than two
-/// of the regions the profile's own model is offered in ([`cross_region_routed_regions`]):
-/// routing across one region is not cross-region routing. Each one reports one model per
-/// region it routes to — the base model's copy there, and only where that copy exists —
-/// names those same regions in its description, and reports the two instants its own row
-/// publishes ([`CrossRegionModel::published_at`], [`CrossRegionModel::last_revised_at`]):
-/// when that profile came into being, and when its record last changed. None of them is
-/// bound to a toolbox: Amazon Bedrock binds no toolbox to a profile it publishes itself, so
-/// each one STATES that it is bound to none.
+/// One profile per model a cross-region profile is published over
+/// ([`published_cross_region_profiles`]) per geography the model is offered in two regions
+/// of. A profile is published in the regions of its own geography, so a region belonging to
+/// no geography this catalog carries has none, and so does a geography holding fewer than
+/// two of the regions the profile's own model is offered in
+/// ([`cross_region_routed_regions`]): routing across one region is not cross-region
+/// routing. Each one reports one model per region it routes to — the base model's copy
+/// there, and only where that copy exists — names those same regions in its description,
+/// and reports its own two instants: when that profile came into being, and when its record
+/// last changed. None of them is bound to a toolbox: Amazon Bedrock binds no toolbox to a
+/// profile it publishes itself, so each one STATES that it is bound to none.
 #[must_use]
 pub fn system_defined_inference_profiles(region: &str) -> Vec<InferenceProfileSummary> {
     let Some(geography) = inference_profile_geography(region) else {
         return Vec::new();
     };
-    let mut profiles: Vec<InferenceProfileSummary> = CROSS_REGION_MODELS
+    let mut profiles: Vec<InferenceProfileSummary> = published_cross_region_profiles()
         .iter()
         .filter_map(|published| {
-            let model = published_row(published.model_id)?;
-            let routed = cross_region_routed_regions(geography, published);
+            let model = published.model;
+            let routed = cross_region_routed_regions(geography, &published.regions);
             if routed.len() < MIN_CROSS_REGION_ROUTED_REGIONS {
                 return None;
             }
@@ -736,6 +767,163 @@ pub fn system_defined_inference_profiles(region: &str) -> Vec<InferenceProfileSu
     profiles.sort_by(|left, right| {
         left.inference_profile_name
             .cmp(&right.inference_profile_name)
+            .then_with(|| left.inference_profile_id.cmp(&right.inference_profile_id))
     });
     profiles
+}
+
+/// One cross-region inference profile Amazon Bedrock publishes, before a geography cuts it:
+/// the model it routes, the regions that model is offered in, and the two instants of its
+/// record.
+///
+/// Built out of the published catalogues rather than written out, because WHICH models carry
+/// a profile follows from what each model is published as ([`cross_region_routable`]): AWS
+/// publishes one over every model cross-region inference carries, so a catalogue of models
+/// and a catalogue of profiles over them cannot disagree about which models are routable.
+/// What AWS publishes of its own for one profile is stated in [`CROSS_REGION_MODELS`] and
+/// read from there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublishedCrossRegionProfile {
+    /// The published row of the base model the profile routes.
+    pub model: &'static FoundationModel,
+    /// Every region that model is offered in, in region order.
+    pub regions: Vec<&'static str>,
+    /// `createdAt` — the instant the profile came into being.
+    pub published_at: &'static str,
+    /// `updatedAt` — the instant the profile's record last changed.
+    pub last_revised_at: &'static str,
+}
+
+/// Whether Amazon Bedrock publishes a cross-region inference profile over `model`.
+///
+/// Cross-region inference carries the invocations of the models that ANSWER WITH A TURN OF
+/// TEXT, which is what a row publishes in `outputModalities`: a model that answers with an
+/// image, an embedding vector or a spoken turn is invoked in a region that holds it rather
+/// than routed across a geography, so no profile is published over one. It is the published
+/// member that decides, so a model the catalogue adds is routable exactly while what it
+/// answers with says so, and a model offered through such a profile ALONE
+/// ([`INFERENCE_PROFILE_ONLY`]) necessarily carries one — nothing could invoke it otherwise.
+///
+/// A `:`-qualified spelling of a model another row publishes names that same model under a
+/// second id ([`FoundationModelCatalog::qualified_model`]), and one model carries one
+/// profile per geography, so the profile is published under the model's own id alone.
+#[must_use]
+pub fn cross_region_routable(model: &FoundationModel) -> bool {
+    model.output_modalities == OUT_TEXT && !qualifies_another_published_row(model.model_id)
+}
+
+/// Whether `model_id` is the `:`-qualified spelling of a model a published row already
+/// names, read at a `:` boundary the way a qualified base model id is resolved
+/// ([`FoundationModelCatalog::qualified_model`]), so one model id is never read as the
+/// prefix of another.
+fn qualifies_another_published_row(model_id: &str) -> bool {
+    let mut candidate = model_id;
+    while let Some((base, _)) = candidate.rsplit_once(':') {
+        if published_row(base).is_some() {
+            return true;
+        }
+        candidate = base;
+    }
+    false
+}
+
+/// Every cross-region inference profile Amazon Bedrock publishes, in `modelId` order.
+///
+/// One per model of the published catalogues that cross-region inference carries
+/// ([`cross_region_routable`]) — the models this control plane offers
+/// ([`FOUNDATION_MODELS`]) and the ones it offers no longer whose profiles AWS goes on
+/// publishing ([`PAST_END_OF_LIFE_MODELS`]) — each carrying what AWS publishes of its own
+/// for that profile ([`CROSS_REGION_MODELS`]) and, for a profile with no such row, what the
+/// rule gives it: the model is offered in every region this catalogue serves
+/// ([`every_cross_region_region`]) and its profile came into being the day cross-region
+/// routing reached the model ([`cross_region_profile_publication`]).
+///
+/// Derived ONCE: the catalogues it is built from are published data no handler writes, so
+/// every listing and every read of a published profile shares this one derivation rather
+/// than walking both catalogues again per request.
+#[must_use]
+pub fn published_cross_region_profiles() -> &'static [PublishedCrossRegionProfile] {
+    static PUBLISHED: ::std::sync::LazyLock<Vec<PublishedCrossRegionProfile>> =
+        ::std::sync::LazyLock::new(derive_published_cross_region_profiles);
+    &PUBLISHED
+}
+
+/// The derivation [`published_cross_region_profiles`] holds the one result of.
+fn derive_published_cross_region_profiles() -> Vec<PublishedCrossRegionProfile> {
+    let mut profiles: Vec<PublishedCrossRegionProfile> = FOUNDATION_MODELS
+        .iter()
+        .chain(PAST_END_OF_LIFE_MODELS.iter())
+        .filter(|model| cross_region_routable(model))
+        .map(|model| {
+            let stated = CROSS_REGION_MODELS
+                .iter()
+                .find(|row| row.model_id == model.model_id);
+            PublishedCrossRegionProfile {
+                model,
+                regions: stated
+                    .map_or_else(every_cross_region_region, |row| row.regions.to_vec()),
+                published_at: stated.map_or_else(
+                    || cross_region_profile_publication(model),
+                    |row| row.published_at,
+                ),
+                last_revised_at: stated.map_or_else(
+                    || cross_region_profile_publication(model),
+                    |row| row.last_revised_at,
+                ),
+            }
+        })
+        .collect();
+    profiles.sort_by_key(|profile| profile.model.model_id);
+    profiles
+}
+
+/// The regions a model AWS publishes no narrower set for is offered in: every region this
+/// catalogue publishes cross-region profiles in, in geography order.
+///
+/// The model catalogue publishes the SAME rows in every region this control plane serves
+/// ([`FOUNDATION_MODELS`]), so a model is offered in all of them unless AWS publishes a
+/// narrower set for it ([`CrossRegionModel::regions`]), and the profile over it routes to
+/// every region of its geography.
+#[must_use]
+pub fn every_cross_region_region() -> Vec<&'static str> {
+    INFERENCE_PROFILE_GEOGRAPHIES
+        .iter()
+        .flat_map(|geography| geography.regions.iter().copied())
+        .collect()
+}
+
+/// The instant the cross-region profile over `model` came into being, for a profile AWS
+/// publishes no instant of its own for ([`CrossRegionModel::published_at`]): the LATER of
+/// the day cross-region profiles began being published
+/// ([`CROSS_REGION_PROFILES_PUBLISHED_AT`]) and the model's own launch
+/// ([`FoundationModel::start_of_life_time`]).
+///
+/// A profile is published no earlier than the capability it belongs to and no earlier than
+/// the model it routes, so for a model launched into a capability that already existed that
+/// is the model's launch, and for one that predates the capability it is the capability's
+/// first day. A profile AWS published later than both says so in its own row.
+#[must_use]
+pub fn cross_region_profile_publication(model: &FoundationModel) -> &'static str {
+    if instant_seconds(model.start_of_life_time) > instant_seconds(CROSS_REGION_PROFILES_PUBLISHED_AT)
+    {
+        model.start_of_life_time
+    } else {
+        CROSS_REGION_PROFILES_PUBLISHED_AT
+    }
+}
+
+/// A published RFC 3339 instant as epoch seconds, so two of them are compared as the
+/// instants they denote rather than as text.
+///
+/// Every value handed to it is a `&'static str` of the published catalogues, so a text that
+/// does not parse is a misspelled row rather than anything a request can cause: it trips the
+/// debug assertion this crate's own suites run under instead of being reported as an
+/// instant the catalogue does not carry.
+fn instant_seconds(published: &str) -> f64 {
+    let instant = published_instant(published);
+    debug_assert!(
+        instant.is_some(),
+        "a published catalogue instant must be RFC 3339, got {published:?}"
+    );
+    instant.map_or(0.0, |instant| instant.as_secs_f64())
 }
