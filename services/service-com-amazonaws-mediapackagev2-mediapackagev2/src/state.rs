@@ -543,38 +543,73 @@ fn over_long_tag_key_rejection(member_path: &str, key: &str) -> Option<Validatio
     })
 }
 
+/// The tag-value character bound as ONE value's rejection, the counterpart of
+/// [`over_long_tag_key_rejection`]: the single place this service judges how long a tag
+/// value may be, so a value of a given length earns the same refusal wherever it arrives.
+fn over_long_tag_value_rejection(member_path: &str, value: &str) -> Option<ValidationException> {
+    let characters = value.chars().count();
+    (characters > MAX_TAG_VALUE_CHARS).then(|| ValidationException {
+        message: Some(validation_message(
+            Some(member_path),
+            &format!(
+                "A tag value carries at most {MAX_TAG_VALUE_CHARS} characters; one in the \
+                 request carries {characters}"
+            ),
+        )),
+        validation_exception_type: None,
+    })
+}
+
 /// The bounds themselves, shared by the two readings above: `count_detail` words the
 /// entry-count clause for the map being judged, while the per-entry clauses are the same
 /// either way, because a key and a value are as long as the request made them.
+///
+/// A map breaking SEVERAL of the bounds earns ONE refusal, and which one is a function of
+/// the REQUEST alone: the clauses are judged in a fixed order — the entry count on the
+/// whole map, then the keys, then the values — and each per-entry clause walks the entries
+/// in the canonical order [`tag_entries_in_canonical_order`] puts them in, never in the
+/// order the map hands them out. Walking the map as it iterates would take the clause the
+/// sentence states, and the character count in it, from a [`HashMap`]'s per-map hash seed,
+/// so two byte-identical requests could be answered with two different messages.
 fn tag_bounds_rejection_counted(
     member_path: &str,
     tags: &HashMap<String, String>,
     count_detail: impl Fn(usize) -> String,
 ) -> Option<ValidationException> {
-    let refuse = |detail: String| {
-        Some(ValidationException {
-            message: Some(validation_message(Some(member_path), &detail)),
-            validation_exception_type: None,
-        })
-    };
     if tags.len() > MAX_TAGS_PER_RESOURCE {
-        return refuse(count_detail(tags.len()));
+        return Some(ValidationException {
+            message: Some(validation_message(
+                Some(member_path),
+                &count_detail(tags.len()),
+            )),
+            validation_exception_type: None,
+        });
     }
-    for (key, value) in tags {
-        // The key half is the shared builder above, so this path and the key-only path
-        // cannot drift in either the bound or the sentence.
-        if let Some(rejection) = over_long_tag_key_rejection(member_path, key) {
-            return Some(rejection);
-        }
-        if value.chars().count() > MAX_TAG_VALUE_CHARS {
-            return refuse(format!(
-                "A tag value carries at most {MAX_TAG_VALUE_CHARS} characters; one in the \
-                 request carries {}",
-                value.chars().count()
-            ));
-        }
-    }
-    None
+    let entries = tag_entries_in_canonical_order(tags);
+    // The key half is the key-only path itself, so the two cannot drift in either the
+    // bound or the sentence.
+    tag_key_bounds_rejection(member_path, entries.iter().map(|(key, _)| key.as_str())).or_else(
+        || {
+            entries
+                .iter()
+                .find_map(|(_, value)| over_long_tag_value_rejection(member_path, value))
+        },
+    )
+}
+
+/// A tag map's entries as `(key, value)` pairs in ONE canonical order — by key, then by
+/// value — rather than in the arbitrary order the map iterates in.
+///
+/// Whatever a response or a refusal is built from has to be a function of what the request
+/// carried. A [`HashMap`] is seeded per map, so the order it hands its entries out in
+/// differs between maps and between processes, and anything read off the first entry it
+/// yields — a digest, or the entry a message states a count from — would differ for
+/// byte-identical input. Ordering the entries first makes every such reading depend on the
+/// tags alone.
+pub fn tag_entries_in_canonical_order(tags: &HashMap<String, String>) -> Vec<(&String, &String)> {
+    let mut entries: Vec<(&String, &String)> = tags.iter().collect();
+    entries.sort_unstable();
+    entries
 }
 
 /// The tag-key prefix AWS reserves for its own system tags.
@@ -3235,11 +3270,10 @@ pub fn etag(fields: &[String]) -> String {
 
 /// A tag map rendered in a canonical order, for feeding to [`etag`]. A `HashMap`
 /// iterates in an arbitrary order, so hashing it directly would make the ETag depend on
-/// the iteration rather than on the tags.
+/// the iteration rather than on the tags — the ordering is
+/// [`tag_entries_in_canonical_order`], the one this crate reads a tag map in.
 pub fn tag_fingerprint(tags: &HashMap<String, String>) -> String {
-    let mut pairs: Vec<(&String, &String)> = tags.iter().collect();
-    pairs.sort_unstable();
-    pairs
+    tag_entries_in_canonical_order(tags)
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
