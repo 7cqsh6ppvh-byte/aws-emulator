@@ -94,6 +94,12 @@ pub struct Sequence {
     maximum: i64,
     start: i64,
     cycle: bool,
+    /// Whether this generator belongs to an IDENTITY column declared GENERATED ALWAYS, whose
+    /// values are the SERVER's to assign: "the clauses `ALWAYS` and `BY DEFAULT` determine how
+    /// user-supplied values are handled … in an `ALWAYS` column, a user-supplied value is only
+    /// accepted if the `INSERT` statement specifies `OVERRIDING SYSTEM VALUE`" (`CREATE
+    /// TABLE`), which is what [`SequenceStore::assigns_the_value_itself`] answers.
+    always_the_servers: bool,
     /// The last value handed out, where one has been handed out at all: the first `nextval`
     /// answers `start`.
     last: Option<i64>,
@@ -109,6 +115,7 @@ impl Sequence {
             maximum: i64::MAX,
             start: 1,
             cycle: false,
+            always_the_servers: false,
             last: None,
         }
     }
@@ -205,10 +212,54 @@ impl SequenceStore {
         Ok(true)
     }
 
-    /// Create the sequence a `SERIAL` column is backed by, where the database does not hold one
-    /// under that name yet; see [`implicit_sequence_name`].
-    pub fn create_implicit(&self, database: &str, name: &str) -> Result<(), EngineError> {
-        self.create(database, Sequence::ascending(name)).map(|_| ())
+    /// Create the sequence a column that GENERATES ITS KEY is backed by, where the database
+    /// does not hold one under that name yet; see [`implicit_sequence_name`].
+    ///
+    /// `start` and `increment` are the generator's own parameters where the declaration names
+    /// them — an identity column's `START WITH` and `INCREMENT BY` — and the sequence's
+    /// defaults where it does not, which is every `SERIAL` column (the notation names no
+    /// parameter of its generator).
+    ///
+    /// `always_the_servers` is whether the column it belongs to was declared GENERATED ALWAYS,
+    /// whose values are the server's to assign ([`Self::assigns_the_value_itself`]).
+    pub fn create_implicit(
+        &self,
+        database: &str,
+        name: &str,
+        start: Option<i64>,
+        increment: Option<i64>,
+        always_the_servers: bool,
+    ) -> Result<(), EngineError> {
+        let mut sequence = Sequence::ascending(name);
+        sequence.always_the_servers = always_the_servers;
+        if let Some(increment) = increment {
+            sequence.increment = increment;
+        }
+        if let Some(start) = start {
+            sequence.start = start;
+            // "The default starting value is `minvalue` for ascending sequences": a start
+            // BELOW the default minimum moves the minimum with it, so the generator can hand
+            // out the value it was declared to start at.
+            sequence.minimum = sequence.minimum.min(start);
+            sequence.maximum = sequence.maximum.max(start);
+        }
+        self.create(database, sequence).map(|_| ())
+    }
+
+    /// Whether the column the sequence `name` belongs to has its values assigned by the SERVER
+    /// — an IDENTITY column declared GENERATED ALWAYS — so a value the client supplies for it
+    /// is not accepted ([`super::pg_identity`]).
+    ///
+    /// `false` for a column whose generator the database holds under another rule (a `SERIAL`
+    /// column, an identity column declared BY DEFAULT) and for a name it holds no sequence
+    /// under at all: neither says the server assigns that column.
+    #[must_use]
+    pub fn assigns_the_value_itself(&self, database: &str, name: &str) -> bool {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&Self::key(database, name))
+            .is_some_and(|sequence| sequence.always_the_servers)
     }
 
     /// Remove the sequence `name` from `database`, answering whether it held one.

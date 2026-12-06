@@ -272,12 +272,18 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
             assert_endpoint_name_pair(&case, row.identifier, REGION, suffix, &writer, &reader);
         }
     }
-    for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
-        assert!(
-            !name.contains(&reported_port) && !name.contains(':'),
-            "case {case:?}: <{member}> leaves the port to <Port>, got {name:?}"
-        );
-    }
+    // The WRITER's socket is the one the cluster's `Port` names, so its member leaves the port
+    // to `Port`; the read path's own socket is not, so its member carries that port itself
+    // ([`assert_served_endpoint_pair`]) — and neither glues the writer's port on.
+    assert!(
+        !writer.contains(&reported_port) && !writer.contains(':'),
+        "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
+    );
+    assert!(
+        !reader.ends_with(&format!(":{reported_port}")),
+        "case {case:?}: <ReaderEndpoint> names the socket the read path is answered on rather \
+         than the writer's port, got {reader:?}"
+    );
     // The zone is reported beside the names rather than glued onto either, and it is the one
     // Amazon Route 53 publishes for this Region and the control plane that owns the cluster's
     // engine — the table both front doors read it out of
@@ -310,11 +316,15 @@ async fn assert_the_pair_leads_where_the_plane_is(
 ) {
     let (writer, reader, port) = pair;
     let announced_here = row.plane != Plane::None;
-    for (which, name) in [("writer", writer), ("reader", reader)] {
+    for (which, member) in [("writer", writer), ("reader", reader)] {
+        // The address a client DIALS this member at: its own authority where it carries one,
+        // which the read path's member does for a plane answered on a socket of its own.
+        let (name, port) = crate::db_clusters::dialable_endpoint(member, *port);
+        let name = &name;
         assert_eq!(
             service_common::data_plane_addressing::names_the_loopback_interface(name),
             announced_here,
-            "case {:?}: the {which} endpoint {name:?} must name the interface this emulator \
+            "case {:?}: the {which} endpoint {member:?} must name the interface this emulator \
              answers the cluster's plane on exactly when it serves one",
             row.case
         );
@@ -322,7 +332,7 @@ async fn assert_the_pair_leads_where_the_plane_is(
             continue;
         }
         // A client RESOLVES what the control plane published before it dials it.
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), *port))
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), port))
             .await
             .unwrap_or_else(|error| {
                 panic!(
@@ -345,7 +355,7 @@ async fn assert_the_pair_leads_where_the_plane_is(
         // and a client of the machine opens a TCP connection to it.
         let planes = service_common::dialable_data_planes::DialablePlanes::of(&**engine)
             .expect("the engine vends the records of the planes it has opened");
-        let dialed = planes.dialable(name, *port);
+        let dialed = planes.dialable(name, port);
         assert_eq!(
             dialed.as_ref().map(|dialed| dialed.served_by.as_str()),
             Some("rds"),
@@ -356,7 +366,7 @@ async fn assert_the_pair_leads_where_the_plane_is(
         // The address the published name resolved to above is this machine's loopback
         // interface, so the dial goes there with the published port — exactly where a client
         // that resolved the name would send it.
-        let connected = tokio::net::TcpStream::connect(("127.0.0.1", *port)).await;
+        let connected = tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
         assert!(
             connected.is_ok(),
             "case {:?}: the {which} pair {name}:{port} must accept a connection on the \

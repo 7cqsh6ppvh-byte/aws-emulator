@@ -271,20 +271,27 @@ async fn available_cluster(
             text(&settled, "Port")
         )
     });
-    // Both endpoint members are HOSTS: the model gives a DB cluster ONE `Port` for the pair,
-    // so neither carries a port of its own. Each is the ADDRESS this emulator answers the
-    // cluster's plane at, so a client dials the plane itself; the read-only listener's own port
-    // is no member of the control plane, so a suite that opens a session on it reads that port
-    // where the listener lives.
-    let reader_host = text(&settled, "ReaderEndpoint");
+    // The writer endpoint is a HOST beside the cluster's one `Port`; the READ path is answered
+    // on a socket of its own, which that `Port` does not name — so the reader endpoint carries
+    // the whole authority of that socket, and this is the address a client dials it at.
+    let reader_member = text(&settled, "ReaderEndpoint");
     crate::db_clusters::assert_served_endpoint_pair(
         row.case,
         &text(&settled, "Endpoint"),
-        &reader_host,
+        &reader_member,
+    );
+    let (reader_host, reader_port) =
+        crate::db_clusters::dialable_endpoint(&reader_member, writer_port);
+    assert_eq!(
+        reader_port,
+        reader_listener_port(engine, row),
+        "case {:?}: the port the reader endpoint publishes must be the one the cluster's \
+         read-only listener answers on",
+        row.case
     );
     (
         (text(&settled, "Endpoint"), writer_port),
-        (reader_host, reader_listener_port(engine, row)),
+        (reader_host, reader_port),
     )
 }
 
@@ -328,8 +335,8 @@ async fn a_clusters_reader_endpoint_serves_the_writers_rows_and_refuses_every_wr
         let (writer, reader) = available_cluster(&router, &engine, row).await;
         assert_eq!(
             reader.0, writer.0,
-            "case {:?}: both endpoints of a served cluster are published at the one address its \
-             plane is answered at, got {:?} and {:?}",
+            "case {:?}: both paths of a served cluster are answered on the one interface its \
+             listeners are bound on, got {:?} and {:?}",
             row.case, writer.0, reader.0
         );
         assert_ne!(

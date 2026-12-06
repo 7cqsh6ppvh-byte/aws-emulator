@@ -248,9 +248,13 @@ async fn every_cluster_envelope_publishes_endpoint_hosts_this_emulator_answers_o
         // Both published members RESOLVE, and to the interface this emulator's listeners are
         // bound on — which is what makes the pair an address a client can open.
         if row.wire.is_some() {
-            for (which, host) in [("writer", &read_pair.0), ("reader", &read_pair.1)] {
+            for (which, member) in [("writer", &read_pair.0), ("reader", &read_pair.1)] {
+                // The address a client dials this member at: the read path's member carries
+                // its own socket's port, which the cluster's `Port` does not name.
+                let (host, member_port) =
+                    crate::db_clusters::dialable_endpoint(member, read_pair.2);
                 let resolved: Vec<SocketAddr> =
-                    tokio::net::lookup_host((host.as_str(), read_pair.2))
+                    tokio::net::lookup_host((host.as_str(), member_port))
                         .await
                         .unwrap_or_else(|error| {
                             panic!(
@@ -273,14 +277,15 @@ async fn every_cluster_envelope_publishes_endpoint_hosts_this_emulator_answers_o
             // the planes this process has opened, reaches a plane at each published pair.
             let planes = service_common::dialable_data_planes::DialablePlanes::of(&*engine)
                 .expect("the engine vends the records of the planes it has opened");
-            for (which, host) in [("writer", &read_pair.0), ("reader", &read_pair.1)] {
-                let dialed = planes.dialable(host, read_pair.2);
+            for (which, member) in [("writer", &read_pair.0), ("reader", &read_pair.1)] {
+                let (host, member_port) =
+                    crate::db_clusters::dialable_endpoint(member, read_pair.2);
+                let dialed = planes.dialable(&host, member_port);
                 assert!(
                     dialed.is_some(),
-                    "case {:?}: the {which} pair {host}:{} must resolve to a plane this \
-                     emulator serves, got {dialed:?}",
-                    row.case,
-                    read_pair.2
+                    "case {:?}: the {which} pair {host}:{member_port} must resolve to a plane \
+                     this emulator serves, got {dialed:?}",
+                    row.case
                 );
             }
         }

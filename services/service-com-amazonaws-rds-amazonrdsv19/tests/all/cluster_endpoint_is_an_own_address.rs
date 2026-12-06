@@ -244,12 +244,16 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
                 row.case
             );
         }
-        for (which, host) in &published {
-            assert_own_endpoint_host(row.case, which, host);
+        for (which, member) in &published {
+            // Each member names the one interface the cluster's listeners are bound on; the
+            // read path's own socket is not the one `Port` names, so its members carry that
+            // socket's port with the host.
+            let (host, _) = crate::db_clusters::split_authority(member);
+            assert_own_endpoint_host(row.case, which, &host);
             assert_eq!(
-                host, &bound,
+                host, bound,
                 "case {:?}: expected {which} to publish the address the cluster's plane is \
-                 answered at ({bound}), got {host:?}",
+                 answered at ({bound}), got {member:?}",
                 row.case
             );
         }

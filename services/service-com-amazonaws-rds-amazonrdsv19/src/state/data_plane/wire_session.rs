@@ -2618,6 +2618,11 @@ pub(super) fn run_statement_at(
     // which it adjusts one ([`super::pg_type_limits`]). Decided here, before the statement
     // runs, so no row a column would not hold reaches the storage behind it.
     super::pg_type_limits::refused_value(database, facts, &target, sql)?;
+    // ... and a value it writes into a column the SERVER generates: an identity column
+    // declared GENERATED ALWAYS takes no value from a client, which PostgreSQL refuses rather
+    // than overwriting the key it generated ([`super::pg_identity`]). Decided here for the
+    // same reason: no such row reaches the storage.
+    super::pg_identity::refused_write(database, facts, &target, sql)?;
     let adjusted = match &fitted {
         Some(adjustment) => {
             let stream = statement_tokens(facts.wire, &adjustment.sql)?;
@@ -2739,15 +2744,20 @@ pub(super) fn run_statement_at(
         // ([`super::mysql_enum`]).
         super::mysql_enum::record_members(database, facts, &tokens)?;
     }
-    // And a PostgreSQL `SERIAL` column brings its own SEQUENCE into being, which is what the
-    // default the engine was handed draws from ([`super::pg_forms`]): "`SERIAL` … will cause
-    // the sequence `<table>_<column>_seq` to be created". Only for a create that SUCCEEDED,
-    // and only after it has, so the generator belongs to a table the database now holds.
+    // And a PostgreSQL column that generates its own key — a `SERIAL` column and an IDENTITY
+    // column alike — brings a SEQUENCE into being, which is what the default the engine was
+    // handed draws from ([`super::pg_forms`]): "`SERIAL` … will cause the sequence
+    // `<table>_<column>_seq` to be created", and an identity column has "an implicit sequence
+    // attached to it". Only for a create that SUCCEEDED, and only after it has, so the
+    // generator belongs to a table the database now holds.
     if facts.wire == EngineWire::Postgres && verb == "CREATE TABLE" {
-        for (table, column) in super::pg_forms::serial_columns(facts.wire, &tokens) {
+        for key in super::pg_forms::generated_key_columns(facts.wire, &tokens) {
             database.sequences().create_implicit(
                 &target,
-                &super::pg_sequences::implicit_sequence_name(&table, &column),
+                &super::pg_sequences::implicit_sequence_name(&key.table, &key.column),
+                key.start,
+                key.increment,
+                key.always,
             )?;
         }
         // ... and the relation belongs to the role whose statement created it, which is the

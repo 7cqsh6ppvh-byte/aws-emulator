@@ -313,6 +313,10 @@ const POSTGRES_SETTINGS: &[&str] = &[
     "recovery_target_timeline",
     "recovery_target_xid",
     "recursive_worktable_factor",
+    // "Sets the number of connection slots reserved for roles with privileges of the
+    // `pg_use_reserved_connections` role" — the second reserved pool beside
+    // `superuser_reserved_connections` below.
+    "reserved_connections",
     "restart_after_crash",
     "restore_command",
     "row_security",

@@ -374,18 +374,33 @@ async fn cluster_identifier(router: &MultiServiceRouter, case: &str, stack: &str
 /// RULE: each endpoint member of a cluster whose data plane this emulator SERVES carries the
 /// ADDRESS that plane is answered at — a value a client resolves and then DIALS, so it has to
 /// lead back to this process, and the only addresses that do are the ones the core bound its
-/// listeners on. Neither member carries a port: the cluster's one `Port` member carries it, so a
-/// target composed from a member and that port does not carry it twice. Both members publish
-/// that one address, because the core gives a resource one address to be reached at and the
-/// model gives the pair one `Port`.
+/// listeners on. Both members name that one interface, and the cluster's one `Port` member is
+/// the WRITER's socket: its member therefore carries no port of its own, and the READ path,
+/// which is answered on a socket that `Port` does not name, carries the whole authority of that
+/// socket instead — the only address a client can be told to dial the read path at.
 async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str) {
     for (member, value) in [("Endpoint", writer), ("ReaderEndpoint", reader)] {
-        // A HOST and nothing else: no port and no authority — the port is the cluster's one
-        // `Port` member, so a client composes the target itself.
+        // The address a client dials THIS member at: the member's own authority where it
+        // carries one, else the member beside the cluster's `Port`.
+        let (host, member_port) = match value.rsplit_once(':') {
+            Some((host, written)) if written.parse::<u16>().is_ok() => (
+                host,
+                written.parse::<u16>().expect("the authority's own port"),
+            ),
+            _ => (value, port),
+        };
+        // The writer's socket IS the one `Port` names, so its member leaves the port to
+        // `Port`; neither member ever glues the writer's port on.
         assert!(
-            !value.ends_with(&format!(":{port}")) && !value.contains(':'),
-            "case {case:?}: <{member}> carries no port of its own, got {value:?}"
+            !value.ends_with(&format!(":{port}")),
+            "case {case:?}: <{member}> never carries the writer's port, got {value:?}"
         );
+        if member == "Endpoint" {
+            assert!(
+                !value.contains(':'),
+                "case {case:?}: <Endpoint> carries no port of its own, got {value:?}"
+            );
+        }
         // And in no zone AWS serves: such a name would send the client out of the emulated
         // environment.
         for aws_zone in [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"] {
@@ -397,7 +412,7 @@ async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str
         }
         // The value a client is handed is one it RESOLVES and then dials: it leads to the
         // interface the core bound this emulator's listeners on.
-        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((value, port))
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, member_port))
             .await
             .unwrap_or_else(|error| {
                 panic!("case {case:?}: <{member}> {value:?} must resolve, got {error}")
@@ -411,17 +426,22 @@ async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str
         // An ADDRESS of this emulator's rather than a name announced beneath one: a host with a
         // zone under it is one no client can be told to dial.
         assert!(
-            value.parse::<std::net::IpAddr>().is_ok() || !value.contains('.'),
+            host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.'),
             "case {case:?}: expected <{member}> to be an address this emulator is reached at, \
              not a name announced beneath one, got {value:?}"
         );
     }
-    // ONE address for the pair: the cluster's plane is answered at one address, and the model
-    // gives the two members one `Port` to complete it with.
+    // ONE interface for the pair: the cluster's plane is answered on the interface the core
+    // binds its listeners on, so the two members differ in the socket they name and in nothing
+    // else.
+    let reader_host = reader
+        .rsplit_once(':')
+        .filter(|(_, written)| written.parse::<u16>().is_ok())
+        .map_or(reader, |(host, _)| host);
     assert_eq!(
-        writer, reader,
-        "case {case:?}: both endpoints of a served cluster are published at the one address its \
-         plane is answered at, got {writer:?} and {reader:?}"
+        writer, reader_host,
+        "case {case:?}: both paths of a served cluster are answered on the one interface its \
+         listeners are bound on, got {writer:?} and {reader:?}"
     );
 }
 

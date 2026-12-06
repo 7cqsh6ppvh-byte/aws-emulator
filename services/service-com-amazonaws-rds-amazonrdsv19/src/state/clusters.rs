@@ -76,6 +76,19 @@ pub struct DbClusterRecord {
     /// cluster's own engine wire; a cluster whose plane is served as an AWS API publishes its
     /// own configured `Port` beside this host ([`Self::published_port`]).
     pub served_endpoint: Option<ServedEndpoint>,
+    /// The address this emulator answers this cluster's READ PATH at, for a cluster whose own
+    /// engine wire it serves: the second listener opened for that engine over the same cluster
+    /// volume, whose sessions are answered read-only
+    /// ([`data_plane::open_engine_endpoint`]).
+    ///
+    /// A SOCKET of its own, which is what makes the reader endpoint an address rather than a
+    /// second spelling of the writer's: the two paths differ in what a session arriving on them
+    /// may do, so a client told to dial the writer's socket for the read path would have its
+    /// writes taken rather than refused ([`Self::reader_endpoint`] publishes it).
+    ///
+    /// `None` for a cluster whose plane is answered at ONE address for both paths — a document
+    /// wire, a plane served as an AWS API — and for one this emulator serves no plane for.
+    pub served_reader_endpoint: Option<ServedEndpoint>,
     /// The HOST this emulator answers this cluster's DOCUMENT wire on, where it serves one
     /// ([`crate::state::document_plane`]) — an Amazon DocumentDB cluster, which an AWS SDK
     /// DocumentDB client creates HERE because it signs `rds`; `None` for every other cluster.
@@ -760,12 +773,24 @@ impl DbClusterRecord {
     /// The reader endpoint, which "load-balances connections across the Aurora Replicas
     /// that are available in a DB cluster".
     ///
-    /// The address the cluster's data plane is ANSWERED at for a cluster this emulator serves
-    /// one for ([`Self::served_at_its_own_host`]), exactly as its writer endpoint is: the read
-    /// path and the write path are two listeners of one plane, the model gives the pair ONE
-    /// `Port`, and the core binds every listener of a resource on one interface — so there is
-    /// one address a client can be told to dial, and publishing a second NAME for the read path
-    /// would hand a client a host this process does not answer on.
+    /// For a cluster whose own engine wire this emulator serves, the READ PATH is answered on a
+    /// listener of its own — a second socket over the same cluster volume whose sessions may
+    /// not write ([`data_plane::open_engine_endpoint`]) — and this member is the address that
+    /// socket is answered at ([`Self::served_reader_endpoint`]). The core owns the port range a
+    /// listener is bound in and binds every listener of a resource on ONE interface
+    /// (`vendor/server/src/listeners.rs`), so the two paths of one cluster differ in their PORT,
+    /// and the cluster's one `Port` member is the writer's: a read path published as the
+    /// writer's host beside that port would be the writer's socket under another name, where a
+    /// write a client sent to the reader would be taken rather than refused. So this member
+    /// carries the whole authority of the read path's own socket — `<host>:<port>` — exactly as
+    /// a CUSTOM endpoint of the same cluster carries its listener's
+    /// ([`DbClusterEndpointRecord::to_wire`]) and a DB proxy's endpoint carries its own
+    /// ([`DbProxyRecord::endpoint`]): it is the only address a client can be told to dial the
+    /// read path at.
+    ///
+    /// A cluster whose plane is answered at ONE address for both paths — a cluster served the
+    /// DOCUMENT wire, and one whose plane this emulator serves as an AWS API at its own front
+    /// door — publishes that address here, there being no second socket to name.
     ///
     /// A cluster this emulator serves no plane for publishes the name the CLUSTER mints from
     /// its own identifier under the published `cluster-ro-` label, over the same suffix as
@@ -773,15 +798,15 @@ impl DbClusterRecord {
     /// in nothing else. Such a name exists whatever the cluster's membership is: a cluster with
     /// no Aurora Replica at all is still reported one, there being no reader instance to read a
     /// name off.
-    ///
-    /// A HOST, exactly as [`Self::endpoint`] is: the model gives a DB cluster ONE port
-    /// member for both of its endpoints (`DBCluster$Port`, "the port that the database
-    /// engine is listening on"), so neither endpoint member carries a port of its own and
-    /// neither is ever written as a `host:port` authority — a client composes the address it
-    /// dials from the endpoint and that one `Port`.
     pub fn reader_endpoint(&self) -> String {
         if let Some(served) = self.served_at_its_own_host() {
-            return served;
+            return match &self.served_reader_endpoint {
+                Some(reader) => ::service_common::data_plane_addressing::host_port_authority(
+                    &reader.host,
+                    u16::try_from(reader.port).unwrap_or_default(),
+                ),
+                None => served,
+            };
         }
         self.minted_endpoint_name(CLUSTER_READER_LABEL)
     }

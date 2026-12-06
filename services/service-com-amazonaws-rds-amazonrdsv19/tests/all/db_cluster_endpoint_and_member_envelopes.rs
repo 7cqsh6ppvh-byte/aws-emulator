@@ -167,16 +167,18 @@ fn the_published_address(case: &str, row: &EndpointCase, which: &str, cluster: &
         "case {case:?} ({which}): expected the port the cluster's engine is reached on, got \
          {port:?}"
     );
-    // Neither endpoint member carries a port: the one above is the pair's.
+    // The WRITER's socket is the one the port above names, so its member carries no port of
+    // its own; the READ path's socket is not, so its member names that socket itself — and
+    // neither ever carries the writer's port glued on.
+    assert!(
+        !endpoint.is_empty() && !endpoint.contains(':'),
+        "case {case:?} ({which}): expected Endpoint to be a host, got {endpoint:?}"
+    );
     for (member, value) in [("Endpoint", &endpoint), ("ReaderEndpoint", &reader)] {
         assert!(
-            !value.is_empty() && !value.contains(':'),
-            "case {case:?} ({which}): expected {member} to be a host, got {value:?}"
-        );
-        assert!(
-            !value.ends_with(&port),
-            "case {case:?} ({which}): expected {member} to leave the port to Port, got \
-             {value:?}"
+            !value.is_empty() && !value.ends_with(&format!(":{port}")),
+            "case {case:?} ({which}): expected {member} to leave the writer's port to Port, \
+             got {value:?}"
         );
     }
     if row.served {

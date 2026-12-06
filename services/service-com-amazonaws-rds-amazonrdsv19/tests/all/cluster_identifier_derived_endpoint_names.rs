@@ -266,12 +266,17 @@ fn assert_published_pair(row: &Row, which: &str, cluster: &str) -> (String, Stri
             assert_endpoint_name_pair(&case, row.stored, REGION, suffix, &writer, &reader);
         }
     }
-    for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
-        assert!(
-            !name.ends_with(&format!(":{port}")) && !name.ends_with(&published_port),
-            "case {case:?}: <{member}> leaves the port to <Port>, got {name:?}"
-        );
-    }
+    // The WRITER's socket is the one `Port` names, so its member leaves the port to `Port`;
+    // the read path's own socket is not, so its member carries that socket's port rather than
+    // the writer's.
+    assert!(
+        !writer.ends_with(&format!(":{port}")) && !writer.contains(':'),
+        "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
+    );
+    assert!(
+        !reader.ends_with(&format!(":{port}")),
+        "case {case:?}: <ReaderEndpoint> never names the writer's port, got {reader:?}"
+    );
     // The zone the names live in is reported beside them rather than glued onto either.
     let zone = text(cluster, "HostedZoneId");
     assert!(
@@ -376,10 +381,13 @@ async fn a_published_endpoint_leads_to_the_plane_it_addresses() {
         let settled = available_cluster(&router, row.case, row.identifier).await;
         let (writer, reader, port) = assert_published_pair(row, "DescribeDBClusters", &settled);
 
-        // Both members resolve, and to the interface the cluster's own listeners are bound on.
-        for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+        // Both members resolve, and to the interface the cluster's own listeners are bound on,
+        // each at the address a client dials IT at: the read path's member carries its own
+        // socket's port.
+        for (member, published) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+            let (name, member_port) = crate::db_clusters::dialable_endpoint(published, port);
             let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), port))
+                tokio::net::lookup_host((name.as_str(), member_port))
                     .await
                     .unwrap_or_else(|error| {
                         panic!(

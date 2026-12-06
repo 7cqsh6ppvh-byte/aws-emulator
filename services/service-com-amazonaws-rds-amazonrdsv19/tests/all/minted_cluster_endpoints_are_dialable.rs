@@ -183,11 +183,12 @@ async fn assert_dialable(
     // serves.
     assert_served_endpoint_pair(case, &writer, &reader);
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        let (host, _) = crate::db_clusters::split_authority(name);
         assert_eq!(
-            name,
-            &listener_address(engine, case, identifier).0,
-            "case {case:?}: expected the {which} endpoint to be the address of the listener this \
-             emulator opened for the cluster, got {name:?}"
+            host,
+            listener_address(engine, case, identifier).0,
+            "case {case:?}: expected the {which} endpoint to name the address of the listeners \
+             this emulator opened for the cluster, got {name:?}"
         );
     }
     // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the
@@ -208,17 +209,20 @@ async fn assert_dialable(
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: the listener is bound on an address"));
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        // The pair a client DIALS for this member: its own authority where it carries one — the
+        // read path's socket is not the one the cluster's `Port` names.
+        let (host, member_port) = crate::db_clusters::dialable_endpoint(name, dialed_port);
         let resolved: Vec<std::net::SocketAddr> =
-            tokio::net::lookup_host((name.as_str(), dialed_port))
+            tokio::net::lookup_host((host.as_str(), member_port))
                 .await
                 .unwrap_or_else(|error| {
                     panic!("case {case:?}: the {which} endpoint {name:?} must resolve, got {error}")
                 })
                 .collect();
         assert!(
-            resolved.contains(&std::net::SocketAddr::new(bound, dialed_port)),
+            resolved.contains(&std::net::SocketAddr::new(bound, member_port)),
             "case {case:?}: expected the {which} endpoint {name:?} to resolve to the cluster's \
-             own listener {bound}:{dialed_port}, got {resolved:?}"
+             own interface {bound}, got {resolved:?}"
         );
     }
 

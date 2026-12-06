@@ -163,11 +163,13 @@ async fn assert_published_pair_is_the_clusters_own_address(
              {published_port:?}"
         )
     });
-    // Both members are the ONE address the cluster's plane is answered at, and neither is a name
-    // announced beneath it or in a zone AWS itself serves.
+    // The WRITER's socket is the one the cluster's `Port` names, and the READ path is answered
+    // on a socket of its own, which that `Port` does not name — so its member carries the
+    // authority of that socket, on the same interface. Neither is a name announced beneath it
+    // or in a zone AWS itself serves.
     assert_served_endpoint_pair(&format!("{case} ({step})"), &writer, &reader);
     // The address of the listener this emulator opened for the cluster, read through the one
-    // lookup this test target shares: the address every member in front of that plane publishes.
+    // lookup this test target shares: the interface every member in front of that plane names.
     let (listener_host, listener_port) =
         cluster_listener_address(engine, &format!("{case} ({step})"), identifier);
     assert_eq!(
@@ -176,10 +178,16 @@ async fn assert_published_pair_is_the_clusters_own_address(
         "case {case:?} ({step}): expected the pair to be the address of the listener this \
          emulator opened for the cluster, got {writer}:{port}"
     );
+    let (reader_host, reader_port) = crate::db_clusters::dialable_endpoint(&reader, port);
     assert_eq!(
-        reader, listener_host,
-        "case {case:?} ({step}): expected the reader endpoint to be that same address, got \
+        reader_host, listener_host,
+        "case {case:?} ({step}): expected the reader endpoint to name that same interface, got \
          {reader:?}"
+    );
+    assert_ne!(
+        reader_port, port,
+        "case {case:?} ({step}): expected the reader endpoint to name the socket the read path \
+         is answered on rather than the writer's, got {reader:?}"
     );
 
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((writer.as_str(), port))

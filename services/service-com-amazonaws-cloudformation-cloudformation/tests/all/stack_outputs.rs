@@ -1109,11 +1109,19 @@ fn output_cases() -> Vec<OutputCase> {
                     },
                 ),
                 (
+                    // The cluster's READ path is answered on a listener of its own, which the
+                    // cluster's one `Port` does not name, so the member — and the output that
+                    // carries it — names that socket itself: the loopback host its listeners
+                    // are bound on with the port the core assigned the read-only one.
                     "ClusterReaderEndpoint",
                     Expected::Form {
-                        described: "the same address for its read path, the one address its \
-                                    plane is answered at",
-                        check: |value| value == "127.0.0.1",
+                        described: "the authority of the socket its read path is answered on, \
+                                    on the same loopback host",
+                        check: |value| {
+                            value.strip_prefix("127.0.0.1:").is_some_and(|port| {
+                                port.parse::<u16>().is_ok_and(|port| port > 0)
+                            })
+                        },
                     },
                 ),
                 (

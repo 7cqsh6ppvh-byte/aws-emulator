@@ -54,6 +54,13 @@ const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 /// left.
 const DEFAULT_SUPERUSER_RESERVED_CONNECTIONS: u64 = 3;
 
+/// `reserved_connections`'s own default: "the number of connection slots reserved for roles
+/// with privileges of the `pg_use_reserved_connections` role", which PostgreSQL ships as 0 —
+/// so a server whose parameter group sets none reserves no such slot. These slots come out of
+/// `max_connections` beside the superuser ones, so a role that has no such privilege — the
+/// master user of a managed server among them — is refused once only they are left.
+const DEFAULT_RESERVED_CONNECTIONS: u64 = 0;
+
 /// The PostgreSQL wire handler for one DB instance's listener.
 pub struct PostgresWire {
     context: SessionContext,
@@ -296,22 +303,40 @@ async fn serve_session(
     // this endpoint admits. The last `superuser_reserved_connections` slots are not
     // available to an ordinary role at all, and the master user of an RDS instance is one
     // ([`wire_session::EngineRuntime`] reports it as no superuser), so it is refused for
-    // the reserved slots before the table is full.
+    // the reserved slots before the table is full. `reserved_connections` reserves a second
+    // pool of slots BESIDE those, for the roles that have the privileges of the
+    // `pg_use_reserved_connections` role, which the master user of a managed server does not:
+    // so such a login is refused once only those two pools are left, and with the reason the
+    // server gives for the pool it ran into — the superuser one first, that being the last
+    // slots of the table.
     if let Some(limit) = session_facts.runtime.numeric_parameter("max_connections") {
         let open = context.sessions.open_count() as u64;
         let reserved = session_facts
             .runtime
             .numeric_parameter("superuser_reserved_connections")
             .unwrap_or(DEFAULT_SUPERUSER_RESERVED_CONNECTIONS);
+        let privileged = session_facts
+            .runtime
+            .numeric_parameter("reserved_connections")
+            .unwrap_or(DEFAULT_RESERVED_CONNECTIONS);
         if open >= limit {
             return fatal(&mut conn, "53300", "sorry, too many clients already").await;
         }
-        if open + reserved >= limit {
+        if open.saturating_add(reserved) >= limit {
             return fatal(
                 &mut conn,
                 "53300",
                 "remaining connection slots are reserved for non-replication superuser \
                  connections",
+            )
+            .await;
+        }
+        if privileged > 0 && open.saturating_add(reserved).saturating_add(privileged) >= limit {
+            return fatal(
+                &mut conn,
+                "53300",
+                "remaining connection slots are reserved for roles with privileges of the \
+                 \"pg_use_reserved_connections\" role",
             )
             .await;
         }

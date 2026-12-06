@@ -324,10 +324,12 @@ async fn a_published_endpoint_leads_to_the_plane_it_fronts() {
             )
         });
 
-        // Both members resolve, and to the interface this emulator's listeners are bound on.
-        for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+        // Both members resolve, and to the interface this emulator's listeners are bound on,
+        // each at the address a client dials IT at.
+        for (member, published) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
+            let (name, member_port) = crate::db_clusters::dialable_endpoint(published, port);
             let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), port))
+                tokio::net::lookup_host((name.as_str(), member_port))
                     .await
                     .unwrap_or_else(|error| {
                         panic!(

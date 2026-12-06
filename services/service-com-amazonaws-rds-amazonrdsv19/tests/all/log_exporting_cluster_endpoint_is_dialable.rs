@@ -272,7 +272,17 @@ async fn a_log_exporting_clusters_published_endpoint_is_one_a_client_can_dial() 
         // neither is a name beneath it or in a zone AWS itself serves.
         assert_served_endpoint_pair(row.case, &writer, &reader);
         assert_reaches_this_emulator(&engine, row.case, "writer endpoint", &writer, port).await;
-        assert_reaches_this_emulator(&engine, row.case, "reader endpoint", &reader, port).await;
+        // The read path's own socket is not the one the cluster's `Port` names, so the member
+        // carries that port itself.
+        let (reader_host, reader_port) = crate::db_clusters::dialable_endpoint(&reader, port);
+        assert_reaches_this_emulator(
+            &engine,
+            row.case,
+            "reader endpoint",
+            &reader_host,
+            reader_port,
+        )
+        .await;
 
         // What a client does with the pair: open a session on it and run statements, which is
         // what makes the engine behind the endpoint write anything at all.

@@ -941,6 +941,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint_host: crate::state::mint_endpoint_host(mint),
             // Filled in below from the cluster's own engine listener.
             served_endpoint: None,
+            // ... and from the second listener of that same engine, which answers the
+            // cluster's READ path.
+            served_reader_endpoint: None,
             // And from the cluster's own DOCUMENT-wire socket, for an Amazon DocumentDB
             // cluster.
             served_document_host: None,
@@ -1161,6 +1164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         record.served_endpoint = endpoint.as_ref().map(|endpoint| endpoint.endpoint.clone());
+        record.served_reader_endpoint =
+            endpoint.as_ref().and_then(|endpoint| endpoint.reader.clone());
         if record.served_endpoint.is_none() {
             record.served_endpoint = crate::state::api_plane_endpoint(&record.engine, ctx);
         }

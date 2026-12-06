@@ -141,10 +141,13 @@ pub mod pg_copy;
 /// quantified over an array, and the `interval` type with the arithmetic over it — computed by
 /// the engine through functions of this server's own.
 pub mod pg_expressions;
-/// The PostgreSQL DDL FORMS the embedded engine has no grammar for — a `SERIAL` column and a
-/// function call as a column's `DEFAULT` — written as the forms it reads.
+/// The PostgreSQL DDL FORMS the embedded engine has no grammar for — a `SERIAL` column, an
+/// IDENTITY column and a function call as a column's `DEFAULT` — written as the forms it reads.
 pub mod pg_forms;
 pub mod pg_grants;
+/// Whose value an IDENTITY column's is: the column a `CREATE TABLE` declared GENERATED ALWAYS
+/// takes no value from a client, which is what this pass refuses.
+pub mod pg_identity;
 /// The SQL-standard `information_schema` views of a PostgreSQL database: what a driver, an
 /// ORM or a migration tool reads the shape of the database out of.
 pub mod pg_information_schema;

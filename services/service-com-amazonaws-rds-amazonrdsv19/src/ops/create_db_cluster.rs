@@ -1210,6 +1210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Filled in below from the cluster's own engine listener, for a cluster whose
             // engine speaks a wire this emulator serves.
             served_endpoint: None,
+            // ... and from the second listener of that same engine, which answers the
+            // cluster's READ path.
+            served_reader_endpoint: None,
             // And from the cluster's own DOCUMENT-wire socket, for an Amazon DocumentDB
             // cluster.
             served_document_host: None,
@@ -1457,6 +1460,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         record.served_endpoint = endpoint.as_ref().map(|endpoint| endpoint.endpoint.clone());
+        record.served_reader_endpoint =
+            endpoint.as_ref().and_then(|endpoint| endpoint.reader.clone());
         // A cluster whose engine speaks no native wire can still have a data plane this
         // emulator serves: an Amazon Neptune cluster's is its graph API, served on this
         // emulator's own endpoint, so the cluster publishes THAT address — the one a client

@@ -461,16 +461,15 @@ async fn every_endpoint_of_a_cluster_publishes_the_address_of_its_own_kind() {
                 }
             }
         }
-        // Every entry a client dials publishes a bare HOST: the cluster has one `Port` member
-        // for all of its endpoints, so no such entry carries a port or a scheme of its own. The
-        // one address that does carry a port is a custom endpoint's own listener (asserted
-        // above), which the cluster's `Port` does not answer on. A published ADDRESS is read as
-        // one first — an IPv6 literal carries colons of its own — so only a trailing `:<port>`
-        // on a value that is NOT an address is the violation.
+        // Every entry a client dials publishes a bare HOST wherever the cluster's own `Port`
+        // names the socket it leads to: the WRITER entry and, for a cluster this emulator
+        // serves no plane for, every minted name. The entries whose socket that `Port` does
+        // NOT name carry their own authority instead — a custom endpoint's own listener and
+        // the READ path's (both asserted above). A published ADDRESS is read as one first — an
+        // IPv6 literal carries colons of its own — so only a trailing `:<port>` on a value
+        // that is NOT an address is the violation.
         let bare: Vec<(&str, &String)> = match row.expected {
-            Published::ServedAddressWithCustomListener => {
-                vec![(WRITER, &writer), (READER, &reader)]
-            }
+            Published::ServedAddressWithCustomListener => vec![(WRITER, &writer)],
             _ => vec![(CUSTOM, &custom), (WRITER, &writer), (READER, &reader)],
         };
         for (which, address) in bare {

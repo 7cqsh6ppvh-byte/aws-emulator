@@ -298,7 +298,11 @@ async fn every_published_surface_of_an_available_cluster_admits_its_published_cr
         // neither is a name in a zone AWS serves or carries a port of its own.
         assert_served_endpoint_pair(row.case, &writer, &reader);
         assert_resolves_to_this_emulator(row.case, "writer endpoint", &writer, port).await;
-        assert_resolves_to_this_emulator(row.case, "reader endpoint", &reader, port).await;
+        // The read path is answered on a socket of its own, so its member carries that
+        // socket's port rather than the writer's.
+        let (reader_host, reader_port) = crate::db_clusters::dialable_endpoint(&reader, port);
+        assert_resolves_to_this_emulator(row.case, "reader endpoint", &reader_host, reader_port)
+            .await;
 
         // The credential a session on any of those addresses logs in with is the one RDS
         // generated into the secret the cluster published — read back through Secrets

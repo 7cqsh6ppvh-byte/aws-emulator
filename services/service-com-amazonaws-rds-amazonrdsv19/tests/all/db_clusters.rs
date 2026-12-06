@@ -366,24 +366,55 @@ pub(crate) fn assert_endpoint_name_pair(
 /// RESOLVES and DIALS, so it has to be an address this emulator is reached at; a name announced
 /// beneath it is a host no client can be told to connect to, however well the name is formed.
 ///
-/// Both members carry that one address: the core gives a resource ONE address to be reached at
-/// (`vendor/server/src/listeners.rs` binds every listener on one operator-chosen interface) and
-/// the model gives the pair ONE `Port`, so there is no second authority a read path could be
-/// published at. Neither member carries a port: the cluster's one `Port` member carries it.
+/// Both members name the one interface the core binds every listener of a resource on
+/// (`vendor/server/src/listeners.rs`), so the two differ only in the PORT their own socket
+/// answers on: the cluster's one `Port` member is the WRITER's, so the reader endpoint carries
+/// the whole authority of the READ path's own socket where that path has one of its own —
+/// `<host>:<port>`, as a custom endpoint of the same cluster and a DB proxy's endpoint carry
+/// theirs — and is the same single address for a plane answered at one socket for both paths (a
+/// document wire, a plane served as an AWS API).
 ///
 /// `pub(crate)` so every suite that reads a served cluster's endpoints asserts the one rule
 /// rather than a copy of it. A cluster this emulator serves NO plane for has no such address and
 /// publishes the names it mints from its own identifier instead
 /// ([`assert_endpoint_name_pair`]).
 pub(crate) fn assert_served_endpoint_pair(case: &str, writer: &str, reader: &str) {
-    for (which, host) in [("writer", writer), ("reader", reader)] {
-        assert_own_endpoint_host(case, which, host);
-    }
+    assert_own_endpoint_host(case, "writer", writer);
+    let (reader_host, reader_port) = split_authority(reader);
+    assert_own_endpoint_host(case, "reader", &reader_host);
     assert_eq!(
-        writer, reader,
-        "case {case:?}: both endpoints of a served cluster are published at the one address its \
-         plane is answered at, got {writer:?} and {reader:?}"
+        writer, reader_host,
+        "case {case:?}: both paths of a served cluster are answered on the one interface its \
+         listeners are bound on, got {writer:?} and {reader:?}"
     );
+    if let Some(port) = reader_port {
+        assert!(
+            port > 0,
+            "case {case:?}: the reader endpoint's own authority carries the port its socket \
+             answers on, got {reader:?}"
+        );
+    }
+}
+
+/// The `(host, port)` an endpoint member names: its host, and the port it carries of its own
+/// where it carries one.
+///
+/// `pub(crate)` so every suite that DIALS a published member reads it the same way — a member
+/// whose own socket the cluster's `Port` does not name carries that port itself
+/// ([`assert_served_endpoint_pair`]), exactly as a DB proxy's endpoint does.
+pub(crate) fn split_authority(member: &str) -> (String, Option<u16>) {
+    (
+        service_common::data_plane_addressing::host_only(member).to_string(),
+        service_common::data_plane_addressing::addressed_port(Some(member))
+            .and_then(|port| u16::try_from(port).ok()),
+    )
+}
+
+/// The `(host, port)` a client DIALS an endpoint member at: the member's own authority where it
+/// carries a port, else the member beside the `port` the control plane published with it.
+pub(crate) fn dialable_endpoint(member: &str, port: u16) -> (String, u16) {
+    let (host, own) = split_authority(member);
+    (host, own.unwrap_or(port))
 }
 
 /// The address of the listener this emulator opened for the DB cluster `identifier` in

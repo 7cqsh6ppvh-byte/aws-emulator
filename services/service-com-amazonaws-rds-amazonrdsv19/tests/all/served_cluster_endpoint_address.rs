@@ -200,10 +200,11 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             row.case, listener.1
         );
         for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
+            let (host, _) = crate::db_clusters::split_authority(name);
             assert_eq!(
-                name, &listener.0,
-                "case {:?}: expected the {which} endpoint to be the address the cluster's own \
-                 listener answers at ({}), got {name:?}",
+                host, listener.0,
+                "case {:?}: expected the {which} endpoint to name the address the cluster's own \
+                 listeners are answered at ({}), got {name:?}",
                 row.case, listener.0
             );
         }

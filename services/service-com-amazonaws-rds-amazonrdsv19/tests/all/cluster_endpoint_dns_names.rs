@@ -199,6 +199,10 @@ async fn available_cluster(
 /// machine's loopback interface — the interface the core binds its listeners on, and so the
 /// only interface a name this emulator announces may lead to.
 async fn resolved_to_loopback(case: &str, which: &str, host: &str, port: u16) -> Vec<SocketAddr> {
+    // The address a client dials this member at: its own authority where it carries one, which
+    // the read path's member does for a plane answered on a socket of its own.
+    let (host, port) = crate::db_clusters::dialable_endpoint(host, port);
+    let host = host.as_str();
     let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .unwrap_or_else(|error| {
@@ -448,11 +452,12 @@ async fn both_published_endpoint_names_lead_to_the_plane_they_name() {
     // endpoint read out of the control plane is an endpoint such a client can dial.
     let planes = service_common::dialable_data_planes::DialablePlanes::of(&*engine)
         .expect("the engine vends the records of the planes it has opened");
-    for (which, name) in [("writer", &writer), ("reader", &reader)] {
-        let dialed = planes.dialable(name, port);
+    for (which, member) in [("writer", &writer), ("reader", &reader)] {
+        let (name, member_port) = crate::db_clusters::dialable_endpoint(member, port);
+        let dialed = planes.dialable(&name, member_port);
         assert!(
             dialed.is_some(),
-            "case {case:?}: the {which} pair {name}:{port} must resolve to a plane this \
+            "case {case:?}: the {which} pair {name}:{member_port} must resolve to a plane this \
              emulator serves, got {dialed:?}"
         );
     }
