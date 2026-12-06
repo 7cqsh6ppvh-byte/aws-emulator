@@ -56,7 +56,7 @@ const EXACTLY_ONE_AREA: &str = "Exactly one of the following fields must be set:
 /// A `QueryId` Suggest minted for `query`, and the query TERM the id carries: the
 /// query a SearchText request that hands the id back runs, so the same query named
 /// the other way is `QueryText: term`.
-async fn minted_query(emulator: &Emulator, query: &str) -> (String, String) {
+pub(crate) async fn minted_query(emulator: &Emulator, query: &str) -> (String, String) {
     let suggested = emulator
         .post_ok("mint", SUGGEST, &json!({"QueryText": query}))
         .await;
@@ -75,7 +75,7 @@ async fn minted_query(emulator: &Emulator, query: &str) -> (String, String) {
 
 /// `base` with the members of `area` written beside it: the search area a
 /// SearchText request has to name, added to a body that names the query.
-fn with_area(base: &Value, area: &Value) -> Value {
+pub(crate) fn with_area(base: &Value, area: &Value) -> Value {
     let mut body = base.clone();
     let members = body.as_object_mut().expect("an object body");
     for (name, value) in area.as_object().expect("an object search area") {
