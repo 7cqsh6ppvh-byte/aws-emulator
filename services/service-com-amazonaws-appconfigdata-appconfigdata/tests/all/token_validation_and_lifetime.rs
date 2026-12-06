@@ -30,16 +30,22 @@
 //!   lifetime has run out is `Expired` whether or not the entry it resolved to has since
 //!   been reclaimed, and `Corrupted` stays reserved for a value the service cannot
 //!   recognise at all. So no amount of unrelated traffic — another client minting a
-//!   session, another session polling — changes the answer a given token earns.
+//!   session, another session polling — changes the answer a given token earns, and that
+//!   holds for every lookup one call makes: a poll reads two stores and takes them one at
+//!   a time, so it resolves the token it was given again under the guard its rotation is
+//!   recorded under, and an entry swept while it was reading the control plane must not
+//!   move the verdict.
 //!
 //! The one input no operation takes is the passage of time, so a token's expiry instant
 //! is moved in the session store rather than waited out: the answer the handler computes
 //! from it is the same either way.
 
-use std::time::{Duration, SystemTime};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use service_com_amazonaws_appconfigdata_appconfigdata::state::{
-    ComAmazonawsAppconfigdataAppconfigdataState, DEFAULT_POLL_INTERVAL_IN_SECONDS,
+    ComAmazonawsAppconfigdataAppconfigdataState, TokenLookup, DEFAULT_POLL_INTERVAL_IN_SECONDS,
     MAX_RECLAIMED_TOKENS, MAX_SESSIONS, TOKEN_LIFETIME,
 };
 
@@ -910,5 +916,366 @@ fn a_reclaimed_tokens_expiry_outlives_its_entry() {
         "case bounded record: past the cap the token that ran out of lifetime first is the \
          one forgotten"
     );
+}
+
+/// What the session store holds for a presented token: every standing its own
+/// housekeeping can leave one in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// The entry is held and the token's own lifetime is still running.
+    Held,
+    /// The entry is held and the token's lifetime has run out.
+    HeldPastItsLifetime,
+    /// The entry was swept because the token's lifetime had run out, so all the store
+    /// keeps of it is the expiry that entry carried.
+    ReclaimedPastItsLifetime,
+    /// The entry was given up at the store's cap while the token's own lifetime was still
+    /// running.
+    GivenUpAtTheCap,
+    /// A value the store never minted at all.
+    NeverMinted,
+}
+
+/// Which verdict a presented token earns, as the store's own classification names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// The token resolves to a session and may be used.
+    Usable,
+    /// A token this store minted whose lifetime has run out: the modelled `Expired`.
+    Expired,
+    /// A value this store cannot recognise: the modelled `Corrupted`.
+    Unrecognised,
+}
+
+/// The rows differ along what the rule generalises over: what the store still holds for
+/// the token (the entry, only the expiry that entry carried, or nothing at all), how it
+/// came to hold that, and whether the token's own lifetime has run out — each asked both
+/// while a lifetime may still be running and once every lifetime has run out.
+const STANDINGS: &[(Standing, Verdict, Verdict)] = &[
+    (Standing::Held, Verdict::Usable, Verdict::Expired),
+    (
+        Standing::HeldPastItsLifetime,
+        Verdict::Expired,
+        Verdict::Expired,
+    ),
+    (
+        Standing::ReclaimedPastItsLifetime,
+        Verdict::Expired,
+        Verdict::Expired,
+    ),
+    (
+        Standing::GivenUpAtTheCap,
+        Verdict::Unrecognised,
+        Verdict::Expired,
+    ),
+    (
+        Standing::NeverMinted,
+        Verdict::Unrecognised,
+        Verdict::Unrecognised,
+    ),
+];
+
+/// The verdict the store gives `token` at `now`.
+fn verdict_of(
+    store: &ComAmazonawsAppconfigdataAppconfigdataState,
+    token: &str,
+    now: SystemTime,
+) -> Verdict {
+    match store.lookup_token(token, now) {
+        TokenLookup::Usable(_) => Verdict::Usable,
+        TokenLookup::Expired => Verdict::Expired,
+        TokenLookup::Unrecognised => Verdict::Unrecognised,
+    }
+}
+
+/// Mint one session against the state API and answer the token it is stored under.
+fn mint_session(store: &mut ComAmazonawsAppconfigdataAppconfigdataState, at: SystemTime) -> String {
+    let bucket = store.mint_rollout_bucket(at);
+    store.start_session(
+        "MyApp",
+        "Prod",
+        "MyProfile",
+        resolved_triple(),
+        None,
+        None,
+        bucket,
+        at,
+    )
+}
+
+/// How far into the past a token's expiry is moved when a case needs its lifetime to have
+/// run out.
+///
+/// Generously far, because one of the callers below moves it while a poll of that token is
+/// already in flight: that poll read the clock before this call, and what the case is
+/// about is a token whose lifetime had run out by the poll's OWN reading of it, so the
+/// instant has to sit before any reading a dispatch in progress can have taken. It is a
+/// margin, never a measurement — no verdict turns on its size.
+const RAN_OUT_SINCE: Duration = Duration::from_secs(600);
+
+/// Cut the lifetime of `token` short in `store`, as if it had run out [`RAN_OUT_SINCE`]
+/// before `now`.
+fn expire_in_store(
+    store: &mut ComAmazonawsAppconfigdataAppconfigdataState,
+    token: &str,
+    now: SystemTime,
+) {
+    store
+        .sessions
+        .get_mut(token)
+        .expect("the session is stored under the token it was minted for")
+        .expires_at = now - RAN_OUT_SINCE;
+}
+
+/// A store holding `standing` for the token it answers.
+fn store_in(
+    standing: Standing,
+    now: SystemTime,
+) -> (ComAmazonawsAppconfigdataAppconfigdataState, String) {
+    let mut store = ComAmazonawsAppconfigdataAppconfigdataState::default();
+    // The token under test is minted before any other, so once the cap is reached it is
+    // the entry touched longest ago — the one the store gives up first.
+    let earlier = now - Duration::from_secs(60);
+    let token = match standing {
+        Standing::NeverMinted => NEVER_MINTED.to_string(),
+        _ => mint_session(&mut store, earlier),
+    };
+    match standing {
+        Standing::Held | Standing::NeverMinted => {}
+        Standing::HeldPastItsLifetime => expire_in_store(&mut store, &token, now),
+        Standing::ReclaimedPastItsLifetime => {
+            expire_in_store(&mut store, &token, now);
+            // Another caller's mint is what sweeps an entry whose lifetime has run out.
+            mint_session(&mut store, now);
+        }
+        Standing::GivenUpAtTheCap => {
+            // The store holds itself to MAX_SESSIONS entries, giving up the one least
+            // likely to serve another poll — while that token's own lifetime is still
+            // running, so nothing about the token itself has run out.
+            for _ in 1..=MAX_SESSIONS {
+                mint_session(&mut store, now);
+            }
+            assert!(
+                store.session(&token).is_none(),
+                "case {standing:?}: the entry touched longest ago must be the one given up"
+            );
+        }
+    }
+    (store, token)
+}
+
+/// A presented token earns its verdict from the token — its own lifetime against the
+/// clock — and not from what the store still happens to hold for it, so asking again, and
+/// running the store's housekeeping in between, cannot move it. This is the one
+/// classification every lookup of a call goes through, so no two lookups of one token can
+/// disagree.
+#[test]
+fn the_verdict_a_token_earns_does_not_turn_on_what_the_store_still_holds() {
+    let now = SystemTime::now();
+    let past_every_lifetime = now + TOKEN_LIFETIME + Duration::from_secs(1);
+
+    for (standing, while_running, once_every_lifetime_has_run_out) in STANDINGS {
+        let (mut store, token) = store_in(*standing, now);
+
+        let answered = verdict_of(&store, &token, now);
+        assert_eq!(
+            answered, *while_running,
+            "case {standing:?}: expected {while_running:?} at the presentation instant, got \
+             {answered:?}"
+        );
+        // Asking twice answers the same: the lookup decides a verdict, it records nothing.
+        let again = verdict_of(&store, &token, now);
+        assert_eq!(
+            again, answered,
+            "case {standing:?}: the same question must answer {answered:?} again, got {again:?}"
+        );
+        let later = verdict_of(&store, &token, past_every_lifetime);
+        assert_eq!(
+            later, *once_every_lifetime_has_run_out,
+            "case {standing:?}: expected {once_every_lifetime_has_run_out:?} once every \
+             lifetime has run out, got {later:?}"
+        );
+
+        // And the housekeeping itself — another caller storing a session, which sweeps
+        // every entry whose lifetime has run out — moves neither answer.
+        mint_session(&mut store, now);
+        let swept = verdict_of(&store, &token, now);
+        assert_eq!(
+            swept, answered,
+            "case {standing:?}: another caller's mint must leave the verdict at {answered:?}, \
+             got {swept:?}"
+        );
+        let swept_later = verdict_of(&store, &token, past_every_lifetime);
+        assert_eq!(
+            swept_later, later,
+            "case {standing:?}: another caller's mint must leave the later verdict at \
+             {later:?}, got {swept_later:?}"
+        );
+    }
+}
+
+/// Which token of a session's poll chain the in-flight poll presents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presented {
+    /// The token `StartConfigurationSession` handed back.
+    InitialToken,
+    /// The successor a served poll minted, which is the token a client following the
+    /// rotation presents next.
+    TokenAServedPollMinted,
+    /// The initial token of a session that negotiated a poll floor of its own.
+    InitialTokenOfASessionWithAPollFloor,
+}
+
+const PRESENTED_CASES: &[Presented] = &[
+    Presented::InitialToken,
+    Presented::TokenAServedPollMinted,
+    Presented::InitialTokenOfASessionWithAPollFloor,
+];
+
+/// How long the test is prepared to wait for a condition another thread has to reach.
+/// Generous, because it bounds a wait rather than measuring one: the conditions below
+/// hold within microseconds of the thread being scheduled.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long the test gives the in-flight poll to reach the store read it parks on.
+///
+/// The poll CANNOT finish while this test holds that store, so this bound is not what the
+/// assertions rest on — they hold whichever side of the window the sweep lands on — it is
+/// what gives the poll its turn on a thread of its own. Generous for the same reason.
+const SETTLING: Duration = Duration::from_secs(3);
+
+/// How long the test waits between two looks at a condition.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// The token each row of [`PRESENTED_CASES`] presents to the poll under test.
+async fn token_presented(emulator: &Emulator, case: Presented, hierarchy: &Hierarchy) -> String {
+    match case {
+        Presented::InitialToken => start_session(emulator, hierarchy, None).await,
+        Presented::InitialTokenOfASessionWithAPollFloor => {
+            start_session(emulator, hierarchy, Some(60)).await
+        }
+        Presented::TokenAServedPollMinted => {
+            let initial = start_session(emulator, hierarchy, None).await;
+            let served = emulator.get_latest_configuration(&initial).await;
+            assert_eq!(
+                served.status,
+                200,
+                "case {case:?}: the first poll of the chain must be served, got {} body {}",
+                served.status,
+                served.text()
+            );
+            served.next_token()
+        }
+    }
+}
+
+/// Look again until `condition` holds, or [`PATIENCE`] has passed without it holding.
+///
+/// The thread waits between looks rather than spinning, because what it is waiting for is
+/// another thread's progress; it never waits for a fixed time and never measures one.
+fn wait_until(case: Presented, what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {what} never happened"
+        );
+        std::thread::sleep(LOOK_AGAIN);
+    }
+}
+
+/// A poll already in flight on a live token, whose entry is swept while it reads the
+/// control plane with no guard of the session store held, answers that token exactly as a
+/// poll presenting it one moment earlier or later does: the modelled `Expired` problem for
+/// a token this service minted whose lifetime has run out, never the `Corrupted` one
+/// reserved for a value it never minted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_token_swept_while_its_own_poll_is_in_flight_is_still_expired() {
+    let emulator = Arc::new(Emulator::new());
+    let hierarchy = emulator
+        .create_hierarchy("MyApp", "Prod", "MyProfile")
+        .await;
+    emulator
+        .deploy(
+            &hierarchy,
+            &hierarchy.profile_id,
+            br#"{"feature":"on"}"#,
+            "application/json",
+            Some("v-one"),
+        )
+        .await;
+
+    for case in PRESENTED_CASES.iter().copied() {
+        let token = token_presented(&emulator, case, &hierarchy).await;
+
+        // Park the poll exactly where its second lookup exists for: reading the AppConfig
+        // control plane, which takes THAT store's lock. The guard is taken before the poll
+        // is dispatched, so the poll cannot get past its first lookup of the token — which
+        // finds it live and serveable — until this test lets go of it.
+        let control_plane = emulator.control_plane();
+        let parked = control_plane.lock();
+
+        // The poll runs on its own thread, on a runtime of its own: this thread holds a
+        // store guard while the poll is in flight, and a guard cannot be held across an
+        // await.
+        let dispatched = Arc::new(AtomicBool::new(false));
+        let polling = std::thread::spawn({
+            let emulator = Arc::clone(&emulator);
+            let dispatched = Arc::clone(&dispatched);
+            let token = token.clone();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("the in-flight poll's own runtime is built");
+                runtime.block_on(async move {
+                    dispatched.store(true, Ordering::SeqCst);
+                    emulator.get_latest_configuration(&token).await
+                })
+            }
+        });
+        wait_until(case, "the poll was dispatched", || {
+            dispatched.load(Ordering::SeqCst)
+        });
+        // Give the poll its turn on its own thread, looking again rather than waiting a
+        // fixed time: it cannot finish while this test holds the control-plane store, so
+        // this loop ends at its deadline and the poll is then parked on that read.
+        let settled = Instant::now() + SETTLING;
+        while !polling.is_finished() && Instant::now() < settled {
+            std::thread::sleep(LOOK_AGAIN);
+        }
+        assert!(
+            !polling.is_finished(),
+            "case {case:?}: the poll must still be in flight, parked on the control-plane read \
+             whose store this test is holding"
+        );
+
+        // The window itself: the token reaches its expiry, and another caller's mint
+        // sweeps the entry it resolved to — which is what every call that stores a session
+        // does, to every entry whose lifetime has run out.
+        {
+            let state = emulator.state();
+            let mut store = state.lock();
+            let swept_at = SystemTime::now();
+            expire_in_store(&mut store, &token, swept_at);
+            mint_session(&mut store, swept_at);
+            assert!(
+                store.session(&token).is_none(),
+                "case {case:?}: the mint must have swept the entry whose lifetime ran out"
+            );
+        }
+
+        // Let the parked poll run on into the lookup it makes under the guard its rotation
+        // is recorded under.
+        drop(parked);
+        let answered = polling.join().expect("the in-flight poll ran to completion");
+        assert_expired(&answered, &format!("{case:?} swept mid-poll"));
+        assert_eq!(
+            answered.json()["Message"].as_str(),
+            Some(EXPIRED_MESSAGE),
+            "case {case:?}: expected the service's sentence for an expired token, got {}",
+            answered.text()
+        );
+    }
 }
 

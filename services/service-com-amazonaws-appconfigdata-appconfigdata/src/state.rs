@@ -401,6 +401,25 @@ impl NameBindings {
     }
 }
 
+/// What a configuration token is worth to the session store at a given instant, as
+/// [`ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`] decides it.
+///
+/// The two refusing variants are the modelled `InvalidParameterProblem` values a
+/// presented token can earn — a token whose own lifetime has run out can no longer be
+/// used, and only a value the service cannot recognise at all is not understood — and
+/// they are told apart here, once, so every lookup of one token answers it the same way
+/// however the store's housekeeping has run in between.
+#[derive(Debug)]
+pub enum TokenLookup<'a> {
+    /// The token resolves to this session and its own lifetime is still running.
+    Usable(&'a Session),
+    /// A token this store MINTED whose lifetime has run out — the entry it resolved to
+    /// may still be held or may since have been reclaimed, which changes nothing.
+    Expired,
+    /// A value this store cannot recognise as one of its own tokens.
+    Unrecognised,
+}
+
 /// Per-service state for com-amazonaws-appconfigdata-appconfigdata. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsAppconfigdataAppconfigdataState {
@@ -588,6 +607,39 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     /// The session `token` resolves to, if any.
     pub fn session(&self, token: &str) -> Option<&Session> {
         self.sessions.get(token)
+    }
+
+    /// What `token` is worth to this store at `now`: the one place the verdict a
+    /// presented token earns is decided.
+    ///
+    /// A token is bounded by TIME and by nothing else, and WHICH verdict an unusable one
+    /// earns is a property of the TOKEN rather than of what the store still happens to
+    /// hold ([`MAX_RECLAIMED_TOKENS`], [`Self::reclaimed_token_has_expired`]) — so every
+    /// lookup that decides what to answer a presented token, under locks one call takes
+    /// one at a time while the store keeps serving other callers, resolves it through
+    /// this one function and they cannot disagree about it: a token whose entry is
+    /// reclaimed between two of them is answered exactly as it was by the first.
+    ///
+    /// What makes a token unusable is its own expiry against [`TOKEN_LIFETIME`], which
+    /// the model documents on both `ConfigurationToken` and `NextPollConfigurationToken`.
+    /// "This token should only be used once" is guidance to the CLIENT about which token
+    /// to present next, not a second expiry: a client that re-presents a token it still
+    /// holds — the documented recovery after a call whose response it failed to persist —
+    /// is inside that token's lifetime and is answered [`TokenLookup::Usable`].
+    pub fn lookup_token(&self, token: &str, now: SystemTime) -> TokenLookup<'_> {
+        match self.sessions.get(token) {
+            // The entry is held and the token's own lifetime is still running: it may be
+            // used, and the session it resolves to is what the call is answered from.
+            Some(session) if now < session.expires_at => TokenLookup::Usable(session),
+            // A token this store minted whose lifetime has run out, whether the entry it
+            // resolved to is still held or has since been reclaimed.
+            Some(_) => TokenLookup::Expired,
+            None if self.reclaimed_token_has_expired(token, now) => TokenLookup::Expired,
+            // A value this store cannot recognise as one of its own tokens — including
+            // one whose entry was given up at [`MAX_SESSIONS`] while its lifetime was
+            // still running, which leaves nothing behind that has run out.
+            None => TokenLookup::Unrecognised,
+        }
     }
 
     /// Whether `token` is one this store MINTED whose own lifetime had run out by `now`,

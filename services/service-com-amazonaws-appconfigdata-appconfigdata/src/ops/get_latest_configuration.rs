@@ -372,24 +372,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let session = {
             let state = state.lock();
 
-            // The token is opaque, so one this store cannot recognise carries no session
-            // and cannot be understood: `Corrupted`. A token it DID mint whose lifetime
-            // has run out is the other verdict even once the entry it resolved to has
-            // been reclaimed — which problem a refusal names is a property of the token,
-            // not of what the store still happens to hold
-            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::reclaimed_token_has_expired`).
-            let Some(session) = state.session(&token).cloned() else {
-                if state.reclaimed_token_has_expired(&token, now) {
-                    return Err(bad_configuration_token("Expired"));
+            // What the token is worth is asked of the store, which is the one place that
+            // verdict is decided
+            // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`),
+            // so this lookup and the one STEP 4 makes under the next guard cannot
+            // disagree about the same token: the token is opaque, so a value the store
+            // cannot recognise carries no session and cannot be understood
+            // (`Corrupted`), and a token it DID mint whose lifetime has run out can no
+            // longer be used (`Expired`) — the latter even once the entry it resolved to
+            // has been reclaimed, because which problem a refusal names is a property of
+            // the token and not of what the store still happens to hold.
+            let session = match state.lookup_token(&token, now) {
+                crate::state::TokenLookup::Usable(session) => session.clone(),
+                crate::state::TokenLookup::Expired => {
+                    return Err(bad_configuration_token("Expired"))
                 }
-                return Err(bad_configuration_token("Corrupted"));
+                crate::state::TokenLookup::Unrecognised => {
+                    return Err(bad_configuration_token("Corrupted"))
+                }
             };
-
-            // A token is usable for at most `TOKEN_LIFETIME` after it was minted; past
-            // that it can no longer be used: `Expired`.
-            if let Some(expired) = expiry_refusal(&session, now) {
-                return Err(expired);
-            }
 
             // Honour the floor the session asked for: the token a served poll MINTED may
             // not be presented before the interval the session negotiated has passed, and
@@ -529,16 +530,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // now holds.
         //
         // The token is re-checked under the lock the poll is recorded under: the control
-        // plane was read with no guard held, so the entry could have reached its expiry in
-        // between.
+        // plane was read with no guard held, so the entry could have reached its expiry —
+        // and been reclaimed by any other caller that stored a session — in between. It is
+        // re-checked the SAME way, through the store's own verdict, so a token swept
+        // inside that window is answered as the token it is rather than as a value this
+        // service never minted
+        // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::lookup_token`).
         let next_poll_configuration_token = {
             let mut state = state.lock();
-            match state.session(&token) {
-                None => return Err(bad_configuration_token("Corrupted")),
-                Some(current) => {
-                    if let Some(expired) = expiry_refusal(current, now) {
-                        return Err(expired);
-                    }
+            match state.lookup_token(&token, now) {
+                crate::state::TokenLookup::Usable(_) => {}
+                crate::state::TokenLookup::Expired => {
+                    return Err(bad_configuration_token("Expired"))
+                }
+                crate::state::TokenLookup::Unrecognised => {
+                    return Err(bad_configuration_token("Corrupted"))
                 }
             }
             state.record_token_use(&token, now);
@@ -651,24 +657,6 @@ fn required_minimum(session: &crate::state::Session) -> Option<i32> {
     session
         .required_minimum_poll_interval_in_seconds
         .filter(|seconds| *seconds > 0)
-}
-
-/// Why `session`'s token can no longer be used, if it cannot: its lifetime has passed.
-///
-/// A token is bounded by TIME and by nothing else. The model's own doc for both
-/// `ConfigurationToken` and `NextPollConfigurationToken` says "To support long poll use
-/// cases, the token is valid for up to 24 hours. If a `GetLatestConfiguration` call uses
-/// an expired token, the system returns `BadRequestException`" — so the one thing that
-/// makes a token `Expired` is its mint instant against [`crate::state::TOKEN_LIFETIME`].
-/// "This token should only be used once" is guidance to the CLIENT about which token to
-/// present next, not a second expiry: a client that re-presents a token it still holds —
-/// the documented recovery after a poll whose response it failed to persist — is inside
-/// that token's lifetime and is served.
-fn expiry_refusal(
-    session: &crate::state::Session,
-    now: std::time::SystemTime,
-) -> Option<GetLatestConfigurationError> {
-    (now >= session.expires_at).then(|| bad_configuration_token("Expired"))
 }
 
 /// This service's own session store could not be reached.
