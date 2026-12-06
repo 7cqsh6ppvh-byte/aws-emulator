@@ -234,14 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let page = &ordered[start.min(ordered.len())..];
 
-        // Page size: the caller's `MaxResults`, else the server-side default. Both are
-        // bounded by the model's own `MaxResults` maximum, so one request can never
-        // serialise more than that however many grants the CA holds.
-        let limit = input
-            .max_results
-            .and_then(|max| usize::try_from(max).ok())
-            .unwrap_or(MAX_PAGE_SIZE)
-            .clamp(1, MAX_PAGE_SIZE);
+        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
+        // by the ceiling this listing publishes — the one rule every listing of this
+        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
+        // never serialise more than that however many grants the CA holds.
+        let limit = crate::state::page_size_within(
+            input.max_results,
+            crate::state::MAX_RESULTS_CEILING,
+        );
         let emitted = page.len().min(limit);
 
         let permissions: Vec<Permission> = page[..emitted]
@@ -265,11 +265,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The most permissions one `ListPermissions` response carries, which is also the page
-/// size used when the caller names no `MaxResults`: the maximum the model allows for that
-/// member (`MaxResults`, `range 1..1000`).
-const MAX_PAGE_SIZE: usize = 1000;
 
 /// Where a page stopped: the (principal, source account) pair of the last grant it
 /// emitted, which is everything the next page needs to resume even if that grant has

@@ -521,21 +521,36 @@ pub const MAX_PERMISSIONS_PER_CA: usize = 100;
 /// cannot grow the map without limit.
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 128;
 
-/// Most items one page of a listing carries, whatever `MaxResults` asks for: "Although
-/// the maximum value is 1000, the action only returns a maximum of 100 items."
-/// (`ListCertificateAuthoritiesRequest$MaxResults` docs). It is also what a request that
-/// names no `MaxResults` gets.
+/// Most items one page of `ListCertificateAuthorities` carries, whatever `MaxResults`
+/// asks for: "Although the maximum value is 1000, the action only returns a maximum of 100
+/// items." (`ListCertificateAuthoritiesRequest$MaxResults` docs). It is also what a request
+/// of THAT listing which names no `MaxResults` gets; a listing publishing no ceiling of its
+/// own uses [`MAX_RESULTS_CEILING`].
 pub const MAX_LIST_PAGE_SIZE: i32 = 100;
 
-/// How many items the page of a listing asked for by `max_results` holds: what the
-/// caller asked for, never more than the ceiling the operation publishes, and the
-/// ceiling when the caller asked for nothing.
+/// Most items one page of a listing that publishes no smaller ceiling of its own carries:
+/// the maximum the model allows for every listing's `MaxResults` member (`MaxResults`,
+/// `range 1..1000`). It is also what a request that names no `MaxResults` gets from such a
+/// listing.
+pub const MAX_RESULTS_CEILING: i32 = 1_000;
+
+/// How many items the page of a listing asked for by `max_results` holds, given the
+/// `ceiling` that listing publishes: what the caller asked for, never more than the
+/// ceiling, and the ceiling when the caller asked for nothing.
 ///
 /// The modelled `@range(1..1000)` is refused before any handler runs, so a value that
-/// reaches here is at least 1.
+/// reaches here is at least 1; the clamp keeps the page size inside the listing's own
+/// bound without depending on a validation that happens outside this module. A `ceiling`
+/// is a listing's published maximum, so it is at least one item.
+pub fn page_size_within(max_results: Option<i32>, ceiling: i32) -> usize {
+    let requested = max_results.unwrap_or(ceiling);
+    requested.clamp(1, ceiling) as usize
+}
+
+/// How many items the page of a listing asked for by `max_results` holds for a listing
+/// whose own published ceiling is [`MAX_LIST_PAGE_SIZE`].
 pub fn page_size(max_results: Option<i32>) -> usize {
-    let requested = max_results.unwrap_or(MAX_LIST_PAGE_SIZE);
-    requested.clamp(1, MAX_LIST_PAGE_SIZE) as usize
+    page_size_within(max_results, MAX_LIST_PAGE_SIZE)
 }
 
 /// The listing `ListCertificateAuthorities` pages over, as its cursors name it.

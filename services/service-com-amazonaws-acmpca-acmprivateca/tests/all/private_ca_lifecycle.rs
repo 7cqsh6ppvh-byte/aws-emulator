@@ -3947,6 +3947,247 @@ async fn a_next_token_resumes_only_the_listing_that_minted_it() {
     }
 }
 
+// --- the page size every listing cuts a page by -----------------------------------------
+
+/// One paginated listing of this service, as the page-size rule sees it.
+struct PagedListing {
+    /// The operation one page is asked for with.
+    operation: &'static str,
+    /// The member a page carries its items in.
+    items_member: &'static str,
+    /// The member each item is identified by, which is also the key the listing is ordered
+    /// and cut on.
+    key_member: &'static str,
+    /// The members the request carries beside `MaxResults` and `NextToken`.
+    request: Value,
+    /// The most items this listing puts on one page, whatever `MaxResults` asks for.
+    ceiling: i32,
+}
+
+/// One whole walk of `listing` at `max_results` items a page: the keys each page reported,
+/// page by page.
+async fn walked_pages(
+    emulator: &Emulator,
+    case: &str,
+    listing: &PagedListing,
+    max_results: Option<i32>,
+) -> Vec<Vec<String>> {
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut body = listing.request.clone();
+        if let Some(size) = max_results {
+            body["MaxResults"] = json!(size);
+        }
+        if let Some(resume) = &token {
+            body["NextToken"] = json!(resume);
+        }
+        let answer = emulator.ok(case, listing.operation, &body).await;
+        let items = answer
+            .get(listing.items_member)
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a {} list, got {answer:?}",
+                    listing.items_member
+                )
+            })
+            .clone();
+        pages.push(
+            items
+                .iter()
+                .map(|item| string(item, listing.key_member, case))
+                .collect(),
+        );
+        token = answer
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return pages;
+        }
+        assert!(
+            pages.len() <= 64,
+            "case {case:?}: paging must terminate, took {} pages already",
+            pages.len()
+        );
+    }
+}
+
+/// Every paginated listing of this service cuts a page by ONE rule: as many items as the
+/// caller's `MaxResults` asks for, never more than the ceiling that listing publishes, and
+/// the ceiling itself when the request names no `MaxResults`.
+///
+/// The table crosses every listing that reads its page size out of the shared helper with
+/// the sizes the rule generalises over: the smallest page, sizes that cut the set at
+/// different points, the ceiling each listing publishes, and the maximum the modelled
+/// `@range(1..1000)` admits — plus a request that names no `MaxResults` at all.
+#[tokio::test]
+async fn every_listing_cuts_its_page_by_one_rule() {
+    // The ceilings the listings publish, read from the service rather than restated here:
+    // the hundred items `ListCertificateAuthorities` returns, and the model's own
+    // `MaxResults` maximum for a listing that publishes no smaller one.
+    use service_com_amazonaws_acmpca_acmprivateca::state::{
+        MAX_LIST_PAGE_SIZE, MAX_RESULTS_CEILING,
+    };
+
+    let emulator = Emulator::new();
+    let case = "page-size";
+
+    // Three items in each listing, so a page of one, two or three cuts the set at a
+    // different point: a primary CA with replicas in three Regions and three grants on it,
+    // and a service-affiliated CA with three associated resources.
+    let (primary_arn, _) = active_ca(&emulator, "page-size-root").await;
+    emulator
+        .ok(
+            case,
+            "BatchCreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Replicas": [
+                    {"ReplicaRegion": "us-west-2", "IdempotencyToken": "page-size-us-west-2"},
+                    {
+                        "ReplicaRegion": "ap-southeast-1",
+                        "IdempotencyToken": "page-size-ap-southeast-1",
+                    },
+                    {"ReplicaRegion": "us-east-1", "IdempotencyToken": "page-size-us-east-1"},
+                ],
+            }),
+        )
+        .await;
+    replicas_once_settled(&emulator, case, &primary_arn).await;
+    for source_account in ["000000000001", "000000000002", "000000000003"] {
+        emulator
+            .ok(
+                case,
+                "CreatePermission",
+                &json!({
+                    "CertificateAuthorityArn": primary_arn,
+                    "Principal": "acm.amazonaws.com",
+                    "SourceAccount": source_account,
+                    "Actions": ["IssueCertificate", "GetCertificate", "ListPermissions"],
+                }),
+            )
+            .await;
+    }
+    let affiliated = service_affiliated_ca(&emulator, "page-size-affiliated", "ACM").await;
+    for name in ["alpha", "bravo", "charlie"] {
+        emulator
+            .ok(
+                case,
+                "CreateCertificateAuthorityAssociation",
+                &json!({
+                    "CertificateAuthorityArn": affiliated,
+                    "AssociatedResourceArn":
+                        format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"),
+                }),
+            )
+            .await;
+    }
+
+    let listings = [
+        PagedListing {
+            operation: "ListPermissions",
+            items_member: "Permissions",
+            key_member: "SourceAccount",
+            request: json!({"CertificateAuthorityArn": primary_arn}),
+            ceiling: MAX_RESULTS_CEILING,
+        },
+        PagedListing {
+            operation: "ListCertificateAuthorityReplicas",
+            items_member: "Replicas",
+            key_member: "Region",
+            request: json!({"CertificateAuthorityArn": primary_arn}),
+            ceiling: MAX_RESULTS_CEILING,
+        },
+        PagedListing {
+            operation: "ListCertificateAuthorityAssociations",
+            items_member: "Associations",
+            key_member: "AssociatedResourceArn",
+            request: json!({"CertificateAuthorityArn": affiliated}),
+            ceiling: MAX_RESULTS_CEILING,
+        },
+        PagedListing {
+            operation: "ListCertificateAuthorities",
+            items_member: "CertificateAuthorities",
+            key_member: "Arn",
+            request: json!({}),
+            ceiling: MAX_LIST_PAGE_SIZE,
+        },
+    ];
+
+    for listing in &listings {
+        // What the listing holds, read in the one page a request naming no `MaxResults`
+        // gets: every one of these listings holds fewer items than its ceiling.
+        let whole = walked_pages(&emulator, listing.operation, listing, None).await;
+        assert_eq!(
+            whole.len(),
+            1,
+            "case {:?}: a listing shorter than its ceiling fits one page, took {} pages",
+            listing.operation,
+            whole.len()
+        );
+        let held = whole[0].clone();
+        assert!(
+            !held.is_empty(),
+            "case {:?}: this case needs the listing to hold items, got none",
+            listing.operation
+        );
+
+        let mut sizes = vec![
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(listing.ceiling),
+            // The maximum `MaxResults` admits (`@range(1..1000)`), which a listing
+            // publishing a smaller ceiling clamps back to it.
+            Some(1000),
+            None,
+        ];
+        sizes.dedup();
+        for max_results in sizes {
+            let case = format!("{} at MaxResults {max_results:?}", listing.operation);
+            let limit = usize::try_from(
+                max_results
+                    .unwrap_or(listing.ceiling)
+                    .min(listing.ceiling),
+            )
+            .expect("a page size is a positive count");
+            let pages = walked_pages(&emulator, &case, listing, max_results).await;
+
+            let expected_pages = held.len().div_ceil(limit);
+            assert_eq!(
+                pages.len(),
+                expected_pages,
+                "case {case:?}: expected {expected_pages} pages of at most {limit} over {} \
+                 items, took {}",
+                held.len(),
+                pages.len()
+            );
+            for (index, page) in pages.iter().enumerate() {
+                assert!(
+                    page.len() <= limit,
+                    "case {case:?}: page {index} may hold at most {limit} items, got {page:?}"
+                );
+                let last = index + 1 == pages.len();
+                if !last {
+                    assert_eq!(
+                        page.len(),
+                        limit,
+                        "case {case:?}: page {index} issued a cursor, so it must be full, \
+                         got {page:?}"
+                    );
+                }
+            }
+            let walked: Vec<String> = pages.into_iter().flatten().collect();
+            assert_eq!(
+                walked, held,
+                "case {case:?}: expected every item once in one order, got {walked:?}"
+            );
+        }
+    }
+}
+
 // --- the wire protocols this service declares -------------------------------------------
 
 /// The name this service's shape carries in the model, which both of its protocols spell
