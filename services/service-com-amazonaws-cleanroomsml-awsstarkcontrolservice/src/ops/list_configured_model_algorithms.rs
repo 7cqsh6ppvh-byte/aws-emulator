@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListConfiguredModelAlgorithms
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListConfiguredModelAlgorithms`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListConfiguredModelAlgorithms::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the configured model algorithms this regional endpoint holds, in ARN order, a
+//! page at a time — the answer is computed from the store alone, so an algorithm created in
+//! another region is invisible here and one that was deleted is not reported.
+//!
+//! The page is bounded by `maxResults`, whose modelled range
+//! ([`crate::state::CONFIGURED_MODEL_ALGORITHM_PAGE_LIMIT`]) is also the page served when the
+//! request names none, and the `nextToken` this operation issues is the ARN the next page
+//! resumes at — so a token this operation never issued is the modelled `ValidationException`
+//! rather than a silent first page.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +147,79 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListConfiguredModelAlgorithms` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListConfiguredModelAlgorithmsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListConfiguredModelAlgorithms"))
+        // This operation reports on the store; the region the request was signed for is
+        // the endpoint it reached, and a Clean Rooms ML endpoint is regional.
+        let region = crate::state::request_region(ctx.parts());
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // The token is the ARN the next page starts at. `NextToken` is modelled only as a
+        // 1..10240 string, so a token this operation never issued is refused with the
+        // modelled `ValidationException` rather than silently serving page one.
+        if let Some(token) = input.next_token.as_deref() {
+            if !crate::state::is_configured_model_algorithm_arn(token) {
+                return Err(
+                    ListConfiguredModelAlgorithmsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: format!(
+                                "nextToken {token:?} is not a token returned by \
+                                 ListConfiguredModelAlgorithms"
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // `maxResults` is modelled `@range(min: 1, max: 100)` and the boundary validator
+        // refused anything outside it before this handler ran, so the only case left is an
+        // absent value: serve the largest page the model allows. The `clamp` states that
+        // invariant rather than correcting a caller — a value reaching here outside the
+        // range is a validator bug, which the debug assertion surfaces instead of silently
+        // repairing.
+        let requested = input
+            .max_results
+            .unwrap_or(crate::state::CONFIGURED_MODEL_ALGORITHM_PAGE_LIMIT);
+        debug_assert!(
+            (1..=crate::state::CONFIGURED_MODEL_ALGORITHM_PAGE_LIMIT).contains(&requested),
+            "maxResults {requested} should have been refused at the boundary"
+        );
+        let page_size = usize::try_from(
+            requested.clamp(1, crate::state::CONFIGURED_MODEL_ALGORITHM_PAGE_LIMIT),
+        )
+        .expect("a page size clamped into 1..=100 fits in usize");
+
+        let store = state.lock();
+        let mut configured_model_algorithms = Vec::with_capacity(page_size);
+        let mut next_token = None;
+        for (arn, algorithm) in &store.configured_model_algorithms {
+            // Resume at the first ARN at or after the token, so a page is still served when
+            // the algorithm the token named was deleted meanwhile.
+            if input
+                .next_token
+                .as_deref()
+                .is_some_and(|token| arn.as_str() < token)
+            {
+                continue;
+            }
+            // A regional endpoint reports its own region's resources and no others.
+            if algorithm.region != region {
+                continue;
+            }
+            if configured_model_algorithms.len() == page_size {
+                next_token = Some(arn.clone());
+                break;
+            }
+            configured_model_algorithms.push(algorithm.to_summary());
+        }
+
+        Ok(ListConfiguredModelAlgorithmsOutput {
+            next_token,
+            configured_model_algorithms,
+        })
     }
 }

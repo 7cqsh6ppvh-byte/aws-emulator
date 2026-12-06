@@ -452,9 +452,10 @@ fn ml_arn(partition: &str, region: &str, account: &str, resource_path: &str) -> 
 /// The not-found refusal is worded for the KIND of resource the request addressed, and
 /// the kind's sentence carries the identifier the request sent for it and nothing else.
 ///
-/// The configured-model-algorithm kind is reported `<kind>: <identifier> not found.`; the
-/// kinds recorded with no colon after the kind are reported `<kind> <identifier> does not
-/// exist.`; and the colon and the closing clause are independent parts, so the
+/// The configured-model-algorithm kind and its ASSOCIATION are reported
+/// `<kind>: <identifier> not found.`; the kinds recorded with no colon after the kind are
+/// reported `<kind> <identifier> does not exist.`; and the colon and the closing clause are
+/// independent parts, so the
 /// trained-model-inference-job kind's recorded `<kind>: <identifier> does not exist.` is
 /// the third combination (pinned in the suite that owns that kind's cases).
 /// The sentence follows the kind being RESOLVED rather than the operation doing
@@ -598,7 +599,7 @@ async fn the_not_found_refusal_words_the_kind_the_request_addressed() {
             ),
             body: None,
             expected: format!(
-                "Configured Model Algorithm Association {association} does not exist."
+                "Configured Model Algorithm Association: {association} not found."
             ),
         },
     ];
@@ -685,5 +686,167 @@ async fn another_endpoint_refuses_a_minted_arn_in_the_algorithm_kinds_wording() 
         still_there.status, 200,
         "the minting endpoint must still serve {arn:?}, got {} with {:?}",
         still_there.status, still_there.body
+    );
+}
+
+/// `ListConfiguredModelAlgorithms` on `region`'s endpoint, with `query` appended verbatim so
+/// a case can state `maxResults` and `nextToken` as an SDK sends them.
+async fn list_algorithms(router: &MultiServiceRouter, region: &str, query: &str) -> Answer {
+    signed_call(
+        router,
+        region,
+        "GET",
+        &format!("/configured-model-algorithms{query}"),
+        None,
+    )
+    .await
+}
+
+/// The algorithm ARNs one listing answered, in the order it answered them.
+fn listed_algorithm_arns(answer: &Answer) -> Vec<String> {
+    answer.body["configuredModelAlgorithms"]
+        .as_array()
+        .unwrap_or_else(|| {
+            panic!(
+                "a listing must return a configuredModelAlgorithms list: {:?}",
+                answer.body
+            )
+        })
+        .iter()
+        .map(|summary| {
+            summary["configuredModelAlgorithmArn"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
+/// `ListConfiguredModelAlgorithms` reports what the store holds for the endpoint it reached,
+/// in ARN order, a page at a time: an algorithm created in another region is not among them,
+/// one that was removed is not either, every page's summaries are the stored records' own
+/// values, and the token a short page issues resumes the listing at the next ARN.
+///
+/// The rows differ along what the rule generalises over: the page size asked for (one, a
+/// middling one, the published ceiling and none at all), so the same set is paged in one
+/// request and in several.
+#[tokio::test]
+async fn listed_configured_model_algorithms_are_the_stored_records_of_the_endpoint_reached() {
+    let router = emulator();
+
+    // Three algorithms in this region and one in another, so the listing has an order to
+    // report and a neighbour to leave out.
+    let mut held = Vec::new();
+    for name in ["cma-list-a", "cma-list-b", "cma-list-c"] {
+        let created = create_algorithm(&router, REGION, minimal_algorithm(name)).await;
+        assert_eq!(
+            created.status, 200,
+            "the fixture create {name:?} must answer HTTP 200, got {} with {:?}",
+            created.status, created.body
+        );
+        held.push((
+            name,
+            created
+                .at("configuredModelAlgorithmArn")
+                .as_str()
+                .expect("a created algorithm answers its ARN")
+                .to_string(),
+        ));
+    }
+    let elsewhere = create_algorithm(&router, "eu-west-3", minimal_algorithm("cma-list-other"))
+        .await
+        .at("configuredModelAlgorithmArn")
+        .as_str()
+        .expect("a created algorithm answers its ARN")
+        .to_string();
+
+    let mut expected: Vec<String> = held.iter().map(|(_, arn)| arn.clone()).collect();
+    expected.sort();
+
+    // Each page size pages the SAME set: the whole listing, however many requests it takes.
+    for (case, page_size) in [
+        ("one at a time", Some(1)),
+        ("two at a time", Some(2)),
+        ("the published ceiling", Some(100)),
+        ("no maxResults at all", None),
+    ] {
+        let mut seen = Vec::new();
+        let mut token: Option<String> = None;
+        // Bounded by one request per record plus one, so a token that never advanced fails
+        // the case instead of looping.
+        for _ in 0..=expected.len() {
+            let mut query = String::new();
+            if let Some(size) = page_size {
+                query.push_str(&format!("?maxResults={size}"));
+            }
+            if let Some(resume) = &token {
+                query.push(if query.is_empty() { '?' } else { '&' });
+                query.push_str(&format!("nextToken={}", label(resume)));
+            }
+            let page = list_algorithms(&router, REGION, &query).await;
+            assert_eq!(
+                page.status, 200,
+                "case {case:?}: expected HTTP 200 from the listing, got {} with {:?}",
+                page.status, page.body
+            );
+            let arns = listed_algorithm_arns(&page);
+            if let Some(size) = page_size {
+                assert!(
+                    arns.len() <= size,
+                    "case {case:?}: expected at most {size} summaries, got {arns:?}"
+                );
+            }
+            seen.extend(arns);
+            token = page
+                .body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            token, None,
+            "case {case:?}: expected the listing to end, it still offers {token:?}"
+        );
+        assert_eq!(
+            seen, expected,
+            "case {case:?}: expected the endpoint's own algorithms in ARN order"
+        );
+        assert!(
+            !seen.contains(&elsewhere),
+            "case {case:?}: expected another region's algorithm to be invisible, got {seen:?}"
+        );
+    }
+
+    // Each summary is the stored record's own values, not an invented one.
+    let page = list_algorithms(&router, REGION, "").await;
+    for (name, arn) in &held {
+        let summary = page.body["configuredModelAlgorithms"]
+            .as_array()
+            .expect("a listing answers a list")
+            .iter()
+            .find(|summary| summary["configuredModelAlgorithmArn"].as_str() == Some(arn.as_str()))
+            .unwrap_or_else(|| panic!("no summary for {arn:?} in {:?}", page.body));
+        assert_eq!(
+            summary["name"].as_str(),
+            Some(*name),
+            "expected the summary of {arn:?} to carry the stored name, got {summary:?}"
+        );
+        assert!(
+            is_timestamp(&summary["createTime"]) && is_timestamp(&summary["updateTime"]),
+            "expected the summary of {arn:?} to carry the stored instants, got {summary:?}"
+        );
+    }
+
+    // A token this operation never issued is refused rather than silently serving page one.
+    let refused = list_algorithms(&router, REGION, "?nextToken=not-a-token").await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (400, "ValidationException"),
+        "a token this operation never issued must be refused, got {} with {:?}",
+        refused.status,
+        refused.body
     );
 }

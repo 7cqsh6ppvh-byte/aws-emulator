@@ -588,6 +588,57 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // whose create carries the tags, rather than reported as applied by nothing. A tag arm
         // retires this entry.
         CLEANROOMSML_TRAINING_DATASET => &["Description", "RoleArn", "Tags", "TrainingData"],
+        // No arm of [`crate::state::provisioner`] calls an update for any of the four Clean
+        // Rooms / Clean Rooms ML estate types yet, so every property either service CAN change
+        // in place is here rather than reported as applied by nothing: a changed declaration
+        // asks for a resource configured that way, which CloudFormation gets by replacing the
+        // one it has. (Each type's own name is in the same position through
+        // [`name_is_create_only`], and the parts of an identity — a membership's
+        // `CollaborationIdentifier`, an association's `MembershipIdentifier` and
+        // `ConfiguredModelAlgorithmArn` — are create-only on AWS too, neither `UpdateMembership`
+        // nor that service's association API carrying a member for one.) An update arm retires
+        // these entries, exactly as a tag arm retires a training dataset's `Tags`.
+        cleanrooms_estate::CLEANROOMS_COLLABORATION => &[
+            "AllowedResultRegions",
+            "AnalyticsEngine",
+            "AutoApprovedChangeRequestTypes",
+            "CreatorDisplayName",
+            "CreatorMLMemberAbilities",
+            "CreatorMemberAbilities",
+            "CreatorPaymentConfiguration",
+            "DataEncryptionMetadata",
+            "Description",
+            "IsMetricsEnabled",
+            "JobLogStatus",
+            "Members",
+            "QueryLogStatus",
+            "Tags",
+        ],
+        cleanrooms_estate::CLEANROOMS_MEMBERSHIP => &[
+            "CollaborationIdentifier",
+            "DefaultJobResultConfiguration",
+            "DefaultResultConfiguration",
+            "IsMetricsEnabled",
+            "JobLogStatus",
+            "PaymentConfiguration",
+            "QueryLogStatus",
+            "Tags",
+        ],
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM => &[
+            "Description",
+            "InferenceContainerConfig",
+            "KmsKeyArn",
+            "RoleArn",
+            "Tags",
+            "TrainingContainerConfig",
+        ],
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => &[
+            "ConfiguredModelAlgorithmArn",
+            "Description",
+            "MembershipIdentifier",
+            "PrivacyConfiguration",
+            "Tags",
+        ],
         // Everything a CloudHSM cluster is made with is fixed once that service has placed it:
         // the subnets, the mode and the HSM type are all members of `CreateCluster`, and the one
         // call that changes a cluster afterwards (`ModifyCluster`) takes the HSM type alone and

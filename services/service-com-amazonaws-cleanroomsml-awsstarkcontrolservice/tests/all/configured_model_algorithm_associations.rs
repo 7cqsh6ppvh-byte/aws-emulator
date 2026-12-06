@@ -928,7 +928,8 @@ async fn an_association_is_only_read_through_its_own_scope() {
         .unwrap()
         .to_string();
 
-    let expected_message = format!("Configured Model Algorithm Association {arn} does not exist.");
+    let expected_message =
+        format!("Configured Model Algorithm Association: {arn} not found.");
     // Each row: the case, and the answer a read outside the association's own scope gave.
     let cases: Vec<(&str, Answer)> = vec![
         (
@@ -1003,9 +1004,9 @@ const ALGORITHM_ARN_CEILING: usize = 2048;
 /// not found.` wherever an algorithm is resolved — by
 /// `CreateConfiguredModelAlgorithmAssociation`, which resolves the algorithm it is asked to
 /// associate, exactly as by `GetConfiguredModelAlgorithm`, which resolves the one it is
-/// asked about — whatever the shape of the ARN; and the kinds this service words the other
-/// way (a membership, an association) keep `<Kind> <identifier> does not exist.`, so one
-/// refusal path serves both wordings.
+/// asked about — whatever the shape of the ARN; its ASSOCIATION is reported the same way;
+/// and the kinds this service words the other way (a membership among them) keep
+/// `<Kind> <identifier> does not exist.`, so one refusal path serves both wordings.
 ///
 /// The rows differ along what the rule generalises over: the form and the length of the
 /// resource id, the partition, the account and the region the ARN names, and the operation
@@ -1138,7 +1139,7 @@ async fn a_not_found_refusal_is_worded_for_the_kind_and_echoes_the_requested_ide
         ),
         (
             "an association nothing minted",
-            format!("Configured Model Algorithm Association {unknown_association} does not exist."),
+            format!("Configured Model Algorithm Association: {unknown_association} not found."),
             get_association(&router, REGION, &membership, &unknown_association).await,
         ),
     ];
@@ -1666,5 +1667,320 @@ async fn the_ml_configuration_store_is_bounded() {
         accepted.status, 200,
         "with room freed the next assignment must succeed, got {} with {:?}",
         accepted.status, accepted.body
+    );
+}
+
+/// `DeleteConfiguredModelAlgorithmAssociation` on `arn`, addressed under `membership` through
+/// `region`'s endpoint — the two `@httpLabel`s of that operation's binding.
+async fn delete_association(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    arn: &str,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "DELETE",
+        &format!(
+            "/memberships/{membership}/configured-model-algorithm-associations/{}",
+            label(arn)
+        ),
+        None,
+    )
+    .await
+}
+
+/// `DeleteConfiguredModelAlgorithm` on `arn`, through `region`'s endpoint.
+async fn delete_algorithm(router: &MultiServiceRouter, region: &str, arn: &str) -> Answer {
+    signed_call(
+        router,
+        region,
+        "DELETE",
+        &format!("/configured-model-algorithms/{}", label(arn)),
+        None,
+    )
+    .await
+}
+
+/// How one row addresses the delete of an association: the membership it names and the
+/// endpoint it is signed for.
+struct DeleteAddress {
+    case: &'static str,
+    /// Whether the row addresses the association under its OWN membership.
+    own_membership: bool,
+    region: &'static str,
+    /// Whether the row's ARN is the association's own, or one naming no record at all.
+    own_arn: bool,
+    /// The status that delete must answer.
+    status: u16,
+}
+
+/// An association is removed only by a delete that addresses it where it LIVES: under its own
+/// membership, through the endpoint of the region it was created in, by the ARN Clean Rooms ML
+/// minted. Anything else is the modelled `ResourceNotFoundException` and leaves the record
+/// exactly as it was; the removal takes away only the association it names.
+#[tokio::test]
+async fn an_association_is_removed_only_by_a_delete_that_addresses_it_where_it_lives() {
+    const ROWS: &[DeleteAddress] = &[
+        DeleteAddress {
+            case: "another membership of the same region",
+            own_membership: false,
+            region: REGION,
+            own_arn: true,
+            status: 404,
+        },
+        DeleteAddress {
+            case: "another region's endpoint",
+            own_membership: true,
+            region: OTHER_REGION,
+            own_arn: true,
+            status: 404,
+        },
+        DeleteAddress {
+            case: "an ARN naming no association at all",
+            own_membership: true,
+            region: REGION,
+            own_arn: false,
+            status: 404,
+        },
+        // The one address that removes it, last so the rows before it have a record to leave
+        // alone.
+        DeleteAddress {
+            case: "its own membership, through its own region",
+            own_membership: true,
+            region: REGION,
+            own_arn: true,
+            status: 200,
+        },
+    ];
+
+    let router = emulator();
+    let (_, membership) = collaboration_with_membership(&router, REGION, "assoc-delete").await;
+    let (_, other_membership) =
+        collaboration_with_membership(&router, REGION, "assoc-delete-other").await;
+    let algorithm = create_algorithm(&router, REGION, "assoc-delete-algorithm").await;
+
+    // Two associations under the one membership, so a removal that takes the wrong record away
+    // is visible.
+    let mut arns = Vec::new();
+    for name in ["assoc-delete-target", "assoc-delete-sibling"] {
+        let created = create_association(
+            &router,
+            REGION,
+            &membership,
+            json!({"configuredModelAlgorithmArn": algorithm, "name": name}),
+        )
+        .await;
+        assert_eq!(
+            created.status, 200,
+            "the association {name:?} must be created, got {} with {:?}",
+            created.status, created.body
+        );
+        arns.push(
+            created
+                .at("configuredModelAlgorithmAssociationArn")
+                .as_str()
+                .expect("a created association answers its ARN")
+                .to_string(),
+        );
+    }
+    let target = arns[0].clone();
+    let sibling = arns[1].clone();
+    let absent = format!(
+        "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership}/\
+         configured-model-algorithm-association/00000000-0000-0000-0000-000000000000"
+    );
+
+    for row in ROWS {
+        let case = row.case;
+        let addressed_membership = if row.own_membership {
+            membership.clone()
+        } else {
+            other_membership.clone()
+        };
+        let addressed_arn = if row.own_arn {
+            target.clone()
+        } else {
+            absent.clone()
+        };
+        let answered =
+            delete_association(&router, row.region, &addressed_membership, &addressed_arn).await;
+        assert_eq!(
+            answered.status, row.status,
+            "case {case:?}: expected HTTP {} from the delete, got {} with {:?}",
+            row.status, answered.status, answered.body
+        );
+        if row.status != 200 {
+            assert_eq!(
+                answered.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: expected the modelled not-found refusal, got {:?}",
+                answered.body
+            );
+            // ...and the record it did not address is still there.
+            let held = get_association(&router, REGION, &membership, &target).await;
+            assert_eq!(
+                held.status, 200,
+                "case {case:?}: expected the association to survive a delete addressed \
+                 elsewhere, got {} with {:?}",
+                held.status, held.body
+            );
+        }
+    }
+
+    // The removal took away exactly the association it named: the read of it is the kind's own
+    // not-found refusal, while its sibling under the same membership is still reported and is
+    // the one the membership's listing carries.
+    let gone = get_association(&router, REGION, &membership, &target).await;
+    assert_eq!(
+        (gone.status, gone.error_code()),
+        (404, "ResourceNotFoundException"),
+        "the removed association must be reported gone, got {} with {:?}",
+        gone.status,
+        gone.body
+    );
+    let survivor = get_association(&router, REGION, &membership, &sibling).await;
+    assert_eq!(
+        survivor.status, 200,
+        "the sibling association must survive, got {} with {:?}",
+        survivor.status, survivor.body
+    );
+    let listed = listed_arns(&list_associations(&router, REGION, &membership, "").await, "configuredModelAlgorithmAssociations");
+    assert_eq!(
+        listed,
+        vec![sibling.clone()],
+        "the membership's listing must carry only the surviving association"
+    );
+
+    // A second delete of the same association is the same not-found refusal: the record it
+    // asks about is no longer there.
+    let again = delete_association(&router, REGION, &membership, &target).await;
+    assert_eq!(
+        (again.status, again.error_code()),
+        (404, "ResourceNotFoundException"),
+        "a repeated delete must answer the not-found refusal, got {} with {:?}",
+        again.status,
+        again.body
+    );
+}
+
+/// A configured model algorithm is removed only once nothing is ASSOCIATED with it: a delete
+/// while an association points at it is the modelled `ConflictException`, which names the
+/// association so the caller knows what to remove first and leaves the algorithm exactly as it
+/// was; with the association gone, the same delete removes it and the read of it is the kind's
+/// own not-found refusal.
+#[tokio::test]
+async fn a_configured_model_algorithm_is_removed_only_once_nothing_is_associated_with_it() {
+    let router = emulator();
+    let (_, membership) = collaboration_with_membership(&router, REGION, "algo-delete").await;
+    let associated = create_algorithm(&router, REGION, "algo-delete-associated").await;
+    let unassociated = create_algorithm(&router, REGION, "algo-delete-unassociated").await;
+    let created = create_association(
+        &router,
+        REGION,
+        &membership,
+        json!({"configuredModelAlgorithmArn": associated, "name": "algo-delete-assoc"}),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "the association must be created, got {} with {:?}",
+        created.status, created.body
+    );
+    let association = created
+        .at("configuredModelAlgorithmAssociationArn")
+        .as_str()
+        .expect("a created association answers its ARN")
+        .to_string();
+
+    // An algorithm an association still points at cannot go.
+    let refused = delete_algorithm(&router, REGION, &associated).await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (409, "ConflictException"),
+        "an algorithm an association depends on must be refused, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+    let message = refused.at("message").as_str().unwrap_or_default().to_string();
+    assert!(
+        message.contains(&association),
+        "the refusal must name the association that depends on the algorithm, got {message:?}"
+    );
+    let still_held = get_algorithm(&router, REGION, &associated).await;
+    assert_eq!(
+        still_held.status, 200,
+        "a refused delete must leave the algorithm as it was, got {} with {:?}",
+        still_held.status, still_held.body
+    );
+
+    // One nothing points at goes, and ONLY it: the read of it is the kind's own not-found
+    // refusal while the other algorithm is still reported.
+    let removed = delete_algorithm(&router, REGION, &unassociated).await;
+    assert_eq!(
+        removed.status, 200,
+        "an algorithm nothing depends on must be removed, got {} with {:?}",
+        removed.status, removed.body
+    );
+    let gone = get_algorithm(&router, REGION, &unassociated).await;
+    assert_eq!(
+        (
+            gone.status,
+            gone.error_code(),
+            gone.at("message").as_str().unwrap_or_default().to_string(),
+        ),
+        (
+            404,
+            "ResourceNotFoundException",
+            format!("Configured Model Algorithm: {unassociated} not found."),
+        ),
+        "the removed algorithm must be reported gone in the kind's own wording, got {} with \
+         {:?}",
+        gone.status,
+        gone.body
+    );
+    assert_eq!(
+        get_algorithm(&router, REGION, &associated).await.status,
+        200,
+        "the other algorithm must survive the removal"
+    );
+
+    // An ARN this endpoint never minted is the same refusal, and so is a repeat of the delete
+    // that succeeded.
+    for (case, arn) in [
+        (
+            "an ARN naming no algorithm",
+            unknown_arn("aws", REGION, ACCOUNT, "never-minted"),
+        ),
+        ("the algorithm already removed", unassociated.clone()),
+    ] {
+        let answered = delete_algorithm(&router, REGION, &arn).await;
+        assert_eq!(
+            (answered.status, answered.error_code()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the not-found refusal, got {} with {:?}",
+            answered.status,
+            answered.body
+        );
+    }
+
+    // With the association removed, the algorithm it pointed at goes too.
+    let released = delete_association(&router, REGION, &membership, &association).await;
+    assert_eq!(
+        released.status, 200,
+        "the association must be removable, got {} with {:?}",
+        released.status, released.body
+    );
+    let now_removable = delete_algorithm(&router, REGION, &associated).await;
+    assert_eq!(
+        now_removable.status, 200,
+        "with nothing depending on it the algorithm must be removable, got {} with {:?}",
+        now_removable.status, now_removable.body
+    );
+    assert_eq!(
+        get_algorithm(&router, REGION, &associated).await.status,
+        404,
+        "the removed algorithm must be reported gone"
     );
 }

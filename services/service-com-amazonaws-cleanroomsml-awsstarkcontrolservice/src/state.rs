@@ -65,7 +65,8 @@ use ::service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::stat
 use crate::ops::types::{
     CollaborationConfiguredModelAlgorithmAssociationSummary, CollaborationMLInputChannelSummary,
     CollaborationTrainedModelInferenceJobSummary, CollaborationTrainedModelSummary,
-    ConfiguredModelAlgorithmAssociationSummary, ConflictException, ContainerConfig, Dataset,
+    ConfiguredModelAlgorithmAssociationSummary, ConfiguredModelAlgorithmSummary,
+    ConflictException, ContainerConfig, Dataset,
     IncrementalTrainingDataChannelOutput, InferenceContainerConfig, InferenceOutputConfiguration,
     MLOutputConfiguration, PayerConfiguration, PrivacyConfiguration, ResourceNotFoundException,
     TrainedModelInferenceJobSummary, TrainingDatasetSummary, ValidationException,
@@ -180,6 +181,12 @@ pub const TRAINED_MODEL_INFERENCE_JOB_PAGE_LIMIT: i32 = 100;
 /// `ListCollaborationConfiguredModelAlgorithmAssociationsRequest$maxResults` is
 /// modelled `@range(min: 1, max: 100)`.
 pub const CONFIGURED_MODEL_ALGORITHM_ASSOCIATION_PAGE_LIMIT: i32 = 100;
+
+/// The largest page `ListConfiguredModelAlgorithms` serves, and the page size it
+/// uses when the request names no `maxResults`:
+/// `ListConfiguredModelAlgorithmsRequest$maxResults` is modelled
+/// `@range(min: 1, max: 100)`.
+pub const CONFIGURED_MODEL_ALGORITHM_PAGE_LIMIT: i32 = 100;
 
 /// A status change the clock owes a resource: the instant it falls due, and the
 /// status the resource carries from then on.
@@ -941,6 +948,21 @@ pub struct ConfiguredModelAlgorithm {
     pub update_time: SystemTime,
 }
 
+impl ConfiguredModelAlgorithm {
+    /// The `ConfiguredModelAlgorithmSummary` projection `ListConfiguredModelAlgorithms`
+    /// returns: the algorithm's ARN, its name, its description and the two instants this
+    /// record holds, which is every member that shape declares.
+    pub fn to_summary(&self) -> ConfiguredModelAlgorithmSummary {
+        ConfiguredModelAlgorithmSummary {
+            create_time: ::aws_smithy_types::DateTime::from(self.create_time),
+            update_time: ::aws_smithy_types::DateTime::from(self.update_time),
+            configured_model_algorithm_arn: self.arn.clone(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+        }
+    }
+}
+
 /// One Clean Rooms ML configured model algorithm association, as this emulator
 /// persists it.
 ///
@@ -1192,6 +1214,32 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
         self.audience_models
             .values()
             .filter(|model| model.training_dataset_arn == arn)
+            .map(|model| model.arn.clone())
+            .collect()
+    }
+
+    /// The ARNs of the persisted configured model algorithm ASSOCIATIONS that point
+    /// at the configured model algorithm `arn` names — the dependency
+    /// `DeleteConfiguredModelAlgorithm` documents ("You can't delete a configured
+    /// model algorithm if there are any associated configured model algorithms in a
+    /// collaboration").
+    pub fn configured_model_algorithm_associations_depending_on(&self, arn: &str) -> Vec<String> {
+        self.configured_model_algorithm_associations
+            .values()
+            .filter(|association| association.configured_model_algorithm_arn == arn)
+            .map(|association| association.arn.clone())
+            .collect()
+    }
+
+    /// The ARNs of the persisted trained models trained THROUGH the configured model
+    /// algorithm association `arn` names — the dependency
+    /// `DeleteConfiguredModelAlgorithmAssociation` documents ("You can't delete a
+    /// configured model algorithm association if there are any trained models that
+    /// depend on it").
+    pub fn trained_models_depending_on(&self, arn: &str) -> Vec<String> {
+        self.trained_models
+            .values()
+            .filter(|model| model.configured_model_algorithm_association_arn == arn)
             .map(|model| model.arn.clone())
             .collect()
     }
@@ -1619,6 +1667,19 @@ pub fn is_training_dataset_arn(value: &str) -> bool {
     })
 }
 
+/// True when `value` is shaped like a `ConfiguredModelAlgorithmArn`
+/// (`^arn:aws[-a-z]*:cleanrooms-ml:[-a-z0-9]+:[0-9]{12}:configured-model-algorithm/[-a-zA-Z0-9_/.]+$`),
+/// for the same reason [`is_training_dataset_arn`] is: it is the `nextToken` of a list
+/// that pages over configured model algorithms, which carries the ARN the next page
+/// resumes at.
+pub fn is_configured_model_algorithm_arn(value: &str) -> bool {
+    cleanrooms_ml_arn_resource(value).is_some_and(|resource| {
+        resource
+            .strip_prefix("configured-model-algorithm/")
+            .is_some_and(is_arn_resource_id)
+    })
+}
+
 /// True when `value` is shaped like one of this service's membership-nested ARNs
 /// — `arn:…:cleanrooms-ml:…:membership/{uuid}/{kind}/[-a-zA-Z0-9_/.]+`, where
 /// `kind` is the resource segment that follows the membership
@@ -1829,14 +1890,22 @@ enum NotFoundSentence {
 ///
 /// Recorded behavior, kind by kind: the configured-model-algorithm resource answers
 /// `<kind>: <identifier> not found.` wherever one is resolved — both on a read of the
-/// algorithm itself and on a create that references one — the trained model inference job
+/// algorithm itself and on a create that references one — its ASSOCIATION answers that same
+/// sentence on the read of one the endpoint no longer holds, the trained model inference job
 /// answers `<kind>: <identifier> does not exist.`, which is the colon of the one kind with
 /// the closing clause of the other, and the ML configuration of a membership answers
 /// `<kind> not found for membership ID: <identifier>.` on both the read and the delete
 /// that resolve one.
-const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 3] = [
+const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 4] = [
     (
         KIND_CONFIGURED_MODEL_ALGORITHM,
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: true,
+            closing: CLOSING_NOT_FOUND,
+        },
+    ),
+    (
+        KIND_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,

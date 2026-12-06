@@ -1131,6 +1131,21 @@ impl Provisioner {
             Self::CleanRoomsMlTrainingDataset => {
                 describe_training_dataset(ctx, region, physical_resource_id).await
             }
+            // Each owning service's own read of the resource, by the identity it minted: a
+            // collaboration and a membership by the uuid, either Clean Rooms ML resource by
+            // the ARN.
+            Self::CleanRoomsCollaboration => {
+                describe_collaboration(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMembership => {
+                describe_membership(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithm => {
+                describe_configured_model_algorithm(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
+                describe_association(ctx, region, physical_resource_id).await
+            }
             // CloudHSM's own description of the cluster, by the id inside the ARN that is this
             // resource's physical id.
             Self::CloudHsmCluster => {

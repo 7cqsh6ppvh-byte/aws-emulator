@@ -33,6 +33,11 @@ pub use outputs::*;
 // ([`crate::state::provisioner::lake_formation_permissions`]), so this catalogue and the
 // provisioner cannot disagree about what identifies one.
 pub(super) use crate::state::provisioner::lake_formation_permissions;
+// The four Clean Rooms / Clean Rooms ML estate types: their own NAMES and the attributes each
+// publishes live beside the arms that provision them
+// ([`crate::state::provisioner::cleanrooms_estate`]), so this catalogue and the provisioner
+// cannot disagree about what identifies one.
+pub(in crate::state) use crate::state::provisioner::cleanrooms_estate;
 pub(super) use crate::state::provisioner::lake_formation_permissions::{
     LAKEFORMATION_PERMISSIONS, LAKEFORMATION_PRINCIPAL_PERMISSIONS,
 };
@@ -708,6 +713,21 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // the created dataset rather than from here, exactly as a spending limit's `CreatedAt`
         // does.
         CLEANROOMSML_TRAINING_DATASET => &[CLEANROOMSML_TRAINING_DATASET_ARN_ATTRIBUTE],
+        // A Clean Rooms collaboration and membership each publish the ARN that service built
+        // around the uuid it minted beside that uuid itself — what either type's `Ref`
+        // returns — and a membership publishes its collaboration's ARN and creator account
+        // too, which Clean Rooms resolves from the collaboration it joined. A Clean Rooms ML
+        // configured model algorithm publishes the ARN that service minted, and its
+        // ASSOCIATION that ARN beside the membership it was made under and the collaboration
+        // Clean Rooms ML resolved from that membership.
+        cleanrooms_estate::CLEANROOMS_COLLABORATION => cleanrooms_estate::COLLABORATION_ATTRIBUTES,
+        cleanrooms_estate::CLEANROOMS_MEMBERSHIP => cleanrooms_estate::MEMBERSHIP_ATTRIBUTES,
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM => {
+            &[cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ARN_ATTRIBUTE]
+        }
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
+            cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ASSOCIATION_ATTRIBUTES
+        }
         // A Quick Setup configuration manager publishes the ARN that service minted for it,
         // which is the one return value these naming rules compute a stand-in for before it
         // exists; its `CreatedAt`, `LastModifiedAt` and `StatusSummaries` are that service's
@@ -1759,6 +1779,21 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // and `DeleteTrainingDataset` each address a dataset by, and no name CloudFormation
         // decides is such an ARN, so the identity in force is the one that service answered.
         || resource_type == CLEANROOMSML_TRAINING_DATASET
+        // The four CLEAN ROOMS / CLEAN ROOMS ML estate types are four more. Neither
+        // `CreateCollaboration` nor `CreateMembership` takes an identifier — a template
+        // declares the collaboration's members and log settings, and the collaboration a
+        // membership joins — and each answers a record carrying the `id` Clean Rooms minted,
+        // a uuid that no name CloudFormation decides is and the handle every call on the
+        // resource takes. `CreateConfiguredModelAlgorithm` and
+        // `CreateConfiguredModelAlgorithmAssociation` take none either, and each answers the
+        // ARN Clean Rooms ML minted, whose resource path carries an identifier of its own —
+        // the position a training dataset's ARN is in. So for all four the identity in force
+        // is the one that service answered.
+        || resource_type == cleanrooms_estate::CLEANROOMS_COLLABORATION
+        || resource_type == cleanrooms_estate::CLEANROOMS_MEMBERSHIP
+        || resource_type == cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM
+        || resource_type
+            == cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION
         // A QUICK SETUP configuration manager is one more: `CreateConfigurationManager` takes
         // no identifier for the manager — the declaration states its name, its description and
         // the definitions it deploys — and answers the `ManagerArn` that service minted, whose

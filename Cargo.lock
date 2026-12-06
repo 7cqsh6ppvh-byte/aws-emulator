@@ -13232,6 +13232,8 @@ dependencies = [
  "service-com-amazonaws-bcmdashboards-awsbcmdashboardsservice",
  "service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda",
  "service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol",
+ "service-com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda",
+ "service-com-amazonaws-cleanroomsml-awsstarkcontrolservice",
  "service-com-amazonaws-cloudfront-cloudfront2020-05-31",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",

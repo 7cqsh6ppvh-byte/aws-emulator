@@ -261,6 +261,26 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // ("Ref returns the training dataset ARN"), which is the `trainingDatasetArn` every
         // call on one takes; the type's own `Name` is only what the dataset is called.
         CLEANROOMSML_TRAINING_DATASET => CLEANROOMSML_TRAINING_DATASET_ARN_ATTRIBUTE,
+        // A Clean Rooms collaboration and membership, each identified by the uuid that
+        // service minted for it ("Ref returns the collaboration identifier" / "the membership
+        // identifier") — the `collaborationIdentifier` / `membershipIdentifier` every call on
+        // one takes. A collaboration's own `Name` is only what it is called, and two of them
+        // may share one; a membership declares no name at all.
+        cleanrooms_estate::CLEANROOMS_COLLABORATION => {
+            cleanrooms_estate::COLLABORATION_IDENTIFIER_ATTRIBUTE
+        }
+        cleanrooms_estate::CLEANROOMS_MEMBERSHIP => {
+            cleanrooms_estate::MEMBERSHIP_IDENTIFIER_ATTRIBUTE
+        }
+        // A Clean Rooms ML configured model algorithm and its association, each identified by
+        // the ARN that service minted for it — the handle every call on one takes. Either
+        // type's own `Name` is only what the resource is called.
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM => {
+            cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ARN_ATTRIBUTE
+        }
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
+            cleanrooms_estate::CONFIGURED_MODEL_ALGORITHM_ASSOCIATION_ARN_ATTRIBUTE
+        }
         // A Quick Setup configuration manager, identified by the ARN that service minted for
         // it ("Ref returns the ManagerArn"), which is the `ManagerArn` every call on one
         // takes; the type's own `Name` is only what the manager is called, and two of them

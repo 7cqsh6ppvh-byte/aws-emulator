@@ -489,6 +489,24 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_omics_omics::EmulatedService::new(Arc::clone(&engine)),
     );
+    // AWS Clean Rooms and Clean Rooms ML, for the `AWS::CleanRooms::Collaboration`,
+    // `AWS::CleanRooms::Membership`, `AWS::CleanRoomsML::ConfiguredModelAlgorithm` and
+    // `AWS::CleanRoomsML::ConfiguredModelAlgorithmAssociation` a stack really creates there, so
+    // a suite that deploys one reads each resource back through its owning service's own wire,
+    // by the identity the stack publishes. The two come together, exactly as
+    // `core/router/src/lib.rs` mounts them: an association is created under a Clean Rooms
+    // membership, and Clean Rooms ML resolves the collaboration it belongs to from that
+    // membership in the other service's store.
+    router.register_service(
+        service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
+    router.register_service(
+        service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
+    );
     (router, engine)
 }
 

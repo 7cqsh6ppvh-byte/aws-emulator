@@ -1841,6 +1841,20 @@ pub(super) enum Provisioner {
     /// the `trainingDatasetArn` that service minted — the ARN this type's `Ref` returns and
     /// this resource's physical id ([`cleanrooms_ml_training_datasets`]).
     CleanRoomsMlTrainingDataset,
+    /// `AWS::CleanRooms::Collaboration`, `AWS::CleanRooms::Membership`,
+    /// `AWS::CleanRoomsML::ConfiguredModelAlgorithm` and
+    /// `AWS::CleanRoomsML::ConfiguredModelAlgorithmAssociation`: the collaboration and the
+    /// membership Clean Rooms' own `CreateCollaboration` and `CreateMembership` make, and the
+    /// container configuration and its in-collaboration association Clean Rooms ML's own
+    /// `CreateConfiguredModelAlgorithm` and `CreateConfiguredModelAlgorithmAssociation` make.
+    /// Each owning service MINTS the resource's identity — the uuid a collaboration and a
+    /// membership are addressed by, the ARN either Clean Rooms ML resource is — so it is read
+    /// off that create's own answer and is this resource's physical id and what a `Ref`
+    /// resolves to ([`cleanrooms_estate`]).
+    CleanRoomsCollaboration,
+    CleanRoomsMembership,
+    CleanRoomsMlConfiguredModelAlgorithm,
+    CleanRoomsMlConfiguredModelAlgorithmAssociation,
     /// `AWS::CloudHSM::Cluster`: the cluster of hardware security modules CloudHSM's own
     /// `CreateCluster` places in the subnets the declaration states, which `DeleteCluster`
     /// removes by the `ClusterId` that service minted — the id inside the ARN this type's `Ref`
@@ -2553,6 +2567,14 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             Some(Provisioner::ApplicationSignalsInstrumentationConfig)
         }
         CLEANROOMSML_TRAINING_DATASET => Some(Provisioner::CleanRoomsMlTrainingDataset),
+        cleanrooms_estate::CLEANROOMS_COLLABORATION => Some(Provisioner::CleanRoomsCollaboration),
+        cleanrooms_estate::CLEANROOMS_MEMBERSHIP => Some(Provisioner::CleanRoomsMembership),
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM => {
+            Some(Provisioner::CleanRoomsMlConfiguredModelAlgorithm)
+        }
+        cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION => {
+            Some(Provisioner::CleanRoomsMlConfiguredModelAlgorithmAssociation)
+        }
         CLOUDHSM_CLUSTER => Some(Provisioner::CloudHsmCluster),
         AMPLIFYUIBUILDER_COMPONENT => Some(Provisioner::AmplifyUiBuilderComponent),
         AMPLIFYUIBUILDER_FORM => Some(Provisioner::AmplifyUiBuilderForm),
@@ -3850,6 +3872,21 @@ impl Provisioner {
             Self::CleanRoomsMlTrainingDataset => {
                 delete_training_dataset(ctx, region, physical_resource_id).await
             }
+            // Each delete addresses its resource by the identity its owning service minted,
+            // which is this resource's physical id: a collaboration and a membership by the
+            // uuid, either Clean Rooms ML resource by the ARN.
+            Self::CleanRoomsCollaboration => {
+                delete_collaboration(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMembership => {
+                delete_membership(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithm => {
+                delete_configured_model_algorithm(ctx, region, physical_resource_id).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
+                delete_association(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the cluster by the id CloudHSM minted for it, which is the id
             // inside the ARN that is this resource's physical id.
             Self::CloudHsmCluster => {
@@ -4677,6 +4714,19 @@ use detective_graphs::*;
 /// entry for the type these arms provision.
 pub(in crate::state) mod cloudhsm_clusters;
 use cloudhsm_clusters::*;
+/// The Clean Rooms and Clean Rooms ML ESTATE arms: the collaboration, the membership, the
+/// configured model algorithm and its association a template declares, each created in the
+/// service that owns it so a client's own read resolves the identity the stack published.
+/// Visible to the rest of this service's state because the catalogue of declarable types, the
+/// naming rules and the return-value catalogue each key an entry for the types these arms
+/// provision.
+pub(in crate::state) mod cleanrooms_estate;
+use cleanrooms_estate::{
+    create_association, create_collaboration, create_configured_model_algorithm,
+    create_membership, delete_association, delete_collaboration,
+    delete_configured_model_algorithm, delete_membership, describe_association,
+    describe_collaboration, describe_configured_model_algorithm, describe_membership,
+};
 /// The Amazon GameLift Servers arms: the custom game build an `AWS::GameLift::Build` declares
 /// and the Realtime script an `AWS::GameLift::Script` declares, each created in the service
 /// that owns it so a client's own `DescribeBuild` and `DescribeScript` resolve the identities

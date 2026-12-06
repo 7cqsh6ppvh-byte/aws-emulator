@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteConfiguredModelAlgorithm
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteConfiguredModelAlgorithm`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteConfiguredModelAlgorithm::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the stored configured model algorithm, so a later `GetConfiguredModelAlgorithm`
+//! no longer reports it.
+//!
+//! An ARN this regional endpoint holds no algorithm under is the modelled
+//! `ResourceNotFoundException` (HTTP 404), worded the way every not-found refusal of this
+//! kind is ([`crate::state::resource_not_found`]).
+//!
+//! "You can't delete a configured model algorithm if there are any associated configured
+//! model algorithms in a collaboration": an algorithm an ASSOCIATION still points at is the
+//! modelled `ConflictException` (HTTP 409), which names the associations so the caller knows
+//! what to delete first, and the algorithm is left exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +171,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteConfiguredModelAlgorithm` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteConfiguredModelAlgorithmErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteConfiguredModelAlgorithm"))
+        // The ARN of the algorithm to remove is the whole request; the region it was
+        // signed for is the endpoint it reached, and a Clean Rooms ML endpoint only
+        // serves its own region's resources.
+        let region = crate::state::request_region(ctx.parts());
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        let mut store = state.lock();
+        if store
+            .configured_model_algorithm(&input.configured_model_algorithm_arn, &region)
+            .is_none()
+        {
+            return Err(
+                DeleteConfiguredModelAlgorithmErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_CONFIGURED_MODEL_ALGORITHM,
+                        &input.configured_model_algorithm_arn,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        // The associations that point at this algorithm are what must go first; they are
+        // named so the caller knows which, and the algorithm is left untouched.
+        let dependents = store.configured_model_algorithm_associations_depending_on(
+            &input.configured_model_algorithm_arn,
+        );
+        if !dependents.is_empty() {
+            return Err(DeleteConfiguredModelAlgorithmErrorModeled::ConflictException(
+                crate::state::dependency_conflict(
+                    &input.configured_model_algorithm_arn,
+                    &dependents,
+                ),
+            )
+            .into());
+        }
+
+        store
+            .configured_model_algorithms
+            .remove(&input.configured_model_algorithm_arn);
+
+        Ok(DeleteConfiguredModelAlgorithmOutput)
     }
 }

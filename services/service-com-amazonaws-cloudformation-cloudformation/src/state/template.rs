@@ -3290,6 +3290,15 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     "AWS::BedrockAgentCore::WorkloadIdentity",
     // The Clean Rooms ML training dataset, publishing the ARN that service mints for it.
     CLEANROOMSML_TRAINING_DATASET,
+    // The four Clean Rooms / Clean Rooms ML estate types: the collaboration and the
+    // membership each publishing the uuid Clean Rooms mints and the ARN built around it, and
+    // the configured model algorithm and its association each publishing the ARN Clean Rooms
+    // ML mints — the association beside the membership it was made under and the
+    // collaboration that service resolved from it.
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMS_COLLABORATION,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMS_MEMBERSHIP,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
     // The Amazon Detective behavior graph, publishing the one value its type returns: the ARN
     // Detective draws for it, which is also what its `Ref` resolves to.
     DETECTIVE_GRAPH,

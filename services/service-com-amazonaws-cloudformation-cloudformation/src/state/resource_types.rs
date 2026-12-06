@@ -512,11 +512,20 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::CertificateManager::Certificate",
     // Clean Rooms ML. A training dataset is the metadata record that service's own
     // `CreateTrainingDataset` makes for a Glue table, which `super::provisioner` creates
-    // there. (The other published types of this namespace, and the AWS::CleanRooms ones
-    // beside them, are not here yet: a catalogued type with no provisioner would deploy as
-    // declared-only, and a client that deployed one would read nothing back from the service
-    // that is supposed to own it.)
+    // there; a configured model algorithm is the container configuration a custom model is
+    // trained with, and its ASSOCIATION makes one available inside a collaboration through a
+    // membership — both created in that service by `super::provisioner` too.
     CLEANROOMSML_TRAINING_DATASET,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMSML_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
+    // AWS Clean Rooms. A collaboration is "the multi-party data share environment" that
+    // service's own `CreateCollaboration` makes, and a MEMBERSHIP is one account's
+    // participation in one; `super::provisioner` creates each there. (The other published
+    // types of this namespace are not here yet: a catalogued type with no provisioner would
+    // deploy as declared-only, and a client that deployed one would read nothing back from
+    // the service that is supposed to own it.)
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMS_COLLABORATION,
+    crate::state::provisioner::cleanrooms_estate::CLEANROOMS_MEMBERSHIP,
     // AWS CloudFormation's own types, including the generic custom resource and the
     // registry's own records.
     CLOUDFORMATION_CUSTOM_RESOURCE,

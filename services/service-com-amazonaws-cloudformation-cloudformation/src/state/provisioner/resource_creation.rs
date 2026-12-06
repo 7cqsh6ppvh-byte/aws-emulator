@@ -1449,6 +1449,22 @@ impl Provisioner {
             Self::CleanRoomsMlTrainingDataset => {
                 create_training_dataset(ctx, region, resource, propagated).await
             }
+            // Each of the four Clean Rooms / Clean Rooms ML estate types publishes `Tags`,
+            // which its own create takes as that call's tag MAP, so a resource a stack
+            // creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::CleanRoomsCollaboration => {
+                create_collaboration(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsMembership => {
+                create_membership(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithm => {
+                create_configured_model_algorithm(ctx, region, resource, propagated).await
+            }
+            Self::CleanRoomsMlConfiguredModelAlgorithmAssociation => {
+                create_association(ctx, region, resource, propagated).await
+            }
             // `AWS::CloudHSM::Cluster` publishes `Tags`, which `CreateCluster` takes as its own
             // `TagList` of pairs, so a cluster a stack creates carries the tags CloudFormation
             // gives it beside the ones the declaration asks for.
