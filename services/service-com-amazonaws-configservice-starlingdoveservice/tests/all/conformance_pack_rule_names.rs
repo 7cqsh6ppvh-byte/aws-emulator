@@ -2,23 +2,24 @@
 
 //! The names Config gives the Config rules a conformance pack deploys.
 //!
-//! The rule pinned here: a rule name CONFIG ITSELF generates stays within the published
-//! bound on the name of a Config rule — the 128 characters `ConfigRuleName` allows
-//! (`smithy_query(query="shape", shape="ConfigRuleName")`) — so a rule a conformance pack
-//! deployed is a rule of this account like any other. The generated name is the declared
-//! name suffixed WHOLE with the pack's own id, which is what keeps two packs declaring one
-//! rule name from deploying over each other; a declared name that leaves no room for that
-//! suffix is a rule the deployment cannot create, so the pack's deployment fails rather than
-//! deploying a rule under a name its template never declared. A generated name inside the
-//! TIGHTER bound the compliance reads take a rule name as (`StringWithCharLimit64`) is
-//! addressable through them too, which the rows that stay inside it assert.
+//! The rule pinned here: the name Config generates for a rule a conformance pack deploys
+//! is the name the template declared, suffixed WHOLE with the pack's own id — which is what
+//! keeps two packs declaring one rule name from deploying over each other — and it stays
+//! within the bound the compliance reads take a rule name as (`StringWithCharLimit64`), so
+//! the rule a pack deployed is addressable through every one of them: the declared name is
+//! carried as far as that bound leaves room for beside the suffix. The name a template
+//! DECLARES still has to be one a Config rule may carry (`ConfigRuleName`'s 128 characters,
+//! `smithy_query(query="shape", shape="ConfigRuleName")`); a template declaring a longer one
+//! declares a rule the deployment cannot create, so the pack's deployment fails rather than
+//! creating it.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds, using the
 //! `Emulator` harness `config_setup_and_rule_loop` defines — over a TABLE of declared
 //! rule names rather than one recorded template: the rows differ along the LENGTH of the
-//! declared name, from a short one through the longest that fits beside the suffix to one
-//! far past the ceiling, and along the length the pack NAME contributes.
+//! declared name, from a short one through the longest that fits whole beside the suffix and
+//! one past it to one far past the published ceiling, and along the length the pack NAME
+//! contributes.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
@@ -88,8 +89,8 @@ async fn pack_status(case: &str, emulator: &Emulator, name: &str) -> (String, Va
 async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
     // (case, the pack's name, the rule name the template declares). The rows differ
     // along the length of the declared name — including the longest that still fits
-    // whole beside the generated suffix, one past it, and one far past the published
-    // ceiling — and along the pack name's own length.
+    // whole beside the generated suffix, one past it, one at the published ceiling on a
+    // Config rule's name and one far past it — and along the pack name's own length.
     let cases: [(&str, &str, String); 7] = [
         ("a short declared name", "pack", "versioning".to_string()),
         (
@@ -100,12 +101,12 @@ async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
         (
             "a declared name at the longest that fits whole",
             "pack",
-            "d".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH - 26),
+            "d".repeat(COMPLIANCE_READ_NAME_MAX - 26),
         ),
         (
             "one character past what fits whole",
             "pack",
-            "e".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH - 25),
+            "e".repeat(COMPLIANCE_READ_NAME_MAX - 25),
         ),
         (
             "a declared name at the published ceiling itself",
@@ -113,9 +114,9 @@ async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
             "f".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH),
         ),
         (
-            "a declared name far past the ceiling",
+            "a declared name past the published ceiling",
             "pack",
-            "g".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH * 2),
+            "g".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH + 1),
         ),
         (
             "a long pack name, which the rule name does not carry",
@@ -138,20 +139,25 @@ async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
 
         let (id, detail) = pack_status(case, &emulator, pack).await;
         let names = rule_names(case, &emulator).await;
-        // Whether the pack could deploy this rule at all follows the RULE: the name
-        // Config gives it is the declared name suffixed whole with the pack's id, and a
-        // Config rule's name is one the API that generated it accepts back.
-        let generated = format!("{declared}-{id}");
-        let fits = generated.chars().count() <= GENERATED_CONFIG_RULE_NAME_MAX_LENGTH;
+        // Whether the pack could deploy this rule at all follows the RULE: the name the
+        // TEMPLATE declares has to be one a Config rule may carry.
+        let declarable = declared.chars().count() <= GENERATED_CONFIG_RULE_NAME_MAX_LENGTH;
+        // The name Config gives it: the declared name as far as the compliance reads' bound
+        // leaves room for beside the suffix, then the pack's id whole.
+        let suffix = format!("-{id}");
+        let room = COMPLIANCE_READ_NAME_MAX - suffix.chars().count();
+        let generated = format!(
+            "{}{suffix}",
+            declared.chars().take(room).collect::<String>()
+        );
 
-        if !fits {
+        if !declarable {
             // A rule the deployment cannot name is a rule it cannot create: nothing is
-            // deployed, and the pack reports the failure rather than a rule renamed to
-            // fit.
+            // deployed, and the pack reports the failure.
             assert!(
                 names.is_empty(),
-                "case {case:?}: a declared name leaving no room for the pack's suffix \
-                 deploys no rule, got {names:?}"
+                "case {case:?}: a declared name past the published ceiling deploys no rule, \
+                 got {names:?}"
             );
             assert_eq!(
                 detail["ConformancePackState"].as_str(),
@@ -176,27 +182,24 @@ async fn a_pack_deployed_rule_name_is_the_declared_name_and_the_packs_own_id() {
             panic!("case {case:?}: expected exactly the pack's one rule, got {names:?}");
         };
 
-        // The generated name is one a Config rule of this account may carry...
+        // The generated name is one every compliance read of this API can be asked about...
         assert!(
-            deployed.chars().count() <= GENERATED_CONFIG_RULE_NAME_MAX_LENGTH,
-            "case {case:?}: expected a name of at most \
-             {GENERATED_CONFIG_RULE_NAME_MAX_LENGTH} characters, got {} in {deployed:?}",
+            deployed.chars().count() <= COMPLIANCE_READ_NAME_MAX,
+            "case {case:?}: expected a name of at most {COMPLIANCE_READ_NAME_MAX} \
+             characters, got {} in {deployed:?}",
             deployed.chars().count()
         );
-        // ... and it is the declared name WHOLE, suffixed with the pack's own id, so the
-        // rule carries the name its template declared and is identifiable as that pack's.
+        // ... it opens with the name the template declared, so the rule is identifiable as
+        // the one that template asked for, and it carries the pack's own id whole, so it is
+        // identifiable as that pack's.
         assert_eq!(
             deployed, &generated,
-            "case {case:?}: expected the declared name suffixed with the pack id {id:?}, got \
+            "case {case:?}: expected the declared name fitted beside the pack id {id:?}, got \
              {deployed:?}"
         );
 
-        // A name inside the bound the compliance read takes a rule name as is addressable
-        // through it: that read's own member is a `StringWithCharLimit64`, so it bounds
-        // what the READ can address rather than what the deployment created.
-        if deployed.chars().count() > COMPLIANCE_READ_NAME_MAX {
-            continue;
-        }
+        // A rule a pack deployed is addressable through the compliance read whose own member
+        // bounds a rule name: the name the deployment generated is one it accepts.
         let details = emulator
             .ok(
                 "GetComplianceDetailsByConfigRule",

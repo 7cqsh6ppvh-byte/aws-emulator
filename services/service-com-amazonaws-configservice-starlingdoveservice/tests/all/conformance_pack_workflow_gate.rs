@@ -124,7 +124,9 @@ fn template(settles: Settles) -> String {
     match settles {
         Settles::Deployed => rule_template(DEPLOYED_RULE),
         Settles::Unperformable => {
-            rule_template(&"r".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH))
+            // The declared name is past the published bound on a Config rule's name, so no
+            // Config rule may carry it and the deployment cannot create the rule.
+            rule_template(&"r".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH + 1))
         }
     }
 }

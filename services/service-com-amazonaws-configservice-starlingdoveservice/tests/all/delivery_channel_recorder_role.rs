@@ -18,14 +18,14 @@
 //! which mounts Config alone, still puts delivery channels whose recorder role no IAM
 //! record backs.
 //!
-//! The second rule under test: **Config makes those S3 calls UNDER THE RECORDER'S ROLE, so
-//! two documents of the account can permit them — the policy in force on the bucket, which
-//! names the Config service principal, and the identity-based policies of that role. Within
-//! one account an explicit deny from either refuses the call and otherwise an allow from
-//! either permits it, so a bucket carrying no policy at all is delivered into while the role
-//! states the grant and a bucket policy alone is enough for a role that states nothing; a
-//! call NEITHER document allows is refused and named; and the same two documents decide the
-//! write a performed delivery makes, read at the moment of that write.**
+//! The second rule under test: **Config makes those S3 calls UNDER THE RECORDER'S ROLE,
+//! and the document the account states the permission in decides them: a delivery bucket
+//! that CARRIES a policy is delivered into only while that policy allows the Config service
+//! principal the call, and only a bucket carrying NO policy at all is delivered into on the
+//! strength of the recorder role's own identity-based grant — the same-account setup that
+//! needs no bucket policy. An explicit deny in either refuses the call whatever the other
+//! says, and the same decision is taken for the write a performed delivery makes, read at
+//! the moment of that write.**
 //!
 //! The rows differ along what the rules generalise over: what the role's trust document
 //! says (which principal, which action, which effect, how many statements, whether it is
@@ -675,9 +675,9 @@ const INLINE_POLICY_NAME: &str = "config-delivery";
 
 /// The managed policy AWS publishes for a configuration recorder's role, which a client
 /// ATTACHES instead of writing the bucket-level grants itself. Among its grants is
-/// `s3:GetBucketAcl` on every resource — which the rows attach to show that a call the ROLE
-/// is allowed is permitted however the bucket's own policy was written, while the write that
-/// policy does not grant is a call it says nothing about.
+/// `s3:GetBucketAcl` on every resource — which the rows attach to show that such a grant
+/// admits a delivery into a bucket carrying NO policy, and does not stand in for the grant a
+/// bucket that carries one has to state itself.
 const CONFIG_ROLE_MANAGED_POLICY: &str = "arn:aws:iam::aws:policy/service-role/AWS_ConfigRole";
 
 /// The canned ACL Config writes a delivered object with, which the delivery grant AWS
@@ -882,17 +882,19 @@ fn prefixed_channel_request(channel: &str, bucket: &str, prefix: Option<&str>) -
     body
 }
 
-/// The S3 calls a delivery channel needs are made UNDER THE RECORDER'S ROLE, so either the
-/// policy in force on the bucket or that role's own identity-based policies can permit them:
-/// a call one of them allows is taken, a call NEITHER allows is refused and named, and a call
-/// the bucket's policy DENIES outright is refused however much the role is allowed.
+/// The S3 calls a delivery channel needs are made UNDER THE RECORDER'S ROLE, and the document
+/// the account states the permission in decides them: the policy in force on the bucket where
+/// it carries one, and that role's own identity-based policies where it carries none — so a
+/// grant the role states does not stand in for a statement the bucket's own policy withholds,
+/// a call the document in force does not allow is refused and named, and a call either
+/// document DENIES outright is refused however much the other allows.
 ///
 /// The rows differ along which statements the bucket's policy carries (all three, each of
 /// them dropped in turn, a `Deny`, none at all), what the role is granted beside it (its own
 /// inline policy, the managed policy AWS publishes, both, neither), which of the two calls
 /// each grant covers, and whether the channel delivers under a key prefix.
 #[tokio::test]
-async fn either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_channel_needs() {
+async fn the_document_in_force_on_the_bucket_permits_the_calls_a_channel_needs() {
     let rows: Vec<SourceRow> = vec![
         SourceRow {
             case: "the bucket's documented policy, the role granted nothing beside it",
@@ -926,7 +928,7 @@ async fn either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_cha
             managed: true,
             bucket_policy: Some(bucket_policy_without_the_acl_read),
             prefix: None,
-            denied: None,
+            denied: Some(Denied::BucketAcl),
         },
         SourceRow {
             case: "the bucket's policy without its delivery statement, the role granted the \
@@ -935,7 +937,7 @@ async fn either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_cha
             managed: false,
             bucket_policy: Some(bucket_policy_without_the_delivery),
             prefix: None,
-            denied: None,
+            denied: Some(Denied::ObjectWrite),
         },
         SourceRow {
             case: "the bucket's policy without its permissions check, the role granted the \
@@ -986,7 +988,7 @@ async fn either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_cha
             managed: false,
             bucket_policy: Some(bucket_policy_without_the_delivery),
             prefix: Some("audit"),
-            denied: None,
+            denied: Some(Denied::ObjectWrite),
         },
         SourceRow {
             case: "the same channel, the role's write grant covering another prefix' path",
@@ -1170,8 +1172,8 @@ type RolePolicy = fn(&str, Option<&str>) -> String;
 type BucketPolicy = fn(&str) -> String;
 
 /// The same permission decides the write a PERFORMED delivery makes, read at the moment of
-/// the write: a snapshot delivery one of the two documents still allows writes its object,
-/// and one whose grant was taken away from both after the channel was taken writes nothing
+/// the write: a snapshot delivery the bucket's own policy still allows writes its object, and
+/// one whose grant was taken away from that policy after the channel was taken writes nothing
 /// and is reported as the failed delivery it is — the recorder's role stating the ACL read
 /// alone throughout either way, which permits no write.
 ///
@@ -1307,7 +1309,7 @@ const UNREGISTERED_TYPE: &str = "Sim2RealTest::Widget::Resource";
 /// running recorder answer about the resources this account holds.
 ///
 /// One case rather than a table: the table over what each document states is
-/// [`either_the_buckets_policy_or_the_recorders_role_permits_the_calls_a_channel_needs`], and
+/// [`the_document_in_force_on_the_bucket_permits_the_calls_a_channel_needs`], and
 /// this is the SEQUENCE a client performs over the same rule — the bring-up every read behind
 /// a running recorder waits on.
 #[tokio::test]

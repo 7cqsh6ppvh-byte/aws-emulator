@@ -635,65 +635,72 @@ pub const CONFORMANCE_PACK_STATE_CREATE_FAILED: &str = "CREATE_FAILED";
 /// `CreatedBy`, which is what tells such a rule apart from one `PutConfigRule` created.
 pub const CONFORMANCE_PACK_SERVICE_PRINCIPAL: &str = "config-conforms.amazonaws.com";
 
-/// The most characters a Config rule name CONFIG ITSELF generates may carry: the
-/// PUBLISHED bound on the name of a Config rule, `ConfigRuleName`'s own
-/// `@length(min: 1, max: 128)` (`smithy_query(query="shape", shape="ConfigRuleName")`).
+/// The most characters a Config rule's name may carry: the PUBLISHED bound on the name of
+/// a Config rule, `ConfigRuleName`'s own `@length(min: 1, max: 128)`
+/// (`smithy_query(query="shape", shape="ConfigRuleName")`).
 ///
-/// A rule a conformance pack deploys is a Config rule of this account like any other, so
-/// the name Config gives it is a name the account can hold: a generated name past the
-/// bound its own member carries would name a rule no read of this API could address.
-/// Nothing tighter is read here — the compliance paths that take a rule name as
-/// `StringWithCharLimit64` (1..64) bound what THOSE reads can address, not what a
-/// deployment may create, and recorded packs deploy rules whose generated names are
-/// longer than that.
+/// A rule a conformance pack deploys is a Config rule of this account like any other, so a
+/// template declaring a name past this bound declares a rule no Config rule may carry —
+/// which is what [`unnameable_conformance_pack_rule`] holds of.
 pub const GENERATED_CONFIG_RULE_NAME_MAX_LENGTH: usize = 128;
 
-/// The name Config gives a Config rule a conformance pack deploys: the name the
-/// template declares for it, suffixed with the pack's own id, which is what keeps two
-/// packs declaring the same rule name from deploying one rule over the other and keeps
-/// a redeploy of the SAME pack landing on the same rule.
+/// The most characters a Config rule name CONFIG ITSELF generates may carry: the bound the
+/// compliance reads that take a rule name carry, `StringWithCharLimit64`'s own
+/// `@length(min: 1, max: 64)` (`GetComplianceDetailsByConfigRule$ConfigRuleName`,
+/// `ConformancePackComplianceFilters$ConfigRuleNames`).
 ///
-/// The name is the whole of both halves: Config neither shortens the name an author
-/// declared nor the id it assigned the pack, so the rule a pack deployed carries the name
-/// its template declared and is identifiable as that pack's. A declared name that leaves
-/// no room for the suffix under [`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`] therefore names
-/// a rule the deployment cannot create at all, which is what
-/// [`unnameable_conformance_pack_rule`] is asked before anything is deployed.
+/// A rule a conformance pack deployed is reported BY THAT NAME, and the name a client reads
+/// there is the one it then drives the rule by — through those very reads — so a generated
+/// name past their bound would name a rule the API that generated it refuses to be asked
+/// about. The name Config generates therefore stays inside this bound
+/// ([`conformance_pack_rule_name`] fits it), which is what a rule a pack deployed being
+/// readable through every compliance path means.
+pub const CONFORMANCE_PACK_RULE_NAME_MAX_LENGTH: usize = 64;
+
+/// The name Config gives a Config rule a conformance pack deploys: the name the
+/// template declares for it, suffixed with the pack's own id — which is what keeps two
+/// packs declaring the same rule name from deploying one rule over the other and keeps
+/// a redeploy of the SAME pack landing on the same rule — fitted inside
+/// [`CONFORMANCE_PACK_RULE_NAME_MAX_LENGTH`].
+///
+/// The SUFFIX is carried whole, because it is what identifies the rule as that pack's; the
+/// declared name is carried as far as the bound leaves room for, so the generated name both
+/// opens with the name the template declared and is one every compliance read of this API
+/// can be asked about. A declared name that already fits is carried whole.
 pub fn conformance_pack_rule_name(declared: &str, pack_id: &str) -> String {
-    format!("{declared}-{pack_id}")
+    let suffix = format!("-{pack_id}");
+    let room = CONFORMANCE_PACK_RULE_NAME_MAX_LENGTH.saturating_sub(suffix.chars().count());
+    let carried: String = declared.chars().take(room).collect();
+    format!("{carried}{suffix}")
 }
 
 /// Why the Config rule a pack's template declares as `declared` is not one the pack
 /// `pack_id` can deploy, or `None` for one it can.
 ///
-/// A pack's rule is created under the name Config gives it
-/// ([`conformance_pack_rule_name`]), and a Config rule's name has to be one a Config rule
-/// of this account may carry — the published bound the member that names one declares
-/// ([`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`]). A declared name long enough that the
-/// pack's suffix no longer fits beside it is therefore a rule the deployment cannot
-/// create, exactly as [`unusable_config_rule`] is a rule the account could not create
-/// directly; nothing is renamed to fit, because a rule deployed under a name its template
-/// never declared is a rule its author cannot find.
-///
-/// The bound is the MEMBER's, not a tighter one of this emulator's: a recorded custom pack
-/// whose declared rule name leaves room for the suffix under it deploys and reaches
-/// `CREATE_COMPLETE` with a stack, and a declared name that long is one the compliance
-/// reads taking a rule name as a `StringWithCharLimit64` cannot address — which bounds
-/// those reads rather than what a deployment creates.
+/// A pack's rule is a Config rule of this account like any other, so the name its template
+/// declares has to be one a Config rule may carry — the published bound the member that
+/// names one declares ([`GENERATED_CONFIG_RULE_NAME_MAX_LENGTH`]). A template declaring a
+/// longer name declares a rule the account could not create directly either, exactly as
+/// [`unusable_config_rule`] is a rule it could not create; so is one whose pack id leaves
+/// no room for any of the declared name beside it
+/// ([`CONFORMANCE_PACK_RULE_NAME_MAX_LENGTH`]), since a rule deployed under none of the
+/// name its template declared is a rule its author cannot find.
 ///
 /// The answer is a REASON for a deployment that could not be performed, naming the rule
-/// the template declared, the name it would have been deployed under and the bound that
-/// name is past.
+/// the template declared and the bound its name is past.
 pub fn unnameable_conformance_pack_rule(declared: &str, pack_id: &str) -> Option<String> {
-    let generated = conformance_pack_rule_name(declared, pack_id);
-    let length = generated.chars().count();
-    (length > GENERATED_CONFIG_RULE_NAME_MAX_LENGTH).then(|| {
-        format!(
-            "the Config rule {declared} would be deployed as {generated}, which is {length} \
-             characters long, and a Config rule a conformance pack deploys is named by at most \
-             {GENERATED_CONFIG_RULE_NAME_MAX_LENGTH}"
-        )
-    })
+    let length = declared.chars().count();
+    let suffix_width = pack_id.chars().count() + 1;
+    if length <= GENERATED_CONFIG_RULE_NAME_MAX_LENGTH
+        && suffix_width < CONFORMANCE_PACK_RULE_NAME_MAX_LENGTH
+    {
+        return None;
+    }
+    Some(format!(
+        "the Config rule {declared} is named by {length} characters, and a Config rule a \
+         conformance pack deploys is named by at most \
+         {GENERATED_CONFIG_RULE_NAME_MAX_LENGTH}"
+    ))
 }
 
 /// The most characters the reason a conformance pack reports its deployment failed for may
@@ -2642,9 +2649,9 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     ///
     /// The distinction between a rule PLACED at `INSUFFICIENT_DATA` and a rule nothing
     /// has evaluated is carried here rather than flattened, because the two are different
-    /// answers: the pack's rule-compliance report has a row only for a rule Config has
-    /// produced a result for, while the pack's own rule COUNTS count every rule it
-    /// deployed.
+    /// answers: the pack's own ROLL-UP is taken over the rules a result places, while a
+    /// report of the pack's rules carries every rule it deployed — a rule Config has not
+    /// placed under the `INSUFFICIENT_DATA` its own compliance read answers for it.
     ///
     /// Keyed in NAME ordering, which is what a paged report of it pages over.
     pub fn conformance_pack_rule_compliance(

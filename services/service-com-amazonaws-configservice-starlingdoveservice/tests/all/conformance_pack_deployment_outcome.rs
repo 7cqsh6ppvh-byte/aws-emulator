@@ -5,17 +5,17 @@
 //!
 //! The rule pinned here: a conformance pack's deployment creates the Config rules its
 //! template declares under the names Config gives a pack's rules — the declared name
-//! suffixed with the pack's own id — and a Config rule a pack deploys is named by at
-//! most the characters the member that names a Config rule allows (`ConfigRuleName`,
-//! `@length(min: 1, max: 128)`). A declared name that leaves no room for that suffix
+//! suffixed with the pack's own id, fitted inside the bound the compliance reads take a
+//! rule name as — and the name a template DECLARES has to be one a Config rule may carry
+//! (`ConfigRuleName`, `@length(min: 1, max: 128)`). A declared name past that bound
 //! therefore names a rule the deployment cannot create, so the deployment is not performed:
 //! the pack settles in the modelled `CREATE_FAILED` state carrying the reason it failed for,
 //! with no CloudFormation stack and none of the template's rules created — and the same pack
 //! redeployed from a template Config CAN name completes and is given a stack.
 //!
 //! The rows differ along the LENGTH of the declared rule name, measured against the bound
-//! the service publishes rather than against a literal: the longest that fits beside the
-//! suffix, one character past it, and one far past it, plus how many rules the template
+//! the service publishes rather than against a literal: the longest a Config rule may
+//! carry, one character past it, and one far past it, plus how many rules the template
 //! declares and which of them is the long one. Every case drives the emulator the way a
 //! client does — an `awsJson1_1` `POST /` through the same `MultiServiceRouter` the
 //! production router builds — using the `Emulator` harness `config_setup_and_rule_loop`
@@ -55,18 +55,18 @@ fn template_of(declared: &[String]) -> String {
     template(&names)
 }
 
-/// One row: the case, and how long each declared rule name is RELATIVE to the room the
-/// pack's suffix leaves under the published bound (0 is the longest that fits, 1 is one
+/// One row: the case, and how long each declared rule name is RELATIVE to the published
+/// bound on the name of a Config rule (0 is the longest a rule may carry, 1 is one
 /// character past it).
 type Row = (&'static str, Vec<i64>);
 
 /// The deployments this suite reads back.
 fn rows() -> Vec<Row> {
     vec![
-        ("one rule at the longest name that fits", vec![0]),
-        ("one rule one character past what fits", vec![1]),
-        ("one rule far past what fits", vec![40]),
-        ("two rules, both of which fit", vec![0, -10]),
+        ("one rule at the longest name a rule may carry", vec![0]),
+        ("one rule one character past that bound", vec![1]),
+        ("one rule far past that bound", vec![40]),
+        ("two rules, both of which a rule may carry", vec![0, -10]),
         ("two rules, the second of which does not", vec![-10, 2]),
         ("two rules, the first of which does not", vec![3, -20]),
     ]
@@ -103,7 +103,7 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
         );
         let standing = conformance_pack_rule_name("probe-rule", &probe_id);
 
-        let room = GENERATED_CONFIG_RULE_NAME_MAX_LENGTH - suffix_width(&probe_id);
+        let room = GENERATED_CONFIG_RULE_NAME_MAX_LENGTH;
         let declared: Vec<String> = widths
             .iter()
             .enumerate()
@@ -133,10 +133,7 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
             .to_string();
         let too_long: Vec<&String> = declared
             .iter()
-            .filter(|name| {
-                conformance_pack_rule_name(name, &pack_id).chars().count()
-                    > GENERATED_CONFIG_RULE_NAME_MAX_LENGTH
-            })
+            .filter(|name| name.chars().count() > GENERATED_CONFIG_RULE_NAME_MAX_LENGTH)
             .collect();
         let names = rule_names(case, &emulator).await;
 
@@ -155,7 +152,7 @@ async fn a_pack_whose_rule_config_cannot_name_settles_in_the_failed_state() {
                 detail["StackArn"].as_str().is_some(),
                 "case {case:?}: a deployment that was performed created a stack, got {detail}"
             );
-            // The rules it created carry the names the template declared, WHOLE.
+            // The rules it created carry the names Config gives a pack's rules.
             let mut expected: Vec<String> = declared
                 .iter()
                 .map(|name| conformance_pack_rule_name(name, &pack_id))

@@ -12,11 +12,11 @@
 //! name the pack deployed no rule for, a compliance type the report does not hold and a
 //! token the operation did not issue.
 //!
-//! The report carries what Config has FOUND, so a rule the pack deployed and that nothing
-//! has evaluated yet is in no entry at all — which is why
-//! `ConformancePackRuleComplianceList` is modelled `@length(min: 0)`, and why the answer
-//! for a pack whose rules have produced no result is the empty list rather than one entry
-//! per declared rule.
+//! The report is about the pack's RULES, so it carries one entry per rule the pack
+//! deployed: a rule Config has produced no evaluation result for is reported at the
+//! `INSUFFICIENT_DATA` its own compliance read answers for it, which is what makes the
+//! answer for a pack whose rules have produced no result one entry per deployed rule rather
+//! than the empty list.
 //!
 //! Every case drives the emulator the way a client does — an `awsJson1_1` `POST /`
 //! through the same `MultiServiceRouter` the production router builds — over a TABLE of
@@ -172,8 +172,8 @@ async fn every_rule_of_the_pack_reports_the_compliance_its_results_roll_up_to() 
     // all, one compliant resource, several, one noncompliant, a noncompliant one among
     // compliant ones, and only results that place the rule neither way. The pack's
     // SECOND rule carries no result in any row, so each row also shows the report is per
-    // rule rather than per pack — and, since the report carries a rule only once Config
-    // has produced a result for it, that second rule is reported in no row at all.
+    // rule rather than per pack — and, since the report carries every rule the pack
+    // deployed, that second rule is reported at `INSUFFICIENT_DATA` in every row.
     let cases: [(&str, &[&str], &str); 7] = [
         ("no result at all", &[], INSUFFICIENT_DATA),
         ("one compliant resource", &[COMPLIANT], COMPLIANT),
@@ -214,18 +214,17 @@ async fn every_rule_of_the_pack_reports_the_compliance_its_results_roll_up_to() 
             Some(pack),
             "case {case:?}: the report names the pack it is about, got {body}"
         );
-        // A rule Config has produced a result for is reported at what those results roll
-        // up to; a rule nothing has evaluated is reported at nothing.
-        let rows: Vec<(String, &str)> = if verdicts.is_empty() {
-            Vec::new()
-        } else {
-            vec![(rules[0].clone(), expected)]
-        };
+        // Every rule the pack deployed is reported: the first at what its results roll up
+        // to, the second at the `INSUFFICIENT_DATA` of a rule Config has not placed.
+        let rows: Vec<(String, &str)> = vec![
+            (rules[0].clone(), expected),
+            (rules[1].clone(), INSUFFICIENT_DATA),
+        ];
         assert_eq!(
             reported(case, &body),
             in_name_order(&rows),
-            "case {case:?}: expected {rows:?} — and no row for a rule nothing has evaluated — \
-             got {body}"
+            "case {case:?}: expected {rows:?} — one entry per rule the pack deployed — got \
+             {body}"
         );
         // "Controls for the conformance pack": this template declares none, so none is
         // reported rather than one being invented.
@@ -263,25 +262,26 @@ async fn every_rule_of_the_pack_reports_the_compliance_its_results_roll_up_to() 
 }
 
 #[tokio::test]
-async fn a_rule_nothing_has_evaluated_is_in_no_entry_of_the_report() {
+async fn every_rule_the_pack_deployed_is_an_entry_of_the_report() {
     // Rows differ along how many rules the pack deployed and how many of them Config has
     // produced a result for: a pack whose single rule has none, the same pack once it
     // has one, and a pack of several rules with none, some and all of them evaluated. The
-    // third element is how many entries the report must carry.
+    // third element is how many of them carry a result; every deployed rule is an entry
+    // either way.
     let cases: [(&str, &[&str], usize, usize); 5] = [
-        ("one rule, nothing evaluated", &["alpha"], 0, 0),
+        ("one rule, nothing evaluated", &["alpha"], 0, 1),
         ("one rule, evaluated", &["alpha"], 1, 1),
         (
             "three rules, none evaluated",
             &["alpha", "bravo", "charlie"],
             0,
-            0,
+            3,
         ),
         (
             "three rules, one evaluated",
             &["alpha", "bravo", "charlie"],
             1,
-            1,
+            3,
         ),
         (
             "three rules, all evaluated",
@@ -308,16 +308,23 @@ async fn a_rule_nothing_has_evaluated_is_in_no_entry_of_the_report() {
             in_name_order(
                 &rules
                     .iter()
-                    .take(evaluated)
-                    .map(|rule| (rule.clone(), COMPLIANT))
+                    .enumerate()
+                    .map(|(index, rule)| (
+                        rule.clone(),
+                        if index < evaluated {
+                            COMPLIANT
+                        } else {
+                            INSUFFICIENT_DATA
+                        }
+                    ))
                     .collect::<Vec<(String, &str)>>()
             ),
-            "case {case:?}: expected {entries} entries, one per rule Config has placed, got \
+            "case {case:?}: expected {entries} entries, one per rule the pack deployed, got \
              {body}"
         );
 
-        // The rules themselves are all there: the pack deployed every one of them, and it
-        // is the REPORT that carries only the ones a result places.
+        // The rules themselves are all there: the pack deployed every one of them, and the
+        // report carries each of them whether or not a result places it.
         let deployed = emulator.ok("DescribeConfigRules", &json!({})).await;
         let held: Vec<String> = deployed["ConfigRules"]
             .as_array()
@@ -342,9 +349,10 @@ async fn a_rule_nothing_has_evaluated_is_in_no_entry_of_the_report() {
 
 #[tokio::test]
 async fn the_filter_narrows_the_rules_the_report_carries() {
-    // One pack of three rules, each placed at a different compliance type, read through a
-    // TABLE of filters: the rows differ along which rule names the filter selects, which
-    // compliance type it selects, both together, and a combination nothing satisfies.
+    // One pack of four rules, three placed at a different compliance type each and one
+    // Config has not placed, read through a TABLE of filters: the rows differ along which
+    // rule names the filter selects, which compliance type it selects, both together, and a
+    // combination nothing satisfies.
     let pack = "filtered-pack";
     let emulator = Emulator::new();
     let rules = deploy(
@@ -357,14 +365,15 @@ async fn the_filter_narrows_the_rules_the_report_carries() {
     record_results(&emulator, &rules[0], &[COMPLIANT]);
     record_results(&emulator, &rules[1], &[COMPLIANT, NON_COMPLIANT]);
     // `rules[2]` carries only results that place it neither way, so Config HAS evaluated
-    // it and it rolls up to INSUFFICIENT_DATA; `rules[3]` carries no result at all, so
-    // the report has no row for it and no filter can select it.
+    // it and it rolls up to INSUFFICIENT_DATA; `rules[3]` carries no result at all, which
+    // the report carries at that same value — so a filter selecting it selects both.
     record_results(&emulator, &rules[2], &[NOT_APPLICABLE]);
 
-    let placed: [(String, &str); 3] = [
+    let placed: [(String, &str); 4] = [
         (rules[0].clone(), COMPLIANT),
         (rules[1].clone(), NON_COMPLIANT),
         (rules[2].clone(), INSUFFICIENT_DATA),
+        (rules[3].clone(), INSUFFICIENT_DATA),
     ];
 
     let cases: [FilterCase; 10] = [
@@ -417,12 +426,12 @@ async fn the_filter_narrows_the_rules_the_report_carries() {
         (
             "the name of a rule the pack deployed and nothing has evaluated",
             json!({ "Filters": { "ConfigRuleNames": [rules[3].clone()] } }),
-            Vec::new(),
+            vec![placed[3].clone()],
         ),
         (
             "that rule's name beside one the report carries",
             json!({ "Filters": { "ConfigRuleNames": [rules[3].clone(), rules[0].clone()] } }),
-            vec![placed[0].clone()],
+            vec![placed[0].clone(), placed[3].clone()],
         ),
     ];
 

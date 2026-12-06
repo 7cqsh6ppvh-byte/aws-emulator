@@ -12,11 +12,14 @@
 //!   `ComplianceType` that rule's recorded evaluation results roll up to
 //!   ([`crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState::conformance_pack_rule_compliance`]),
 //!   which is the same roll-up the rule's own compliance read reports;
-//! * the list reports what Config has FOUND, so a rule the pack deployed and that
-//!   nothing has evaluated yet contributes no entry — which is why
-//!   `ConformancePackRuleComplianceList` is modelled `@length(min: 0)` and is empty for a
-//!   pack whose rules have produced no result — rather than an entry carrying the
-//!   `INSUFFICIENT_DATA` of a rule nothing has placed either way;
+//! * the list reports one entry per Config rule the pack deployed — which are the rules
+//!   its deployment created, so a pack whose deployment has not finished reports none yet
+//!   and `ConformancePackRuleComplianceList` is the empty list the model's `@length(min:
+//!   0)` allows — and a deployed rule Config has produced no evaluation result for is
+//!   reported at the `INSUFFICIENT_DATA` its own compliance read answers for it ("If
+//!   Config has no evaluation results for the rule, it returns INSUFFICIENT_DATA") rather
+//!   than left out: that is the value `ConformancePackComplianceType` carries beside
+//!   `COMPLIANT` and `NON_COMPLIANT`;
 //! * `Controls` is "controls for the conformance pack", which a template declares beside
 //!   its rules: a pack deployed from a template that declares none has no control to
 //!   report, so the member is absent rather than invented;
@@ -296,8 +299,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The pack's compliance is the compliance of the rules it deployed, each read
-        // back out of the rule's own recorded evaluation results.
-        let rule_compliance = store.conformance_pack_rule_compliance(pack);
+        // back out of the rule's own recorded evaluation results — `None` for a rule
+        // Config has not placed, which this report carries as the `INSUFFICIENT_DATA`
+        // such a rule's own compliance read answers.
+        //
+        // Those rules are what the pack's DEPLOYMENT creates, so a pack whose deployment
+        // has not finished has none to report yet: the report holds the pack's rules from
+        // the instant that workflow settles, which is when "each rule in that conformance
+        // pack" is a rule at all.
+        let rule_compliance = if pack.deployment_finished(::std::time::SystemTime::now()) {
+            store.conformance_pack_rule_compliance(pack)
+        } else {
+            ::std::collections::BTreeMap::new()
+        };
 
         // "Config rule that you passed in the filter does not exist": a filtered name
         // this pack deployed no rule for is REFUSED rather than skipped, and the refusal
@@ -334,18 +348,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 continue;
             }
-            // "Returns a list of ConformancePackRuleCompliance objects": the list reports
-            // the compliance Config has PRODUCED for the pack's rules, so a rule nothing
-            // has evaluated yet contributes no row at all rather than a row carrying the
-            // `INSUFFICIENT_DATA` of a rule nothing has placed — which is why the list is
-            // modelled `@length(min: 0)` and is empty for a pack whose rules have not
-            // been evaluated.
-            let Some(compliance) = compliance else {
-                continue;
-            };
+            // "Returns a list of ConformancePackRuleCompliance objects" for "each rule in
+            // that conformance pack": every rule the pack deployed is an entry. A rule
+            // Config has produced no result for is reported at the `INSUFFICIENT_DATA` its
+            // own compliance read answers for it, which is a `ConformancePackComplianceType`
+            // value, rather than being left out of a report that is about the pack's RULES.
+            let compliance =
+                (*compliance).unwrap_or(crate::state::COMPLIANCE_TYPE_INSUFFICIENT_DATA);
             // The compliance filter selects on what the rule ROLLS UP TO, so a rule the
             // filter does not place is left out rather than reported with another type.
-            if filtered_compliance.is_some_and(|requested| requested != *compliance) {
+            if filtered_compliance.is_some_and(|requested| requested != compliance) {
                 continue;
             }
             if page.len() == page_size {
@@ -354,7 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             page.push(ConformancePackRuleCompliance {
                 config_rule_name: Some(name.clone()),
-                compliance_type: Some((*compliance).to_string()),
+                compliance_type: Some(compliance.to_string()),
                 // "Controls for the conformance pack": the template this pack was
                 // deployed from declares none, so there is no control to report.
                 controls: None,

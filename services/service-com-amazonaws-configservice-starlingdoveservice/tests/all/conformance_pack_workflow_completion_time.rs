@@ -64,10 +64,9 @@ fn rows() -> Vec<Row> {
         (
             "a deployment whose declared rule Config cannot name",
             "finished-unnameable",
-            // The declared name alone fills the published bound on a Config rule's name,
-            // so no room is left for the suffix Config gives a pack's rule, whatever id
-            // the pack is assigned.
-            template(&["n".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH)]),
+            // The declared name is past the published bound on a Config rule's name, so
+            // no Config rule may carry it, whatever id the pack is assigned.
+            template(&["n".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH + 1)]),
             CONFORMANCE_PACK_STATE_CREATE_FAILED,
         ),
         (
@@ -199,7 +198,7 @@ async fn a_re_requested_workflow_keeps_the_instant_the_one_before_it_finished() 
             "a performed deployment re-requested with a template Config cannot name",
             template(&["only-rule"]),
             CONFORMANCE_PACK_STATE_CREATE_COMPLETE,
-            template(&["r".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH)]),
+            template(&["r".repeat(GENERATED_CONFIG_RULE_NAME_MAX_LENGTH + 1)]),
             CONFORMANCE_PACK_STATE_CREATE_FAILED,
         ),
         (

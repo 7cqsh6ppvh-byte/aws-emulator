@@ -55,8 +55,7 @@
 //!   `CREATE_FAILED` state carrying the reason, with no CloudFormation stack and none of
 //!   the template's resources created: a declared resource the account could not create
 //!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_remediation`]), a
-//!   declared rule whose name leaves no room beside the suffix Config gives a pack's rule
-//!   under the published bound on a Config rule's name
+//!   declared rule whose name is past the published bound on a Config rule's name
 //!   ([`crate::state::unnameable_conformance_pack_rule`]), or more Config rules than this
 //!   Region's quota has room for.
 //!
@@ -1548,12 +1547,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut deployed_rule_names = Vec::new();
         let mut failure_reason = deployment_failure;
         // The deployment creates each declared rule under the name CONFIG gives a pack's
-        // rule, which is the declared name suffixed with the pack's own id
-        // ([`crate::state::conformance_pack_rule_name`]); a declared name that leaves no
-        // room for that suffix names a rule the deployment cannot create
+        // rule, which is the declared name suffixed with the pack's own id, fitted inside
+        // the bound the compliance reads carry ([`crate::state::conformance_pack_rule_name`]);
+        // a declared name past the published bound on a Config rule's name names a rule the
+        // deployment cannot create
         // ([`crate::state::unnameable_conformance_pack_rule`]), so the pack settles in the
-        // modelled `CREATE_FAILED` carrying that reason rather than deploying the rule
-        // under a name its template never declared. Asked here rather than beside the
+        // modelled `CREATE_FAILED` carrying that reason rather than deploying a rule under a
+        // name no Config rule may carry. Asked here rather than beside the
         // other per-resource readings above because the name depends on the pack's id,
         // and reported for the FIRST rule it holds of, as every other resource that
         // cannot be created is.

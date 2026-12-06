@@ -9,14 +9,16 @@
 //! IAM ROLE, which it assumes as its own service principal, so TWO documents can state the
 //! permission an S3 call of a delivery needs: the policy in force on the named bucket, which
 //! names that service principal, and the identity-based policies in force on that role,
-//! which is where an identity-based grant of the delivery is written. For a bucket and a
-//! role of the SAME account, IAM's own order then decides: an explicit deny from either
-//! refuses the call, and otherwise an allow from either permits it
-//! (`service_common::iam_authorization::is_allowed`). So a bucket carrying no policy at all
-//! is delivered into while the role states the grant, and a bucket policy alone is enough
-//! for a role that states nothing — the two documented setups are the one rule. A call
-//! NEITHER document allows is refused, named after the first check that was denied the way
-//! the service words it ([`DELIVERY_CHECKS`]).
+//! which is where an identity-based grant of the delivery is written. Which of them GRANTS
+//! is decided by the bucket: a bucket that CARRIES a policy is delivered into only while
+//! that policy itself allows the Config service principal the call — the delivery policy
+//! `InsufficientDeliveryPolicyException` is named after — and only a bucket carrying NO
+//! policy at all is delivered into on the strength of the recorder role's own grant, which
+//! is the same-account setup that needs no bucket policy. An explicit deny in either refuses
+//! the call whatever the other says, as IAM's order has it
+//! ([`delivery_call_is_permitted`] is that whole decision). A call the document in force does
+//! not allow is refused, named after the first check that was denied the way the service
+//! words it ([`DELIVERY_CHECKS`]).
 //!
 //! Config assumes that role to make a delivery at all — so a role it cannot assume withholds
 //! the whole delivery before anything of the bucket is read, and is the check a refusal then
@@ -27,7 +29,7 @@
 //! that same callback, as the simulation of the role's own policies
 //! (`service_common::iam_role::role_action_decision_through`) rather than as a second reading
 //! of those records here — and a role IAM establishes nothing about states nothing, which
-//! leaves the bucket's own policy deciding alone.
+//! withholds a delivery into a bucket that has no policy to grant it instead.
 //!
 //! What the bucket holds is read from S3 ITSELF, over the same in-process callback the
 //! recorder observes resources through ([`super::s3_client`]), so this crate names no
@@ -50,7 +52,7 @@
 //! statement conditioned on any other key cannot be decided, and the shared evaluation reads
 //! an undecided statement as granting nothing.
 
-use ::service_common::iam_authorization::{is_allowed, resource_decision, Decision, Request};
+use ::service_common::iam_authorization::{resource_decision, Decision, Request};
 
 use super::{recorded_resource_arn, s3_client, S3_BUCKET_RESOURCE_TYPE};
 
@@ -61,8 +63,8 @@ pub const CONFIG_SERVICE_PRINCIPAL: &str = "config.amazonaws.com";
 /// The calls Config makes before it will take a delivery channel, in the order it makes
 /// them: it assumes the configuration recorder's role, then reads the bucket's ACL, then
 /// writes a delivered object. The two S3 calls are the entries of [`DELIVERY_CHECKS`], which
-/// the bucket's own policy and the assumed role's own policies decide between them; the
-/// assume precedes them.
+/// the document in force on the bucket decides ([`delivery_call_is_permitted`]); the assume
+/// precedes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryCheck {
     /// `sts:AssumeRole` of the configuration recorder's IAM role, which Config performs as
@@ -83,9 +85,9 @@ pub enum DeliveryCheck {
 
 /// The S3 calls a delivery channel has to be PERMITTED before it is taken, in the order the
 /// service makes them — which is the order a refusal names them in, since the first one
-/// denied is the one reported. Each is decided from the two documents that can state that
-/// permission: the policy in force on the bucket itself, and the identity-based policies of
-/// the recorder's role the call is made under (see the module docs). The assume of that role
+/// denied is the one reported. Each is decided from the document in force on the bucket: its
+/// own policy where it carries one, and otherwise the identity-based policies of the
+/// recorder's role the call is made under (see the module docs). The assume of that role
 /// is not among them: it is decided by the trust policy the role carries, and is made before
 /// any of these.
 ///
@@ -184,12 +186,13 @@ const NO_KEY_PREFIX: &str = "null";
 /// What the bucket behind a delivery channel says about Config delivering into it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveryAuthorization {
-    /// Every check a delivery channel has to pass is permitted — by the policy in force on
-    /// the bucket, by the identity-based policies of the recorder's role, or by both.
+    /// Every check a delivery channel has to pass is permitted by the document in force on
+    /// the bucket: its own policy where it carries one, and the recorder role's
+    /// identity-based policies where it carries none.
     Permitted,
-    /// The named check is withheld — neither the policy in force on the bucket nor the
-    /// recorder role's own policies allow that S3 call, or one of them denies it outright, or
-    /// IAM does not let Config assume the recorder's role — which is
+    /// The named check is withheld — the document in force on the bucket does not allow that
+    /// S3 call, or one of the two documents denies it outright, or IAM does not let Config
+    /// assume the recorder's role — which is
     /// `InsufficientDeliveryPolicyException`, worded after that check.
     Denied(DeliveryCheck),
     /// S3 established no policy for the bucket: it answered neither a policy nor that the
@@ -223,8 +226,9 @@ pub fn insufficient_delivery_policy_message(
 /// customer managed configuration recorder — for a policy that conditions its grant on
 /// it; a channel put before any recorder names one carries none. `role_arn` is the IAM role
 /// that recorder runs as, the one Config assumes to make the delivery: whether that assume is
-/// possible is decided first, and what the role is ALLOWED then decides each S3 call beside
-/// the bucket's own policy, the calls being made under that role's identity.
+/// possible is decided first, and the document in force on the bucket then decides each S3
+/// call — the bucket's own policy where it carries one, and otherwise that role's own
+/// policies, the calls being made under its identity.
 pub async fn delivery_authorization(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -254,14 +258,20 @@ pub async fn delivery_authorization(
         return DeliveryAuthorization::Denied(DeliveryCheck::AssumeRole);
     }
     let document = match policy_in_force(callback, region, bucket).await {
-        PolicyInForce::Document(document) => document,
+        PolicyInForce::Document(document) => Some(document),
         // A bucket carrying no policy states nothing about these calls, which the role's own
         // policies may still permit.
-        PolicyInForce::None => String::new(),
+        PolicyInForce::None => None,
         PolicyInForce::Unanswered => return DeliveryAuthorization::Unanswered,
     };
     match first_withheld_delivery_check(
-        callback, region, bucket, &document, key_prefix, source_arn, role_arn,
+        callback,
+        region,
+        bucket,
+        document.as_deref(),
+        key_prefix,
+        source_arn,
+        role_arn,
     )
     .await
     {
@@ -270,19 +280,18 @@ pub async fn delivery_authorization(
     }
 }
 
-/// The FIRST check of [`DELIVERY_CHECKS`] the account withholds, judged from BOTH documents
-/// that can state the permission: the bucket policy `document` and the identity-based
-/// policies of the role `role_arn` names. `None` for a delivery every check of which one of
-/// them permits.
+/// The FIRST check of [`DELIVERY_CHECKS`] the account withholds, judged from the document IN
+/// FORCE on the bucket: the bucket policy `document` where the bucket carries one, and the
+/// identity-based policies of the role `role_arn` names where it carries none. `None` for a
+/// delivery every check of which that document permits.
 ///
-/// The whole decision a channel's admission turns on past the assume — an explicit deny from
-/// either document refuses, and otherwise an allow from either permits
-/// ([`is_allowed`]), which is IAM's order within one account.
+/// The whole decision a channel's admission turns on past the assume
+/// ([`delivery_call_is_permitted`]).
 async fn first_withheld_delivery_check(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     bucket: &str,
-    document: &str,
+    document: Option<&str>,
     key_prefix: Option<&str>,
     source_arn: Option<&str>,
     role_arn: Option<&str>,
@@ -300,18 +309,51 @@ async fn first_withheld_delivery_check(
             DeliveryCheck::ObjectWrite => Some(check_key.as_str()),
             _ => None,
         };
-        let stated = bucket_policy_decision(document, check, region, bucket, key, source_arn);
+        let stated = match document {
+            Some(document) => {
+                bucket_policy_decision(document, check, region, bucket, key, source_arn)
+            }
+            None => Decision::NotStated,
+        };
         let under_role = match delivery_check_resource(check, region, bucket, key) {
             Some(resource) => {
                 role_delivery_decision(callback, region, role_arn, check, &resource).await
             }
             None => Decision::NotStated,
         };
-        if !is_allowed(under_role, stated) {
+        if !delivery_call_is_permitted(document.is_some(), stated, under_role) {
             return Some(check);
         }
     }
     None
+}
+
+/// Whether the account permits ONE call of a delivery, given what the policy in force on the
+/// bucket says about it (`stated`), whether the bucket carries such a policy at all
+/// (`bucket_carries_a_policy`), and what the recorder role's own policies say (`under_role`).
+///
+/// The document IN FORCE on the bucket is the one that grants: a bucket carrying a policy is
+/// delivered into only while THAT policy allows the Config service principal the call, and
+/// only a bucket carrying none is delivered into on the strength of the recorder role's own
+/// identity grant. An explicit deny in either refuses the call whatever the other says, which
+/// is IAM's order within one account.
+///
+/// The ONE place that order is applied, so the admission of a channel and every delivery
+/// performed through it are decided the same way.
+fn delivery_call_is_permitted(
+    bucket_carries_a_policy: bool,
+    stated: Decision,
+    under_role: Decision,
+) -> bool {
+    if stated == Decision::Denied || under_role == Decision::Denied {
+        return false;
+    }
+    let granting = if bucket_carries_a_policy {
+        stated
+    } else {
+        under_role
+    };
+    granting == Decision::Allowed
 }
 
 /// What the identity-based policies in force on the role `role_arn` names say about the S3
@@ -320,8 +362,8 @@ async fn first_withheld_delivery_check(
 /// [`Decision::NotStated`] — state nothing — for a recorder that names no role, and for
 /// everything IAM establishes nothing with: a value naming no role of this account, a policy
 /// set that does not mention the call, and an emulator with no IAM to ask. A role nothing can
-/// be shown about withholds nothing, exactly as for the assume above, so the bucket's own
-/// policy then decides alone.
+/// be shown about denies nothing, exactly as for the assume above; it grants nothing either,
+/// so a bucket carrying no policy has nothing to admit the delivery.
 async fn role_delivery_decision(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -401,7 +443,8 @@ fn delivery_check_resource(
 ///
 /// `source_arn` is the resource of Config's the delivery is made for, for a policy that
 /// conditions its grant on it, and `role_arn` the recorder's role the write is made under —
-/// exactly as [`delivery_authorization`] passes them, and judged together the same way.
+/// exactly as [`delivery_authorization`] passes them, and judged together the same way
+/// ([`delivery_call_is_permitted`]).
 pub async fn delivered_object_authorization(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -411,16 +454,19 @@ pub async fn delivered_object_authorization(
     role_arn: Option<&str>,
 ) -> DeliveryAuthorization {
     let document = match policy_in_force(callback, region, bucket).await {
-        PolicyInForce::Document(document) => document,
+        PolicyInForce::Document(document) => Some(document),
         // A bucket carrying no policy states nothing about the write, which the role's own
         // policies may still permit.
-        PolicyInForce::None => String::new(),
+        PolicyInForce::None => None,
         // S3 established nothing about the bucket's policy, so there is nothing to withhold
         // the write on — as for the channel, this decides what the POLICY says and nothing
         // else.
         PolicyInForce::Unanswered => return DeliveryAuthorization::Unanswered,
     };
-    let stated = object_write_decision(&document, region, bucket, key, source_arn);
+    let stated = match document.as_deref() {
+        Some(document) => object_write_decision(document, region, bucket, key, source_arn),
+        None => Decision::NotStated,
+    };
     let under_role = match delivery_check_resource(
         DeliveryCheck::ObjectWrite,
         region,
@@ -439,7 +485,7 @@ pub async fn delivered_object_authorization(
         }
         None => Decision::NotStated,
     };
-    if !is_allowed(under_role, stated) {
+    if !delivery_call_is_permitted(document.is_some(), stated, under_role) {
         return DeliveryAuthorization::Denied(DeliveryCheck::ObjectWrite);
     }
     DeliveryAuthorization::Permitted
@@ -485,10 +531,9 @@ async fn policy_in_force(
 /// asked about the resource that call is made on, in the condition context a delivery
 /// carries — or `None` for a policy that allows them all.
 ///
-/// What the BUCKET's own document says, which is one of the two sources a channel's admission
-/// turns on ([`delivery_authorization`] reads this document from S3 and judges it beside the
-/// recorder role's own policies), and what a client reading a delivery bucket's policy itself
-/// asks about.
+/// What the BUCKET's own document says, which is what a channel's admission turns on for a
+/// bucket that carries one ([`delivery_authorization`] reads this document from S3), and what
+/// a client reading a delivery bucket's policy itself asks about.
 pub fn denied_delivery_check(
     document: &str,
     region: &str,
@@ -516,7 +561,7 @@ pub fn denied_delivery_check(
 
 /// What `document` says about the Config service principal writing the object `key` of
 /// `bucket`: the decision itself, for a caller that has to weigh it against what the
-/// recorder's role states ([`is_allowed`]).
+/// recorder's role states ([`delivery_call_is_permitted`]).
 ///
 /// The ONE reading of what the BUCKET's document says about that write, so the write Config
 /// performs before it will take a channel and the write a performed delivery makes are judged
