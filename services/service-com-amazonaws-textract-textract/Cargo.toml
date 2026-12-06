@@ -109,6 +109,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` for the single integration-test target.
 automod = { workspace = true }
+# A sans-serif outline face the recogniser holds NO template of, so a suite can render a
+# page in a face that is not one of its own and assert what the reading does with it.
+dejavu = "2.37"
 # Writes the LZW-compressed stream of a PDF the expansion suite submits, with the same
 # implementation the service measures one with.
 weezl = "0.1"

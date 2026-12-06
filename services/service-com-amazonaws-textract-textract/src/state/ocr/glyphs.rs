@@ -1986,6 +1986,27 @@ pub(super) struct Named {
     pub(super) face: Option<usize>,
 }
 
+impl Named {
+    /// The character this mark's LETTERFORM is: the character it was named, or — where the
+    /// ink left WHICH character it is OPEN — the letter or figure the same ink could be.
+    ///
+    /// What it is FOR: how far apart a face sets two marks is a property of the two
+    /// LETTERFORMS it set them in ([`super::spacing`]), and the letterform of a mark whose
+    /// reading the ink left open is the character that mark is READ as — the capital i, the
+    /// small l or the figure one a bare stem turns out to be — not the bar the comparison
+    /// named it, which is no character of a word at all and which a face sets in an advance
+    /// of its own. Measuring a gap against a bar's advance where the page set a letter
+    /// mis-states what the pair leaves between them by a good part of a word space, which is
+    /// what reads one word as two.
+    pub(super) fn letterform(&self) -> char {
+        if self.open {
+            self.letter.unwrap_or(self.ch)
+        } else {
+            self.ch
+        }
+    }
+}
+
 /// Which of the [`STEMS`] a mark's ink did not separate from the character it was named as:
 /// the ones that agree with that ink within [`STEM_MARGIN`] of the best of them, the best
 /// itself included.

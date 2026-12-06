@@ -201,12 +201,12 @@ impl Letterforms {
                 continue;
             };
             if let Some((before, before_ch)) = previous {
-                if let Some(excess) = excess(&before, before_ch, &mark.glyph, named.ch, line.cap)
+                if let Some(excess) = excess(&before, before_ch, &mark.glyph, named.letterform(), line.cap)
                 {
                     excesses.push(excess);
                 }
             }
-            previous = Some((mark.glyph, named.ch));
+            previous = Some((mark.glyph, named.letterform()));
         }
         // Either way about: a line whose strokes LOST their anti-aliased edge to the floor
         // leaves every gap wider than its letterforms do, and one whose strokes KEPT that edge

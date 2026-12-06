@@ -1272,7 +1272,8 @@ async fn a_cursor_pages_a_stored_block_list_exactly() {
         s3_object: None,
     };
     let reference = state::reference_for_document(&document).expect("a readable document");
-    let content = state::read_content(&reference, Some(&bytes)).expect("a readable page");
+    let content = state::read_content(&reference, Some(&bytes), state::Reads::EveryPage)
+        .expect("a readable page");
     let all = state::blocks(
         &reference.identity_key(),
         &content,

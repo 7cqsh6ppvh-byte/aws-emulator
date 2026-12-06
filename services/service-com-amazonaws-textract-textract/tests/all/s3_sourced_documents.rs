@@ -866,7 +866,7 @@ fn each_document_source_is_held_to_the_ceiling_documented_for_it() {
         } else {
             inline_reference(&bytes)
         };
-        let read = state::read_content(&reference, Some(&bytes));
+        let read = state::read_content(&reference, Some(&bytes), state::Reads::EveryPage);
         match (expect, &read) {
             (Expect::Read, Ok(content)) => assert_eq!(
                 content.page_count(),

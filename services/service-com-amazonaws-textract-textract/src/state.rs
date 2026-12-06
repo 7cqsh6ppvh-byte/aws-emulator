@@ -1761,6 +1761,9 @@ pub enum ReadFailure {
 
 /// Read the text of the document `reference` names, OFF the async worker.
 ///
+/// `reads` says how many pages of it the operation reading it processes, which is a fact
+/// about the OPERATION rather than about the document: see [`Reads`].
+///
 /// Reading a raster is bounded (see [`ocr`]) but CPU-bound: the decode, the binarisation
 /// and the recognition walk every pixel of a page the caller chose the size of. So the
 /// read runs on the BLOCKING pool, where it occupies no async worker that serves health
@@ -1775,9 +1778,11 @@ pub enum ReadFailure {
 pub async fn read_document(
     reference: DocumentRef,
     bytes: Option<Vec<u8>>,
+    reads: Reads,
 ) -> Result<DocumentContent, ReadFailure> {
     let read =
-        ::tokio::task::spawn_blocking(move || read_content(&reference, bytes.as_deref())).await;
+        ::tokio::task::spawn_blocking(move || read_content(&reference, bytes.as_deref(), reads))
+            .await;
     match read {
         Ok(Ok(content)) => Ok(content),
         Ok(Err(reason)) => Err(ReadFailure::Unreadable(reason)),
@@ -1829,6 +1834,7 @@ pub async fn read_submitted_document(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     reference: &DocumentRef,
     inline: Option<Vec<u8>>,
+    reads: Reads,
 ) -> DocumentRead {
     if reference.s3.is_none() {
         if let Some(content) = state.lock().stored_content(&reference.identity_key()) {
@@ -1840,7 +1846,7 @@ pub async fn read_submitted_document(
         s3_source::DocumentBytes::Established(reason) => return DocumentRead::NotTakenOn(reason),
         s3_source::DocumentBytes::Unestablished(reason) => return DocumentRead::Unreadable(reason),
     };
-    match read_document(reference.clone(), Some(bytes)).await {
+    match read_document(reference.clone(), Some(bytes), reads).await {
         Ok(content) => {
             if reference.s3.is_some() {
                 return DocumentRead::Read(content);
@@ -1869,6 +1875,7 @@ pub async fn read_submitted_document(
 pub fn read_content(
     reference: &DocumentRef,
     bytes: Option<&[u8]>,
+    reads: Reads,
 ) -> Result<DocumentContent, Unreadable> {
     // No bytes for a document whose source is an S3 object means the object's bytes were
     // never fetched, so Textract has nothing of the document to read. Only
@@ -1907,7 +1914,7 @@ pub fn read_content(
     // characters are in those pixels, and they are recognised off them by [`ocr`] exactly as
     // a submitted raster's are ([`pdf::pictures`]).
     if pdf::is_pdf(bytes) {
-        let read = pdf::read_pages(bytes)?;
+        let read = pdf::read_pages(bytes, reads.pages_at_most())?;
         return Ok(DocumentContent {
             pages: bounded(pdf::texts_of(&read))?,
             confidence: pdf::confidence_of(&read),
@@ -2021,6 +2028,39 @@ fn bounded(pages: Vec<String>) -> Result<Vec<String>, Unreadable> {
         )));
     }
     Ok(pages)
+}
+
+/// How many pages of a document the operation reading it processes.
+///
+/// A fact about the OPERATION, not about the document: Amazon Textract splits its page
+/// ceiling by path, so a synchronous operation processes ONE page of a document
+/// ([`MAX_SYNCHRONOUS_PAGES`]) while an asynchronous job reads every page of one
+/// ([`MAX_DOCUMENT_PAGES`]).
+///
+/// It is carried into the read because the verdict on a document of more pages than the
+/// path processes is a fact about the document's PAGE STRUCTURE, which a PDF states in its
+/// page tree: a document the path cannot process is refused for the pages it holds, before
+/// any page of it is extracted or recognised. Reading the pages first and refusing
+/// afterwards spends the recognition of every page of a document whose answer never depends
+/// on it — and makes the refusal a race between that work and whatever bound stops it,
+/// rather than the document's own page count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reads {
+    /// The one page a synchronous operation processes.
+    OnePage,
+    /// Every page an asynchronous job reads.
+    EveryPage,
+}
+
+impl Reads {
+    /// The most pages a document this operation reads may hold.
+    #[must_use]
+    pub fn pages_at_most(self) -> usize {
+        match self {
+            Self::OnePage => MAX_SYNCHRONOUS_PAGES,
+            Self::EveryPage => MAX_DOCUMENT_PAGES,
+        }
+    }
 }
 
 /// `Err` when a SYNCHRONOUS read path cannot take `content` on, for the pages it holds.

@@ -691,7 +691,7 @@ fn an_object_over_the_published_ceiling_names_its_size_and_the_limit() {
         );
         let mut bytes = page;
         bytes.resize(*size, 0);
-        let read = state::read_content(&reference, Some(&bytes));
+        let read = state::read_content(&reference, Some(&bytes), state::Reads::EveryPage);
         match (must_be_read, &read) {
             (true, Ok(content)) => assert_eq!(
                 content.page_count(),

@@ -3541,12 +3541,12 @@ fn separate(marks: &[Settled], line: glyphs::Line) -> Separated {
                 // whatever the letterforms either side of it leave, which no space covers.
                 Separation::Column => Separation::Column,
                 measured => letterforms
-                    .and_then(|set| set.between(before, before_ch, &mark.glyph, named.ch))
+                    .and_then(|set| set.between(before, before_ch, &mark.glyph, named.letterform()))
                     .unwrap_or(measured),
             },
         };
         separated.push((at, separation));
-        previous = Some((&mark.glyph, named.ch));
+        previous = Some((&mark.glyph, named.letterform()));
     }
     let named = settle_stems(marks, &separated);
     // A face sets its FIGURES on one advance, so the gap a narrow figure leaves inside its
@@ -4111,6 +4111,16 @@ mod letterforms;
 #[cfg(test)]
 #[path = "ocr/zdiag.rs"]
 mod spread_ink;
+
+/// Where a line of a page drawn small and enlarged separates its words.
+#[cfg(test)]
+#[path = "ocr/zzscratch.rs"]
+mod separated_words;
+
+/// The same for a page set in a face the recogniser holds no template of.
+#[cfg(test)]
+#[path = "ocr/zzsweep.rs"]
+mod separated_words_of_another_face;
 
 #[cfg(test)]
 mod tests {

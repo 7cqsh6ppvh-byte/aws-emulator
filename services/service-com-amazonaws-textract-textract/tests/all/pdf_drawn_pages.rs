@@ -403,7 +403,8 @@ async fn a_document_of_several_drawn_pages_is_read_page_by_page() {
         },
     )
     .expect("inline bytes are a document source");
-    let content = state::read_content(&reference, Some(&document)).expect("the document is read");
+    let content = state::read_content(&reference, Some(&document), state::Reads::EveryPage)
+        .expect("the document is read");
     assert_eq!(
         content.pages,
         vec!["SIMPARITY LEDGER".to_string(), "RECEIPT 3307".to_string()],

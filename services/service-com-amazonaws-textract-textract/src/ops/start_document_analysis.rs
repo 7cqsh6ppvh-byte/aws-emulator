@@ -331,7 +331,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // A `DocumentLocation` names an S3 object only, so the bytes come from this
         // emulator's own Amazon S3, over the in-process callback.
-        let read = crate::state::read_submitted_document(&state, ctx, &reference, None).await;
+        let read = crate::state::read_submitted_document(
+            &state,
+            ctx,
+            &reference,
+            None,
+            crate::state::Reads::EveryPage,
+        )
+        .await;
         // AWS validates the document's LOCATION and SIZE at submit time — the two things
         // it can establish without processing the document — so a location Amazon S3
         // answers for with no such object, and an object over the documented ceiling, are

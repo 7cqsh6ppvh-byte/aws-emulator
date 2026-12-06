@@ -357,7 +357,15 @@ pub async fn run_job(
         }),
         bytes_digest: None,
     };
-    let content = match super::read_submitted_document(state, ctx, &reference, None).await {
+    let content = match super::read_submitted_document(
+        state,
+        ctx,
+        &reference,
+        None,
+        super::Reads::EveryPage,
+    )
+    .await
+    {
         DocumentRead::Read(content) => content,
         DocumentRead::NotTakenOn(reason) => return RunOutcome::NotTakenOn(reason),
         DocumentRead::Unreadable(reason) => {

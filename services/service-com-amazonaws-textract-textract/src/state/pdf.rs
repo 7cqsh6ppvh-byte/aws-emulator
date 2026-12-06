@@ -146,10 +146,24 @@ pub const MAX_PDF_TEXT_BYTES: usize = 8 * 1024 * 1024;
 /// NOT an AWS limit: a deadline on the CPU one request can cause. It bounds the WHOLE parse
 /// — the request waits this long for the parse thread and no longer — and it is also checked
 /// inside the parse, at every page boundary and as the text arrives, so the work is
-/// abandoned at it rather than merely stopped being waited for. GENEROUS: an ordinary
-/// document of a few hundred pages is read in a fraction of it, so what it stops is a
-/// document whose structure makes the parse pathologically long, not a large honest one.
-pub const PARSE_TIME_BUDGET: Duration = Duration::from_secs(10);
+/// abandoned at it rather than merely stopped being waited for.
+///
+/// GENEROUS, and it has to be generous against the most expensive page there is: a page that
+/// STATES its text is parsed in a fraction of a second, while a page that only DRAWS it is a
+/// page of pixels whose characters have to be recognised off them ([`pictures`], `super::ocr`),
+/// which costs seconds of CPU per page. The budget is therefore set for a document of several
+/// such pages, so what it stops is a document whose structure makes the parse pathologically
+/// long rather than an ordinary scanned document.
+///
+/// What that buys is the SYNCHRONOUS verdict: a path that processes one page
+/// (`super::Reads::OnePage`) refuses a document of more off the page tree and recognises
+/// nothing, so no refusal of its own depends on how fast the host that read it happened to
+/// be. An ASYNCHRONOUS job reads every page of a document of up to
+/// `super::MAX_DOCUMENT_PAGES`, and a scanned document of enough pages still outruns this: it
+/// ends in the modelled `FAILED` state carrying the reason, which is what a job that could
+/// not be finished reports. Four such parses may be in flight ([`MAX_PARSES_IN_FLIGHT`]), so
+/// that is also the most blocking-pool threads this long they can hold.
+pub const PARSE_TIME_BUDGET: Duration = Duration::from_secs(120);
 
 /// How long past [`PARSE_TIME_BUDGET`] the request waits for the parse thread's own answer.
 ///
@@ -212,7 +226,14 @@ pub struct Page {
     pub drawn: Option<pictures::Drawn>,
 }
 
-/// The text of each page of the PDF document `bytes` hold, in page order.
+/// The text of each page of the PDF document `bytes` hold, in page order, for a path that
+/// processes at most `pages_at_most` of them.
+///
+/// A document holding more pages than the path processes is refused for its PAGE STRUCTURE,
+/// which the page tree states, before any page is extracted or recognised: that is the one
+/// refusal Amazon Textract states for a document it does not process
+/// (`super::UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`), and it is the document's own page count
+/// that decides it.
 ///
 /// `Err(Unreadable::UnsupportedFormat)` says no page could be read out of the document,
 /// which is the one refusal Amazon Textract states for a document it cannot read; WHY the
@@ -223,7 +244,7 @@ pub struct Page {
 ///
 /// CPU-bound: the caller reaches this from `super::read_content`, which runs on the blocking
 /// pool, and the parse itself runs on a thread of its own under a hard deadline.
-pub fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, Unreadable> {
+pub fn read_pages(bytes: &[u8], pages_at_most: usize) -> Result<Vec<Page>, Unreadable> {
     let deadline = Instant::now() + PARSE_TIME_BUDGET;
     let slot = wait_for_slot(deadline)?;
     let document = bytes.to_vec();
@@ -235,7 +256,7 @@ pub fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, Unreadable> {
             // Held for exactly as long as the parse really runs, so a parse nobody waits for
             // any more occupies its own slot and no other.
             let _slot = slot;
-            let _ = answers.send(parse(&document, deadline));
+            let _ = answers.send(parse(&document, deadline, pages_at_most));
         });
     match spawned {
         Ok(_thread) => {}
@@ -248,7 +269,7 @@ pub fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, Unreadable> {
                 "the PDF parse could not be given a thread of its own, so it runs on the \
                  blocking pool"
             );
-            return parse(bytes, deadline);
+            return parse(bytes, deadline, pages_at_most);
         }
     }
     match answered.recv_timeout(
@@ -358,8 +379,12 @@ fn number(document: &::lopdf::Document, object: &::lopdf::Object) -> Option<f64>
 /// A parser that walks a caller-supplied cross-reference table, page tree, font programs and
 /// content streams can panic on a malformed document. That is a fact about the document, so
 /// the unwind is caught here rather than taking the thread's caller with it.
-fn parse(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
-    match ::std::panic::catch_unwind(|| extract(bytes, deadline)) {
+fn parse(
+    bytes: &[u8],
+    deadline: Instant,
+    pages_at_most: usize,
+) -> Result<Vec<Page>, Unreadable> {
+    match ::std::panic::catch_unwind(|| extract(bytes, deadline, pages_at_most)) {
         Ok(extracted) => extracted,
         Err(_unwound) => {
             ::tracing::warn!("parsing the submitted PDF document did not complete");
@@ -420,7 +445,11 @@ fn wait_for_slot(deadline: Instant) -> Result<ParseSlot, Unreadable> {
 }
 
 /// The text of each page, extracted one page at a time under the module's ceilings.
-fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
+fn extract(
+    bytes: &[u8],
+    deadline: Instant,
+    pages_at_most: usize,
+) -> Result<Vec<Page>, Unreadable> {
     let document = ::pdf_extract::Document::load_mem(bytes).map_err(|error| {
         ::tracing::debug!(
             error = %error,
@@ -442,6 +471,20 @@ fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<Page>, Unreadable> {
             numbered.len(),
             super::MAX_DOCUMENT_PAGES
         )));
+    }
+    // More pages than the path reading it processes: a fact about the document's page
+    // structure, stated by the page tree, so it is answered here rather than after every one
+    // of those pages has been extracted and recognised. A synchronous operation processes one
+    // page, and a document of more gets the ONE refusal Amazon Textract states for a document
+    // it does not process ([`over_page_extent`], the same refusal a page over the published
+    // extent gets).
+    if numbered.len() > pages_at_most {
+        ::tracing::debug!(
+            pages = numbered.len(),
+            pages_at_most,
+            "the submitted PDF document holds more pages than this path processes"
+        );
+        return Err(Unreadable::UnsupportedFormat);
     }
     // The EXTENT of each page, read off the page tree beside the page count and before any
     // content stream is decoded: a page larger than the published limit is a fact about the
@@ -736,7 +779,7 @@ mod tests {
             ),
         ];
         for (case, bytes) in cases {
-            let read = read_pages(&bytes);
+            let read = read_pages(&bytes, super::super::MAX_DOCUMENT_PAGES);
             assert_eq!(
                 read,
                 Err(Unreadable::UnsupportedFormat),
@@ -803,7 +846,11 @@ mod tests {
             // Called directly, so what is asserted is the parser's own behaviour on this
             // thread rather than the parse thread's: a document that would overflow a stack
             // would end the test process instead of answering.
-            let read = extract(&bytes, Instant::now() + PARSE_TIME_BUDGET);
+            let read = extract(
+                &bytes,
+                Instant::now() + PARSE_TIME_BUDGET,
+                super::super::MAX_DOCUMENT_PAGES,
+            );
             assert!(
                 read.is_ok() || read.is_err(),
                 "case {case:?}: the parse must answer, got {read:?}"

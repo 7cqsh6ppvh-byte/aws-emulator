@@ -304,7 +304,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the location it named.
         let inline = input.document.bytes.take();
         let content =
-            match crate::state::read_submitted_document(&state, ctx, &reference, inline).await {
+            match crate::state::read_submitted_document(
+                &state,
+                ctx,
+                &reference,
+                inline,
+                crate::state::Reads::OnePage,
+            )
+            .await
+            {
                 crate::state::DocumentRead::Read(content) => content,
                 // A synchronous operation has no result to give either way, so both
                 // refusals are the modelled error for the reason.

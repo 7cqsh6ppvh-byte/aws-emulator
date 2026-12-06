@@ -908,7 +908,8 @@ fn a_raster_over_the_pixel_ceiling_is_refused_as_too_large() {
         s3_object: None,
     };
     let reference = state::reference_for_document(&document).expect("a readable document");
-    let refusal = state::read_content(&reference, Some(&bytes)).expect_err("over the ceiling");
+    let refusal = state::read_content(&reference, Some(&bytes), state::Reads::EveryPage)
+        .expect_err("over the ceiling");
     assert!(
         matches!(refusal, state::Unreadable::TooLarge(_)),
         "a raster wider than the ceiling must be refused as too large, got {refusal:?}"
