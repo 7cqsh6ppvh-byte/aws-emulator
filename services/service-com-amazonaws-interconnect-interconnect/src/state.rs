@@ -44,6 +44,11 @@ use crate::ops::types::{
 /// paginated read tell a `nextToken` it ISSUED from one a caller assembled.
 pub use ::service_common::page_tokens::PageTokenKey;
 
+/// The fixed-width stand-in a page cursor carries for the SEQUENCE it names, so the size
+/// of a token this service hands out is a property of the service rather than of the
+/// request the sequence's identity was built from ([`encode_cursor`]).
+use ::service_common::page_tokens::scope_digest;
+
 /// The region an ARN carries when the request is unsigned, so no SigV4 credential
 /// scope names one. Matches the region the emulator's own clients default to.
 pub const DEFAULT_REGION: &str = "us-east-1";
@@ -2188,14 +2193,15 @@ pub const CONNECTION_CURSOR_TAG: &str = "conn:";
 /// The tag `ListAttachPoints` stamps on the cursors it issues.
 pub const ATTACH_POINT_CURSOR_TAG: &str = "ap:";
 
-/// Separator between the fields of the payload a cursor authenticates: the scope of the
-/// listing that issued it, then the key the page it ended ran to.
+/// Separator between the fields of the payload a cursor authenticates: the DIGEST of the
+/// scope of the listing that issued it ([`encode_cursor`]), then the key the page it
+/// ended ran to.
 ///
 /// The key a page ran to is a `ConnectionId`, an `environmentId` of this service's own
 /// catalog or an attach-point identifier, all written in identifier characters, so one
-/// carrying a unit separator is refused rather than split ([`decode_cursor`]); the
-/// scope's own fields come off the REQUEST and are counted ([`cursor_scope_field`]), so
-/// the payload names exactly one scope and one key whatever a caller sends.
+/// carrying a unit separator is refused rather than split ([`decode_cursor`]); the digest
+/// ahead of it is one fixed width of hexadecimal characters, so the payload names exactly
+/// one scope and one key whatever a caller sends.
 const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
 
 /// Separator between the character count of a scope field and the value it counts.
@@ -2212,11 +2218,15 @@ const ABSENT_CURSOR_SCOPE_FIELD: &str = "-";
 /// One field of a cursor scope whose value comes off the REQUEST: the value's character
 /// count, then the value.
 ///
-/// The members a scope is built from (a Region id, an `environmentId`, a partner name)
-/// are held to a `@length` in the model and to no `@pattern` at all, so nothing stops one
-/// of them carrying the [`CURSOR_FIELD_SEPARATOR`] that divides the scope's own fields.
-/// Counted, a scope string names exactly one selection of inputs whatever those values
-/// are, so no listing can spell the scope of another and inherit its cursors.
+/// The members a scope is built from (an `environmentId`, a partner name, a Region read
+/// off the request's own credential scope) carry no `@pattern` at all, so nothing stops
+/// one of them carrying the [`CURSOR_FIELD_SEPARATOR`] that divides the scope's own
+/// fields. Counted, a scope string names exactly one selection of inputs whatever those
+/// values are, so no listing can spell the scope of another and inherit its cursors.
+///
+/// How LONG these fields are is of no consequence to what a listing hands out: the scope
+/// itself never travels on the wire, only its fixed-width digest does
+/// ([`encode_cursor`]).
 fn cursor_scope_field(value: &str) -> String {
     format!(
         "{}{CURSOR_SCOPE_COUNT_SEPARATOR}{value}",
@@ -2313,16 +2323,31 @@ pub fn attach_point_cursor_scope(region: &str, environment_id: &str) -> String {
 }
 
 /// Render the key a page ended on as the opaque `nextToken` that listing hands back: the
-/// key and its `scope` behind the authenticator THIS store holds the secret for
-/// ([`PageTokenKey::mint`]), in hex.
+/// key and the DIGEST of its `scope` behind the authenticator THIS store holds the secret
+/// for ([`PageTokenKey::mint`]), in hex.
 ///
 /// The position travels inside the token — nothing is kept on the side to look up — so
 /// what stops a caller naming a position this listing never offered is that it cannot
 /// produce the authenticator over it.
+///
+/// The scope travels as [`scope_digest`] rather than verbatim, because a scope is built
+/// out of the REQUEST's own text: carried whole, it makes the size of the value this
+/// service hands out a function of the request that asked for it, and a token the member
+/// it comes back on (`NextToken`, `@length(min: 1, max: 1024)`) can no longer hold is a
+/// page the caller can never fetch. Digested, the scope is one fixed width whatever it
+/// holds, so an issued token measures what this service's own keys and authenticator
+/// take and nothing more — and it still identifies the sequence exactly: nothing reads a
+/// scope back OUT of a cursor, and [`decode_cursor`] only compares the digest a token
+/// carries with the digest of the scope of the read replaying it.
 pub fn encode_cursor(token_key: &PageTokenKey, scope: &str, last_key: &str) -> String {
-    ::hex::encode(token_key.mint(&format!(
-        "{scope}{CURSOR_FIELD_SEPARATOR}{last_key}"
-    )))
+    ::hex::encode(token_key.mint(&cursor_payload(scope, last_key)))
+}
+
+/// The payload a cursor of `scope` authenticates: the scope's digest, then the key the
+/// page ran to. Written by [`encode_cursor`] and read back by [`decode_cursor`] through
+/// this one spelling, so the two cannot disagree about where the key begins.
+fn cursor_payload(scope: &str, last_key: &str) -> String {
+    format!("{}{CURSOR_FIELD_SEPARATOR}{last_key}", scope_digest(scope))
 }
 
 /// Read the key out of a page cursor the listing of `scope` issued.
@@ -2333,15 +2358,15 @@ pub fn encode_cursor(token_key: &PageTokenKey, scope: &str, last_key: &str) -> S
 /// authenticator THIS store's secret does not verify (a hand-made token included,
 /// however exactly it has an issued token's shape), one minted under another scope — a
 /// sibling listing's, another Region's endpoint's, another Environment's, one of a
-/// listing the request's own filters narrowed differently — and one whose key is empty or
-/// carries the field separator.
+/// listing the request's own filters narrowed differently, told apart by the digest the
+/// payload carries — and one whose key is empty or carries the field separator.
 ///
 /// A token naming a key the sequence no longer holds IS one this listing issued, and
 /// resumes after that key: a record deleted between two pages must not break the page
 /// after it.
 pub fn decode_cursor(token_key: &PageTokenKey, token: &str, scope: &str) -> Option<String> {
     let payload = token_key.cursor_of(&::hex::decode(token).ok()?)?;
-    let key = payload.strip_prefix(&format!("{scope}{CURSOR_FIELD_SEPARATOR}"))?;
+    let key = payload.strip_prefix(&cursor_payload(scope, ""))?;
     if key.is_empty() || key.contains(CURSOR_FIELD_SEPARATOR) {
         return None;
     }
