@@ -95,7 +95,7 @@ pub const AGENTCORE_RESOURCE_TYPES: &[&str] = &[
     "harness",
     "evaluator",
     "online-evaluation-config",
-    "policy-engine",
+    ARN_TYPE_POLICY_ENGINE,
     "consent-portal",
     "token-vault",
     "workload-identity-directory",

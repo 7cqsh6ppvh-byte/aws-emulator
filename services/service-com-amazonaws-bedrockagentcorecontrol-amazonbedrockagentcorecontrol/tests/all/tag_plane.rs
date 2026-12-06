@@ -741,10 +741,6 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
             state::payment_manager_arn(REGION, "probe-0123456789"),
         ),
         (
-            "a policy engine ARN",
-            state::policy_engine_arn(REGION, "probe-0123456789"),
-        ),
-        (
             "a consent portal ARN",
             state::consent_portal_arn(REGION, "probe-0123456789"),
         ),

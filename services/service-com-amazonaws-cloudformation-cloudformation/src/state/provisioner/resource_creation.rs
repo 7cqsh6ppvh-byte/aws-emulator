@@ -2017,6 +2017,18 @@ impl Provisioner {
                 | Self::BedrockAgentCoreEstate(
                     bedrock_agentcore_estate::Resource::ConfigurationBundle
                 )
+                // `AWS::BedrockAgentCore::PolicyEngine` is in that position too, on the same
+                // reading of that estate: the tags an engine a stack created carries are the
+                // declaration's own `Tags` and the stack-level tags CloudFormation
+                // propagates, with no `aws:cloudformation:*` record among them, which is what
+                // that control plane's own `ListTagsForResource` answers for the engine ARN
+                // the stack publishes (recorded behaviour, in the behavioral corpus
+                // `simparity-behavioral-aws-v1`, check
+                // `bedrock-agentcore-control__cloudformation.deploy-policyengine-and-policy-\
+                // round-trip-then-child-and-stack-delete`).
+                | Self::BedrockAgentCoreEstate(
+                    bedrock_agentcore_estate::Resource::PolicyEngine
+                )
         );
         // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
         // property states takes none of the propagated tags at all, rather than all but the

@@ -27,8 +27,8 @@ use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 /// The ARN resource type a policy engine carries (`PolicyEngineArn`'s
 /// `…:policy-engine/{policyEngineId}`), and the one a policy nests under it
 /// (`PolicyArn`'s `…:policy-engine/{policyEngineId}/policy/{policyId}`).
-const ARN_TYPE_POLICY_ENGINE: &str = "policy-engine";
-const ARN_TYPE_POLICY: &str = "policy";
+pub const ARN_TYPE_POLICY_ENGINE: &str = "policy-engine";
+pub const ARN_TYPE_POLICY: &str = "policy";
 
 /// `PolicyEngineStatus` / `PolicyStatus` members this service drives. Both
 /// enums' full value list is `CREATING | ACTIVE | UPDATING | DELETING |

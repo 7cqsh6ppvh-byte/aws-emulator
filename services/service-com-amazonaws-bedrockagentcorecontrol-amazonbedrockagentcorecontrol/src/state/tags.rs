@@ -49,6 +49,10 @@
 //! it carries a tag map of its own ([`AgentRuntimeEndpointRecord`]), so the two tag sets
 //! are independent: a write against the runtime's ARN leaves every endpoint's alone, and
 //! a write against an endpoint's ARN leaves the runtime's alone.
+//!
+//! A POLICY is the other sub-resource this service publishes a nested ARN for
+//! ([`policy_arn`]), and its own create takes no tag set at all, so this plane tags no
+//! policy: an ARN nesting one is the type refusal rather than its engine's tag set.
 
 use super::*;
 use crate::ops::types::ServiceQuotaExceededException;
@@ -79,7 +83,11 @@ use crate::ops::types::ServiceQuotaExceededException;
 /// takes a tag set (`CreateConfigurationBundle$tags`,
 /// `smithy_query(query="operation",operation="CreateConfigurationBundle")`), and recorded
 /// behaviour answers a bundle ARN with HTTP 200 and that set rather than refusing the
-/// type — so the documented list is the narrower, stale statement here too.
+/// type — so the documented list is the narrower, stale statement here too. A POLICY
+/// ENGINE is listed on that same reading: `CreatePolicyEngine` takes a `tags` map of its
+/// own (`smithy_query(query="operation",operation="CreatePolicyEngine")`), so an engine is
+/// a tag-carrying resource of this service and the set its create persisted is what this
+/// plane reports, writes and removes from.
 pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     POLICY_TARGET_RUNTIME,
     POLICY_TARGET_GATEWAY,
@@ -90,6 +98,7 @@ pub const TAGGABLE_ARN_RESOURCES: &[&str] = &[
     CODE_INTERPRETER_ARN_RESOURCE,
     SYSTEM_CODE_INTERPRETER_ARN_RESOURCE,
     ARN_TYPE_CONFIGURATION_BUNDLE,
+    ARN_TYPE_POLICY_ENGINE,
 ];
 
 /// How many tags one resource holds at most: `TagsMap`'s own ceiling, which the
@@ -193,6 +202,26 @@ pub fn nested_runtime_endpoint(resource_id: &str) -> Option<(&str, &str)> {
     .then_some((agent_runtime_id, endpoint_name))
 }
 
+/// Whether the id part of a `policy-engine/<...>` resource path NESTS a policy — the one
+/// nested form this family publishes
+/// (`policy-engine/{policyEngineId}/policy/{policyId}` — [`policy_arn`], `PolicyArn`).
+///
+/// A predicate rather than the pair it reads, because a nested policy is answered on its
+/// TYPE alone (no policy is tagged here, see [`TagTarget`]), so neither the engine nor the
+/// policy it names is looked up.
+pub fn nests_a_policy(resource_id: &str) -> bool {
+    let Some((policy_engine_id, nested)) = resource_id.split_once('/') else {
+        return false;
+    };
+    let Some((nested_type, policy_id)) = nested.split_once('/') else {
+        return false;
+    };
+    nested_type == ARN_TYPE_POLICY
+        && !policy_engine_id.is_empty()
+        && !policy_id.is_empty()
+        && !policy_id.contains('/')
+}
+
 impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// What `resource_arn` resolves to for the tag plane: the key the resource's tag
     /// set is reached under, or which refusal the ARN earns (see the module docs and
@@ -203,7 +232,8 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
     /// sub-resource of it (see the module docs), and the whole ARN must be the one this
     /// service publishes for that resource in the Region the request was signed for
     /// ([`runtime_arn`] / [`runtime_endpoint_arn`] / [`gateway_arn`] / [`memory_arn`] /
-    /// [`browser_arn`] / [`browser_profile_arn`] / [`code_interpreter_arn`]), so a
+    /// [`browser_arn`] / [`browser_profile_arn`] / [`code_interpreter_arn`] /
+    /// [`configuration_bundle_arn`] / [`policy_engine_arn`]), so a
     /// partition, account or Region that is not this emulator's names no resource here.
     pub fn tag_target(&self, region: &str, resource_arn: &str) -> TagTarget {
         let Some((_, resource)) = resource_arn.rsplit_once(':') else {
@@ -218,6 +248,14 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             } else {
                 TagTarget::Unrecognized
             };
+        }
+        // A POLICY nested under its engine is a resource of this service whose own create
+        // carries no tag set at all (`CreatePolicy` models no `tags` member,
+        // `smithy_query(query="operation",operation="CreatePolicy")`), so this plane tags
+        // none of them: the refusal is the type's, as it is for every other untagged
+        // family, and does not depend on whether that policy exists.
+        if resource_type == ARN_TYPE_POLICY_ENGINE && nests_a_policy(resource_id) {
+            return TagTarget::OutOfScope;
         }
         // A resource the clock already owes a removal is on its way out, so the tag
         // plane resolves it no more than a resource that is gone.
@@ -269,6 +307,11 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .configuration_bundles
                 .get(resource_id)
                 .map(|_| configuration_bundle_arn(region, resource_id)),
+            ARN_TYPE_POLICY_ENGINE => self
+                .policy_engines
+                .get(resource_id)
+                .filter(|record| !record.is_deleting())
+                .map(|_| policy_engine_arn(region, resource_id)),
             // The sandboxes this service provides are published under an ARN this
             // plane cannot carry (see [`TAGGABLE_ARN_RESOURCES`]).
             _ => None,
@@ -303,6 +346,7 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
             ARN_TYPE_CONFIGURATION_BUNDLE => {
                 self.configuration_bundles.get(resource_id).map(|r| &r.tags)
             }
+            ARN_TYPE_POLICY_ENGINE => self.policy_engines.get(resource_id).map(|r| &r.tags),
             _ => None,
         }
     }
@@ -335,6 +379,10 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
                 .configuration_bundles
                 .get_mut(resource_id)
                 .map(|r| &mut r.tags),
+            ARN_TYPE_POLICY_ENGINE => self
+                .policy_engines
+                .get_mut(resource_id)
+                .map(|r| &mut r.tags),
             _ => None,
         }
     }
@@ -349,5 +397,6 @@ impl ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState {
         self.expire_deleted_gateways_and_targets(now);
         self.expire_deleted_memories(now);
         self.expire_deleted_browser_profiles(now);
+        self.expire_deleted_policy_engines_and_policies(now);
     }
 }
