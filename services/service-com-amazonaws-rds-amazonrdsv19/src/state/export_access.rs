@@ -579,7 +579,8 @@ async fn role_identity_documents(
 }
 
 /// Whether KMS ANSWERED that the export cannot be encrypted under `key_id`: it holds no
-/// such key, or the key it holds is not enabled.
+/// such key, the reference names no key of this account at all, or the key it holds is not
+/// enabled.
 ///
 /// `false` for everything that is not such an answer — no KMS mounted beside this service,
 /// a signing scope that names no Region to ask it in, or any other failure to ask — because
@@ -601,16 +602,41 @@ pub async fn kms_key_is_inaccessible(
         Ok(described) => described
             .key_metadata()
             .is_some_and(|metadata| !metadata.enabled()),
-        // KMS answered that this account holds no such key, or that the identifier is not
-        // one it can resolve: the refusal is grounded in its answer.
-        Err(error) => error.as_service_error().is_some_and(|service| {
-            matches!(
-                service,
-                ::aws_sdk_kms::operation::describe_key::DescribeKeyError::NotFoundException(_)
-                    | ::aws_sdk_kms::operation::describe_key::DescribeKeyError::InvalidArnException(
-                        _
-                    )
-            )
-        }),
+        // KMS REFUSED the reference: the refusal is grounded in its answer.
+        Err(error) => error.as_service_error().is_some_and(key_reference_refused),
     }
 }
+
+/// Whether the error KMS answered `DescribeKey` with is a statement that THE REFERENCE names
+/// no key this caller may use, rather than a failure to answer at all.
+///
+/// Three of its answers say that, and each leaves the key unusable for the same reason — this
+/// account reaches no key through the value the request carried: it holds no key or alias the
+/// reference names, the reference is no well-formed key or alias ARN, and the reference
+/// addresses a resource no permission of this caller's covers (what KMS answers for an ARN
+/// whose account segment is not an account id, so that no account's policy can reach it).
+/// That last one is not declared on the operation, so it arrives as an undeclared error and is
+/// read off the error CODE the wire carried.
+///
+/// Everything else — a dependency that timed out, an internal failure, an answer with no code
+/// — says nothing about the key and is no ground for refusing a request.
+///
+/// The authorization refusal is read as a statement about the REFERENCE rather than about the
+/// asker because of who asks: the ask is signed with this emulator's own credentials over the
+/// in-process callback ([`super::managed_master_secret::kms_client`]), which KMS authorizes for
+/// every key it holds, so the only reference such an ask is refused for is one no account
+/// reaches at all.
+fn key_reference_refused(
+    refused: &::aws_sdk_kms::operation::describe_key::DescribeKeyError,
+) -> bool {
+    use ::aws_sdk_kms::error::ProvideErrorMetadata;
+    matches!(
+        refused,
+        ::aws_sdk_kms::operation::describe_key::DescribeKeyError::NotFoundException(_)
+            | ::aws_sdk_kms::operation::describe_key::DescribeKeyError::InvalidArnException(_)
+    ) || ProvideErrorMetadata::code(refused) == Some(KMS_ACCESS_DENIED_CODE)
+}
+
+/// The error code KMS answers a caller that reaches no key through the reference it named
+/// with, which is the one authorization refusal a key reference can earn here.
+const KMS_ACCESS_DENIED_CODE: &str = "AccessDeniedException";
