@@ -40,7 +40,10 @@ use crate::api_reimport::reimport;
 /// The fixed text of the warning an import reports for an integration it could not create,
 /// as a template over the resource the document declared and the reason the integration
 /// was not created.
-fn unable_to_create(method: &str, path: &str, reason: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite asserting the same warning for its own reason reads it
+/// through this one template rather than a copy of the sentence.
+pub(crate) fn unable_to_create(method: &str, path: &str, reason: &str) -> String {
     format!("Unable to create integration for resource at path '{method} {path}': {reason}. Ignoring.")
 }
 
