@@ -420,33 +420,26 @@ async fn the_sentiment_distribution_is_the_documents_own_with_distinct_residuals
             .filter(|(name, _)| !verdict.eq_ignore_ascii_case(name))
             .collect();
         let distinct: BTreeSet<String> = residuals.iter().map(|(_, score)| digits(*score)).collect();
-        if *polar {
-            // The members the verdict leaves are MUTUALLY DISTINCT: each keeps the room
-            // THIS document leaves that reading, so a client reading them apart reads
-            // what the document says and not one shared floor.
-            assert_eq!(
-                distinct.len(),
-                residuals.len(),
-                "case {case:?}: the residual members are each the room the document \
-                 leaves that reading, so no two of them are one value, got {residuals:?}"
-            );
-        } else {
-            // A document with no material of either polarity leaves the two signed
-            // readings open to exactly the same extent, so they are reported alike —
-            // equal evidence, equal confidence — while MIXED and the verdict's own
-            // residual still differ from them.
-            assert_eq!(
-                digits(member("Positive")),
-                digits(member("Negative")),
-                "case {case:?}: nothing in the document favours either polarity, so the \
-                 two signed readings keep the same room, got {output}"
-            );
-            assert!(
-                distinct.len() > 1,
-                "case {case:?}: the residual members are not one single value, got \
-                 {residuals:?}"
-            );
-        }
+        // A document carrying a polarity is reported with a signed or a MIXED verdict
+        // and one of plain fact with NEUTRAL, whatever the residuals below say.
+        assert_eq!(
+            verdict == "NEUTRAL",
+            !*polar,
+            "case {case:?}: a document carrying material of a polarity is not reported \
+             NEUTRAL and one carrying none is, got {output}"
+        );
+        // The members the verdict leaves are MUTUALLY DISTINCT: each keeps the room
+        // THIS document leaves that reading, so a client reading them apart reads
+        // what the document says and not one shared floor. That holds for a document
+        // of plain fact too — the two signed readings are open over different
+        // material, so neither is the other's value nor an exact fraction of it,
+        // which is what a client comparing two residuals on the log scale reads.
+        assert_eq!(
+            distinct.len(),
+            residuals.len(),
+            "case {case:?}: the residual members are each the room the document \
+             leaves that reading, so no two of them are one value, got {residuals:?}"
+        );
         residual_of.push((
             case,
             residuals

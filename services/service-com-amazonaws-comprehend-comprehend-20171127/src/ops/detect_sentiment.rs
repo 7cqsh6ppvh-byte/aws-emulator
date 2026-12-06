@@ -93,6 +93,11 @@ use std::sync::OnceLock;
 
 use vader_sentiment::SentimentIntensityAnalyzer;
 
+// The characters ONE text is written with: what the material a reading rests on is
+// counted against, so a room is read as part of THAT text and two texts holding the
+// same number of words are not handed one room.
+use crate::ops::detect_entities::Characters;
+
 /// The largest `Text` this operation accepts, in UTF-8 bytes: the real-time quota
 /// Comprehend publishes for a single-document inference call, stated once for every
 /// real-time inference operation in [`crate::state::REALTIME_TEXT_QUOTA_BYTES`].
@@ -1489,11 +1494,13 @@ const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 /// How MUCH room each reading keeps is a function of the DOCUMENT, because the document
 /// is what leaves it, and it is counted in the document's own words
 /// ([`open_reading_words`]): for a signed reading, the words the engine placed no
-/// polarity on — each one a word that could have carried the polarity it missed — as
-/// far as the net polarity it measured admits that direction; for `NEUTRAL`, the words
+/// polarity on — each one a word that could have carried the polarity it missed —
+/// divided between the two directions by the share of that material each one leaves
+/// open ([`open_signed_shares`]); for `NEUTRAL`, the words
 /// it DID read as polar, which it could have over-read. So the residual members of two
 /// documents are not one shared literal — which says the same thing about every
-/// document and destroys any ordering between them — and the residual members of one
+/// document and destroys any ordering between them — nor are two members of ONE
+/// document, and the residual members of one
 /// document are ordered by what that document itself says.
 ///
 /// `MIXED` keeps such a room too, and keeps it for ANY document, because it is a
@@ -1539,9 +1546,89 @@ const MISSED_READING_WORD_CEILING: f64 = 500.0;
 /// the count is a property of the submitted document and of nothing else. The plus one
 /// is what keeps every open reading strictly above 0 for a document the engine read at
 /// all, however short it is.
-fn open_reading_words(text: &str, share: f64) -> f64 {
-    let words = text.split_whitespace().count() as f64;
+///
+/// A word is counted for what its own characters NARROW in the text it stands in
+/// ([`Characters::narrowing_in`]), which is how every scorer of this service counts the
+/// material a reading rests on, rather than as one of a tally. Counting the words
+/// instead quantises every room onto the multiples of one word's weight, where two
+/// unrelated texts holding the same number of words — two documents of plain fact, two
+/// clauses of one document each carrying a mention — are handed one identical room for
+/// the same reading, which is a property of the tally and not of either text.
+fn open_reading_words(document: &Characters, text: &str, share: f64) -> f64 {
+    let words: f64 = text
+        .split_whitespace()
+        .map(|word| document.narrowing_in(word))
+        .sum();
     (1.0 + words * share).min(MISSED_READING_WORD_CEILING)
+}
+
+/// How much of a polarity engine's own material carries each polarity: the share of
+/// the polarity-bearing forms a sentiment lexicon holds that are positive, and the
+/// share that are negative.
+///
+/// What it is FOR. The two signed readings of a document are two DIFFERENT readings,
+/// so the room each one keeps has to be measured apart. The net polarity the engine
+/// measured says which direction the document itself leans — and nothing at all where
+/// it measured none, which is every document of plain fact: a single scalar read off
+/// that net polarity admits the two directions equally there, so the two members come
+/// back as ONE value and `MIXED`, their product, as exactly a quarter of the room they
+/// share. A tie like that is a property of the split and not of the document: it says
+/// a positive and a negative word are exactly as likely to have been missed in THIS
+/// text, which no text states. What decides it where the document is silent is the
+/// material the engine reads documents WITH: a lexicon does not hold the two polarities
+/// in equal number, so a word it missed is likelier to have been of the polarity it
+/// holds more of.
+///
+/// Measured over the polarity resources this service ships ([`POLARITY_LEXICONS`]) —
+/// counted once, from the lexicon data itself rather than written out as a number —
+/// so it is one base rate for every language, which is what keeps a document reported
+/// on one scale whichever engine read it ([`read_polarity`]). It is a property of the
+/// lexicon and not of any request, so nothing a caller submits can select it, and the
+/// SIZE of a room stays the document's own: the base rate only says how the material
+/// the document leaves open divides between the two directions.
+fn polarity_base_rates() -> (f64, f64) {
+    static RATES: OnceLock<(f64, f64)> = OnceLock::new();
+    *RATES.get_or_init(|| {
+        let mut positive = 0usize;
+        let mut negative = 0usize;
+        for lexicon in POLARITY_LEXICONS {
+            for (_, valence) in lexicon.terms {
+                if *valence > 0.0 {
+                    positive += 1;
+                } else if *valence < 0.0 {
+                    negative += 1;
+                }
+            }
+        }
+        let total = (positive + negative).max(1) as f64;
+        (positive as f64 / total, negative as f64 / total)
+    })
+}
+
+/// The shares of a document's OPEN material that leave the positive and the negative
+/// reading open, in that order, summing to 1.
+///
+/// Each one is measured from both things that bear on it: the direction the engine's
+/// own net polarity for this document admits — the half of the `[-1, 1]` scale that
+/// direction holds, as the reading the engine did not report — and the base rate of
+/// that polarity in the material a lexicon reads a document with
+/// ([`polarity_base_rates`]). So the document's own lean decides the two shares
+/// wherever the engine measured one, the base rate decides them where it measured
+/// none, and the two readings are never handed one number: no member of a reported
+/// distribution is a copy of another, nor an exact fraction of one.
+///
+/// Both stay strictly positive, because the net polarity of a document is normalised
+/// onto the OPEN interval ([`COMPOUND_NORMALISATION`]): no document closes either
+/// signed reading off, which is what these rooms exist to report.
+fn open_signed_shares(compound: f64) -> (f64, f64) {
+    let (positive_rate, negative_rate) = polarity_base_rates();
+    let admits_positive = positive_rate * ((compound + 1.0) / 2.0).clamp(0.0, 1.0);
+    let admits_negative = negative_rate * ((1.0 - compound) / 2.0).clamp(0.0, 1.0);
+    let admitted = admits_positive + admits_negative;
+    if admitted <= 0.0 {
+        return (positive_rate, negative_rate);
+    }
+    (admits_positive / admitted, admits_negative / admitted)
 }
 
 /// Score `text` into Comprehend's four confidences plus the winning label.
@@ -1572,7 +1659,9 @@ fn open_reading_words(text: &str, share: f64) -> f64 {
 /// Each class a missed word leaves OPEN then keeps the room the DOCUMENT leaves it
 /// ([`MISSED_READING_WEIGHT`]), conceded by the reading the document supports, so such
 /// a reading is not reported as a flat impossibility, the residual members of two
-/// documents are not one shared literal, and the residual members of ONE document are
+/// documents are not one shared literal, no two members of ONE document are one shared
+/// literal or an exact fraction of each other ([`open_signed_shares`]), and the
+/// residual members of ONE document are
 /// ordered by what that document itself leaves open. `MIXED` is one of them for any
 /// document: it says both polarities stand in the text at once, which one word the
 /// lexicon missed is enough to open for a text the engine read as one-sided, so it
@@ -1641,7 +1730,10 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
     // The room every OPEN reading keeps ([`MISSED_READING_WEIGHT`]), counted in the
     // document's own words and conceded by the reading that material supports, so the
     // four still sum to 1. A signed reading is open over the words the engine placed no
-    // polarity on, as far as the net polarity it measured admits that direction;
+    // polarity on, divided between the two directions by what the document itself
+    // leaves each one ([`open_signed_shares`]) rather than by one scalar read off the
+    // net polarity, which hands the two readings a single value for every document the
+    // engine measured no net polarity in;
     // `NEUTRAL` is open over the words it read as polar, which it could have over-read;
     // `MIXED` is open over the same material at once — it is the reading that both
     // polarities stand in the text, which one word the lexicon missed is enough to open
@@ -1649,16 +1741,20 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
     // material that leaves the positive reading open times the share that leaves the
     // negative one open, a room on the scale the other three are counted on and
     // strictly below either signed one. No member is reported as a flat impossibility.
-    let lean = ((reading.compound + 1.0) / 2.0).clamp(0.0, 1.0);
-    let unread = open_reading_words(text, (1.0 - signed).clamp(0.0, 1.0));
+    let (open_positive_share, open_negative_share) = open_signed_shares(reading.compound);
+    // The characters the document is written with, which is what the material leaving
+    // a reading open is counted in: built once per scored text and read once per
+    // reading.
+    let document = Characters::of(text);
+    let unread = open_reading_words(&document, text, (1.0 - signed).clamp(0.0, 1.0));
     let mut confidences = [positive, negative, neutral, mixed];
-    let open_positive = MISSED_READING_WEIGHT * unread * lean;
-    let open_negative = MISSED_READING_WEIGHT * unread * (1.0 - lean);
+    let open_positive = MISSED_READING_WEIGHT * unread * open_positive_share;
+    let open_negative = MISSED_READING_WEIGHT * unread * open_negative_share;
     let floors = [
         open_positive,
         open_negative,
-        MISSED_READING_WEIGHT * open_reading_words(text, signed.clamp(0.0, 1.0)),
-        MISSED_READING_WEIGHT * unread * lean * (1.0 - lean),
+        MISSED_READING_WEIGHT * open_reading_words(&document, text, signed.clamp(0.0, 1.0)),
+        MISSED_READING_WEIGHT * unread * open_positive_share * open_negative_share,
     ];
     // The supported reading is the arg-max, taken as the LAST of equal readings
     // because `ranked_labels` resolves a tie to the FIRST of them: the concession

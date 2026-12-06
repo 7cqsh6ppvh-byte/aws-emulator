@@ -94,8 +94,9 @@ use lingua::{Language, LanguageDetector, LanguageDetectorBuilder};
 // reading's share of everything the evidence leaves open, weighed against the reading
 // no evidence closes off. The identification engine's own values are what this
 // operation weighs there, so a language score and an entity score are read off the
-// same scale.
-use super::detect_entities::Reading;
+// same scale — and the material each one rests on is counted the same way, in what
+// those characters NARROW in the material they were read in.
+use super::detect_entities::{Characters, Reading};
 
 /// Comprehend's `LanguageCode` values (`super::types::LANGUAGE_CODE_VALUES`) paired
 /// with the language the identification engine recognises for each.
@@ -213,7 +214,7 @@ fn detector() -> &'static LanguageDetector {
 const SCORE_CONTRAST_EXPONENT: i32 = 2;
 
 /// How much evidence the identification was made from: the LETTERS of the sample the
-/// engine read.
+/// engine read, counted in what they NARROW in that material.
 ///
 /// The material an identification RESTS ON, which is what the modelled `Score` — "the
 /// level of confidence that Amazon Comprehend has in the accuracy of the detection" —
@@ -224,8 +225,26 @@ const SCORE_CONTRAST_EXPONENT: i32 = 2;
 /// language the document is in, so the engine's letter models read no language in one.
 /// Counting them as material would report a document padded with figures as a more
 /// certain identification than the same sentence without them.
+///
+/// The letters are counted in what they narrow ([`Characters::information_in`]), the
+/// way every scorer of this service counts the material a reading rests on, and
+/// against the sample's own LETTERS rather than against the whole document — so a run
+/// of figures beside a sentence still changes nothing about the material the
+/// identification was made from, while two documents writing the same NUMBER of
+/// letters are separated by the letters they wrote: counting how many there are
+/// instead quantises every identification onto the multiples of one letter's weight,
+/// where two unrelated documents of one length land on one identical confidence.
 fn identification_evidence(sample: &str) -> f64 {
-    sample.chars().filter(|c| c.is_alphabetic()).count() as f64
+    let words: Vec<&str> = sample
+        .split(|character: char| !character.is_alphabetic())
+        .filter(|run| !run.is_empty())
+        .collect();
+    let letters: String = words.concat();
+    let material = Characters::of(&letters);
+    words
+        .iter()
+        .map(|word| material.information_in(word))
+        .sum()
 }
 
 /// The weight of the reading in which the document is written in a language the
