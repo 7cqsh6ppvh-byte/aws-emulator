@@ -64,9 +64,14 @@ const STAGE: &str = "live";
 const ROUTE_KEY: &str = "whoami";
 
 /// The IAM user, its long-term access key id, and the role whose session the rows present.
+///
+/// `pub(crate)` where the sibling suite that drives the HTTP plane's own `AWS_IAM` route reads
+/// them (`http_api_iam_route_caller_identity`): both planes resolve a presented credential
+/// through one reading, so they present the SAME seeded principals rather than seeding a
+/// second set.
 const USER_NAME: &str = "socket-caller";
-const USER_ID: &str = "AIDAEXAMPLESOCKETUSER";
-const USER_KEY_ID: &str = "AKIAEXAMPLESOCKETKEY";
+pub(crate) const USER_ID: &str = "AIDAEXAMPLESOCKETUSER";
+pub(crate) const USER_KEY_ID: &str = "AKIAEXAMPLESOCKETKEY";
 const ROLE_NAME: &str = "socket-role";
 const SESSION_NAME: &str = "socket-session";
 pub(crate) const SESSION_KEY_ID: &str = "ASIAEXAMPLESOCKETKEY";
@@ -79,7 +84,7 @@ const INVOKE_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"A
 
 /// An access key id of the shape AWS mints long-term credentials under that neither store
 /// holds a record for, which is the account's own published credential.
-const UNHELD_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
+pub(crate) const UNHELD_KEY_ID: &str = "AKIAIOSFODNN7EXAMPLE";
 
 /// How long the seeded session lasts: an hour, the token service's own default. No row
 /// asserts on it.
@@ -120,7 +125,7 @@ fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
 }
 
 /// The ARN the account holds the IAM user under.
-fn user_arn() -> String {
+pub(crate) fn user_arn() -> String {
     format!(
         "arn:aws:iam::{}:user/{USER_NAME}",
         ::engine::emulator_account_id()
@@ -145,13 +150,13 @@ pub(crate) fn session_arn() -> String {
 }
 
 /// The session's own principal identifier, "<RoleId>:<RoleSessionName>".
-fn session_user_id() -> String {
+pub(crate) fn session_user_id() -> String {
     format!("{}:{SESSION_NAME}", sts::role_id(&role_arn()))
 }
 
 /// Record the IAM user [`USER_KEY_ID`] belongs to, the way `iam:CreateUser` and
 /// `iam:CreateAccessKey` record one.
-fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
     let minted = ::aws_smithy_types::DateTime::from_secs(0);
     let store = iam::service_state(&**engine).expect("the IAM store");
     let mut store = store.lock();

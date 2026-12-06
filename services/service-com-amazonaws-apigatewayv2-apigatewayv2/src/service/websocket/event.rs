@@ -126,25 +126,12 @@ pub struct Connection {
 /// WHO a connection's calls are made as: the principal the credential the opening handshake
 /// presented speaks for, as `requestContext.identity` reports it.
 ///
-/// `$context.identity.userArn` is "the Amazon Resource Name (ARN) of the effective user
-/// identified after authentication", `identity.accountId` "the AWS account ID associated with
-/// the request", `identity.caller` "the principal identifier of the caller that signed the
-/// request", `identity.user` "the principal identifier of the user that will be invoking the
-/// API" and `identity.accessKey` "the AWS access key associated with the request" (API
-/// Gateway, `$context` variables) — so each member here is read off the credential presented
-/// and the principal it resolved to, and none is invented.
-#[derive(Debug, Clone)]
-pub struct CallerIdentity {
-    /// The ARN of the principal that signed: an assumed-role session's own ARN for a
-    /// temporary credential, the IAM user's for a long-term key.
-    pub user_arn: String,
-    /// The account that principal belongs to.
-    pub account_id: String,
-    /// The principal's own identifier, which `caller` and `user` both report.
-    pub principal_id: String,
-    /// The access key id the handshake was signed with.
-    pub access_key: String,
-}
+/// This service's ONE shape for the caller a credential names
+/// ([`proxy_event::CallerIdentity`], whose own docs state where each member comes from),
+/// re-exported here because a WEBSOCKET connection reports it per connection while the HTTP
+/// plane's `AWS_IAM` route reports it per invoke — one credential, one caller, whichever plane
+/// read it.
+pub use proxy_event::CallerIdentity;
 
 impl Connection {
     /// The host the client addressed, which the event reports as `domainName`: the
@@ -194,6 +181,10 @@ impl Connection {
             authorizer_context: self.authorizer_context.clone(),
             authorizer_principal: self.authorizer_principal.clone(),
             admitted_jwt: None,
+            // A WEBSOCKET call reports the caller its connection was opened by under
+            // `requestContext.identity` ([`Connection::identity`]), which is the member this
+            // plane's own event defines for it.
+            iam_caller: None,
         }
     }
 }

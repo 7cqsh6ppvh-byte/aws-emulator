@@ -325,6 +325,7 @@ mod tests {
             authorizer_context: None,
             authorizer_principal: None,
             admitted_jwt: None,
+            iam_caller: None,
         }
     }
 

@@ -223,20 +223,11 @@ impl ServedBy {
             &self.identity,
             self.callback.clone(),
         );
-        let access_key = crate::service::invoke::sigv4_authentication::presented_access_key_id(
-            head,
-        )?;
-        let resolved = crate::service::invoke::sigv4_authentication::presented_principal(
+        crate::service::invoke::sigv4_authentication::caller_identity(
             head,
             &self.principals,
             Some(ctx.credential_store()),
-        )?;
-        Some(event::CallerIdentity {
-            user_arn: resolved.arn,
-            account_id: resolved.account,
-            principal_id: resolved.user_id,
-            access_key,
-        })
+        )
     }
 
     /// The sentence IAM refuses the invoke of `route_arn` by the principal this handshake's

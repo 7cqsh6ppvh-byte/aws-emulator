@@ -872,17 +872,11 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         .then(|| super::invoke::sigv4_authentication::parts_of(req))
         .flatten()
         .and_then(|parts| {
-            let resolved = super::invoke::sigv4_authentication::presented_principal(
+            super::invoke::sigv4_authentication::caller_identity(
                 &parts,
                 &super::authorization::PrincipalStores::of(engine),
                 serving.map(::smithy_server_runtime::OperationContext::credential_store),
-            )?;
-            Some(event::CallerIdentity {
-                user_arn: resolved.arn,
-                account_id: resolved.account,
-                principal_id: resolved.user_id,
-                access_key: super::invoke::sigv4_authentication::presented_access_key_id(&parts)?,
-            })
+            )
         });
     Ok(OfferedHandshake {
         connection: event::Connection {

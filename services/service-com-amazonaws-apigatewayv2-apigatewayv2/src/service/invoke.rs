@@ -1493,12 +1493,15 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
     // refused here never reaches the integration below, which is what makes an authorizer's
     // gate observable. A Lambda authorizer's own decision is the one part of it that needs
     // the backend, so it travels with the dispatch below.
-    let (authorizer, admitted_jwt) =
+    let (authorizer, admitted_jwt, iam_caller) =
         match authorization(engine, api, stage, route_record, &route, req, serving) {
         Authorization::Refused(refusal) => return Answer::Now(Box::new(refusal)),
-        Authorization::Admitted(admitted_jwt) => (None, admitted_jwt),
+        Authorization::Admitted {
+            admitted_jwt,
+            iam_caller,
+        } => (None, admitted_jwt, iam_caller),
         Authorization::DecidedByFunction(authorizer, identity) => {
-            (Some((authorizer, identity)), None)
+            (Some((authorizer, identity)), None, None)
         }
     };
     // And the payload quota, ahead of the dispatch below: a body past it is the gateway's
@@ -1516,6 +1519,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
         request_id,
         authorizer,
         admitted_jwt,
+        iam_caller,
         resolved.arrived_at,
     )))
 }
@@ -2162,10 +2166,15 @@ fn path_variable(segment: &str) -> Option<&str> {
 
 /// What the route's `AuthorizationType` decided about this request.
 enum Authorization {
-    /// The request may proceed to the integration, with what the route's authorizer reports
-    /// about the caller it admitted — the claims and scopes of an accepted JWT
-    /// ([`super::jwt::Accepted`]), and nothing for a route whose type identifies no caller.
-    Admitted(Option<jwt::Accepted>),
+    /// The request may proceed to the integration, with what the route's authorization
+    /// reports about the caller it admitted — the claims and scopes of an accepted JWT
+    /// ([`super::jwt::Accepted`]), the verified caller of a route authorized by IAM
+    /// ([`proxy_event::CallerIdentity`]), and nothing for a route whose type identifies no
+    /// caller.
+    Admitted {
+        admitted_jwt: Option<jwt::Accepted>,
+        iam_caller: Option<proxy_event::CallerIdentity>,
+    },
     /// The request is refused, with the answer the caller receives.
     Refused(RtResponse),
     /// The decision is the authorizer FUNCTION's, which is made once the store's guard is
@@ -2227,7 +2236,10 @@ fn authorization<Eng: Send + Sync + 'static>(
 ) -> Authorization {
     let authorization_type = route.authorization_type.as_str();
     if authorization_type == AUTHORIZATION_NONE {
-        return Authorization::Admitted(None);
+        return Authorization::Admitted {
+            admitted_jwt: None,
+            iam_caller: None,
+        };
     }
     if authorization_type == AUTHORIZATION_AWS_IAM {
         match sigv4_authentication::credential(req, serving) {
@@ -2264,7 +2276,26 @@ fn authorization<Eng: Send + Sync + 'static>(
                         return Authorization::Refused(forbidden());
                     }
                 }
-                return Authorization::Admitted(None);
+                // And WHO that credential speaks for, which the event this invoke's
+                // integration is handed reports as the verified caller: the one reading of
+                // that question this crate has ([`sigv4_authentication::caller_identity`]),
+                // asked only of a credential that AUTHENTICATED. `None` where no store is
+                // reachable to resolve the key id in.
+                let iam_caller = serving
+                    .and_then(|ctx| {
+                        sigv4_authentication::parts_of(req).map(|parts| (ctx, parts))
+                    })
+                    .and_then(|(ctx, parts)| {
+                        sigv4_authentication::caller_identity(
+                            &parts,
+                            &super::authorization::PrincipalStores::of(engine),
+                            Some(ctx.credential_store()),
+                        )
+                    });
+                return Authorization::Admitted {
+                    admitted_jwt: None,
+                    iam_caller,
+                };
             }
             sigv4_authentication::Credential::Absent => {
                 tracing::info!(
@@ -2397,9 +2428,10 @@ fn authorization<Eng: Send + Sync + 'static>(
     match decision {
         // The token the gate accepted is what the integration is told about the caller:
         // its claims and scopes travel with the dispatch ([`super::jwt::accepted`]).
-        jwt::Decision::Allow => {
-            Authorization::Admitted(Some(jwt::accepted(presented.as_deref())))
-        }
+        jwt::Decision::Allow => Authorization::Admitted {
+            admitted_jwt: Some(jwt::accepted(presented.as_deref())),
+            iam_caller: None,
+        },
         jwt::Decision::Unauthorized(reason) => {
             tracing::info!(
                 api_id = %api.api_id,
@@ -2473,6 +2505,7 @@ fn dispatch(
     request_id: &str,
     authorizer: Option<(Authorizer, Vec<String>)>,
     admitted_jwt: Option<jwt::Accepted>,
+    iam_caller: Option<proxy_event::CallerIdentity>,
     arrived_at: Option<&str>,
 ) -> dispatch::Dispatch {
     let integration: Option<Integration> = route
@@ -2520,6 +2553,7 @@ fn dispatch(
             authorizer_context: None,
             authorizer_principal: None,
             admitted_jwt,
+            iam_caller,
         },
         integration,
         authorizer,

@@ -298,13 +298,47 @@ pub(crate) fn presented_access_key_id(parts: &::http::request::Parts) -> Option<
 /// It is asked only of a credential that AUTHENTICATED ([`Credential::Authenticated`]): the
 /// principal a request is reported as is the one whose secret signed it, so a key id anybody
 /// could write into a field names nobody here.
-pub(crate) fn presented_principal(
+///
+/// Its one caller is [`caller_identity`], which is what the surfaces that REPORT a caller ask;
+/// the principal alone is kept separate because what an event reports about a caller is more
+/// than the principal.
+fn presented_principal(
     parts: &::http::request::Parts,
     stores: &crate::service::authorization::PrincipalStores,
     credential_store: Option<&::emulator_server::CredentialStore>,
 ) -> Option<::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state::Identity> {
     let access_key_id = presented_access_key_id(parts)?;
     stores.identity(&access_key_id, credential_store?)
+}
+
+/// WHO the credential a request presented speaks for, as an event reports the verified caller
+/// ([`super::proxy_event::CallerIdentity`]): the principal the access key id names, resolved
+/// through [`presented_principal`], beside the key id itself.
+///
+/// `None` for a request presenting no credential at all, for one whose credential resolved no
+/// principal of this emulator, and wherever no credential store is reachable to resolve the
+/// key id in.
+///
+/// The ONE reading of that question in this crate, so one credential names one caller
+/// whichever surface asked: the `AWS_IAM` route of the HTTP plane
+/// (`super::authorization`), the WEBSOCKET opening handshake served under a request context
+/// (`crate::service::websocket`), and the same handshake read off this api's own socket
+/// (`crate::service::websocket::transport`). Asked only of a credential that AUTHENTICATED:
+/// the caller a call is attributed to is the one whose secret signed it, so a key id anybody
+/// could write into a field names nobody here.
+pub(crate) fn caller_identity(
+    parts: &::http::request::Parts,
+    stores: &crate::service::authorization::PrincipalStores,
+    credential_store: Option<&::emulator_server::CredentialStore>,
+) -> Option<super::proxy_event::CallerIdentity> {
+    let access_key = presented_access_key_id(parts)?;
+    let resolved = presented_principal(parts, stores, credential_store)?;
+    Some(super::proxy_event::CallerIdentity {
+        user_arn: resolved.arn,
+        account_id: resolved.account,
+        principal_id: resolved.user_id,
+        access_key,
+    })
 }
 
 /// `req` as the request parts the emulator's own authenticator reads: the method, the URI and

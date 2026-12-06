@@ -40,18 +40,6 @@ const DEFAULT_ROUTE_KEY: &str = "$default";
 /// is application/json".
 pub const DEFAULT_CONTENT_TYPE: &str = "application/json";
 
-/// The media types whose body reaches the handler VERBATIM, as the format's
-/// `isBase64Encoded` divides them: text, and the structured types written as text. Every
-/// other media type — and a body arriving under no media type at all — is handed over
-/// base64-encoded, so the handler is given exactly the bytes the client sent whatever they
-/// are.
-const TEXT_MEDIA_TYPES: &[&str] = &[
-    "application/json",
-    "application/xml",
-    "application/javascript",
-    "application/x-javascript",
-];
-
 /// The caller a request was signed by, for a URL whose `AuthType` is `AWS_IAM`.
 #[derive(Debug, Clone)]
 pub struct CallerIdentity {
@@ -352,23 +340,16 @@ fn event_body(body: &[u8], content_type: Option<&str>) -> (String, bool) {
     )
 }
 
-/// Whether a body arriving under `content_type` travels as text: `text/*`, one of
-/// [`TEXT_MEDIA_TYPES`], or a structured syntax written as one of them (`+json`, `+xml`).
-/// A body under no media type at all is not read as text.
+/// Whether a body arriving under `content_type` travels as text, through this emulator's one
+/// catalog of the media types a JSON event carries verbatim
+/// (`::service_common::text_media_type`): the `text/*` tree, the document types it lists, and
+/// the structured syntaxes written as one of them (`+json`, `+xml`).
+///
+/// What this plane decides for itself is the body that announced NO media type at all, which
+/// is not read as text here: a function URL is reached by whatever a client sends, and a
+/// payload nothing declared is handed over as the bytes it is.
 fn textual(content_type: Option<&str>) -> bool {
-    let Some(content_type) = content_type else {
-        return false;
-    };
-    let media_type = content_type
-        .split(';')
-        .next()
-        .unwrap_or(content_type)
-        .trim()
-        .to_ascii_lowercase();
-    media_type.starts_with("text/")
-        || TEXT_MEDIA_TYPES.contains(&media_type.as_str())
-        || media_type.ends_with("+json")
-        || media_type.ends_with("+xml")
+    content_type.is_some_and(::service_common::text_media_type::carries_text)
 }
 
 /// The instant `at` in the Common Log Format `requestContext.time` carries

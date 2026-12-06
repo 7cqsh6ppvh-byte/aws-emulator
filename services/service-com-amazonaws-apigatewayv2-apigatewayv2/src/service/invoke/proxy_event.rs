@@ -36,6 +36,15 @@ use super::super::data_plane::{
 /// carried".
 const COOKIE_HEADER: &str = "cookie";
 
+/// The header a client states the media type of its body in, which is what decides whether
+/// the event carries that body as text or base64-encoded ([`ProxyRequest::encoded_body`]).
+const CONTENT_TYPE_HEADER: &str = "content-type";
+
+/// The media type a body that announced NONE is read under: `application/json`, the request
+/// media type API Gateway assumes for a payload a client stated nothing about. It is one of
+/// the text types, so such a body travels as the text it is.
+const DEFAULT_REQUEST_MEDIA_TYPE: &str = "application/json";
+
 /// How a `2.0` event's `Cookie` header is split into the list: cookie pairs are separated
 /// by `; ` (RFC 6265 §4.2.1).
 const COOKIE_SEPARATOR: char = ';';
@@ -187,24 +196,46 @@ impl ProxyRequest {
         self.header("user-agent")
     }
 
+    /// The media type the body arrived under, as the request's own `Content-Type` field
+    /// states it, or `None` for a request that stated none.
+    fn content_type(&self) -> Option<String> {
+        self.header(CONTENT_TYPE_HEADER)
+    }
+
     /// The body as the event carries it, with the flag that says how it is encoded.
     ///
     /// An event is a JSON document, and a JSON string holds TEXT, so a payload that is not
     /// text cannot be carried as itself: "isBase64Encoded — whether the body is
-    /// base64-encoded". So a body that is valid UTF-8 travels as the text it is, and one
-    /// that is not travels base64-encoded and marked — which is what makes a binary payload
-    /// reach the function unchanged, byte for byte, in both directions.
+    /// base64-encoded". WHICH of the two a body travels as is decided by the media type it
+    /// ARRIVED under — the text tree and the document types a JSON string carries as
+    /// themselves travel verbatim ([`::service_common::text_media_type::carries_text`], this
+    /// emulator's one catalog of them), and every other media type travels base64-encoded and
+    /// marked — and not by whether the bytes happen to read as text: a form-encoded or binary
+    /// payload is encoded even when every byte of it is printable, because a handler that
+    /// decodes when the flag is set has to decode exactly the payloads it would decode at AWS.
+    ///
+    /// A body under NO media type at all is carried as text: a request that states nothing
+    /// about its payload is read as the default this endpoint assumes
+    /// ([`DEFAULT_REQUEST_MEDIA_TYPE`]), which is one of the text types.
+    ///
+    /// A body that is not valid UTF-8 travels base64-encoded whatever it was announced as,
+    /// because no JSON string can carry those bytes at all — which is what makes a binary
+    /// payload reach the function unchanged, byte for byte, in both directions.
     fn encoded_body(&self) -> (Option<String>, bool) {
         if self.body.is_empty() {
             return (None, false);
         }
-        match std::str::from_utf8(&self.body) {
-            Ok(text) => (Some(text.to_string()), false),
-            Err(_) => (
-                Some(::base64::engine::general_purpose::STANDARD.encode(&self.body)),
-                true,
-            ),
+        let announced = self.content_type();
+        let media_type = announced.as_deref().unwrap_or(DEFAULT_REQUEST_MEDIA_TYPE);
+        if ::service_common::text_media_type::carries_text(media_type) {
+            if let Ok(text) = std::str::from_utf8(&self.body) {
+                return (Some(text.to_string()), false);
+            }
         }
+        (
+            Some(::base64::engine::general_purpose::STANDARD.encode(&self.body)),
+            true,
+        )
     }
 
     /// The path parameters the matched route key names, read off the request's own path.
@@ -262,6 +293,42 @@ pub struct Invocation {
     /// — carried into the event the same way, and `None` for a route no JWT authorizer
     /// fronts.
     pub admitted_jwt: Option<crate::service::jwt::Accepted>,
+    /// WHO the SigV4 credential an `AWS_IAM` route's caller presented speaks for, for a
+    /// request that route admitted — reported to the integration as the verified caller
+    /// ([`CallerIdentity`]), and `None` for every route whose `AuthorizationType` identifies
+    /// no caller by credential.
+    pub iam_caller: Option<CallerIdentity>,
+}
+
+/// WHO a request is made as: the principal the SigV4 credential it presented speaks for, as
+/// an event reports the verified caller of a route that authorizes by IAM.
+///
+/// Each member is read off the credential presented and the principal it resolved to, and
+/// none is invented: `$context.identity.userArn` is "the Amazon Resource Name (ARN) of the
+/// effective user identified after authentication", `identity.accountId` "the AWS account ID
+/// associated with the request", `identity.caller` "the principal identifier of the caller
+/// that signed the request", `identity.user` "the principal identifier of the user that will
+/// be invoking the API" and `identity.accessKey` "the AWS access key associated with the
+/// request" (API Gateway, `$context` variables) — the same five facts a `2.0` event reports
+/// under `requestContext.authorizer.iam` for an `AWS_IAM` route
+/// ([`authorizer_2_0`]).
+///
+/// ONE shape for both planes of this service, because one credential names one caller: the
+/// HTTP plane's `AWS_IAM` route reports it on the invocation above, and a WEBSOCKET
+/// connection reports the caller of the handshake that opened it
+/// (`crate::service::websocket::event::Connection::caller_identity`, which re-exports this).
+#[derive(Debug, Clone)]
+pub struct CallerIdentity {
+    /// The ARN of the principal that signed: an assumed-role session's own ARN for a
+    /// temporary credential, the IAM user's for a long-term key.
+    pub user_arn: String,
+    /// The account that principal belongs to.
+    pub account_id: String,
+    /// The principal's own identifier, which `caller`, `user`, `callerId` and `userId` all
+    /// report.
+    pub principal_id: String,
+    /// The access key id the request was signed with.
+    pub access_key: String,
 }
 
 /// `context` as the values a `$context.<member>` reference reads, keyed by the member path
@@ -404,14 +471,19 @@ fn request_context_2_0(request: &ProxyRequest, invocation: &Invocation) -> Value
 ///
 /// One member per kind of authorizer, so a handler reads the decision of the authorizer its
 /// route actually carries: "lambda — the context the Lambda authorizer returned" (the
-/// function's OWN object, carried through unchanged, whatever types its members hold), and
+/// function's OWN object, carried through unchanged, whatever types its members hold),
 /// `jwt` — the `claims` and `scopes` of the token a JWT authorizer accepted, the two members
-/// the documented `2.0` event carries for a JWT-authorized route. A route carries one
-/// authorizer, so one member is filled; a route with none reports no `authorizer` at all.
+/// the documented `2.0` event carries for a JWT-authorized route — and `iam`, which names the
+/// VERIFIED CALLER of a route authorized by IAM ([`iam_value`]). A route carries one
+/// authorization, so one member is filled; a route whose type identifies no caller reports no
+/// `authorizer` at all.
 fn authorizer_2_0(invocation: &Invocation) -> Option<Value> {
     let mut authorizer = Map::new();
     if let Some(context) = invocation.authorizer_context.clone() {
         authorizer.insert("lambda".to_string(), context);
+    }
+    if let Some(caller) = invocation.iam_caller.as_ref() {
+        authorizer.insert("iam".to_string(), iam_value(caller));
     }
     if let Some(accepted) = invocation.admitted_jwt.as_ref() {
         authorizer.insert(
@@ -423,6 +495,25 @@ fn authorizer_2_0(invocation: &Invocation) -> Option<Value> {
         );
     }
     (!authorizer.is_empty()).then_some(Value::Object(authorizer))
+}
+
+/// The `iam` of a `2.0` event's `requestContext.authorizer`: the caller whose SigV4
+/// credential the route's `AWS_IAM` authorization verified.
+///
+/// The members are the ones the documented event names for such a route — `accessKey` the key
+/// id the request was signed with, `accountId` the account the principal belongs to,
+/// `callerId` and `userId` that principal's own identifier, and `userArn` its ARN — each read
+/// off the presented credential and the principal it resolved to ([`CallerIdentity`]). A
+/// member the gateway has nothing to report for is left off, as every other member of an event
+/// is.
+fn iam_value(caller: &CallerIdentity) -> Value {
+    json!({
+        "accessKey": caller.access_key,
+        "accountId": caller.account_id,
+        "callerId": caller.principal_id,
+        "userArn": caller.user_arn,
+        "userId": caller.principal_id,
+    })
 }
 
 /// The `claims` an accepted token reports: its whole claim set, as the map of TEXT values
@@ -496,13 +587,7 @@ fn request_context_1_0(
         json!(invocation.request_id),
     );
     context.insert("httpMethod".to_string(), json!(request.method));
-    context.insert(
-        "identity".to_string(),
-        json!({
-            "sourceIp": request.source_ip(),
-            "userAgent": request.user_agent(),
-        }),
-    );
+    context.insert("identity".to_string(), identity_1_0(request, invocation));
     context.insert("path".to_string(), json!(request.raw_path));
     context.insert("protocol".to_string(), json!(REQUEST_PROTOCOL));
     context.insert("requestId".to_string(), json!(invocation.request_id));
@@ -517,6 +602,31 @@ fn request_context_1_0(
     context.insert("resourcePath".to_string(), json!(resource));
     context.insert("stage".to_string(), json!(request.stage_name));
     Value::Object(context)
+}
+
+/// The `requestContext.identity` of a `1.0` event: what the gateway knows about the caller —
+/// the address the request was read from and what the client named itself as — and, for a
+/// route authorized by IAM, the principal the verified credential speaks for.
+///
+/// The members a verified caller fills are the ones this format names for it: `accessKey`,
+/// `accountId`, `caller`, `user` and `userArn` (API Gateway, `$context` variables), which is
+/// where the `1.0` format reports what a `2.0` event reports under
+/// `requestContext.authorizer.iam` ([`iam_value`]) — the same five facts, in the member each
+/// format defines for them. A route whose `AuthorizationType` identifies no caller by
+/// credential reports the address and the agent alone, which is what a handler finds for one
+/// at AWS.
+fn identity_1_0(request: &ProxyRequest, invocation: &Invocation) -> Value {
+    let mut identity = Map::new();
+    identity.insert("sourceIp".to_string(), json!(request.source_ip()));
+    identity.insert("userAgent".to_string(), json!(request.user_agent()));
+    if let Some(caller) = invocation.iam_caller.as_ref() {
+        identity.insert("accessKey".to_string(), json!(caller.access_key));
+        identity.insert("accountId".to_string(), json!(caller.account_id));
+        identity.insert("caller".to_string(), json!(caller.principal_id));
+        identity.insert("user".to_string(), json!(caller.principal_id));
+        identity.insert("userArn".to_string(), json!(caller.user_arn));
+    }
+    Value::Object(identity)
 }
 
 /// The `requestContext.authorizer` of a `1.0` event: the authorizer's context members at
@@ -816,6 +926,7 @@ mod tests {
             authorizer_context: None,
             authorizer_principal: None,
             admitted_jwt: None,
+            iam_caller: None,
         }
     }
 
