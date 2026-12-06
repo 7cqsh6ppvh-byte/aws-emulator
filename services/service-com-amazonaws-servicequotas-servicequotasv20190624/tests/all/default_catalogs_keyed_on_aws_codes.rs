@@ -90,7 +90,7 @@ const CATALOGS: &[Catalog] = &[
     Catalog {
         service_code: "ecr",
         service_name: "Amazon Elastic Container Registry (Amazon ECR)",
-        quota_count: 22,
+        quota_count: 23,
         withdrawn: &["Repositories", "ImagesPerRepository"],
     },
     Catalog {
@@ -265,7 +265,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         service_code: "ecr",
-        quota_code: "L-241DEEBA",
+        quota_code: "L-CFEB8E8D",
         quota_name: "Repository policy length",
         value: 10_240.0,
         unit: "Bytes",
@@ -379,8 +379,8 @@ const ROWS: &[Row] = &[
         value: 3414.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The maximum throughput, in MiB/s, that can be provisioned across all of \
-                      the file systems in an account",
+        description: "The maximum total provisioned throughput for all connected clients on \
+                      an EFS file system",
         period: Some((1, "SECOND")),
         metric: Metric::None,
     },
@@ -402,15 +402,16 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-B22855CB",
-        quota_name: "Load balancers per target group",
-        value: 1.0,
+        quota_name: "Target Groups per Region",
+        value: 3000.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of load balancers one target group can be used by",
+        description: "The maximum number of target groups in this account in the current \
+                      Region",
         period: None,
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "LoadBalancersPerTargetGroup",
+            resource: "TargetGroupsPerRegion",
         },
     },
     Row {

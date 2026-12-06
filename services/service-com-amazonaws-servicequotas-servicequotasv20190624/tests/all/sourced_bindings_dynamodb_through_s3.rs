@@ -80,10 +80,7 @@ struct Row {
 /// SENTENCE no source available here states: the catalog words those rows in their service's
 /// own voice, which is a choice and not a published fact, so this suite pins the published
 /// members of such a row and asserts nothing about its wording.
-const WORDING_NOT_SOURCED: &[(&str, &str)] = &[
-    ("ebs", "L-94D7AB7D"),
-    ("s3", "L-CD1053C4"),
-];
+const WORDING_NOT_SOURCED: &[(&str, &str)] = &[("s3", "L-CD1053C4")];
 
 /// Whether this row's `Description` is a published fact this suite may pin.
 fn wording_is_sourced(row: &Row) -> bool {
@@ -201,7 +198,8 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of StartSnapshot pending snapshots per account.",
+        description: "The maximum number of pending snapshots per account that can be created \
+                      using the StartSnapshot API.",
         period: None,
         metric: None,
     },
@@ -929,7 +927,7 @@ async fn a_plane_a_sourced_binding_displaced_leaves_the_code_it_moved_off() {
         ("ecr", "Filters per lifecycle policy rule"),
         ("ecr", "Rate of DescribeImages requests"),
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
-        ("elasticfilesystem", "VPCs per file system"),
+        ("elasticfilesystem", "Security groups per mount target"),
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
         ("elasticloadbalancing", "Listeners per Network Load Balancer"),
         (

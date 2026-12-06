@@ -35,9 +35,28 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
         // migration tasks the account may hold (`L-7FD3593B`), how much replication storage
         // it may hold in total (`L-BBDCBDC8`, a size, so that row carries the unit AWS
         // measures it in rather than counting resources) and how many replication instances
-        // it may hold (`L-C2341CDC`). The sentence AWS publishes for each is not among the
-        // data available here, so none of those rows carries one.
+        // it may hold (`L-C2341CDC`, whose sentence that listing states). The sentence AWS
+        // publishes for the subnet and storage planes is not among the data available here,
+        // so neither row carries one.
         quota("Subnets per subnet group", 60.0).code("L-4182EDE9"),
+        // Three more planes of the account the recorded listing states the published name
+        // and limit of: the replication SUBNET GROUPS beside the subnets of one of them
+        // above, the instance profiles and the data providers of the migration planes. The
+        // subnet-group plane is worded in the class the four sourced account planes of this
+        // service are published in and the data-provider plane in the terse voice this
+        // service words its `Number of …` planes in (`L-1AB41EE0` and `L-DE63148C` carry
+        // the cited form of it), neither being a published sentence this catalog can cite;
+        // the instance-profile plane publishes none at all.
+        quota("Subnet groups", 60.0)
+            .code("L-27B24FAD")
+            .describe(
+                "The maximum number of subnet groups allowed in this account in the current \
+                 Region.",
+            ),
+        quota("Number of Instance Profiles", 60.0).code("L-D12045C2"),
+        quota("Number of Data Providers", 1000.0)
+            .code("L-9A47CA81")
+            .describe("Maximum number of data providers"),
         // The data migrations of ONE migration project, which AWS publishes as a hard
         // limit of the project, and the migration projects of the account below. Each
         // carries the terse sentence the recorded listing reports under its own code, the
@@ -46,11 +65,26 @@ pub(in crate::state) fn dms_quotas() -> Vec<QuotaRow> {
             .code("L-62EFB27A")
             .fixed()
             .describe("Maximum number of data migrations allowed per migration project"),
-        quota("Task count", 600.0).code("L-7FD3593B"),
+        // The MIGRATION-TASK plane of the account, worded in the class the four sourced
+        // account planes of this service are published in — the maximum of the plane allowed
+        // in this account in the current Region. The published sentence for this code is not
+        // among the data available here, so the class's wording stands in for it and is
+        // replaced the moment that sentence can be sourced.
+        quota("Task count", 600.0)
+            .code("L-7FD3593B")
+            .describe("The maximum number of tasks allowed in this account in the current Region."),
         quota("Total storage", 30_000.0)
             .code("L-BBDCBDC8")
             .unit("Gigabytes"),
-        quota("Replication instances", 60.0).code("L-C2341CDC"),
+        // The REPLICATION-INSTANCE plane of the account, with the sentence the recorded
+        // listing states under this code — the voice this service words the counted planes
+        // of an account in.
+        quota("Replication instances", 60.0)
+            .code("L-C2341CDC")
+            .describe(
+                "The maximum number of replication instances allowed in this account in the \
+                 current Region.",
+            ),
         quota("Event subscriptions", 60.0)
             .code("L-D97343A2")
             .describe("The maximum number of AWS DMS events that you can subscribe to."),

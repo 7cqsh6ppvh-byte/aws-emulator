@@ -325,22 +325,19 @@ const ROWS: &[Row] = &[
         period: None,
         metric: Metric::None,
     },
-    // The access-point deletion rate that binding displaced, on the code it vacated and with
-    // the adjustability this service publishes its rate class with.
+    // The VPC plane of ONE FILE SYSTEM, which the recorded listing states this code for:
+    // the access-point deletion rate that had answered here names no code that listing
+    // states, so it is left to the default-quota-set gap.
     Row {
         service_code: "elasticfilesystem",
         quota_code: "L-03A6A61D",
-        quota_name: "Rate of DeleteAccessPoint requests",
-        value: 5.0,
+        quota_name: "VPCs per file system",
+        value: 1.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of DeleteAccessPoint requests you can make per \
-                      second in this account in the current Region.",
-        period: Some((1, "SECOND")),
-        metric: Metric::Calls {
-            usage_service: "EFS",
-            api: "DeleteAccessPoint",
-        },
+        description: "The maximum number of VPCs allowed per file system",
+        period: None,
+        metric: Metric::None,
     },
     // The two trust-store planes of Elastic Load Balancing: the LISTS a store holds and the
     // ENTRIES those lists carry together, each capitalised in the sentence the way the
@@ -404,16 +401,15 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "elasticloadbalancing",
         quota_code: "L-A8F7060B",
-        quota_name: "Target groups per Region",
-        value: 3000.0,
+        quota_name: "Load balancers per target group",
+        value: 1.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of target groups in this account in the current \
-                      Region",
-        period: Some((5, "MINUTE")),
+        description: "The maximum number of load balancers one target group can be used by",
+        period: None,
         metric: Metric::Resources {
             usage_service: "Elastic Load Balancing",
-            resource: "TargetGroupsPerRegion",
+            resource: "LoadBalancersPerTargetGroup",
         },
     },
     Row {
@@ -686,9 +682,7 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
     const DISPLACED: &[(&str, &str, &str)] = &[
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-7D6587E6"),
-        ("elasticfilesystem", "Rate of DeleteAccessPoint requests", "L-848C634D"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
-        ("elasticloadbalancing", "Target groups per Region", "L-332EE142"),
         ("elasticloadbalancing", "Network Load Balancers per Region", "L-1A491844"),
     ];
     // The planes no source here can cite a code for: published under NO row, rather than
@@ -700,7 +694,9 @@ async fn a_plane_a_rekey_displaced_never_answers_the_code_it_left() {
         ("ecr", "Rate of DescribeImages requests"),
         ("elasticache", "Security groups per Region"),
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
+        ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
+        ("elasticloadbalancing", "Target groups per Region"),
     ];
 
     let mut catalogs: BTreeMap<&str, BTreeMap<String, Value>> = BTreeMap::new();

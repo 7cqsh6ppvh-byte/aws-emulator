@@ -317,8 +317,8 @@ fn rows() -> Vec<Row> {
             quota_name: "Condition Values per Rule",
             value: Some(5.0),
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some("The maximum number of condition values per Rule"),
             period: None,
             metric: Some(resource_count(
                 "Elastic Load Balancing",
@@ -329,10 +329,10 @@ fn rows() -> Vec<Row> {
             service_code: "elasticloadbalancing",
             quota_code: "L-A012D4E8",
             quota_name: "Condition Wildcards per Rule",
-            value: None,
+            value: Some(6.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some("The maximum number of condition wildcards per Rule"),
             period: None,
             metric: Some(resource_count(
                 "Elastic Load Balancing",

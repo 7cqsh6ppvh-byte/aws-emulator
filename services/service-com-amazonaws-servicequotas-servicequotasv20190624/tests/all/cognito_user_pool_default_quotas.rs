@@ -74,6 +74,17 @@ struct Row {
 /// counts of Amazon Cognito User Pools. Restated here so a row that silently changes its
 /// code, its value, its plane or its class fails.
 const ROWS: &[Row] = &[
+    // A category rate AWS serves for ONE USER POOL and lets an account provision a rate
+    // limit within, at the highest rate this catalog publishes for a category.
+    Row {
+        quota_code: "L-026ADBA3",
+        quota_name: "Rate of UserAuthentication requests",
+        value: 120.0,
+        adjustable: true,
+        kind: Published::CategoryRate {
+            category: "UserAuthentication",
+        },
+    },
     // A category rate AWS serves for the WHOLE ACCOUNT, which is the plane the quota's own
     // name states.
     Row {
@@ -96,13 +107,14 @@ const ROWS: &[Row] = &[
             category: "UserList",
         },
     },
-    // A category rate AWS serves for the WHOLE ACCOUNT and lets an account provision a
-    // rate limit within, at the highest rate this catalog publishes for a category.
+    // A category rate AWS serves for the WHOLE ACCOUNT and publishes as FIXED, at the
+    // highest rate this catalog publishes for an account-plane category: the operations of
+    // the category share the one quota, which is the sentence a fixed rate carries.
     Row {
         quota_code: "L-74D3DD04",
         quota_name: "Rate of ClientAuthentication requests per account",
         value: 150.0,
-        adjustable: true,
+        adjustable: false,
         kind: Published::CategoryRate {
             category: "ClientAuthentication",
         },
@@ -199,7 +211,6 @@ const ROWS: &[Row] = &[
 const UNRESOLVED_CODES: &[&str] = &[
     "UserPoolsPerAccount",
     "AppClientsPerUserPool",
-    "L-026ADBA3",
     "L-F21F8BB4",
 ];
 

@@ -65,7 +65,16 @@ fn comprehend_active_jobs(code: &str, api_name: &str, jobs: f64) -> QuotaRow {
 /// under a guessed binding (see [`crate::state::descriptive_quota_code`]).
 pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
     vec![
+        // Three more of this service's per-operation throttles the recorded listing states
+        // the published name, rate and adjustability of: the job-stop, the job-describe and
+        // the classifier-create operations. The stop operation joins the stop/delete/tag
+        // group the listing reports as not adjustable, and the listing reports the
+        // describe-job throttle the same way; the create throttle is published as the rest
+        // of the class is.
+        comprehend_throttle("L-0B530363", "StopEntitiesDetectionJob", 1.0).fixed(),
+        comprehend_throttle("L-13A0494F", "DescribeTopicsDetectionJob", 10.0).fixed(),
         comprehend_throttle("L-1F3990DA", "DetectDominantLanguage", 50.0),
+        comprehend_throttle("L-243FFDDD", "CreateDocumentClassifier", 1.0),
         comprehend_active_jobs("L-2B8ECCAB", "StartEntitiesDetectionJob", 10.0),
         // The two ACTIVE-RESOURCE counts the recorded listing of this service code states
         // the published name, value, adjustability and sentence of: the endpoints an
@@ -92,14 +101,18 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
             ),
         // The concurrent ITERATIONS of a flywheel, which the service publishes as a third
         // class of its catalog: neither a throttle nor an active-job count, so the row
-        // carries neither class's name or sentence — and the sentence AWS publishes for it
-        // is not one any source available here states, so the row carries none rather than
-        // wording authored here.
+        // carries neither class's name or sentence — it carries the sentence the recorded
+        // listing states under this code, which counts the iterations an account may run at
+        // once and, like this service's other published text, ends without a closing period.
         quota(
             "StartFlywheelIteration max concurrent flywheel iterations",
             10.0,
         )
-        .code("L-C5F124CF"),
+        .code("L-C5F124CF")
+        .describe(
+            "The maximum number of flywheel iterations that you can run concurrently per \
+             account, in the current Region",
+        ),
         comprehend_throttle("L-C7E12CA2", "StopKeyPhrasesDetectionJob", 1.0).fixed(),
         comprehend_throttle("L-C83B39C8", "ContainsPiiEntities", 25.0),
         comprehend_throttle("L-CF92EEE2", "StopTrainingEntityRecognizer", 1.0).fixed(),

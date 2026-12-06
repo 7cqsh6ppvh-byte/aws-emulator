@@ -294,7 +294,8 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "comprehend",
         "StartFlywheelIteration max concurrent flywheel iterations",
-        "",
+        "The maximum number of flywheel iterations that you can run concurrently per account, \
+         in the current Region",
     ),
     (
         "cognito-idp",

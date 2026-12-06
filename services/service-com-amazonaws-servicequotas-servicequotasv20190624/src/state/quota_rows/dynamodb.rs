@@ -158,16 +158,14 @@ pub(in crate::state) fn dynamodb_quotas() -> Vec<QuotaRow> {
             )),
         // The concurrent DATA SIZE of the incremental exports the account may have
         // running at once, published under the code the recorded listing states for it, in
-        // the terabytes it states and as adjustable. Its sentence is not among the data
-        // available here, so it is worded in the voice the other quotas of this family are
-        // published in — the limit named, then the table-export section of the guide —
-        // rather than cited, and it is replaced the moment the published one can be sourced.
+        // the terabytes it states and as adjustable. The sentence is the one that listing
+        // states under this code: it limits the SIZE of the in-flight requests, closing on
+        // the table-export section of the guide the whole family points at.
         quota("Maximum Incremental Export concurrent data size", 100.0)
             .code("L-2A593B99")
             .unit("Terabytes")
             .describe(&format!(
-                "Maximum limit on concurrent data size of in flight incremental export \
-                 requests. {}",
+                "Maximum limit on size of in flight incremental export requests. {}",
                 see_developer_guide("ServiceQuotas", "limits-table-export")
             )),
         account_provisioned("L-34F6A552", "read", "AccountProvisionedReadCapacityUnits"),

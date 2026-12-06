@@ -85,6 +85,18 @@ fn cognito_user_pool_category_rate(
 /// [`crate::state::descriptive_quota_code`]).
 pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
     vec![
+        // The USER AUTHENTICATION category, whose rate AWS serves for ONE USER POOL at 120
+        // requests per second and lets an account provision within the quota: the plane,
+        // value and adjustability the recorded listing reports under this code, so the row
+        // carries the provisionable sentence of the class, its one-second window and the
+        // category's own call count.
+        cognito_user_pool_category_rate(
+            "L-026ADBA3",
+            "UserAuthentication",
+            PER_USER_POOL,
+            120.0,
+            true,
+        ),
         // The app-client management category, whose rate AWS serves for the WHOLE ACCOUNT
         // as a fixed 15 requests per second — the plane the recorded listing reports under
         // this code, at the value and adjustability it reports for the account-plane
@@ -127,15 +139,15 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             )),
         // The CLIENT AUTHENTICATION category, whose rate AWS serves for the WHOLE ACCOUNT
         // at 150 requests per second — the plane its own name states and the value the
-        // recorded listing reports under this code. Authentication is one of the categories
-        // whose rate AWS lets an account provision within the quota, which is the
-        // adjustability the class constructor builds and the sentence it carries.
+        // recorded listing reports under this code. That listing reports the rate as NOT
+        // provisionable, so the row carries the fixed adjustability and the shared-quota
+        // sentence of the class rather than the provisionable one.
         cognito_user_pool_category_rate(
             "L-74D3DD04",
             "ClientAuthentication",
             PER_ACCOUNT,
             150.0,
-            true,
+            false,
         ),
         quota("Resource servers per user pool", 25.0)
             .code("L-7CDAF993")

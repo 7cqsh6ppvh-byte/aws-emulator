@@ -35,8 +35,11 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 ///
 /// That listing also states `L-848C634D` for the FILE-SYSTEM plane of the account, so that
 /// is the code it is published under here, with that code's published adjustability; the
-/// `DeleteAccessPoint` rate this catalog had served there takes the code that binding
-/// vacated (`L-03A6A61D`), with the adjustability of this service's rate class.
+/// `DeleteAccessPoint` rate this catalog had served there names no other code that listing
+/// states, because `L-03A6A61D` is the code it states for the VPC plane of ONE FILE SYSTEM,
+/// so that rate is left to the default-quota-set gap. `L-29770CF9` is the code it states for
+/// the TAG plane of a file system, so the mount-target security-group plane that code had
+/// carried joins the same gap.
 ///
 /// It states two further bindings this catalog had bound elsewhere: the NAME length of a
 /// file system is published under `L-207AE8E0`, in the bytes it is measured in, and the
@@ -45,10 +48,11 @@ const EFS_USAGE_SERVICE: &str = "EFS";
 /// bindings displaced name no other code that listing states, so they are left to the
 /// default-quota-set gap as well.
 ///
-/// It states two more: the PROVISIONED-THROUGHPUT plane of the account under `L-BFB6FB19`,
-/// in megabytes, and the MINIMUM WAIT between two decreases of a file system's provisioned
-/// throughput under `L-1E30FF38`, in seconds. The `DescribeFileSystems` rate and the
-/// per-Availability Zone mount-target plane those two displaced join the same gap.
+/// It states two more: the PROVISIONED-THROUGHPUT plane under `L-BFB6FB19`, in megabytes and
+/// with the sentence it states for the row, and the MINIMUM WAIT between two decreases of a
+/// file system's provisioned throughput under `L-1E30FF38`, in seconds. The
+/// `DescribeFileSystems` rate and the per-Availability Zone mount-target plane those two
+/// displaced join the same gap.
 pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // This service publishes its per-API rates as NOT adjustable — a per-second API rate is
     // a property of the service rather than a ceiling an account can have raised — so the
@@ -66,9 +70,18 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
     // this service's planes, so every one of them is worded through this one hook.
     let plane_sentence = |sentence: &str| sentence.trim_end_matches('.').to_string();
     vec![
-        // The access-point deletion rate, on the code the file-system plane below vacated
-        // and with the adjustability this service's rate class is published with.
-        rate("L-03A6A61D", "DeleteAccessPoint", 5.0),
+        // The VPC plane of one file system, published under the code and at the limit the
+        // recorded listing states for it: how many VPCs a single file system may be reached
+        // from. Its sentence is not among the data available here, so it is worded in this
+        // service's plane voice rather than cited. The `DeleteAccessPoint` rate this catalog
+        // had served here names no other code that listing states, so it is left to the
+        // default-quota-set gap.
+        quota("VPCs per file system", 1.0)
+            .code("L-03A6A61D")
+            .fixed()
+            .describe(&plane_sentence(
+                "The maximum number of VPCs allowed per file system",
+            )),
         // The throughput plane of ONE NFS client: how much a single client may drive,
         // published in megabytes over a one-second window rather than as a rate per second
         // in the unit itself, and as fixed. The recorded listing states this code for that
@@ -113,11 +126,18 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe(&plane_sentence("The maximum length of a file system name")),
-        quota("Security groups per mount target", 5.0)
+        // The TAG plane of a file system, published under the code and with the name the
+        // recorded listing states for it — `Tags`, the whole name. The limit that listing
+        // states for the row is not among the data available here, so the row carries the
+        // one the "Quotas for Amazon EFS file systems" table publishes for the plane, and
+        // its sentence is worded in this service's plane voice rather than cited. The
+        // mount-target security-group plane this catalog had served here names no other code
+        // that listing states, so it is left to the default-quota-set gap.
+        quota("Tags", 50.0)
             .code("L-29770CF9")
             .fixed()
             .describe(&plane_sentence(
-                "The maximum number of security groups per mount target.",
+                "The maximum number of tags allowed per file system",
             )),
         // The file-system operation rate, which the service publishes as a count with no
         // window of its own rather than as one of the per-API rates below, and as FIXED:
@@ -202,12 +222,11 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .describe(&plane_sentence(
                 "The maximum length that a file system symbolic link, or symlink, can be",
             )),
-        // The PROVISIONED-THROUGHPUT plane of the account, published under the code, in the
-        // megabytes and at the limit the recorded listing states for it: how much
-        // throughput all of the account's file systems may have provisioned together, over
-        // the one-second window a throughput is counted in. Its sentence is not among the
-        // data available here, so it is worded in this service's plane voice rather than
-        // cited, and the `DescribeFileSystems` rate this catalog had served here names no
+        // The PROVISIONED-THROUGHPUT plane published under `L-BFB6FB19`, in the megabytes
+        // and at the limit the recorded listing states for it, over the one-second window a
+        // throughput is counted in, with the sentence that listing states under the code:
+        // the throughput all of a file system's connected clients may have provisioned
+        // together. The `DescribeFileSystems` rate this catalog had served here names no
         // other code that listing states, so it is left to the default-quota-set gap.
         quota("Provisioned throughput", 3414.0)
             .code("L-BFB6FB19")
@@ -215,8 +234,8 @@ pub(in crate::state) fn elasticfilesystem_quotas() -> Vec<QuotaRow> {
             .fixed()
             .period(1, "SECOND")
             .describe(&plane_sentence(
-                "The maximum throughput, in MiB/s, that can be provisioned across all of the \
-                 file systems in an account",
+                "The maximum total provisioned throughput for all connected clients on an \
+                 EFS file system",
             )),
         rate("L-C8C0D2A0", "DescribeMountTargets", 100.0),
         rate("L-CDCE244F", "DescribeReplicationConfigurations", 100.0),

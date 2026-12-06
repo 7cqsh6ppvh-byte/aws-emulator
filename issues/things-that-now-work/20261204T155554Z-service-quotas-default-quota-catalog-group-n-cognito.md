@@ -1,4 +1,20 @@
 Issue-Source: trace-sweep-divergence
+Issue-Resolution: PARTIAL
+Issue-Resolution-Note: Every member of these ten catalogs that a source available in this
+ checkout states is now published under the QuotaCode AWS publishes it under. Cause 5
+ (dynamodb L-2A593B99) is closed and its fixture replays green. Causes 1-4 and 6-9 are closed
+ for the codes and members the report states facts for (cognito-idp L-026ADBA3 and
+ L-74D3DD04; comprehend L-0B530363, L-13A0494F, L-243FFDDD and L-C5F124CF.Description;
+ directconnect L-3024BDA6, L-7B428EA3, L-59AD3548.Description and L-71C3BCCF.Description; dms
+ L-27B24FAD, L-9A47CA81, L-D12045C2 and L-C2341CDC.Description; ebs L-651D1834, L-9CF3C2EB,
+ L-1D4D9345, L-C125AE42.Value and L-94D7AB7D.Description; ecr L-241DEEBA, L-CB63E564 and
+ L-CFEB8E8D; elasticfilesystem L-03A6A61D, L-29770CF9 and L-BFB6FB19.Description;
+ elasticloadbalancing L-EBC0C08B, L-A012D4E8, L-B22855CB and L-7C45F98A) and remain OPEN for
+ the rest: the codes those fixtures report whose quota name, limit or published sentence no
+ source available here states, which would have to be invented to publish. Cause 10 (glue
+ L-2E9FB93F) is untouched for the same reason. See
+ services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_group_n_bindings.rs
+ for the rows this fix pins.
 Issue-Trace: service-quotas-catalog-list-aws-default-service-quotas-cognito-idp
 Issue-Step: task#1
 Issue-Severity: HIGH

@@ -32,7 +32,19 @@
 //!
 //! Member by member, the same: where a code's quota is sourced but one of its published
 //! members is not, the row carries the members that are sourced and keeps the one that is
-//! not, marked where it is built, rather than wording a sentence or inventing a limit here.
+//! not, marked where it is built, rather than inventing a limit here.
+//!
+//! A SENTENCE IS THE ONE MEMBER THAT HAS A THIRD OPTION, and it is the one every service's
+//! rows take. A `Description` a code's row keeps from a binding it no longer holds is the
+//! sentence of ANOTHER quota, which is the fault this file exists to avoid, and a row that
+//! publishes none at all makes a quota AWS describes look undescribed. So where a row's quota
+//! is sourced but the sentence AWS publishes under its code is not, the row carries the
+//! sentence of its own CLASS as the service words that class — the form the same service's
+//! SOURCED rows of the same shape are published in, never a wording chosen for this one row —
+//! and it is marked where it is built so the class it was taken from is named beside it and
+//! the row is replaced the moment its own sentence can be sourced. Such a sentence is a choice
+//! of this catalog rather than a published fact, so the suites that pin these rows pin every
+//! other member and assert nothing about it.
 //!
 //! A ROW WHOSE QUOTA IS SOURCED BUT WHOSE LIMIT IS NOT has nothing to keep, and `Value` is
 //! not an optional member a row may leave out: a quota that exists in AWS cannot be

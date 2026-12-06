@@ -150,12 +150,26 @@ const ROWS: &[Row] = &[
         period: None,
         metric: Metric::None,
     },
-    // The storage plane that binding displaced, on the code it vacated.
+    // The storage plane that binding displaced, now published under `L-9CF3C2EB`, the code
+    // the recorded listing states for it; the Cold HDD (sc1) storage plane THAT binding
+    // displaced is what `L-8D977E7E` carries, a code whose own quota no source names.
     Row {
         service_code: "ebs",
         quota_code: "L-8D977E7E",
+        quota_name: "Storage for Cold HDD (sc1) volumes, in TiB",
+        value: 50.0,
+        unit: "None",
+        adjustable: true,
+        description: "The maximum aggregated amount of storage, in TiB, that can be provisioned \
+                      across Cold HDD (sc1) volumes in this Region.",
+        period: None,
+        metric: Metric::None,
+    },
+    Row {
+        service_code: "ebs",
+        quota_code: "L-9CF3C2EB",
         quota_name: "Storage for Magnetic (standard) volumes, in TiB",
-        value: 20.0,
+        value: 50.0,
         unit: "None",
         adjustable: true,
         description: "The maximum aggregated amount of storage, in TiB, that can be provisioned \
@@ -208,7 +222,7 @@ const ROWS: &[Row] = &[
         service_code: "ebs",
         quota_code: "L-C125AE42",
         quota_name: "GetSnapshotBlock requests per account",
-        value: 1000.0,
+        value: 5000.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of GetSnapshotBlock requests allowed per account.",
@@ -772,7 +786,7 @@ async fn a_rows_family_carries_its_services_wording_on_every_row() {
     for (family, wanted) in [
         ("ebs capacity", 7),
         ("ebs modifications", 3),
-        ("ecr rates", 13),
+        ("ecr rates", 12),
         ("efs planes", 10),
         ("eks specified-at", 2),
         ("elb planes", 25),
@@ -797,13 +811,17 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
     // code of its own, or none, and the code it left answers the quota that took it.
     const DISPLACED: &[(&str, &str, &str)] = &[
         ("ebs", "Storage for Magnetic (standard) volumes, in TiB", "L-9A0E0F82"),
+        ("ebs", "Storage for Cold HDD (sc1) volumes, in TiB", "L-9CF3C2EB"),
         ("ecr", "Rate of GetDownloadUrlForLayer requests", "L-AD52DFB2"),
         ("ecr", "Rate of BatchGetImage requests", "L-95B28F8D"),
+        ("ecr", "Repository policy length", "L-241DEEBA"),
         ("elasticache", "Nodes per cluster (Memcached)", "L-3F15A733"),
         ("elasticfilesystem", "File systems per account", "L-03A6A61D"),
+        ("elasticfilesystem", "VPCs per file system", "L-207AE8E0"),
         ("elasticloadbalancing", "Listeners per Gateway Load Balancer", "L-52964454"),
         ("elasticloadbalancing", "Network Load Balancers per Region", "L-1A491844"),
-        ("elasticloadbalancing", "Target groups per Region", "L-332EE142"),
+        ("elasticloadbalancing", "Target Groups per Region", "L-A8F7060B"),
+        ("elasticloadbalancing", "Load balancers per target group", "L-B22855CB"),
     ];
     // The planes this catalog can cite no code for at all: published under NO row, rather
     // than under a neighbour's code.
@@ -821,16 +839,25 @@ async fn a_displaced_plane_never_answers_the_code_it_moved_off() {
         ("ebs", "Rate of CompleteSnapshot requests"),
         ("ebs", "Rate of DescribeVolumes requests"),
         ("ebs", "Rate of LockSnapshot requests"),
+        ("ebs", "Rate of DetachVolume requests"),
+        ("ebs", "Rate of CreateVolume requests"),
         ("ecr", "Filters per lifecycle policy rule"),
         ("ecr", "Rate of DescribeImages requests"),
+        ("ecr", "Rate of ListImages requests"),
         ("elasticache", "Manual backups per Region"),
         ("elasticache", "Security groups per Region"),
         ("elasticache", "Shards per cluster (cluster mode enabled)"),
         ("elasticfilesystem", "Total provisioned throughput per Region"),
         ("elasticfilesystem", "Rate of DescribeAccessPoints requests"),
         ("elasticfilesystem", "Rate of CreateMountTarget requests"),
-        ("elasticfilesystem", "VPCs per file system"),
+        ("elasticfilesystem", "Rate of DeleteAccessPoint requests"),
+        ("elasticfilesystem", "Security groups per mount target"),
         ("elasticloadbalancing", "Subnets per Availability Zone per load balancer"),
+        (
+            "elasticloadbalancing",
+            "Target groups per action per Application Load Balancer",
+        ),
+        ("elasticloadbalancing", "Target groups per Region"),
         ("elasticloadbalancing", "Condition wildcards per rule"),
         ("elasticloadbalancing", "Listeners per Network Load Balancer"),
         (

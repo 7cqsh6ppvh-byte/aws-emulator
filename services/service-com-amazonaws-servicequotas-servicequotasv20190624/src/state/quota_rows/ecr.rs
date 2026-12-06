@@ -124,11 +124,19 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
              image manifest. If you request a quota increase for this API, review your \
              GetDownloadUrlForLayer usage as well.",
         ),
-        quota("Repository policy length", 10_240.0)
+        // The FILTER plane of one rule of a registry's replication configuration, published
+        // under the code, at the limit and in the unit the recorded listing states for it,
+        // with that code's published adjustability. Its sentence is not among the data
+        // available here, so it is worded in the voice this service words a counted plane
+        // with rather than cited. The repository-policy LENGTH plane this catalog had served
+        // here is carried by `L-CFEB8E8D` below, a code that listing states in this catalog
+        // whose own quota no source available here names.
+        quota("Filters per rule in a replication configuration", 100.0)
             .code("L-241DEEBA")
-            .unit("Bytes")
             .fixed()
-            .describe("The maximum length, in bytes, of one repository's policy document."),
+            .describe(
+                "The maximum number of filters per rule in a replication configuration.",
+            ),
         quota("Layer parts per image layer", 10_000.0)
             .code("L-24725E9A")
             .fixed()
@@ -212,7 +220,31 @@ pub(in crate::state) fn ecr_quotas() -> Vec<QuotaRow> {
              if it has been uploaded before. If it has been uploaded, then the image layer \
              is skipped.",
         ),
-        rate("L-CB63E564", "ListImages", 100.0).fixed(),
+        // The IMAGE-SCAN rate of the registry, published under the code and at the limit the
+        // recorded listing states for it: a rate of the scans themselves rather than of an
+        // API, so the row carries the one-second window its name states but no operation's
+        // call count. Its sentence is not among the data available here, so it is worded in
+        // the per-second voice this service words its rates in rather than cited. The
+        // `ListImages` rate this catalog had served here names no other code that listing
+        // states, so it is left to the default-quota-set gap.
+        quota("Rate of image scans", 1.0)
+            .code("L-CB63E564")
+            .fixed()
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of image scans that you can make per second in the \
+                 current Region.",
+            ),
+        // The quota this code publishes is one no source available here names, so the row
+        // carries the plane the sourced `L-241DEEBA` binding above displaced: the length of
+        // one repository's policy document, in the bytes it is measured in. It is not a claim
+        // that AWS publishes that plane under this code — see the module header — and it is
+        // replaced the moment this code's own quota can be sourced.
+        quota("Repository policy length", 10_240.0)
+            .code("L-CFEB8E8D")
+            .unit("Bytes")
+            .fixed()
+            .describe("The maximum length, in bytes, of one repository's policy document."),
         // The quota this code publishes is one no source available here names, so the row
         // carries the plane a sourced binding above displaced: the image plane of a
         // repository. It is not a claim that AWS publishes that plane under this code — see
