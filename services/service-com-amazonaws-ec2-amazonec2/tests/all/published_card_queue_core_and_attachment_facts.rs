@@ -78,9 +78,9 @@ async fn an_interface_is_given_the_ena_queues_its_type_publishes() {
         // The fifth generation Intel compute ladder, including the size that IS the host.
         ("c5.large", Some(8)),
         ("c5.metal", Some(8)),
-        // The general purpose family of that same host is given FEWER queues at its narrow
-        // sizes, which is why the count is a published figure rather than one per host.
-        ("m5.large", Some(2)),
+        // The general purpose family of that same host publishes the same count, the adapter
+        // handing an interface its queues whatever the size's vCPUs.
+        ("m5.large", Some(8)),
         // And a type the catalog holds no published count for reports the count its adapter
         // hands an interface by default, the member being one AWS reports for every type.
         ("mac-m4.metal", Some(8)),

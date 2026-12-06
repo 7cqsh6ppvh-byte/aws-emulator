@@ -662,40 +662,47 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
     // the whole host — well under the figures the Intel ladder of the same generation reaches,
     // and with the baseline and the maximum EQUAL from the `4xlarge` up. Its EBS volumes come
     // out of the pool shared with its interfaces and publish 27 attachments at every size, and
-    // its published network column is one figure for the whole ladder up to the `8xlarge` and
-    // the size's own share of the host above it. The family is NOT offered on a Dedicated Host.
+    // its published network figures are the family's own: the five sizes below the `12xlarge`
+    // sustain the ladder's baseline and burst to 10 Gigabit, and from the `12xlarge` up the
+    // figure is DEDICATED, so each of those sizes reports it as the bandwidth it sustains and
+    // the bandwidth it reaches alike. Each of its interfaces is given the eight ENA queues its
+    // adapter carries, whatever the size. The family is NOT offered on a Dedicated Host.
     // The cores of an EPYC are configured two at a time, so the published core counts of a size
     // are the even ones — from two up to the `4xlarge`, then from the quarter of its cores each
     // wider size publishes as its smallest configuration (four at the `8xlarge`, eight at the
     // `16xlarge`) — except the `12xlarge`, which publishes the multiples of that quarter alone,
-    // and the size that holds the whole host, which takes its cores all at once and so publishes
-    // the one count its default is. The `xlarge`, with two cores, publishes the one count two.
+    // and the size that holds the whole host, which publishes the counts its four compute
+    // complexes are offered in. The `xlarge`, with two cores, publishes the one count two.
     PublishedInstanceTypeFacts::of("m5a.large")
         .cores_in_steps_of(2)
         .ebs(650, 3_600, 2_880, 16_000)
         .ebs_attachments(27)
-        .network("Up to 10 Gigabit")
+        .network_bandwidth(0.75, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.xlarge")
         .cores_in_steps_of(2)
         .ebs(1_085, 6_000, 2_880, 16_000)
         .ebs_attachments(27)
-        .network("Up to 10 Gigabit")
+        .network_bandwidth(1.25, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.2xlarge")
         .cores_in_steps_of(2)
         .ebs(1_580, 8_333, 2_880, 16_000)
         .ebs_attachments(27)
-        .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.4xlarge")
         .cores_in_steps_of(2)
         .ebs(2_880, 16_000, 2_880, 16_000)
         .ebs_attachments(27)
-        .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.8xlarge")
@@ -703,14 +710,16 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .cores_from(4)
         .ebs(4_750, 20_000, 4_750, 20_000)
         .ebs_attachments(27)
-        .network("Up to 10 Gigabit")
+        .network_bandwidth(7.5, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.12xlarge")
         .cores_in_steps_of(6)
         .ebs(6_780, 30_000, 6_780, 30_000)
         .ebs_attachments(27)
-        .network("10 Gigabit")
+        .network_bandwidth(10.0, 10.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.16xlarge")
@@ -718,14 +727,19 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .cores_from(8)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .ebs_attachments(27)
-        .network("12 Gigabit")
+        .network_bandwidth(12.0, 12.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     PublishedInstanceTypeFacts::of("m5a.24xlarge")
-        .cores_all_at_once()
+        // The size that holds the whole host publishes the core counts its four compute
+        // complexes are offered in rather than every even count: one complex's cores, the
+        // halfway configuration above it, two complexes, three and all four.
+        .valid_cores(&[12, 18, 24, 36, 48])
         .ebs(13_750, 60_000, 13_750, 60_000)
         .ebs_attachments(27)
-        .network("20 Gigabit")
+        .network_bandwidth(20.0, 20.0)
+        .ena_queues(FIRST_EPYC_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 2.5)
         .dedicated_hosts(false),
     // M6a — general purpose on a 3rd generation AMD EPYC (7R13, Milan) at a sustained 3.6 GHz,

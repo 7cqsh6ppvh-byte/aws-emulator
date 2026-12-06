@@ -83,10 +83,10 @@ fn published_cards() -> Vec<PublishedCard> {
         row("r5a.16xlarge", 12.0, 12.0, "12 Gigabit", 8),
         row("r5a.24xlarge", 20.0, 20.0, "20 Gigabit", 8),
         // The general purpose ladder of the same Intel host, with and without local devices:
-        // one family's narrow sizes are given FEWER queues than the eight its adapter
-        // carries, which is why the queue count is a published figure rather than a constant.
-        row("m5.large", 0.75, 10.0, "Up to 10 Gigabit", 2),
-        row("m5.xlarge", 1.25, 10.0, "Up to 10 Gigabit", 4),
+        // one adapter, so one queue count at every size of a ladder whose vCPUs go from two to
+        // ninety-six.
+        row("m5.large", 0.75, 10.0, "Up to 10 Gigabit", 8),
+        row("m5.xlarge", 1.25, 10.0, "Up to 10 Gigabit", 8),
         row("m5.8xlarge", 10.0, 10.0, "10 Gigabit", 8),
         row("m5.24xlarge", 25.0, 25.0, "25 Gigabit", 8),
         row("m5d.large", 0.75, 10.0, "Up to 10 Gigabit", 8),
@@ -225,8 +225,8 @@ async fn two_families_at_one_size_publish_different_cards() {
         ("c5.24xlarge", "r5a.24xlarge"),
         // 32 vCPUs each: one sustains a dedicated 10, the other 7.5 and bursts above it.
         ("m5.8xlarge", "r5a.8xlarge"),
-        // 2 vCPUs each: one sustains 0.75 of a 25 Gigabit host with two queues per interface,
-        // the other 2.1 of a 100 Gigabit one with eight.
+        // 2 vCPUs each: one sustains 0.75 of a 25 Gigabit host, the other 2.1 of a 100
+        // Gigabit one.
         ("m5.large", "m5n.large"),
     ] {
         let case = format!("{left} beside {right}");

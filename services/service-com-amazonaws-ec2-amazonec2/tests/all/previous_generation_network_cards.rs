@@ -143,9 +143,9 @@ async fn an_interface_reports_the_queues_its_adapter_gives_it() {
         ("c3.8xlarge", "unsupported", Some(8)),
         ("m3.xlarge", "unsupported", Some(1)),
         ("t2.small", "unsupported", Some(1)),
-        // An ENA type whose published queue count the catalog holds, and one whose count comes
-        // from the family's own adapter row instead.
-        ("m5.large", "required", Some(2)),
+        // Two ENA types whose published queue count the catalog holds, each the count of its
+        // own family's adapter.
+        ("m5.large", "required", Some(8)),
         ("a1.large", "required", Some(8)),
     ];
 

@@ -38,54 +38,161 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // ladder's EBS figures of HALF their width — the `8xlarge`'s 5,000 Mbps and 20,000 IOPS
     // are the figures that ladder's `4xlarge` row publishes — and each size can burst to twice
     // its own sustained figure, never below the 10,000 Mbps and 40,000 IOPS every size of the
-    // ladder reaches. Its volumes are attached to EBS hardware of the type's own — a limit of
-    // 32 volumes of the `dedicated` kind at every size, rather than one shared with its
+    // ladder reaches. Its two smallest sizes publish the 315 and 630 Mbps rows of the table
+    // rather than the 312.5 and 625 that line would give them, and the IOPS beside each of those
+    // baselines is the figure the published table carries at THAT bandwidth whatever size holds
+    // it: 2,500 and 3,600. Its volumes are attached to EBS hardware of the type's own — a limit
+    // of 32 volumes of the `dedicated` kind at every size, rather than one shared with its
     // interfaces and devices. Its network and EBS bandwidth can be weighted towards either
     // side, so every size publishes the weightings a launch may ask for; its connection
     // tracking holds an established TCP connection for the 350 s of this hardware generation;
     // and the family is NOT offered on a Dedicated Host.
+    //
+    // What the `flex` changes is what the size is GUARANTEED: the interfaces it attaches and the
+    // addresses each of them takes are its full-share sibling's on the same host, while the
+    // bandwidth it sustains, the ENA queues one of its interfaces is given and the queues its
+    // card holds are HALF that sibling's — the ceiling it bursts to being that sibling's own
+    // figure, so every row reads "Up to". Because the share is not a fixed allocation, the
+    // family is offered neither a Dedicated Host nor a cluster placement group, and neither ENA
+    // Express — whose transport needs dedicated network bandwidth — nor Nitro Enclaves nor an
+    // interface attachment from a secondary network, of which no private address at all is
+    // available; the packets of a session cannot be copied under its guest.
     PublishedInstanceTypeFacts::of("c8i-flex.large")
-        .ebs(325, 1_800, 10_000, 40_000)
+        .ebs(315, 2_500, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(0.468, 12.5)
+        .ipv4_per_interface(20)
+        .ena_queues(FLEX_NARROWEST_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(3, 1)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.xlarge")
-        .ebs(650, 3_600, 10_000, 40_000)
+        .ebs(630, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(0.937, 12.5)
+        .ipv4_per_interface(30)
+        .ena_queues(FLEX_SECOND_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(8, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.2xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(1.875, 15.0)
+        .ipv4_per_interface(30)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.4xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(3.75, 15.0)
+        .ipv4_per_interface(50)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.8xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(7.5, 15.0)
+        .interfaces(10)
+        .ipv4_per_interface(50)
+        .ena_queues(FLEX_ENA_QUEUES_PER_INTERFACE)
+        .ena_queue_limits(64, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.12xlarge")
         .ebs(7_500, 30_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(11.25, 22.5)
+        .interfaces(12)
+        .ipv4_per_interface(50)
+        .ena_queues(EIGHTH_GENERATION_FLEX_WIDE_ENA_QUEUES)
+        .ena_queue_limits(96, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.16xlarge")
         .ebs(10_000, 40_000, 20_000, 80_000)
         .dedicated_ebs_attachments(32)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
-        .dedicated_hosts(false),
+        .network_bandwidth(15.0, 30.0)
+        .interfaces(16)
+        .ipv4_per_interface(64)
+        .ena_queues(EIGHTH_GENERATION_FLEX_WIDE_ENA_QUEUES)
+        .ena_queue_limits(128, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
+        .processor("Intel", XEON6_SUSTAINED_GHZ)
+        .processor_features(NESTED_VIRTUALIZATION_AND_METAL_COMPATIBILITY)
+        .dedicated_hosts(false)
+        .placement_strategies(PARTITION_AND_SPREAD_STRATEGIES)
+        .nitro_enclaves(false)
+        .ena_srd(false)
+        .traffic_mirroring(false)
+        .secondary_network(false)
+        .ipv4_per_secondary_interface(0),
     // M8i-flex — general purpose, flexible, on the same Intel Xeon 6 hardware as the compute
     // optimized flexible family above. Its published EBS baseline is 625 Mbps per `xlarge` of
     // width from the `2xlarge` up — 1,250, 2,500, 5,000, 7,500 and 10,000 Mbps — while its two

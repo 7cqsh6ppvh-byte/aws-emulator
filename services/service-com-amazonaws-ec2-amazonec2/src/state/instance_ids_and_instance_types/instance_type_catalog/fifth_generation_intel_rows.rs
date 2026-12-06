@@ -17,8 +17,9 @@
 //! The figures come from the family's own specification page (network bandwidth, the ENA
 //! queues one interface is given), the "Amazon EBS optimized instance types" table (the four
 //! EBS figures per size), "Instance volume limits" (the attachments the size that holds the
-//! whole host carries) and "Boot modes" (the modes a bare metal size of this generation is
-//! offered).
+//! whole host carries), the "CPU cores and threads per CPU core per instance type" table (the
+//! core counts a size publishes) and "Boot modes" (the modes a bare metal size of this
+//! generation is offered).
 
 use super::*;
 
@@ -31,10 +32,10 @@ pub(super) static FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstanc
     // burst above, up to that size's dedicated 4,750 Mbps and 18,750 IOPS, and a dedicated
     // figure per size above it, reaching 19,000 Mbps and 80,000 IOPS on the whole host. The
     // network column is the share of the host's 25 Gbps the size sustains beside the 10 Gigabit
-    // the narrower sizes burst to, and each of its interfaces is given the lesser of the size's
-    // vCPUs and the eight queues its adapter carries. The published core counts go up in
-    // twos from the `xlarge`, the largest virtualized size taking its cores all at once and the
-    // size that holds the whole host publishing every count. The
+    // the narrower sizes burst to, and each of its interfaces is given the eight queues its
+    // adapter carries, whatever the size's vCPUs. The published core counts go up in
+    // twos from the `xlarge`, the largest virtualized size publishing them from a quarter of
+    // its own and the size that holds the whole host publishing every count. The
     // family is offered on a Dedicated Host at EVERY size, the size that holds the whole host
     // included, and the family is no longer the latest generation of its family — AWS's own
     // reading of it, which the generation number in the name does not give — while IPv6 reaches
@@ -46,59 +47,61 @@ pub(super) static FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .previous_generation()
         .ebs(650, 3_600, 4_750, 18_750)
         .network_bandwidth(0.75, 10.0)
-        .ena_queues(2)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(1_150, 6_000, 4_750, 18_750)
         .network_bandwidth(1.25, 10.0)
-        .ena_queues(4)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.2xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(2_300, 12_000, 4_750, 18_750)
         .network_bandwidth(2.5, 10.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.4xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(4_750, 18_750, 4_750, 18_750)
         .network_bandwidth(5.0, 10.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.8xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(6_800, 30_000, 6_800, 30_000)
         .network_bandwidth(10.0, 10.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.12xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(9_500, 40_000, 9_500, 40_000)
         .network_bandwidth(12.0, 12.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.16xlarge")
         .previous_generation()
         .cores_in_steps_of(2)
         .ebs(13_600, 60_000, 13_600, 60_000)
         .network_bandwidth(20.0, 20.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.24xlarge")
         .previous_generation()
-        // The largest virtualized size takes its cores ALL at once, so the one count it can be
-        // configured with is its default, where every size between the `large` and it takes
-        // them two at a time and the size that holds the whole host takes any count.
-        .cores_all_at_once()
+        // The largest virtualized size publishes its core counts from a QUARTER of its own —
+        // the smallest configuration its hardware is offered with — and then two at a time like
+        // every size between the `large` and it, while the size that holds the whole host takes
+        // any count.
+        .cores_in_steps_of(2)
+        .cores_from(4)
         .ebs(19_000, 80_000, 19_000, 80_000)
         .network_bandwidth(25.0, 25.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("m5.metal")
         .previous_generation()
@@ -107,7 +110,7 @@ pub(super) static FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         // carries, and it has no hypervisor passing anything else through to draw on it.
         .ebs_attachments(31)
         .network_bandwidth(25.0, 25.0)
-        .ena_queues(8)
+        .ena_queues(M5_ENA_QUEUES_PER_INTERFACE)
         .dedicated_hosts(true)
         .auto_recovery(true)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
@@ -117,3 +120,9 @@ pub(super) static FIFTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstanc
         .traffic_mirroring(true)
         .host_features(true, false),
 ];
+
+/// The ENA queues each interface of an M5 instance is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the adapter the
+/// family's network card carries, which every size of it publishes whatever its vCPUs — the
+/// same count its compute optimized sibling on this host publishes.
+const M5_ENA_QUEUES_PER_INTERFACE: i32 = 8;

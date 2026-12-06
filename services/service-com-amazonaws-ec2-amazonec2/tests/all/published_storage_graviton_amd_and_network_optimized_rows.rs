@@ -652,10 +652,11 @@ async fn the_published_rows_of_three_more_families_are_not_a_function_of_the_siz
 
     // The core counts a caller may configure: an EPYC takes its cores two at a time, so the
     // two-core size publishes the one count two and each wider size the even counts from the
-    // smallest configuration it publishes; the Intel family publishes every count up to its
-    // default until its two widest sizes, which take them two at a time from four; a Graviton
-    // size publishes every count, each of its vCPUs being a core of its own; and a size that
-    // takes its cores all at once publishes the one count its default is.
+    // smallest configuration it publishes, while the size that holds the whole host publishes
+    // the counts its four compute complexes are offered in; the Intel family publishes every
+    // count up to its default until its two widest sizes, which take them two at a time from
+    // four; a Graviton size publishes every count, each of its vCPUs being a core of its own;
+    // and a size that takes its cores all at once publishes the one count its default is.
     let even_from = |first: i64, cores: i64| -> Vec<i64> {
         (first..=cores).filter(|core| core % 2 == 0).collect()
     };
@@ -666,7 +667,7 @@ async fn the_published_rows_of_three_more_families_are_not_a_function_of_the_siz
         ("m5a.8xlarge", even_from(4, 16)),
         ("m5a.12xlarge", vec![6_i64, 12, 18, 24]),
         ("m5a.16xlarge", even_from(8, 32)),
-        ("m5a.24xlarge", vec![48_i64]),
+        ("m5a.24xlarge", vec![12_i64, 18, 24, 36, 48]),
         ("m6in.2xlarge", (1..=4).collect()),
         ("m6in.12xlarge", (1..=24).collect()),
         (

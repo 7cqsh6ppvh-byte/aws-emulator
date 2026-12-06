@@ -99,7 +99,7 @@ async fn hardware_rows_of_the_general_purpose_and_inference_families_are_publish
             ebs: (650, 3_600, 4_750, 18_750),
             ebs_attachments: 27,
             network_performance: "Up to 10 Gigabit",
-            ena_queues: 2,
+            ena_queues: 8,
             processor: ("Intel", 3.1),
         },
         Published {
@@ -502,16 +502,16 @@ async fn the_published_rows_are_not_a_function_of_the_size() {
 
     // The core counts a caller may configure: the narrowest size of each family takes its
     // cores one at a time, every size of the general purpose family between it and the largest
-    // virtualized one two at a time, and the sizes that publish their default alone take them
-    // all at once — while the bare metal size publishes every count. Four different lists over
-    // two ladders.
+    // virtualized one two at a time, that largest virtualized size publishing its counts from a
+    // quarter of its own, and the sizes that publish their default alone take them all at once —
+    // while the bare metal size publishes every count. Four different lists over two ladders.
     for (instance_type, expected) in [
         ("inf2.xlarge", vec![1_i64, 2]),
         ("inf2.8xlarge", vec![16]),
         ("inf2.48xlarge", vec![96]),
         ("m5.large", vec![1]),
         ("m5.4xlarge", (1..=4).map(|step| step * 2).collect()),
-        ("m5.24xlarge", vec![48]),
+        ("m5.24xlarge", (2..=24).map(|step| step * 2).collect()),
         ("m5.metal", (1..=48).collect()),
     ] {
         let case = instance_type;
