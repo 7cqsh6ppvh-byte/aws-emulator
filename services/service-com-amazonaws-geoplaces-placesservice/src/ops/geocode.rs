@@ -304,20 +304,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `Distance` is the distance from the position the caller biased towards; with
         // no bias there is no reference point, so it keeps its modeled default of 0.
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
-        let bias = match input.bias_position.as_deref() {
-            None => None,
-            Some(values) => match crate::state::check_position("BiasPosition", values) {
-                Ok(bias) => Some(bias),
-                Err(invalid) => {
-                    return Err(GeocodeErrorModeled::ValidationException(invalid).into())
-                }
-            },
-        };
-        if let Some(bias) = bias {
-            for candidate in &mut candidates {
-                candidate.distance =
-                    crate::state::distance_metres(bias, state.places[candidate.index].position);
+        // Geocode declares no filter box or circle, so the bias is the whole area
+        // it names.
+        let bias = match crate::state::check_bias_position(input.bias_position.as_deref()) {
+            Ok(bias) => bias,
+            Err(invalid) => {
+                return Err(GeocodeErrorModeled::ValidationException(invalid).into())
             }
+        };
+        if let Err(invalid) = state.apply_search_area(
+            &mut candidates,
+            crate::state::SearchArea {
+                bias_position: bias,
+                ..crate::state::SearchArea::default()
+            },
+        ) {
+            return Err(GeocodeErrorModeled::ValidationException(invalid).into());
         }
 
         state.order_by_relevance(&mut candidates);

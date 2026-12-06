@@ -31,9 +31,9 @@ use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    AccessPoint, Address, BusinessChain, Category, ContactDetails, Contacts, Country, FoodType,
-    Highlight, OpeningHours, Region, StreetComponents, SubRegion, TimeZone, ValidationException,
-    ValidationExceptionField,
+    AccessPoint, Address, BusinessChain, Category, ContactDetails, Contacts, Country, FilterCircle,
+    FoodType, Highlight, OpeningHours, Region, StreetComponents, SubRegion, TimeZone,
+    ValidationException, ValidationExceptionField,
 };
 mod naming;
 pub use naming::*;
@@ -447,6 +447,53 @@ pub fn check_position(member: &str, values: &[f64]) -> Result<[f64; 2], Validati
 /// request is refused with.
 pub fn check_bounding_box(member: &str, values: &[f64]) -> Result<[f64; 4], ValidationException> {
     bounding_box(values).ok_or_else(|| coordinate_exception(member, values.len(), 4))
+}
+
+// ---------------------------------------------------------------------------
+// The area a request names
+// ---------------------------------------------------------------------------
+
+/// The MODEL's spelling of the member a bias position arrives on, which is how a
+/// refusal about it names it.
+const BIAS_POSITION_MEMBER: &str = "BiasPosition";
+
+/// The model's path to the filter member a bounding box arrives on.
+const BOUNDING_BOX_MEMBER: &str = "Filter.BoundingBox";
+
+/// The model's path to the filter member a search circle's centre arrives on.
+const CIRCLE_CENTER_MEMBER: &str = "Filter.Circle.Center";
+
+/// The `[longitude, latitude]` a request biased its results towards, `None` when
+/// it named no bias, or the `ValidationException` the request is refused with when
+/// what it named is no position.
+///
+/// A bias that is not a WGS 84 two-element position is refused, not ignored: see
+/// [`check_position`], the one coordinate contract every caller-supplied
+/// coordinate is held to. Shared by every operation that declares `BiasPosition`.
+pub fn check_bias_position(
+    values: Option<&[f64]>,
+) -> Result<Option<[f64; 2]>, ValidationException> {
+    match values {
+        None => Ok(None),
+        Some(values) => check_position(BIAS_POSITION_MEMBER, values).map(Some),
+    }
+}
+
+/// The search AREA a request named: the three alternative ways a request says
+/// WHERE — a `BiasPosition` to rank and measure from, a `Filter.BoundingBox` to
+/// stay inside, a `Filter.Circle` to stay within — as
+/// [`apply_search_area`](ComAmazonawsGeoplacesPlacesserviceState::apply_search_area)
+/// takes them. An operation that declares only some of them leaves the rest
+/// `None`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SearchArea<'a> {
+    /// The validated `BiasPosition` ([`check_bias_position`]), which the operation
+    /// resolves itself because the group's exclusivity is checked around it.
+    pub bias_position: Option<[f64; 2]>,
+    /// `Filter.BoundingBox` as the caller sent it, still to be validated.
+    pub bounding_box: Option<&'a [f64]>,
+    /// `Filter.Circle` as the caller sent it, its centre still to be validated.
+    pub circle: Option<&'a FilterCircle>,
 }
 
 // ---------------------------------------------------------------------------
@@ -3673,6 +3720,47 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
             .cmp(&left.places_covered)
             .then_with(|| left.title.cmp(&right.title))
             .then_with(|| left.place_id.cmp(&right.place_id))
+    }
+
+    /// Apply the [area](SearchArea) a request named to the candidates it matched:
+    /// keep the places inside the bounding box it named, keep the places within
+    /// the circle it named, and measure each remaining candidate's `Distance`
+    /// from the position it biased towards — or refuse the request when a
+    /// coordinate member it named carries no coordinate ([`check_bounding_box`],
+    /// [`check_position`]).
+    ///
+    /// The area members are modeled the same way wherever they appear, so every
+    /// operation that declares them applies them through here: the field path a
+    /// refusal names, the containment test, and the reference point `Distance` is
+    /// measured from are decided once for the whole service.
+    ///
+    /// `Distance` is measured from the position the caller biased towards; with no
+    /// bias there is no reference point, so a candidate keeps the distance it
+    /// already carries (the modeled default of 0, or the distance from a
+    /// `QueryPosition` the operation searched around).
+    pub fn apply_search_area(
+        &self,
+        candidates: &mut Vec<Scored>,
+        area: SearchArea<'_>,
+    ) -> Result<(), ValidationException> {
+        if let Some(values) = area.bounding_box {
+            // A box's corners are coordinates, held to the contract every other
+            // coordinate member is held to.
+            let box_ = check_bounding_box(BOUNDING_BOX_MEMBER, values)?;
+            candidates.retain(|candidate| self.places[candidate.index].within_bounding_box(box_));
+        }
+        if let Some(circle) = area.circle {
+            let center = check_position(CIRCLE_CENTER_MEMBER, &circle.center)?;
+            candidates.retain(|candidate| {
+                distance_metres(center, self.places[candidate.index].position) <= circle.radius
+            });
+        }
+        if let Some(bias) = area.bias_position {
+            for candidate in &mut *candidates {
+                candidate.distance = distance_metres(bias, self.places[candidate.index].position);
+            }
+        }
+        Ok(())
     }
 
     /// The records matched by BOTH a free-form and a structured query, scored as the

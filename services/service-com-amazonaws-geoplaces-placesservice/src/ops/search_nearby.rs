@@ -220,16 +220,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut candidates = state.nearby(query_position, input.query_radius);
 
         let filter = input.filter.as_ref();
-        if let Some(values) = filter.and_then(|filter| filter.bounding_box.as_deref()) {
-            // A box's corners are coordinates, held to the contract every other
-            // coordinate member is held to.
-            let area = match crate::state::check_bounding_box("Filter.BoundingBox", values) {
-                Ok(area) => area,
-                Err(invalid) => {
-                    return Err(SearchNearbyErrorModeled::ValidationException(invalid).into())
-                }
-            };
-            candidates.retain(|candidate| state.places[candidate.index].within_bounding_box(area));
+        // SearchNearby measures `Distance` from its own `QueryPosition` and
+        // declares neither a bias nor a filter circle, so the box is the only area
+        // member it has to apply — through the one function that applies them.
+        if let Err(invalid) = state.apply_search_area(
+            &mut candidates,
+            crate::state::SearchArea {
+                bounding_box: filter.and_then(|filter| filter.bounding_box.as_deref()),
+                ..crate::state::SearchArea::default()
+            },
+        ) {
+            return Err(SearchNearbyErrorModeled::ValidationException(invalid).into());
         }
         if let Some(filter) = filter {
             // Each inclusion list keeps only the places it names; each exclusion list

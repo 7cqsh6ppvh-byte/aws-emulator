@@ -333,14 +333,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A bias that is not a WGS 84 two-element position is refused, not ignored.
-        let bias = match input.bias_position.as_deref() {
-            None => None,
-            Some(values) => match crate::state::check_position("BiasPosition", values) {
-                Ok(bias) => Some(bias),
-                Err(invalid) => {
-                    return Err(SearchTextErrorModeled::ValidationException(invalid).into())
-                }
-            },
+        let bias = match crate::state::check_bias_position(input.bias_position.as_deref()) {
+            Ok(bias) => bias,
+            Err(invalid) => {
+                return Err(SearchTextErrorModeled::ValidationException(invalid).into())
+            }
         };
 
         let mut candidates = state.text_candidates(query_text);
@@ -350,38 +347,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             candidates.retain(|candidate| state.places[candidate.index].in_countries(countries));
         }
-        if let Some(values) = bounding_box {
-            // A box's corners are coordinates, held to the contract every other
-            // coordinate member is held to.
-            let area = match crate::state::check_bounding_box("Filter.BoundingBox", values) {
-                Ok(area) => area,
-                Err(invalid) => {
-                    return Err(SearchTextErrorModeled::ValidationException(invalid).into())
-                }
-            };
-            candidates.retain(|candidate| state.places[candidate.index].within_bounding_box(area));
-        }
-        if let Some(circle) = circle {
-            let center =
-                match crate::state::check_position("Filter.Circle.Center", &circle.center) {
-                    Ok(center) => center,
-                    Err(invalid) => {
-                        return Err(SearchTextErrorModeled::ValidationException(invalid).into())
-                    }
-                };
-            candidates.retain(|candidate| {
-                crate::state::distance_metres(center, state.places[candidate.index].position)
-                    <= circle.radius
-            });
-        }
-
-        // `Distance` is measured from the position the caller biased towards; with no
-        // bias there is no reference point, so it keeps its modeled default of 0.
-        if let Some(bias) = bias {
-            for candidate in &mut candidates {
-                candidate.distance =
-                    crate::state::distance_metres(bias, state.places[candidate.index].position);
-            }
+        // The search area the request named — the box to stay inside, the circle
+        // to stay within, and the bias `Distance` is measured from — applied the
+        // one way every operation that declares those members applies it.
+        if let Err(invalid) = state.apply_search_area(
+            &mut candidates,
+            crate::state::SearchArea {
+                bias_position: bias,
+                bounding_box,
+                circle,
+            },
+        ) {
+            return Err(SearchTextErrorModeled::ValidationException(invalid).into());
         }
         state.order_by_relevance(&mut candidates);
 
