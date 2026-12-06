@@ -64,7 +64,7 @@ const SEND_MESSAGE: &str = "sqs:SendMessage";
 /// target naming it is subject to ("Actions defined by AWS Batch", IAM Service
 /// Authorization Reference: this service publishes its tag write under its own operation
 /// name).
-const TAG_RESOURCE: &str = "batch:TagResource";
+pub(crate) const TAG_RESOURCE: &str = "batch:TagResource";
 
 /// The code AWS's authorization layer names a refusal by for a service whose invoked
 /// operation models no access error of its own — the AWS-common code, which is what a
@@ -76,7 +76,7 @@ const ACCESS_DENIED: &str = "AccessDeniedException";
 const BASE_TAG: (&str, &str) = ("owner", "the-universal-batch-suite");
 
 /// The context attribute that stands for the firing schedule's own ARN.
-const SCHEDULE_ARN_ATTRIBUTE: &str = "<aws.scheduler.schedule-arn>";
+pub(crate) const SCHEDULE_ARN_ATTRIBUTE: &str = "<aws.scheduler.schedule-arn>";
 
 /// The context attribute that stands for the occurrence's scheduled time.
 const SCHEDULED_TIME_ATTRIBUTE: &str = "<aws.scheduler.scheduled-time>";
@@ -84,7 +84,7 @@ const SCHEDULED_TIME_ATTRIBUTE: &str = "<aws.scheduler.scheduled-time>";
 /// The emulator: EventBridge Scheduler, the service a universal target's call is made to,
 /// the queue service a dead-letter message is delivered through, and IAM, on ONE engine —
 /// the shape `core/router/src/lib.rs` mounts them in.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -145,7 +145,11 @@ async fn batch(
 
 /// A scheduling policy called `name`, created carrying [`BASE_TAG`]: its ARN, which is
 /// what a universal target's request names it by.
-async fn given_scheduling_policy(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+pub(crate) async fn given_scheduling_policy(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> String {
     let (status, created) = batch(
         router,
         "POST",
@@ -169,7 +173,7 @@ async fn given_scheduling_policy(router: &MultiServiceRouter, case: &str, name: 
 
 /// The tags AWS Batch's own `ListTagsForResource` reports for `resource_arn`, as an
 /// ordered map so an assertion reads them in one stable order.
-async fn listed_tags(
+pub(crate) async fn listed_tags(
     router: &MultiServiceRouter,
     case: &str,
     resource_arn: &str,
@@ -196,7 +200,7 @@ async fn listed_tags(
 
 /// A schedule group called `name`, for the rows whose firing schedule does not live in the
 /// built-in one.
-async fn given_group(router: &MultiServiceRouter, case: &str, name: &str) {
+pub(crate) async fn given_group(router: &MultiServiceRouter, case: &str, name: &str) {
     let (status, created) =
         scheduler(router, "POST", &format!("/schedule-groups/{name}"), None).await;
     assert_eq!(
@@ -208,7 +212,7 @@ async fn given_group(router: &MultiServiceRouter, case: &str, name: &str) {
 /// The universal target every row below points at: the AWS SDK family's own name for one
 /// operation of one service, under this service's ARN namespace and with neither Region
 /// nor account.
-const UNIVERSAL_TARGET: &str = "arn:aws:scheduler:::aws-sdk:batch:tagResource";
+pub(crate) const UNIVERSAL_TARGET: &str = "arn:aws:scheduler:::aws-sdk:batch:tagResource";
 
 /// What one row's schedule is written as.
 struct Plan<'a> {
