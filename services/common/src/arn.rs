@@ -183,6 +183,78 @@ pub fn has_arn_fields(value: &str) -> bool {
     value.split(':').take(ARN_FIELDS).count() == ARN_FIELDS
 }
 
+/// What an AWS ARN parse says about a value it could not read as an ARN: the FIRST field of
+/// the form the value does not specify.
+///
+/// A service that refuses an ARN-valued member by relaying what its ARN parse complained
+/// about appends one of these to its own sentence, so the caller is told WHICH part of the
+/// form was missing rather than only that the value was unusable. The parse reads the fields
+/// left to right and stops at the first one it cannot take, which is why these are ordered
+/// and why a value that stops inside a field specifies none of it: the separator that would
+/// end it never arrives.
+///
+/// [`MALFORMED_ARN_NO_PREFIX`] is the one every value that is no ARN at all earns — it does
+/// not begin with [`ARN_PREFIX`] — and [`malformed_diagnosis`] is what chooses between them.
+pub const MALFORMED_ARN_NO_PREFIX: &str = "Malformed ARN - doesn't start with 'arn:'";
+/// See [`MALFORMED_ARN_NO_PREFIX`]: the value begins with [`ARN_PREFIX`] but names no
+/// partition — the field is empty, or the value stops inside it.
+pub const MALFORMED_ARN_NO_PARTITION: &str = "Malformed ARN - no AWS partition specified";
+/// See [`MALFORMED_ARN_NO_PREFIX`]: the value names no service (the vendor namespace that
+/// says whose resource it is).
+pub const MALFORMED_ARN_NO_SERVICE: &str = "Malformed ARN - no service specified";
+/// See [`MALFORMED_ARN_NO_PREFIX`]: the value stops before its Region field is ended. The
+/// field itself may be EMPTY — a partition-global resource is written that way — so this is
+/// about the value stopping, not about the label.
+pub const MALFORMED_ARN_NO_REGION: &str = "Malformed ARN - no AWS region partition specified";
+/// See [`MALFORMED_ARN_NO_PREFIX`]: the value stops before its account field is ended. As
+/// with the Region, the field may be empty.
+pub const MALFORMED_ARN_NO_ACCOUNT: &str = "Malformed ARN - no AWS account specified";
+/// See [`MALFORMED_ARN_NO_PREFIX`]: every field is there and the resource is empty, so the
+/// value addresses nothing.
+pub const MALFORMED_ARN_NO_RESOURCE: &str = "Malformed ARN - no resource specified";
+
+/// The diagnosis an ARN parse reports for `value`, and `None` for a value [`parse`] reads as
+/// a well-formed resource ARN.
+///
+/// The counterpart of [`parse`] — it answers WHY that parse reported nothing, in the same
+/// reading of the form, so the two can never disagree about which values are ARNs — for a
+/// service whose refusal of an ARN-valued member relays what the parse complained about.
+/// `None` therefore means the value IS an ARN: whether it is the ARN of the resource a
+/// particular member requires is a further question ([`Requirement`]).
+#[must_use]
+pub fn malformed_diagnosis(value: &str) -> Option<&'static str> {
+    let Some(rest) = value.strip_prefix(ARN_PREFIX) else {
+        return Some(MALFORMED_ARN_NO_PREFIX);
+    };
+    // The five fields that follow the literal `arn`, the resource keeping every colon it
+    // carries — the split [`parse`] reads them with. A field before the resource is ended by
+    // the colon that starts the next one, so a value that stops inside one of them specifies
+    // none of it, which is why each field is judged once the NEXT one has been read.
+    let mut fields = rest.splitn(ARN_FIELDS - 1, ':');
+    let partition = fields.next().unwrap_or_default();
+    let Some(vendor) = fields.next() else {
+        return Some(MALFORMED_ARN_NO_PARTITION);
+    };
+    if partition.is_empty() {
+        return Some(MALFORMED_ARN_NO_PARTITION);
+    }
+    let Some(_region) = fields.next() else {
+        return Some(MALFORMED_ARN_NO_SERVICE);
+    };
+    if vendor.is_empty() {
+        return Some(MALFORMED_ARN_NO_SERVICE);
+    }
+    if fields.next().is_none() {
+        return Some(MALFORMED_ARN_NO_REGION);
+    }
+    let Some(resource) = fields.next() else {
+        return Some(MALFORMED_ARN_NO_ACCOUNT);
+    };
+    resource
+        .is_empty()
+        .then_some(MALFORMED_ARN_NO_RESOURCE)
+}
+
 /// The vendor (service namespace) field of the ARN `value`, or `None` when `value`
 /// is not a well-formed resource ARN.
 ///
@@ -483,10 +555,80 @@ fn names_identity(resource: &str, resource_type: &str, segments: usize) -> bool 
 #[cfg(test)]
 mod tests {
     use super::{
-        has_arn_fields, is_iam_principal_arn, is_resource_arn_of, parse, parse_of, region_label,
-        region_of, resource_id_of_type, resource_type, vendor, Requirement, ACM_CERTIFICATE,
-        IAM_ROLE, S3_OBJECT, SECRETS_MANAGER_SECRET,
+        has_arn_fields, is_iam_principal_arn, is_resource_arn_of, malformed_diagnosis, parse,
+        parse_of, region_label, region_of, resource_id_of_type, resource_type, vendor, Requirement,
+        ACM_CERTIFICATE, IAM_ROLE, MALFORMED_ARN_NO_ACCOUNT, MALFORMED_ARN_NO_PARTITION,
+        MALFORMED_ARN_NO_PREFIX, MALFORMED_ARN_NO_REGION, MALFORMED_ARN_NO_RESOURCE,
+        MALFORMED_ARN_NO_SERVICE, S3_OBJECT, SECRETS_MANAGER_SECRET,
     };
+
+    /// The diagnosis names the first field of the form the value does not specify, and it
+    /// reports one for exactly the values the parse itself rejects.
+    #[test]
+    fn the_diagnosis_names_the_first_field_the_value_does_not_specify() {
+        // (case, value, the diagnosis the parse reports for it)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            ("no separator at all", "not-an-arn", Some(MALFORMED_ARN_NO_PREFIX)),
+            ("the empty string", "", Some(MALFORMED_ARN_NO_PREFIX)),
+            ("the literal arn alone", "arn", Some(MALFORMED_ARN_NO_PREFIX)),
+            (
+                "another first field",
+                "urn:aws:kms:us-east-1:000000000000:key/k",
+                Some(MALFORMED_ARN_NO_PREFIX),
+            ),
+            (
+                "a first field differing in case",
+                "ARN:aws:kms:us-east-1:000000000000:key/k",
+                Some(MALFORMED_ARN_NO_PREFIX),
+            ),
+            ("the prefix alone", "arn:", Some(MALFORMED_ARN_NO_PARTITION)),
+            ("stopping inside the partition", "arn:aws", Some(MALFORMED_ARN_NO_PARTITION)),
+            (
+                "an empty partition",
+                "arn::kms:us-east-1:000000000000:key/k",
+                Some(MALFORMED_ARN_NO_PARTITION),
+            ),
+            ("stopping inside the service", "arn:aws:km", Some(MALFORMED_ARN_NO_SERVICE)),
+            (
+                "an empty service",
+                "arn:aws::us-east-1:000000000000:key/k",
+                Some(MALFORMED_ARN_NO_SERVICE),
+            ),
+            ("stopping inside the Region", "arn:aws:kms:us-e", Some(MALFORMED_ARN_NO_REGION)),
+            (
+                "stopping inside the account",
+                "arn:aws:kms:us-east-1:0000",
+                Some(MALFORMED_ARN_NO_ACCOUNT),
+            ),
+            (
+                "every field but an empty resource",
+                "arn:aws:kms:us-east-1:000000000000:",
+                Some(MALFORMED_ARN_NO_RESOURCE),
+            ),
+            ("a well-formed ARN", "arn:aws:kms:us-east-1:000000000000:key/k", None),
+            ("an empty Region and account", "arn:aws:s3:::bucket/key", None),
+            (
+                "a resource carrying further colons",
+                "arn:aws:states:us-east-1:000000000000:execution:machine:run",
+                None,
+            ),
+        ];
+
+        for (case, value, expected) in rows {
+            let read = malformed_diagnosis(value);
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected the diagnosis {expected:?} for {value:?}, got {read:?}"
+            );
+            assert_eq!(
+                parse(value).is_none(),
+                read.is_some(),
+                "case {case:?}: the diagnosis must be reported for exactly the values the \
+                 parse rejects; parse read {:?} and the diagnosis is {read:?}",
+                parse(value)
+            );
+        }
+    }
 
     /// The field count is read on its own: a value carrying the six fields has the
     /// separators an ARN is written with even where the parse rejects it for another

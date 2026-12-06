@@ -1177,21 +1177,64 @@ pub const DEFAULT_BUCKET_KEY_ENABLED: bool = false;
 /// what an upload supplying its own key is judged by.
 pub const SSE_C_ENCRYPTION_TYPE: &str = "SSE-C";
 
-/// The `<Message>` S3 refuses a re-encryption whose target KMS key ARN is not a full KMS key
-/// ARN with: `UpdateObjectEncryption`'s `KMSKeyArn` names one form and one form only.
+/// The `<Message>` S3 refuses a re-encryption whose target KMS key ARN IS an ARN but names no
+/// full KMS key with: `UpdateObjectEncryption`'s `KMSKeyArn` names one form and one form only.
 ///
 /// "Specifies the Amazon Web Services KMS key Amazon Resource Name (ARN) to use for the
 /// updated server-side encryption type … you must specify the full Amazon Web Services KMS key
 /// ARN. The KMS key ID and KMS key alias aren't supported"
 /// (`SSEKMSEncryption$KMSKeyArn`, whose `@pattern` spells that form:
-/// `^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`). So every value
-/// outside that form — a key id, an alias, an alias ARN, another service's ARN, a value that
-/// is no ARN at all, one outside the member's published length — names no key ARN for the
-/// member, and S3 refuses them all with this one sentence: FIXED text naming the FORM the
-/// member requires, with nothing of the submitted value in it.
+/// `^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`). So an ARN naming an
+/// alias, another service's resource, or a key whose account or Region field is outside that
+/// form names no key ARN for the member, and S3 refuses them with this one sentence: FIXED
+/// text naming the FORM the member requires, with nothing of the submitted value in it.
+///
+/// A value that is no ARN AT ALL is the other half of the same judgement and earns the other
+/// sentence ([`malformed_target_kms_key_arn_message`]), which relays what the ARN parse itself
+/// complained about; [`invalid_target_kms_key_arn_message`] is the one place that chooses
+/// between the two.
 pub const INVALID_KMS_KEY_ARN_FORMAT_MESSAGE: &str =
     "Invalid KMS Key ARN format. You must provide the full KMS Key ARN to make an \
      UpdateObjectEncryption request";
+
+/// The FIXED half of the `<Message>` S3 refuses a re-encryption whose target KMS key ARN its
+/// ARN parse cannot read as an ARN with, as [`malformed_target_kms_key_arn_message`] words the
+/// sentence around it.
+///
+/// Recorded behaviour: S3 states the requirement the value broke and then relays what its ARN
+/// parse complained about, so the caller is told WHY the value is no ARN rather than only that
+/// it was unusable. Nothing of the submitted value reaches the sentence — only the parse's
+/// diagnosis of it (`::service_common::arn::malformed_diagnosis`).
+pub const MALFORMED_TARGET_KMS_KEY_ARN_PREFIX: &str =
+    "Requests modifying object encryption configuration to SSE-KMS require a valid target kms \
+     key arn: ";
+
+/// The `<Message>` for a target KMS key ARN that is no ARN: the requirement
+/// ([`MALFORMED_TARGET_KMS_KEY_ARN_PREFIX`]) and then the ARN parse's own diagnosis of the
+/// submitted value.
+#[must_use]
+pub fn malformed_target_kms_key_arn_message(diagnosis: &str) -> String {
+    format!("{MALFORMED_TARGET_KMS_KEY_ARN_PREFIX}{diagnosis}")
+}
+
+/// What S3 answers a `KMSKeyArn` outside the form `SSEKMSEncryption$KMSKeyArn` publishes,
+/// whichever way it falls short — the one place the two sentences of that refusal are chosen
+/// between.
+///
+/// The judgement is made in the order the service makes it: ARN SYNTAX first, so a value the
+/// one ARN parse of this tree (`::service_common::arn::malformed_diagnosis`) cannot read as an
+/// ARN is refused with that parse's diagnosis relayed
+/// ([`malformed_target_kms_key_arn_message`]); and then, for a value that IS an ARN, whether it
+/// names the full KMS key the member requires, which is the sentence naming that form
+/// ([`INVALID_KMS_KEY_ARN_FORMAT_MESSAGE`]). Both travel as the 400
+/// [`INVALID_REQUEST_CODE`] this operation models, and neither echoes the submitted value.
+#[must_use]
+pub fn invalid_target_kms_key_arn_message(submitted: &str) -> String {
+    match ::service_common::arn::malformed_diagnosis(submitted) {
+        Some(diagnosis) => malformed_target_kms_key_arn_message(diagnosis),
+        None => INVALID_KMS_KEY_ARN_FORMAT_MESSAGE.to_string(),
+    }
+}
 
 /// The REASON clause S3 refuses an upload that supplies its own encryption key into a bucket
 /// whose default encryption configuration blocks that type with, as [`authorization_denial`]

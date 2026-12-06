@@ -119,16 +119,36 @@ const SSE_KMS: &str = "aws:kms";
 pub(crate) const FOREIGN_KEY_MESSAGE: &str =
     "The KMS key must be from the same account as the bucket";
 
-/// The `InvalidRequest` sentence this operation publishes for a `KMSKeyArn` outside the form
-/// the member requires \u2014 fixed text naming that form, with nothing of the submitted value in
-/// it: "you must specify the full Amazon Web Services KMS key ARN. The KMS key ID and KMS key
-/// alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`).
+/// The `InvalidRequest` sentence this operation publishes for a `KMSKeyArn` that IS an ARN but
+/// names no full KMS key — fixed text naming the form the member requires, with nothing of the
+/// submitted value in it: "you must specify the full Amazon Web Services KMS key ARN. The KMS
+/// key ID and KMS key alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`).
 ///
 /// Spelled out here rather than read from the crate, so this suite pins the wording a client
 /// branches on and not merely that the handler and the test agree.
 const INVALID_KEY_ARN_FORMAT_MESSAGE: &str =
     "Invalid KMS Key ARN format. You must provide the full KMS Key ARN to make an \
      UpdateObjectEncryption request";
+
+/// The FIXED half of the `InvalidRequest` sentence this operation publishes for a `KMSKeyArn`
+/// its ARN parse cannot read as an ARN at all: the requirement, and then the parse's own
+/// diagnosis of the submitted value — which is what tells the caller WHY the value is no ARN.
+///
+/// Spelled out here for the reason the sentence above it is.
+const MALFORMED_KEY_ARN_PREFIX: &str =
+    "Requests modifying object encryption configuration to SSE-KMS require a valid target kms \
+     key arn: ";
+
+/// The refusal a submitted `KMSKeyArn` earns, by the rule this operation judges one with: ARN
+/// SYNTAX first — a value the ARN parse cannot read as an ARN is refused with the requirement
+/// and that parse's diagnosis relayed — and then, for a value that IS an ARN, whether it names
+/// the full KMS key the member requires.
+fn expected_refusal(diagnosis: Option<&str>) -> String {
+    match diagnosis {
+        Some(diagnosis) => format!("{MALFORMED_KEY_ARN_PREFIX}{diagnosis}"),
+        None => INVALID_KEY_ARN_FORMAT_MESSAGE.to_string(),
+    }
+}
 
 /// The `ObjectEncryption` payload naming `key_arn`, with the S3 Bucket Key setting when the
 /// case carries one.
@@ -425,27 +445,65 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
     // (`^arn:aws[a-zA-Z0-9-]*:kms:[a-z0-9-]+:[0-9]{12}:key/[a-zA-Z0-9-]+$`, with
     // `length {min 20, max 2048}`), which is the FULL key ARN the member requires and nothing
     // else: "you must specify the full Amazon Web Services KMS key ARN. The KMS key ID and KMS
-    // key alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`). The rows differ in WHICH part
-    // of that form the value misses — every field of the ARN grammar in turn, the two other
-    // spellings of a KMS key the member does NOT take (a bare key id, an alias name and an
-    // alias ARN), a key ARN of another service's namespace, a value that is no ARN at all and
-    // one under the published length floor — and S3 answers all of them with the ONE sentence
-    // naming the form.
-    for value in [
-        "not-a-valid-kms-key-arn-string",
-        "1234abcd-12ab-34cd-56ef-1234567890ab",
-        "alias/the-objects-key",
-        "arn:aws:kms:us-east-1:000000000000:alias/the-objects-key",
-        "arn:aws:kms:us-east-1:0000",
-        "arn::kms:us-east-1:000000000000:key/1234abcd",
-        "arn:aws::us-east-1:000000000000:key/1234abcd",
-        "arn:aws:kms:us-east-1:000000000000:",
-        "arn:aws:s3:us-east-1:000000000000:key/1234abcd",
-        "arn:aws:kms:us-east-1:00000000000:key/1234abcd",
-        "arn:aws:kms::000000000000:key/1234abcd",
-        "arn:aws:kms:us-east-1:000000000000:key/",
-        "arn:aws:kms:a",
-    ] {
+    // key alias aren't supported" (`SSEKMSEncryption$KMSKeyArn`), paired with the ARN-parse
+    // diagnosis the refusal relays for it — `None` for a value that IS a well-formed ARN, which
+    // the parse has nothing to say about and which is refused with the sentence naming the form
+    // instead ([`expected_refusal`] is the rule).
+    //
+    // The rows differ in WHICH part of that form the value misses: a value carrying no ARN
+    // prefix at all (a sentence, a bare key id, an alias name), a value that stops inside each
+    // field of the ARN grammar in turn, a field submitted empty, and then the ARN-shaped values
+    // the member still does not take — an alias ARN, another service's namespace, an account
+    // field outside the published digits, an empty Region, and a key resource naming no key.
+    // Nothing of the submitted value may reach either sentence.
+    let rows: &[(&str, Option<&str>)] = &[
+        (
+            "not-a-valid-kms-key-arn-string",
+            Some("Malformed ARN - doesn't start with 'arn:'"),
+        ),
+        (
+            "1234abcd-12ab-34cd-56ef-1234567890ab",
+            Some("Malformed ARN - doesn't start with 'arn:'"),
+        ),
+        (
+            "alias/the-objects-key",
+            Some("Malformed ARN - doesn't start with 'arn:'"),
+        ),
+        (
+            "arn:aws-this-partition-does-not-end",
+            Some("Malformed ARN - no AWS partition specified"),
+        ),
+        (
+            "arn::kms:us-east-1:000000000000:key/1234abcd",
+            Some("Malformed ARN - no AWS partition specified"),
+        ),
+        (
+            "arn:aws:kms-but-the-service-never-ends",
+            Some("Malformed ARN - no service specified"),
+        ),
+        (
+            "arn:aws::us-east-1:000000000000:key/1234abcd",
+            Some("Malformed ARN - no service specified"),
+        ),
+        (
+            "arn:aws:kms:a",
+            Some("Malformed ARN - no AWS region partition specified"),
+        ),
+        (
+            "arn:aws:kms:us-east-1:0000",
+            Some("Malformed ARN - no AWS account specified"),
+        ),
+        (
+            "arn:aws:kms:us-east-1:000000000000:",
+            Some("Malformed ARN - no resource specified"),
+        ),
+        ("arn:aws:kms:us-east-1:000000000000:alias/the-objects-key", None),
+        ("arn:aws:s3:us-east-1:000000000000:key/1234abcd", None),
+        ("arn:aws:kms:us-east-1:00000000000:key/1234abcd", None),
+        ("arn:aws:kms::000000000000:key/1234abcd", None),
+        ("arn:aws:kms:us-east-1:000000000000:key/", None),
+    ];
+    for (value, diagnosis) in rows {
         let answer = update_object_encryption(&router, bucket, key, "", &payload(value, None)).await;
         assert_eq!(
             answer.error_code(),
@@ -461,11 +519,16 @@ async fn an_update_naming_a_kms_key_arn_that_is_not_one_is_an_invalid_request() 
             "case {value:?}: expected HTTP 400, got {}",
             answer.status
         );
+        let expected = expected_refusal(*diagnosis);
         assert_eq!(
             answer.error_message(),
-            INVALID_KEY_ARN_FORMAT_MESSAGE,
-            "case {value:?}: expected the published sentence naming the form the member \
-             requires, got {:?}",
+            expected,
+            "case {value:?}: expected {expected:?}, got {:?}",
+            answer.error_message()
+        );
+        assert!(
+            !answer.error_message().contains(value),
+            "case {value:?}: the refusal must not echo the submitted value, got {:?}",
             answer.error_message()
         );
 
