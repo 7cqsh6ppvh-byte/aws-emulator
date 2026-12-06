@@ -217,15 +217,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is 1.., which the runtime checks before this handler runs, so only the
         // documented ceiling is left to enforce. With no `maxResults` the result set
         // is bounded only by that ceiling. The refusal is the one report this
-        // service states a ceiling it DOCUMENTS for a parameter in
-        // (`crate::service::validation::above_documented_maximum`): the parameter and
-        // the limit it may not exceed.
+        // service states a ceiling it DOCUMENTS for a member in
+        // (`crate::service::validation::above_documented_maximum`), worded as the
+        // frontend that READ the member words one: this read carries `maxResults` in
+        // the request BODY, so it is the service's single-parameter sentence — the
+        // parameter and the limit it may not exceed.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
                 return Err(invalid_request(
                     crate::service::validation::above_documented_maximum(
+                        Self::INPUT_SCHEMA,
                         crate::state::MAX_RESULTS_PARAMETER,
                         MAX_RESULTS,
+                        requested,
                     ),
                 ))
             }

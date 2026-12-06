@@ -48,10 +48,13 @@
 //!    count never appears, and each batch states the cap that is its own; and a
 //!    request-level requirement a filter carries (an asset model, when every
 //!    asset is listed) is stated in the service's own fixed sentence, the
-//!    service's spelling of the member included; and a request PARAMETER over a
-//!    ceiling the service documents but the shape does not carry is reported in
-//!    the SAME request-validation report a modelled bound is reported in, naming
-//!    the member, the requirement it broke and the value the request sent; and a
+//!    service's spelling of the member included; and a member over a ceiling the
+//!    service documents but the shape does not carry is reported by the frontend
+//!    that READ that member — in the SAME request-validation report a modelled
+//!    bound is reported in where the model binds it to the URI's query string,
+//!    naming the member, the requirement it broke and the value the request sent,
+//!    and in the service's own single-parameter sentence where the request carried
+//!    it in the body; and a
 //!    batch read handed an `entries` list that
 //!    names NOTHING states the validation framework's size-constraint sentence
 //!    about that collection — the collection, the constraint class and the
@@ -1645,10 +1648,11 @@ async fn the_control_plane_keeps_its_own_sentence_for_the_same_alias() {
 const ASSET_MODEL_ID_REQUIRED_REFUSAL: &str = "AssetModelID is required when listing ALL assets.";
 
 /// The report a request parameter over a ceiling the SERVICE documents is refused
-/// with, written out by hand as the oracle: AWS's own parameter-constraint sentence,
-/// which names the parameter and the limit it may not exceed — written as the decimal
-/// such a constraint carries — and nothing of the value the request sent. A ceiling
-/// the model does not declare is no part of the framework's request-validation report
+/// with where the request carried that parameter in its BODY, written out by hand as
+/// the oracle: AWS's own parameter-constraint sentence, which names the parameter and
+/// the limit it may not exceed — written as the decimal such a constraint carries —
+/// and nothing of the value the request sent. A ceiling the model does not declare is
+/// no part of the framework's request-validation report
 /// (the `data_endpoint_refusals` suite next door pins that dialect over the
 /// constraints the model DOES declare).
 fn parameter_at_most(parameter: &str, maximum: i32) -> String {
@@ -1656,15 +1660,30 @@ fn parameter_at_most(parameter: &str, maximum: i32) -> String {
     format!("Input parameter {parameter} failed to satisfy constraint: Must be at most {limit:.1}.")
 }
 
+/// The report the same ceiling is refused with where the model has the request carry
+/// the member in the URI's QUERY STRING, written out by hand as the oracle: the
+/// frontend that parses the URI holds the value to the ceiling as though the model
+/// declared it, so the refusal is the framework's own report — the envelope counting
+/// its one clause, the value it rejected quoted at the member, and the bound stated as
+/// a `@range` maximum is.
+fn member_at_most(member: &str, maximum: i32, asked: i32) -> String {
+    format!(
+        "1 validation error detected: Value '{asked}' at '{member}' failed to satisfy \
+         constraint: Member must have value less than or equal to {maximum}"
+    )
+}
+
 #[tokio::test]
-async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
+async fn a_max_results_over_a_documented_ceiling_states_the_report_of_the_frontend_that_read_it() {
     let router = router();
 
-    // Every read that documents a `maxResults` ceiling of its own, and the
-    // ceiling it documents. Source: each operation's `maxResults` member
+    // Every read that documents a `maxResults` ceiling of its own, the ceiling it
+    // documents, and whether the model has the request carry `maxResults` in the
+    // URI's query string. Source: each operation's `maxResults` member
     // (`smithy_query(query="operation", operation="<operation>")`) — "The maximum
     // value of maxResults is 20000" for the two history reads, 4000 for the batch
-    // aggregate read and 2500 for the single one; the model carries only the
+    // aggregate read and 2500 for the single one, each `@httpQuery`-bound on the
+    // single reads and body-borne on the batch ones; the model carries only the
     // minimum, so the ceiling is the handler's to enforce.
     let readers: Vec<(&str, &str, &str, Option<Value>, i32)> = vec![
         (
@@ -1710,13 +1729,18 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
 
     for (operation, method, path, body, ceiling) in readers {
         // The published bound, and one past it: at the ceiling the read is
-        // answered, past it the report names the parameter and the ceiling.
+        // answered, past it the report names the member and the ceiling — in the
+        // dialect of the frontend that read the member, which is the one that
+        // differs between the single reads (query-bound) and the batch ones.
         for (case, asked, refused) in [
             ("at the ceiling", ceiling, false),
             ("one past the ceiling", ceiling + 1, true),
             ("far past the ceiling", ceiling * 3, true),
         ] {
-            let expected = parameter_at_most("maxResults", ceiling);
+            let expected = match method {
+                "GET" => member_at_most("maxResults", ceiling, asked),
+                _ => parameter_at_most("maxResults", ceiling),
+            };
             let case = format!("{operation}, {case}");
             // The single reads bind `maxResults` as a query member beside the alias
             // and the window; the batch reads carry it in the body beside their
@@ -1776,10 +1800,10 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
 /// and the aggregate read's) — `@range` minimum 1, no maximum.
 ///
 /// The CONTRAST is what this oracle is for: a bound the model carries is reported
-/// in this framework report, while a ceiling only the service DOCUMENTS is reported
-/// in the service's own parameter sentence ([`parameter_at_most`]). The two
-/// templates share a status and an error code, so nothing but the words tells them
-/// apart.
+/// in this framework report, while a ceiling only the service DOCUMENTS for a member
+/// the request carried in its BODY is reported in the service's own parameter
+/// sentence ([`parameter_at_most`]). The two templates share a status and an error
+/// code, so nothing but the words tells them apart.
 fn modelled_minimum_report(asked: i32) -> String {
     format!(
         "1 validation error detected: Value '{asked}' at 'maxResults' failed to satisfy \
@@ -1787,16 +1811,19 @@ fn modelled_minimum_report(asked: i32) -> String {
     )
 }
 
-/// One read whose `maxResults` ceiling is DOCUMENTED rather than modelled: the
-/// operation, where the model binds it, the body of a well-formed request to it
-/// (`maxResults` left for the row to set) and the ceiling its documentation states.
+/// One read whose `maxResults` ceiling is DOCUMENTED rather than modelled and whose
+/// request carries that member in its BODY: the operation, where the model binds it,
+/// the body of a well-formed request to it (`maxResults` left for the row to set) and
+/// the ceiling its documentation states.
 ///
 /// Source: each operation's own `maxResults` member
 /// (`smithy_query(query="doc", shape="<operation>Request", member="maxResults")`) —
 /// "The maximum value of maxResults is 20000" for the batch history read, "is 4000"
 /// for the batch aggregate read, "Maximum is 20000" for the query reader. Each
 /// shape carries only the minimum, so no two rows can pass by matching one
-/// hard-coded limit.
+/// hard-coded limit. The reads that carry `maxResults` in the URI's QUERY STRING are
+/// reported by the frontend that parses it instead ([`member_at_most`]), and are
+/// driven by the table above.
 fn documented_ceilings() -> Vec<(&'static str, &'static str, Value, i32)> {
     vec![
         (
@@ -1830,7 +1857,7 @@ fn documented_ceilings() -> Vec<(&'static str, &'static str, Value, i32)> {
 }
 
 #[tokio::test]
-async fn a_documented_ceiling_is_never_stated_in_the_frameworks_validation_report() {
+async fn a_body_borne_ceiling_is_never_stated_in_the_frameworks_validation_report() {
     let router = router();
 
     for (operation, uri, body, ceiling) in documented_ceilings() {

@@ -959,3 +959,128 @@ async fn reading_the_aggregates_changes_nothing_a_later_caller_sees() {
         "the aggregate read must not disturb the stored series, got {latest}"
     );
 }
+
+/// The documented ceiling on this read's page size.
+///
+/// Source: `maxResults` on this operation
+/// (`smithy_query(query="doc", shape="GetAssetPropertyAggregatesRequest",
+/// member="maxResults")`) — "The maximum value of maxResults is 2500"; the member's
+/// shape carries `@range` minimum 1 and NO maximum, so the ceiling is the service's
+/// to apply rather than the boundary's.
+const MAX_RESULTS_CEILING: i32 = 2_500;
+
+/// The modelled minimum the same member carries, from the same source.
+const MAX_RESULTS_MINIMUM: i32 = 1;
+
+/// The report a value past a bound on a member this read binds to the URI's QUERY
+/// STRING is refused with, written out by hand here as the oracle rather than taken
+/// from the crate: AWS's validation report, counting its one clause, quoting the
+/// value it rejected at the member that broke the bound and stating the bound the way
+/// a `@range` bound is stated. `requirement` is the half that names which bound.
+fn one_broken_bound(member: &str, asked: i32, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{asked}' at '{member}' failed to satisfy \
+         constraint: Member must have value {requirement}"
+    )
+}
+
+/// The `message` of an error body, or `""`.
+fn error_message(body: &Value) -> &str {
+    body.get("message").and_then(Value::as_str).unwrap_or("")
+}
+
+#[tokio::test]
+async fn a_page_size_outside_its_bounds_is_reported_as_the_broken_bound() {
+    let router = router();
+    let (asset_id, speed) = asset_with_property(&router, "Mixer", "Torque", "DOUBLE").await;
+    write_readings(&router, &asset_id, &speed, &READINGS).await;
+
+    let ok = query(
+        &asset_id,
+        &speed,
+        &["AVERAGE", "COUNT"],
+        "1m",
+        base(),
+        base() + DAY,
+    );
+    let asking = |page_size: i32| {
+        let mut params = ok.clone();
+        params.push(("maxResults", page_size.to_string()));
+        aggregates_uri(&params)
+    };
+
+    // AT the documented ceiling the read is served, and the windows it reports are
+    // the ones the stored readings fall in — so the bound is applied to the page
+    // size and nothing else. The modelled minimum is accepted too, bounding the page
+    // to its one window.
+    for accepted in [MAX_RESULTS_MINIMUM, 2, MAX_RESULTS_CEILING] {
+        let (status, body) = call(&router, "GET", &asking(accepted), None).await;
+        assert_eq!(
+            status, 200,
+            "case maxResults {accepted}: a page size inside its bounds is served, \
+             got {status} {body}"
+        );
+        let windows = reported(&body, "count").len();
+        assert!(
+            windows > 0 && windows <= accepted as usize,
+            "case maxResults {accepted}: expected between 1 and {accepted} windows, \
+             got {windows} in {body}"
+        );
+    }
+
+    // PAST it the whole request is refused, in the report the frontend that read the
+    // member states for a broken bound: the value the request sent — whatever it was
+    // — and this operation's own ceiling.
+    let past: [i32; 4] = [
+        MAX_RESULTS_CEILING + 1,
+        MAX_RESULTS_CEILING + 7,
+        MAX_RESULTS_CEILING * 3,
+        i32::MAX,
+    ];
+    for asked in past {
+        let expected = one_broken_bound(
+            "maxResults",
+            asked,
+            &format!("less than or equal to {MAX_RESULTS_CEILING}"),
+        );
+        let (status, body) = call(&router, "GET", &asking(asked), None).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (400, "InvalidRequestException"),
+            "case maxResults {asked}: a page size past the ceiling is refused, \
+             got {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case maxResults {asked}: expected {expected:?}, got {body}"
+        );
+        assert!(
+            body.get("aggregatedValues").is_none(),
+            "case maxResults {asked}: a refused request reports no aggregates, got {body}"
+        );
+    }
+
+    // BELOW the modelled minimum the same report answers, with the bound the model
+    // itself carries — so one report covers both ends of the member's range and the
+    // two cannot drift into separate templates.
+    for asked in [0, -1, i32::MIN] {
+        let expected = one_broken_bound(
+            "maxResults",
+            asked,
+            &format!("greater than or equal to {MAX_RESULTS_MINIMUM}"),
+        );
+        let (status, body) = call(&router, "GET", &asking(asked), None).await;
+        assert_eq!(
+            (status, error_code(&body)),
+            (400, "InvalidRequestException"),
+            "case maxResults {asked}: a page size below the minimum is refused, \
+             got {status} {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case maxResults {asked}: expected {expected:?}, got {body}"
+        );
+    }
+}

@@ -247,15 +247,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The modelled `maxResults` range carries only a minimum, so the documented
         // ceiling ("The maximum value of maxResults is 2500") is enforced here, in the
-        // one report this service states a ceiling it DOCUMENTS for a parameter in
-        // (`crate::service::validation::above_documented_maximum`): the parameter and
-        // the limit it may not exceed.
+        // one report this service states a ceiling it DOCUMENTS for a member in
+        // (`crate::service::validation::above_documented_maximum`), which words it as
+        // the frontend that READ the member does — this one binds `maxResults` to the
+        // URI's query string, so the refusal is AWS's constraint-violation report over
+        // the value the request sent and the ceiling it broke.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS_CEILING => {
                 return Err(invalid_request(
                     crate::service::validation::above_documented_maximum(
+                        Self::INPUT_SCHEMA,
                         crate::state::MAX_RESULTS_PARAMETER,
                         MAX_RESULTS_CEILING,
+                        requested,
                     ),
                 ))
             }

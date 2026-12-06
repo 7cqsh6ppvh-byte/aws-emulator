@@ -189,18 +189,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // documentation states, which the member's shape carries no `@range` maximum
         // for, so nothing refused it at the boundary and the limit is the handler's to
         // apply. A value past it is refused WHOLE — no statement is run — in the one
-        // report this service states a ceiling it DOCUMENTS for a parameter in
-        // (`crate::service::validation::above_documented_maximum`): the parameter and
-        // the limit it may not exceed, and nothing of the value that broke it. The
-        // parameter is read before the statement, so a refused request does no work.
-        if input
+        // report this service states a ceiling it DOCUMENTS for a member in
+        // (`crate::service::validation::above_documented_maximum`), worded as the
+        // frontend that READ the member words one: this reader carries `maxResults` in
+        // the request BODY, so it is the service's single-parameter sentence — the
+        // parameter and the limit it may not exceed, and nothing of the value that
+        // broke it. The parameter is read before the statement, so a refused request
+        // does no work.
+        if let Some(asked) = input
             .max_results
-            .is_some_and(|asked| asked > DOCUMENTED_MAX_RESULTS)
+            .filter(|asked| *asked > DOCUMENTED_MAX_RESULTS)
         {
             return Err(invalid_request(
                 crate::service::validation::above_documented_maximum(
+                    Self::INPUT_SCHEMA,
                     crate::state::MAX_RESULTS_PARAMETER,
                     DOCUMENTED_MAX_RESULTS,
+                    asked,
                 ),
             ));
         }
