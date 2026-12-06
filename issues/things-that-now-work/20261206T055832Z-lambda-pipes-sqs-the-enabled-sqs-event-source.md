@@ -50,3 +50,37 @@ Actual (emulator): the run is cut off at the 60 s budget inside the warm-up cali
 6. lambda:UpdateEventSourceMapping(UUID, Enabled=true); poll for State "Enabled".
    Expected: the message queued while Disabled is now forwarded to the results queue.
    Actual: steps 4-6 are unobservable because no delivery ever happens on an Enabled mapping.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as a per-run wall-clock value. The whole of this report's evidence is
+one duration — "Error: Check timed out after 60.0s", with no assertion graded — and no status,
+error code, message or member of the create/warm-up/disable/re-enable sequence differs; the
+report itself records its non-delivery claim as a "Hypothesis (neither the model nor the
+recording states it)" and its own HONEST SCOPE as "not one specific wrong field value". As this
+report describes the check, its host-side sequence waits 45 s for the poller to drain and then
+watches for an absence over "at least max(60 s, 3x the warm-up latency)", so it spends more than
+the harness's one-minute budget in its own waiting whatever the emulator costs: the key
+`run#30|Timeout|time.sleep(2)` is the 30th two-second sleep of the check, which is the budget
+itself.
+
+Every observation the cause calls impossible is served, and the `Enabled` gate is now pinned
+over a dimension no suite covered: `tests/all/event_source_mapping_backlog_across_pause_cycles.rs`
+takes ONE mapping through repeated pause/resume cycles and asserts, per cycle, that a pass made
+while it reports `Disabled` takes nothing out of its source queue (the messages sent meanwhile
+all still waiting on it, nothing forwarded) and that the passes after it reports `Enabled` again
+hand over exactly that backlog, each message once, including a backlog no single batch of its
+`BatchSize` can hold. Its passes are the suite's own, so the absence leg is "a pass took
+nothing" rather than a span of waiting.
+
+Audited while tracing it and found already correct, so no handler changed: the pass that
+receives, invokes and deletes, and the `Enabled` setting the gate is keyed on
+(`src/state/sqs_poller.rs`), the poller armed by the calls that create, change and report a
+mapping (`src/state/poller_supervision.rs`), the transitional `Disabling`/`Enabling` an accepted
+update reports and the settle the clock owes
+(`src/state/event_source_mapping.rs`, `src/ops/update_event_source_mapping.rs`), and the
+`LastProcessingResult` a paused mapping stops reporting.
+
+RESIDUAL, recorded rather than left implicit: a replay of
+`lambda__pipes__sqs.sqs-esm-disabled-mapping-no-invocation-negative` still ends in
+`Check timed out after 60.0s`. No call of the sequence is refused or answered wrongly.
