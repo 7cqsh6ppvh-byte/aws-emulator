@@ -192,7 +192,7 @@ async fn report(
 
 /// The `DBInstance` block of a report that names `identifier`, or `None` when the report
 /// carries no such instance.
-fn instance_block(body: &str, identifier: &str) -> Option<String> {
+pub(crate) fn instance_block(body: &str, identifier: &str) -> Option<String> {
     blocks_of(body, "DBInstance")
         .into_iter()
         .find(|block| opt_element(block, "DBInstanceIdentifier").as_deref() == Some(identifier))

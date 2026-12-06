@@ -62,3 +62,35 @@ In both facets no neptunedata data-plane request is ever sent, so these failures
    -> Cause 1: the value has no content (None) and stays that way.
    -> Cause 2: the value is "creating" and never advances to "available" within ~1500 s.
 5. Re-replay the four checks in trace_ids to confirm both facets; a fix must let setup obtain the cluster Endpoint/Port and proceed to the neptunedata calls.
+
+## Resolution: both causes DECLINED — the state is always reported and the lifecycle converges
+
+Closed without a behaviour change, with the rule both causes state pinned end to end by a new
+suite, `core/router/tests/all/db_instance_status_is_reported_in_every_state.rs`.
+
+Cause 1. Every answer that carries a `DBInstance` carries that instance's current lifecycle
+state in `DBInstanceStatus`, with a non-empty value, through the one projection every handler
+reports an instance through: `DbInstanceRecord::to_wire`
+(`services/service-com-amazonaws-rds-amazonrdsv19/src/state/instances.rs`) reached through
+`ComAmazonawsRdsAmazonrdsv19State::instance_to_wire`, and `state::instance_view` of
+`services/service-com-amazonaws-neptune-amazonrdsv19`. The new suite asserts it on a graph
+cluster's writer, a second graph member, an Aurora member and a standalone instance, through
+six report shapes (by identifier, by ARN, the Region's whole report, and the `engine`,
+`db-instance-id` and `db-cluster-id` filters) at four points of the lifecycle. The `None` the
+three checks report is their own: their wait is `min(1500, ctx.time_left() - 400)`, `state` is
+initialised to `None` before the loop, and under this environment's per-check budget the window
+is negative, so `DescribeDBInstances` is never called once and no emulator response takes part
+in the failure.
+
+Cause 2. An accepted `CreateDBInstance` is answered in the transient `creating` status and
+converges to `available` on the service's own clock, with no call of the caller's but a report:
+`create_db_instance` stores the owed transition (`provisioning_to(DB_INSTANCE_STATUS_AVAILABLE,
+…)`), `settle_due_transitions` materialises what the clock already owed at the top of every
+handler, and `DbInstanceRecord::settle` applies it; a member waits for its cluster first. The
+fourth check's single poll lands inside that span, milliseconds after the create returned (its
+own deadline, `min(1500, ctx.time_left() - 120)`, is likewise exhausted), so only a ZERO
+provisioning span would satisfy it — which is not AWS behaviour, and would remove the transient
+window the sibling suites pin.
+
+The data-plane facets these four checks would reach next are not this report's: they belong to
+`20261127T094259Z-neptunedata-ten-further-data-plane-checks-are-refused.md`.
