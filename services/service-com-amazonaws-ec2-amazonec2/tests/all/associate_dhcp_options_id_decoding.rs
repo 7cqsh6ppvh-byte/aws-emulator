@@ -22,6 +22,11 @@
 //! the other side: the retired short form, a long-form identifier the mint HAS counted that
 //! names no set, and the id of a set this service minted and then deleted.
 //!
+//! The helpers and the draw below are `pub(crate)` because the sibling suite
+//! [`super::associate_dhcp_options_composed_id`] spans one FURTHER dimension of the same
+//! reading — the leading digit of a composed 17-digit suffix — and reuses them rather than
+//! restating them.
+//!
 //! Every expected code and sentence is written out here, independently of the service.
 
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -31,19 +36,19 @@ use super::ec2_query::{call, element, elements, error_code, error_message, index
 use super::wire::param;
 
 /// The Region every call here is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The HTTP status EC2 answers a refusal about the request with.
-const REFUSAL_STATUS: u16 = 400;
+pub(crate) const REFUSAL_STATUS: u16 = 400;
 
 /// The sentence EC2 refuses a value it cannot read as a resource id with: the fixed text
 /// `Invalid id: ` and the value from the REQUEST, in double quotes.
-fn invalid_id_message(id: &str) -> String {
+pub(crate) fn invalid_id_message(id: &str) -> String {
     format!("Invalid id: \"{id}\"")
 }
 
 /// One `AssociateDhcpOptions` call naming `dhcp_options_id` and `vpc_id`.
-async fn associate(
+pub(crate) async fn associate(
     router: &MultiServiceRouter,
     dhcp_options_id: &str,
     vpc_id: &str,
@@ -61,7 +66,7 @@ async fn associate(
 }
 
 /// A VPC `CreateVpc` makes in [`REGION`], as its `VpcId`.
-async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr: &str) -> String {
+pub(crate) async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr: &str) -> String {
     let (status, body) = call(router, REGION, "CreateVpc", &[param("CidrBlock", cidr)]).await;
     assert_eq!(
         status, 200,
@@ -71,7 +76,7 @@ async fn create_vpc(router: &MultiServiceRouter, case: &str, cidr: &str) -> Stri
 }
 
 /// The `DhcpOptionsId` `DescribeVpcs` reports for the VPC `vpc_id` names.
-async fn reported_dhcp_options_id(
+pub(crate) async fn reported_dhcp_options_id(
     router: &MultiServiceRouter,
     case: &str,
     vpc_id: &str,
@@ -97,7 +102,19 @@ const RANDOM_IDENTIFIERS: usize = 8;
 /// mint can reach (its stores hold at most a few thousand resources) and far below the 64-bit
 /// width the printed long form carries — so each drawn value is deterministically one no issue
 /// produced, whatever the seed advances to.
-const UNREACHABLE_IDENTIFIER_FLOOR: u64 = 1 << 40;
+pub(crate) const UNREACHABLE_IDENTIFIER_FLOOR: u64 = 1 << 40;
+
+/// One linear congruential step of `state`, answered as the identifier it advances to.
+///
+/// A plain step with the constants Knuth publishes for a 64-bit multiplicative generator: no
+/// crate, no clock and no entropy source, so a table drawn from a named seed holds the same
+/// rows on every run and on every host. The ONE draw this crate's id-reading suites share.
+pub(crate) fn pseudo_random_step(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    *state
+}
 
 /// [`RANDOM_IDENTIFIERS`] identifiers from [`IDENTIFIER_SEED`], each printed into the long id
 /// form the way this service prints one — 17 lowercase hexadecimal digits, so a 64-bit
@@ -107,15 +124,11 @@ fn pseudo_random_long_form_ids() -> Vec<String> {
     let mut state = IDENTIFIER_SEED;
     (0..RANDOM_IDENTIFIERS)
         .map(|_| {
-            // A plain linear congruential step: no crate, no clock and no entropy source, so
-            // the rows are the same on every run and on every host.
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            let drawn = pseudo_random_step(&mut state);
             format!(
                 "{prefix}-{identifier:017x}",
                 prefix = ec2::state::DHCP_OPTIONS_ID_PREFIX,
-                identifier = state | UNREACHABLE_IDENTIFIER_FLOOR,
+                identifier = drawn | UNREACHABLE_IDENTIFIER_FLOOR,
             )
         })
         .collect()
