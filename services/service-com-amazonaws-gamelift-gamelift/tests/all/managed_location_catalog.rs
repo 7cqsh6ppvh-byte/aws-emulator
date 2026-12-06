@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Two response-fidelity contracts, over the wire.
+//! Three response-fidelity contracts, over the wire.
 //!
 //! `ListLocations` under the `AWS` filter serves the service's published
 //! managed-location catalog — the Amazon Web Services Regions and the Local Zones of
 //! those Regions it hosts game servers in — each carrying the UDP ping beacon a player
 //! device measures network latency against, and `Limit`/`NextToken` page over that whole
 //! set.
+//!
+//! The beacon of a managed location is an address a player device DIALS, so for a location
+//! THIS deployment hosts — one of the Region a request is served in — it names the address
+//! this emulator is reached at, and for every other location the host the service publishes
+//! for that location.
 //!
 //! `DeleteMatchmakingRuleSet` refuses a rule set that resolves to nothing with the text
 //! THAT operation words a missing rule set with, which is not the text
@@ -19,7 +24,8 @@
 use serde_json::{json, Value};
 
 use crate::hosting_loop::{
-    anywhere_fleet, create_fleet, error_code, error_message, gamelift_arn, GameLift, REGION,
+    anywhere_fleet, create_fleet, error_code, error_message, gamelift_arn, GameLift, EMULATOR_BASE,
+    REGION,
 };
 
 /// The port every managed location's ping beacon answers on: `UDPEndpoint$Port`'s own doc
@@ -720,4 +726,247 @@ async fn a_rule_set_that_resolves_to_nothing_is_refused_in_each_operations_own_w
         "an ARN of another Region must be refused the same way (the rule set was created \
          in {REGION}), got {status} {parsed}"
     );
+}
+
+/// Rows of the published catalog: a location, the Region it belongs to, and the beacon host
+/// the service publishes for it.
+///
+/// Drawn from the same service-location reference as [`CATALOG_ROWS`], which the emulator's
+/// own catalog (`crate::state::MANAGED_LOCATIONS`) carries: a Region's beacon is
+/// `gamelift-ping.<region>.api.aws`, a Local Zone's `gamelift-ping-<city
+/// code>.<parent region>.api.aws`. The rows span Regions and Local Zones on four continents,
+/// a Region holding two zones of one city, and locations the recorded response did not list
+/// first.
+const LOCATIONS_BY_REGION: &[(&str, &str, &str)] = &[
+    ("us-west-2", "us-west-2", "gamelift-ping.us-west-2.api.aws"),
+    (
+        "us-west-2-den-1",
+        "us-west-2",
+        "gamelift-ping-den.us-west-2.api.aws",
+    ),
+    (
+        "us-west-2-phx-2",
+        "us-west-2",
+        "gamelift-ping-phx.us-west-2.api.aws",
+    ),
+    ("eu-west-3", "eu-west-3", "gamelift-ping.eu-west-3.api.aws"),
+    (
+        "af-south-1",
+        "af-south-1",
+        "gamelift-ping.af-south-1.api.aws",
+    ),
+    (
+        "af-south-1-los-1",
+        "af-south-1",
+        "gamelift-ping-los.af-south-1.api.aws",
+    ),
+    ("us-east-1", "us-east-1", "gamelift-ping.us-east-1.api.aws"),
+    (
+        "us-east-1-nyc-2",
+        "us-east-1",
+        "gamelift-ping-nyc.us-east-1.api.aws",
+    ),
+    (
+        "ap-northeast-1",
+        "ap-northeast-1",
+        "gamelift-ping.ap-northeast-1.api.aws",
+    ),
+    (
+        "il-central-1",
+        "il-central-1",
+        "gamelift-ping.il-central-1.api.aws",
+    ),
+];
+
+/// The host of the address an emulator served at `base` is reached at, or `None` for the
+/// in-process default, which is served at no address at all and so has none to publish.
+fn reached_host(base: &str) -> Option<&str> {
+    if base == EMULATOR_BASE {
+        return None;
+    }
+    let authority = base.split_once("://").map_or(base, |(_, rest)| rest);
+    let host = authority.split('/').next().unwrap_or(authority);
+    Some(match host.find(']') {
+        Some(end) => &host[..=end],
+        None => host.split(':').next().unwrap_or(host),
+    })
+}
+
+/// The locations `ListLocations` reports under the `AWS` filter for a request served in
+/// `region`.
+async fn catalog_in(gamelift: &GameLift, region: &str) -> Vec<Value> {
+    let listed = gamelift
+        .ok_in(
+            region,
+            "ListLocations",
+            json!({"Filters": ["AWS"], "Limit": 200}),
+        )
+        .await;
+    listed["Locations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {region:?}: ListLocations must report a list, got {listed}"))
+}
+
+/// Whether `location` is a location of `region`: the Region itself, or a Local Zone of it.
+fn is_of_region(location: &str, region: &str) -> bool {
+    location == region
+        || location
+            .strip_prefix(region)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// A ping beacon is an address a player device dials: the beacon of a location THIS
+/// deployment hosts names the address this emulator is reached at, and every other
+/// location's names the host the service publishes for that location.
+///
+/// The rows differ along what the rule generalises over: WHERE the emulator is served (so a
+/// beacon built from one fixed host passes at most one row), which Region the request is
+/// served in (so a beacon that moved the wrong locations fails), and whether the location is
+/// a Region or a Local Zone of one.
+#[tokio::test]
+async fn a_hosted_locations_beacon_names_this_emulator_and_every_other_the_published_host() {
+    // The bases span the in-process default, which is served at no address at all, a
+    // loopback literal, a named host, and a routable bind — each on its own port.
+    let bases = [
+        EMULATOR_BASE,
+        "https://127.0.0.1:9297",
+        "https://localhost:8443",
+        "https://10.0.0.7:9297",
+    ];
+    // The Regions a request is served in: one whose catalog entry holds Local Zones, two
+    // published Regions that hold none, and one the catalog publishes no location for.
+    let served_regions = ["us-west-2", "eu-west-3", "il-central-1", UNPUBLISHED_REGION];
+
+    for base in bases {
+        let gamelift = GameLift::served_at(base);
+        let own = reached_host(base);
+        for served_region in served_regions {
+            let listed = catalog_in(&gamelift, served_region).await;
+            let case = format!("{base} served in {served_region}");
+
+            for (location, region, published) in LOCATIONS_BY_REGION {
+                let Some(reported) = entry(&listed, location) else {
+                    panic!("case {case:?}/{location:?}: the catalog must carry this location");
+                };
+                // A location of the Region this request is served in is hosted by this
+                // deployment, so its beacon is this emulator's address whenever it has one.
+                let expected = match own {
+                    Some(host) if *region == served_region => host,
+                    _ => published,
+                };
+                assert_eq!(
+                    reported["PingBeacon"],
+                    json!({"UDPEndpoint": {"Domain": expected, "Port": PING_BEACON_PORT}}),
+                    "case {case:?}/{location:?}: expected the beacon {expected:?} on port \
+                     {PING_BEACON_PORT}, got {reported}"
+                );
+            }
+
+            // And that holds for the WHOLE catalog, not only the rows above: a location of
+            // the served Region carries this emulator's host, every other location a host in
+            // the service's published zone — so the catalog neither collapses onto one
+            // address nor sends a client of this deployment to a name nothing answers here.
+            let mut named_this_emulator = 0_usize;
+            for reported in &listed {
+                let name = reported["LocationName"].as_str().unwrap_or_default();
+                if reported["PingBeacon"].is_null() {
+                    continue;
+                }
+                let domain = reported["PingBeacon"]["UDPEndpoint"]["Domain"]
+                    .as_str()
+                    .unwrap_or_default();
+                match own.filter(|_| is_of_region(name, served_region)) {
+                    Some(host) => {
+                        named_this_emulator += 1;
+                        assert_eq!(
+                            domain, host,
+                            "case {case:?}/{name:?}: a location this emulator hosts must name \
+                             the address it is reached at, got {reported}"
+                        );
+                    }
+                    None => {
+                        assert!(
+                            domain.starts_with("gamelift-ping") && domain.ends_with(".api.aws"),
+                            "case {case:?}/{name:?}: a location this emulator does not host \
+                             keeps the published beacon host, got {reported}"
+                        );
+                        assert!(
+                            own.is_none_or(|host| domain != host),
+                            "case {case:?}/{name:?}: only a location this emulator hosts may \
+                             name the address it is reached at, got {reported}"
+                        );
+                    }
+                }
+                assert_eq!(
+                    reported["PingBeacon"]["UDPEndpoint"]["Port"].as_u64(),
+                    Some(PING_BEACON_PORT),
+                    "case {case:?}/{name:?}: expected the documented beacon port, got {reported}"
+                );
+            }
+
+            // Every published location of the served Region moved, and only those: a Region
+            // the catalog publishes no location for contributes none at all.
+            let of_served_region = listed
+                .iter()
+                .filter(|reported| !reported["PingBeacon"].is_null())
+                .filter(|reported| {
+                    is_of_region(
+                        reported["LocationName"].as_str().unwrap_or_default(),
+                        served_region,
+                    )
+                })
+                .count();
+            assert_eq!(
+                named_this_emulator,
+                own.map_or(0, |_| of_served_region),
+                "case {case:?}: every published location of the served Region, and no other, \
+                 names the address this emulator is reached at"
+            );
+
+            // Reading the catalog changed nothing a later caller sees.
+            let again = catalog_in(&gamelift, served_region).await;
+            assert_eq!(
+                again, listed,
+                "case {case:?}: listing the locations must not change what a later list reports"
+            );
+        }
+    }
+}
+
+/// The Region a request is served in is the only one whose locations name this emulator: two
+/// requests to one served emulator, signed for two Regions, are each told their own.
+#[tokio::test]
+async fn only_the_region_a_request_is_served_in_names_this_emulator() {
+    let base = "https://127.0.0.1:9297";
+    let gamelift = GameLift::served_at(base);
+    let own = json!(reached_host(base).unwrap_or_default());
+
+    let here = catalog_in(&gamelift, "us-west-2").await;
+    let there = catalog_in(&gamelift, "ap-northeast-1").await;
+
+    for (location, region, published) in LOCATIONS_BY_REGION {
+        let beacon_of = |listed: &[Value]| {
+            entry(listed, location)
+                .map(|reported| reported["PingBeacon"]["UDPEndpoint"]["Domain"].clone())
+                .unwrap_or_else(|| {
+                    panic!("case {location:?}: the catalog must carry this location")
+                })
+        };
+        let (from_here, from_there) = (beacon_of(&here), beacon_of(&there));
+        let expected = match *region {
+            // The locations of each caller's own Region name this emulator for that caller
+            // and keep their published host for the other.
+            "us-west-2" => (own.clone(), json!(published)),
+            "ap-northeast-1" => (json!(published), own.clone()),
+            // A location neither request is served in reads the same both ways.
+            _ => (json!(published), json!(published)),
+        };
+        assert_eq!(
+            (from_here.clone(), from_there.clone()),
+            expected,
+            "case {location:?}: expected {expected:?} for the requests served in us-west-2 and \
+             ap-northeast-1, got {from_here:?} and {from_there:?}"
+        );
+    }
 }

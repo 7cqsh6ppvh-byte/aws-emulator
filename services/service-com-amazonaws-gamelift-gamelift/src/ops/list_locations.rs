@@ -187,11 +187,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut locations: Vec<LocationModel> = Vec::new();
         if filters.contains(AWS_LOCATION_FILTER) {
+            // Where a player device reaches each location's ping beacon: this emulator's own
+            // address for the locations it hosts, the host the service publishes for the
+            // rest. Read off the request, because the address this process is reached at is
+            // what the beacon of a location it hosts has to name.
+            let beacons = crate::state::HostedBeacons::of_request(ctx);
             locations.extend(
                 state
                     .aws_locations(&region)
                     .iter()
-                    .map(|location| crate::state::managed_location_model(location)),
+                    .map(|location| beacons.location_model(location)),
             );
         }
         if filters.contains(CUSTOM_LOCATION_FILTER) {
