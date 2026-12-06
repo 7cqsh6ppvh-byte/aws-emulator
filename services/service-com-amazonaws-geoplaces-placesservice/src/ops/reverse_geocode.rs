@@ -231,9 +231,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        // With a radius, every place within it; without one, the places that
-        // COVER the queried position — resolving a position answers out of the
-        // places at that point, and out of nothing else.
+        // With a radius, every place whose REPORTED distance is inside it — which
+        // includes every place that COVERS the queried position, zero metres
+        // away; without one, the places that cover the queried position —
+        // resolving a position answers out of the places at that point, and out
+        // of nothing else.
         let mut candidates = state.at_position(query_position, input.query_radius);
 
         if let Some(filter) = input.filter.as_ref() {

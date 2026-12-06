@@ -3592,9 +3592,13 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// geographic coordinates into a human-readable address or place", and the
     /// address of a point is the finest one that contains it.
     ///
-    /// An explicit radius is the caller's own bound and replaces the extent test:
-    /// "the maximum distance in meters from the QueryPosition from which a result
-    /// will be returned" (`ReverseGeocodeRequest$QueryRadius`).
+    /// An explicit radius is the caller's own bound — "the maximum distance in
+    /// meters from the QueryPosition from which a result will be returned"
+    /// (`ReverseGeocodeRequest$QueryRadius`) — and it bounds the distance the
+    /// result REPORTS, which is the only distance the caller can see. It therefore
+    /// WIDENS the extent test rather than replacing it: every place covering the
+    /// position is zero metres away and so inside any radius, and a place that
+    /// does not cover it joins them when its own distance is within the bound.
     ///
     /// Either way the `Distance` a candidate carries is its distance from the
     /// queried position to the AREA the result covers, not to the record's own
@@ -3605,39 +3609,38 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// `Distance` of zero and a result covering the queried position mean each
     /// other.
     pub fn at_position(&self, position: [f64; 2], radius: Option<i64>) -> Vec<Scored> {
-        let candidates = match radius {
-            Some(_) => self.nearby(position, radius),
-            None => self
-                .places
-                .iter()
-                .enumerate()
-                .filter(|(_, place)| place.covers(position))
-                .map(|(index, place)| Scored {
-                    index,
-                    score: 1.0,
-                    name_score: 0.0,
-                    distance: distance_metres(position, place.position),
-                })
-                .collect(),
-        };
-        // What each candidate REPORTS, computed once: zero where the record covers
-        // the position, beside how FINE the record is and the distance to its own
-        // position, which order the records that all contain the point and so all
-        // report zero.
-        let mut reported: Vec<(Scored, usize, i64)> = candidates
-            .into_iter()
-            .map(|candidate| {
-                let place = &self.places[candidate.index];
+        // What each record would REPORT, computed BEFORE any bound is applied:
+        // zero where the record covers the position, its great-circle distance
+        // otherwise. The caller's radius then bounds that reported distance — the
+        // same number the response carries — so a record is kept exactly when the
+        // `Distance` it would come back with is within the radius; with no radius
+        // the extent test selects. Beside it travel how FINE the record is and the
+        // distance to its own position, which order the records that all contain
+        // the point and so all report zero.
+        let mut reported: Vec<(Scored, usize, i64)> = self
+            .places
+            .iter()
+            .enumerate()
+            .filter_map(|(index, place)| {
                 let covers = place.covers(position);
-                let own = candidate.distance;
-                (
-                    Scored {
-                        distance: if covers { 0 } else { own },
-                        ..candidate
-                    },
-                    granularity_rank(&place.place_type),
-                    own,
-                )
+                let own = distance_metres(position, place.position);
+                let reported = if covers { 0 } else { own };
+                let selected = match radius {
+                    Some(radius) => reported <= radius,
+                    None => covers,
+                };
+                selected.then(|| {
+                    (
+                        Scored {
+                            index,
+                            score: 1.0,
+                            name_score: 0.0,
+                            distance: reported,
+                        },
+                        granularity_rank(&place.place_type),
+                        own,
+                    )
+                })
             })
             .collect();
         reported.sort_by(

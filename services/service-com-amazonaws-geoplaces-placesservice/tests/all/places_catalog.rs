@@ -739,9 +739,13 @@ async fn every_place_id_a_search_returns_resolves_through_get_place() {
 // ---------------------------------------------------------------------------
 
 /// A `Position` any operation returned reverse-geocodes back to the place it came
-/// from, at a `Distance` of zero. The table is the whole catalog.
+/// from, at a `Distance` of zero — and nothing but a place at least as FINE, also
+/// zero metres away, is served ahead of it, because the places covering a point
+/// come back finest first. The table is the whole catalog.
 #[tokio::test]
 async fn a_position_reverse_geocodes_to_the_place_it_came_from() {
+    use service_com_amazonaws_geoplaces_placesservice::state::granularity_rank;
+
     let emulator = Emulator::new();
     for place in emulator.catalog() {
         let case = format!("reverse-{}", place.name);
@@ -752,28 +756,49 @@ async fn a_position_reverse_geocodes_to_the_place_it_came_from() {
                 &json!({
                     "QueryPosition": [place.position[0], place.position[1]],
                     "QueryRadius": 50,
+                    "MaxResults": 100,
                 }),
             )
             .await;
         let returned = items(&body);
+        let served: Vec<(String, i64)> = returned
+            .iter()
+            .map(|item| (text(item, "Title"), distance(item)))
+            .collect();
+        let at = returned
+            .iter()
+            .position(|item| text(item, "PlaceId") == place.place_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case}: the place whose own position was queried is zero \
+                     metres from it, so it must be served; got {served:?}"
+                )
+            });
         assert_eq!(
-            returned.len(),
-            1,
-            "case {case}: ReverseGeocode's modeled default MaxResults is 1, so one \
-             item is expected; got {}",
-            returned.len()
-        );
-        assert_eq!(
-            text(&returned[0], "PlaceId"),
-            place.place_id,
-            "case {case}: expected the place at the queried position, got {:?}",
-            text(&returned[0], "Title")
-        );
-        assert_eq!(
-            distance(&returned[0]),
+            distance(&returned[at]),
             0,
-            "case {case}: a place at the queried position is zero metres away"
+            "case {case}: a place at the queried position is zero metres away, got {}",
+            distance(&returned[at])
         );
+        for ahead in &returned[..at] {
+            assert_eq!(
+                distance(ahead),
+                0,
+                "case {case}: only a place covering the queried position may be \
+                 served ahead of the place AT it, got {} m for {:?}",
+                distance(ahead),
+                text(ahead, "Title")
+            );
+            assert!(
+                granularity_rank(&text(ahead, "PlaceType"))
+                    >= granularity_rank(&place.place_type),
+                "case {case}: only a place at least as fine may be served ahead of \
+                 the place at the queried position, got {:?} ({:?}) ahead of {:?}",
+                text(ahead, "Title"),
+                text(ahead, "PlaceType"),
+                place.place_type
+            );
+        }
     }
 }
 
