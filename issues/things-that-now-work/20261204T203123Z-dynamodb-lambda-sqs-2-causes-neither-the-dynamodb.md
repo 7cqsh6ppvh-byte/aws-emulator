@@ -58,3 +58,42 @@ Actual: the run is cut off at the 60 s budget inside the Enabled / first-deliver
 4. Cause 2 directly: sqs:CreateQueue; dynamodb:CreateTable for the handler's output; lambda:CreateFunction whose role may ReceiveMessage/DeleteMessage/GetQueueAttributes on the queue; lambda:CreateEventSourceMapping on the queue; poll for State "Enabled"; SendMessage and expect the handler's row.
    Expected: the message is delivered; then a queue Policy Deny of sqs:ReceiveMessage naming the execution role still delivers, while the same Deny with Principal "*" refuses this caller's ReceiveMessage with AccessDenied, suppresses delivery for the whole window, leaves the message in the queue (depth >= 1) and leaves the mapping Enabled; deleting the policy delivers that same message.
    Actual: the first delivery never happens, so none of it is observable.
+
+## Resolution
+
+Neither cause as REPORTED is present: both kinds of mapping DO read their source and invoke the
+function, driven through the recorded wiring and observed where a client observes it.
+
+Cause 1 — a table created with `StreamSpecification {StreamEnabled: true, StreamViewType:
+NEW_AND_OLD_IMAGES}`, the three writes made BEFORE the mapping exists (PutItem row-0, UpdateItem
+row-0, PutItem row-1), a `python3.12` function created from a `.zip` whose execution role is granted
+only by AWS's published `AWSLambdaDynamoDBExecutionRole` plus the one send its handler makes, and
+`CreateEventSourceMapping` stating nothing but the stream ARN, the function, `StartingPosition
+TRIM_HORIZON` and `FilterCriteria [{"eventName": ["INSERT"]}]`: the mapping settles into `Enabled`,
+the shard is read from the horizon, BOTH inserts reach the handler — including the one written after
+the filtered-out `MODIFY`, which is what shows the position advanced past it — and the `MODIFY`
+never does. Pinned on the STARTED binary by
+`core/router/tests/all/ddb_stream_lambda_esm_filter_criteria_on_a_started_emulator.rs`.
+
+Cause 2 — the whole queue-policy differential is served and pinned on the STARTED binary by
+`core/router/tests/all/sqs_queue_policy_deny_suppresses_its_lambda_esm_on_a_started_emulator.rs`:
+baseline delivery, a `Deny` naming the execution role alone that does not suppress, a `Principal
+"*"` `Deny` that silently does with the message still queued and the mapping still `Enabled`, the
+caller's own `ReceiveMessage` refused 403/`AccessDenied`, and the release once the attribute is
+cleared.
+
+Added here:
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/event_source_mapping_source_default_delivery.rs`,
+which pins the shape no sibling reached — a mapping created with every polling setting left to its
+SOURCE's own default (`BatchSize`, `MaximumBatchingWindowInSeconds` and `Enabled` all absent from the
+create) whose role is granted only through the policy AWS publishes for that source — over both
+source kinds.
+
+Residual, not an emulator divergence: the recorded checks' own WALL CLOCK against the harness's 60 s
+per-check cap. The new suite drives three complete scenarios — table, role, function, mapping,
+writes or sends, and every delivery read back off the sink — in about 15 s in all, so the emulator's
+contribution to one scenario is about 5 s. Both checks are killed inside a watch that FOLLOWS a
+delivery: cause 1 inside `sqs.receive_message` (`_collect#19`), long-polling a sink it has already
+drained, and cause 2 inside `_assert_absent_for#30`, the quiet window that alone runs for more than
+half the cap and which it reaches only after the legs before it converged. Neither `Timeout` key is
+evidence that a record went undelivered.
