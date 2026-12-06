@@ -967,14 +967,16 @@ fn register<Eng: Send + Sync + 'static>(
         };
         let generation = bucket
             .object(&blobs::generation_key(&registration.prefix))
-            .and_then(|marker| blobs::read_generation(&marker.body))
+            .and_then(|marker| marker.body.read_whole())
+            .and_then(|marker| blobs::read_generation(&marker))
             .unwrap_or_default();
         let snapshots = bucket
             .object(&blobs::repository_data_key(
                 &registration.prefix,
                 generation,
             ))
-            .map(|data| blobs::read_repository_data(&data.body))
+            .and_then(|data| data.body.read_whole())
+            .map(|data| blobs::read_repository_data(&data))
             .unwrap_or_default();
         (generation, snapshots)
     };
@@ -1132,13 +1134,15 @@ fn restore<Eng: Send + Sync + 'static>(
         for index in &restoration.restored {
             let Some((settings, mappings)) = bucket
                 .object(&index.metadata_key)
-                .and_then(|metadata| blobs::read_index_metadata(&metadata.body))
+                .and_then(|metadata| metadata.body.read_whole())
+                .and_then(|metadata| blobs::read_index_metadata(&metadata))
             else {
                 return unreadable_repository(&restoration.repository);
             };
             let documents = bucket
                 .object(&index.data_key)
-                .map(|data| blobs::read_shard_data(&data.body))
+                .and_then(|data| data.body.read_whole())
+                .map(|data| blobs::read_shard_data(&data))
                 .unwrap_or_default();
             read.push((index.target.clone(), settings, mappings, documents));
         }

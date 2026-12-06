@@ -419,7 +419,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let mut store = state.lock();
+        let store = state.lock();
 
         // The DESTINATION of the copy: the upload this part belongs to, addressed by its id
         // AND the key it was initiated for, exactly as `UploadPart` addresses it — so an id
@@ -753,27 +753,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message,
                     ));
                 }
-                source_object.body[first..=last].to_vec()
+                source_object.body.slice(first, last - first + 1)
             }
         };
 
         // The part as the store records it: the bytes the copy took from the source, the
         // instant they were accepted, and the entity tag over those bytes — the tag
         // `CopyPartResult$ETag` reports and the one a later completion names the part by,
-        // rendered the one way every part's is ([`crate::state::object_etag`]).
-        let etag = crate::state::object_etag(&body);
-        // The digest of THIS part's own bytes, under the algorithm the initiation settled —
-        // the same per-part value `UploadPart` records for a part it received, computed
-        // through the same place, so a copied part and an uploaded one carry one kind of
-        // checksum.
-        let checksum = initiated_algorithm.and_then(|algorithm| {
-            crate::state::full_object_checksum(&algorithm, &body).map(|value| {
-                crate::state::ObjectChecksum {
-                    algorithm,
-                    value,
-                    checksum_type: crate::state::CHECKSUM_TYPE_FULL_OBJECT.to_string(),
-                }
-            })
+        // rendered the one way every part's is ([`crate::state::object_etag`]) — beside the
+        // digest of those same bytes under the algorithm the initiation settled, which is the
+        // per-part value `UploadPart` records for a part it received, computed through the same
+        // place, so a copied part and an uploaded one carry one kind of checksum.
+        //
+        // Both walk every byte the copy took, which is as many as the ceiling just above
+        // admits, so they are taken with the store's guard RELEASED and OFF the thread the
+        // runtime is serving other requests on
+        // ([`crate::service::digest_work::off_the_worker`]): holding the one guard over this
+        // service's state for the pass would make one copy the latency of every other caller,
+        // and taking it on the request's own worker would leave a timeout, a cancellation and a
+        // shutdown nowhere to land. The bytes are the shared sequence the source holds
+        // ([`crate::state::StoredBytes`]), so nothing is copied to digest them; the upload is
+        // addressed again under the guard retaken below, so a copy racing an abort records
+        // nothing and is told `NoSuchUpload`.
+        drop(store);
+        let (etag, checksum) = crate::service::digest_work::off_the_worker(|| {
+            let etag = crate::state::object_etag(&body);
+            let checksum = initiated_algorithm.and_then(|algorithm| {
+                crate::state::full_object_checksum(&algorithm, &body).map(|value| {
+                    crate::state::ObjectChecksum {
+                        algorithm,
+                        value,
+                        checksum_type: crate::state::CHECKSUM_TYPE_FULL_OBJECT.to_string(),
+                    }
+                })
+            });
+            (etag, checksum)
         });
         let part = crate::state::UploadedPart {
             part_number: input.part_number,
@@ -786,6 +800,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Recorded through the one place a part is ever recorded, so a copied part counts
         // against exactly the byte budgets an uploaded one does and is refused the same way;
         // nothing is recorded unless the write was taken.
+        let mut store = state.lock();
         let outcome = store.upload_part(&input.bucket, &input.upload_id, &input.key, part);
         let Some(outcome) = outcome else {
             return Err(UploadPartCopyErrorModeled::NoSuchBucket(NoSuchBucket {}).into());

@@ -256,7 +256,7 @@ impl Aws {
                 bucket
                     .objects()
                     .flat_map(|(_, object)| {
-                        String::from_utf8_lossy(&object.body)
+                        String::from_utf8_lossy(&object.body.read_whole().unwrap_or_default())
                             .lines()
                             .map(str::to_string)
                             .collect::<Vec<_>>()

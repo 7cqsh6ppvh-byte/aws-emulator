@@ -791,9 +791,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The BYTES this read answers with: the span resolved above, or the whole object for
         // a read that asked for none.
+        //
+        // A response carries its bytes in this process's memory, and a stored object is as
+        // large as the server-side copies that assembled it say it is, so a read of more bytes
+        // than this process can carry is refused rather than attempted
+        // ([`crate::service::object_write::serves_body_of`]) — a narrower range of the same
+        // object is served like any other.
+        let carried = span.map_or(total, crate::state::ByteSpan::len);
+        if !crate::service::object_write::serves_body_of(carried) {
+            return Err(crate::service::object_write::body_too_large_to_serve());
+        }
         let body = match span {
-            Some(span) => span.slice(&object.body),
-            None => object.body.clone(),
+            Some(span) => object.body.span(span).read_whole(),
+            None => object.body.read_whole(),
+        };
+        // The ceiling above is what decides this, so a `None` here is the allocator refusing a
+        // buffer inside it: the same answer, because the response cannot be carried either way.
+        let Some(body) = body else {
+            return Err(crate::service::object_write::body_too_large_to_serve());
         };
 
         // The `response-*` query parameters override the matching response headers

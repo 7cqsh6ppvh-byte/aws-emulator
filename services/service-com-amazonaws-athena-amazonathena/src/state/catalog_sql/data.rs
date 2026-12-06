@@ -870,7 +870,16 @@ impl DataSource {
                 // cutoff the query's workgroup sets and this emulator's own cap are both
                 // measured on the stored data a read goes through
                 // ([`Budget::charge_scan`]).
-                let going_through = self.scanned_bytes(&self.decoder, &object.body, read_columns);
+                // The object's bytes as one buffer, which is what the decoders read (the
+                // object store holds them as shared segments and bounds how large a buffer it
+                // will hold): one it will not is a split this read cannot open.
+                let Some(stored) = object.body.read_whole() else {
+                    return Err(cannot_open_split(
+                        &format!("s3://{bucket_name}/{key}"),
+                        "the object is larger than this emulator reads as one split",
+                    ));
+                };
+                let going_through = self.scanned_bytes(&self.decoder, &stored, read_columns);
                 budget.charge_scan(&self.relation, going_through)?;
                 scanned = scanned.saturating_add(going_through);
                 let split = format!("s3://{bucket_name}/{key}");
@@ -881,7 +890,7 @@ impl DataSource {
                     .map(|column| column.value(&split, object))
                     .collect();
                 let body =
-                    self.uncompressed(&self.decoder, key, &object.body, &split, budget)?;
+                    self.uncompressed(&self.decoder, key, &stored, &split, budget)?;
                 self.decode(
                     Split {
                         decoder: &self.decoder,
@@ -943,14 +952,23 @@ impl DataSource {
             else {
                 return Err(Failure::location_not_readable(&file.path));
             };
-            let going_through = self.scanned_bytes(&decoder, &object.body, read_columns);
+            // The object's bytes as one buffer, which is what the decoders read (the object
+            // store holds them as shared segments and bounds how large a buffer it will hold):
+            // one it will not is a data file this read cannot open.
+            let Some(stored) = object.body.read_whole() else {
+                return Err(cannot_open_split(
+                    &file.path,
+                    "the object is larger than this emulator reads as one split",
+                ));
+            };
+            let going_through = self.scanned_bytes(&decoder, &stored, read_columns);
             budget.charge_scan(&self.relation, going_through)?;
             scanned = scanned.saturating_add(going_through);
             let held: Vec<::rusqlite::types::Value> = metadata
                 .iter()
                 .map(|column| column.value(&file.path, object))
                 .collect();
-            let body = self.uncompressed(&decoder, &key, &object.body, &file.path, budget)?;
+            let body = self.uncompressed(&decoder, &key, &stored, &file.path, budget)?;
             // The partition a row belongs to is recorded in the file's own manifest entry
             // rather than in its path, and the tables this reader is handed are unpartitioned
             // ones, so a declared partition key holds no value here.

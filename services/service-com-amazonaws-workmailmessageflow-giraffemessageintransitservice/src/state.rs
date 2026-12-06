@@ -214,7 +214,7 @@ pub fn referenced_object<Eng: Send + Sync + 'static>(
             octets: object.body.len(),
         });
     }
-    Some(ReferencedObject::Content(object.body.clone()))
+    Some(ReferencedObject::Content(object.body.read_whole()?))
 }
 
 /// The key an in-transit message is stored under.

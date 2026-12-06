@@ -545,7 +545,12 @@ pub fn notebook_file_at<Eng: Send + Sync + 'static>(engine: &Eng, uri: &str) -> 
     if object.body.len() > MAX_NOTEBOOK_PAYLOAD_BYTES {
         return NotebookFile::TooLarge(object.body.len());
     }
-    match ::std::str::from_utf8(&object.body) {
+    // Taken as one buffer, which the object store bounds the size of as well: an object it will
+    // not hold as one holds no notebook this read can carry either.
+    let Some(body) = object.body.read_whole() else {
+        return NotebookFile::TooLarge(object.body.len());
+    };
+    match ::std::str::from_utf8(&body) {
         // An object of no bytes holds no notebook either: an ipynb file is a JSON
         // document, and the modelled `Payload` length starts at 1.
         Ok("") | Err(_) => NotebookFile::NotText,

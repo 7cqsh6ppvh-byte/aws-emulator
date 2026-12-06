@@ -111,7 +111,8 @@ fn object_text<Eng: Send + Sync + 'static>(engine: &Eng, uri: &str) -> Option<St
     let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = state.lock();
     let object = store.bucket(bucket)?.object(key)?;
-    Some(String::from_utf8_lossy(&object.body).into_owned())
+    let body = object.body.read_whole()?;
+    Some(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// The chunk each of `documents` carries, for a knowledge base whose chunks hold

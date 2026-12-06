@@ -2675,7 +2675,7 @@ fn write_objects<Eng: Send + Sync + 'static>(
                 Some(DELIVERED_CHECKSUM_ALGORITHM),
                 &object.body,
             ),
-            body: object.body,
+            body: ::service_com_amazonaws_s3_amazons3::state::StoredBytes::from(object.body),
             version_id: None,
             last_modified: SystemTime::now(),
             storage_class: ::service_com_amazonaws_s3_amazons3::state::DEFAULT_STORAGE_CLASS

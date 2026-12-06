@@ -299,7 +299,7 @@ fn document_in(object: &objects::Object) -> Option<String> {
     if object.body.len() > appspec::max_app_spec_bytes() {
         return None;
     }
-    String::from_utf8(object.body.clone()).ok()
+    String::from_utf8(object.body.read_whole()?).ok()
 }
 
 /// The object's bytes as a BUNDLE, for a deployment of the compute platform whose
@@ -316,7 +316,15 @@ fn bundle_in(
     if compute_platform != super::agent_deployment::COMPUTE_PLATFORM_SERVER {
         return None;
     }
-    revision_bundle::RevisionBundle::unpack(bundle_type, &object.body)
+    // The bound comes BEFORE the copy, exactly as it does for the document above: an object
+    // longer than the archive that unpack reads at all
+    // ([`revision_bundle::MAX_BUNDLE_BYTES`], which it refuses past itself) is never copied
+    // into this service, so the size of one caller's object does not decide how much this
+    // store allocates — and a pass that resolves many due deployments holds no copy of it.
+    if object.body.len() > revision_bundle::MAX_BUNDLE_BYTES {
+        return None;
+    }
+    revision_bundle::RevisionBundle::unpack(bundle_type, &object.body.read_whole()?)
 }
 
 /// `errorInformation.message` as CodeDeploy words a revision it could not locate.

@@ -433,7 +433,11 @@ pub fn crawl_data_source<Eng: Send + Sync + 'static>(
         .filter(|(key, _)| included(key))
         .filter_map(|(key, object)| {
             let document = key.strip_suffix(METADATA_FILE_SUFFIX)?;
-            (!parses_as_metadata(&object.body)).then_some(document)
+            // Read as one buffer, which the object store bounds the size of: an object it
+            // will not hold as one is no metadata file this knowledge base reads.
+            let read = object.body.read_whole();
+            read.is_none_or(|body| !parses_as_metadata(&body))
+                .then_some(document)
         })
         .collect();
 
@@ -458,14 +462,21 @@ pub fn crawl_data_source<Eng: Send + Sync + 'static>(
         // are not text carry no terms, so such a document takes the vector a
         // document with no terms takes. A document the knowledge base refuses is
         // embedded by nothing, so no vector is computed for it either.
-        let text = String::from_utf8_lossy(&object.body);
+        //
+        // The bytes are read as one buffer, which the object store bounds the size of: an
+        // object it will not hold as one carries no text and no digest here either.
+        let read = object.body.read_whole();
+        let text = read
+            .as_deref()
+            .map(|body| String::from_utf8_lossy(body).into_owned())
+            .unwrap_or_default();
         let vector = dimension
             .filter(|_| refusal.is_none())
             .map_or_else(Vec::new, |dimension| document_vector(&text, dimension));
         crawled.documents.push(SourceDocument {
             refusal,
             uri,
-            digest: content_digest(&object.body),
+            digest: read.as_deref().map(content_digest).unwrap_or_default(),
             vector,
             // The chunk the index holds beside the vector, so a retrieval of this
             // document answers the text the job really read rather than a later look

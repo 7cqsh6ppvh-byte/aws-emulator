@@ -976,6 +976,16 @@ impl ComAmazonawsS3Amazons3State {
             object.content_type = Some(DEFAULT_CONTENT_TYPE.to_string());
         }
         let held_bucket = self.buckets.get(bucket)?;
+        // What ONE object may BE, as it reports its size: a write digests all of an object's
+        // bytes, and a read of the whole of it would have to carry them, so the size a caller
+        // may assemble under one key is bounded whether or not those bytes are shared with
+        // anything ([`MAX_STORED_BODY_BYTES`]). Asked after the bucket is resolved, so a write
+        // naming no bucket of this store is still answered by that.
+        if object.body.len() > MAX_STORED_BODY_BYTES {
+            return Some(ObjectWrite::TotalByteBudgetReached {
+                would_hold: object.body.len(),
+            });
+        }
         let versioned = held_bucket.versioning_enabled();
         // Whether this write keeps the version it supersedes, which is what decides
         // whether it adds a stored version to the store's counts and budgets or replaces
@@ -1436,6 +1446,16 @@ impl ComAmazonawsS3Amazons3State {
         else {
             return Some(PartUpload::NoSuchUpload);
         };
+
+        // What ONE part may BE, as it reports its size: a part's bytes are digested by the
+        // write that records it and again by the completion that assembles them, so the size a
+        // caller may put behind one part number is bounded whether or not its bytes are shared
+        // with anything ([`MAX_STORED_BODY_BYTES`]).
+        if part.body.len() > MAX_STORED_BODY_BYTES {
+            return Some(PartUpload::TotalByteBudgetReached {
+                would_hold: part.body.len(),
+            });
+        }
 
         // What this write releases: the part the number already held, whose bytes go away
         // as it is overwritten — so the budgets are over what the store WOULD hold, not
@@ -2224,7 +2244,7 @@ impl ComAmazonawsS3Amazons3State {
         for published in aws_published::PUBLISHED_BUCKETS {
             let _ = self.record_bucket(published.name, published.region, None, true);
             for object in published.objects {
-                let body = object.body.as_bytes().to_vec();
+                let body = StoredBytes::from(object.body.as_bytes());
                 let stored = Object {
                     etag: object_etag(&body),
                     body,

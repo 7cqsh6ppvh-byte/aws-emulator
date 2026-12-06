@@ -90,7 +90,7 @@ fn sized_object(length: usize) -> Object {
         // And nothing replicated it: the store settles a replication record from the
         // bucket's own configuration.
         replication: None,
-        body,
+        body: body.into(),
     }
 }
 

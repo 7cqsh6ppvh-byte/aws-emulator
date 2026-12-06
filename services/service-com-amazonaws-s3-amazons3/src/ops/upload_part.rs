@@ -525,7 +525,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 part_number: input.part_number,
                 etag: etag.clone(),
                 uploaded_at: ::std::time::SystemTime::now(),
-                body: input.body,
+                body: crate::state::StoredBytes::from(input.body),
                 checksum: checksum.clone(),
             };
             store.upload_part(&input.bucket, &input.upload_id, &input.key, part)

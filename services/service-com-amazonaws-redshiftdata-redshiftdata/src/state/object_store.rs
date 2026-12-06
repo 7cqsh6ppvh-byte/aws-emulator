@@ -168,7 +168,14 @@ pub fn read_object(
             address.bucket, address.key
         )));
     }
-    Ok(object.body.clone())
+    // Taken as one buffer, which the object store bounds the size of as well.
+    object.body.read_whole().ok_or_else(|| {
+        too_much(format!(
+            "the object s3://{}/{} is larger than the {MAX_TRANSFER_BYTES} bytes one statement \
+             of this emulator moves",
+            address.bucket, address.key
+        ))
+    })
 }
 
 /// Read every object whose key starts with `address.key`, in key order, as the
@@ -219,7 +226,10 @@ pub fn read_objects_under(
                     address.bucket, address.key
                 )));
             }
-            taken.push((key.to_string(), object.body.clone()));
+            let Some(body) = object.body.read_whole() else {
+                continue;
+            };
+            taken.push((key.to_string(), body));
         }
         taken
     };

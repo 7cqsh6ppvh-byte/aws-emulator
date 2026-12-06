@@ -449,8 +449,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
             None => None,
         };
+        // A response carries its bytes in this process's memory, and a part a server-side copy
+        // recorded is as large as that copy says it is, so a read of more bytes than this
+        // process can carry is refused rather than attempted
+        // ([`crate::service::object_write::serves_body_of`]) — a narrower range of the same
+        // part is served like any other.
+        let carried = span.map_or(total, crate::state::ByteSpan::len);
+        if !crate::service::object_write::serves_body_of(carried) {
+            return Err(crate::service::object_write::body_too_large_to_serve());
+        }
         let body = match span {
-            Some(span) => span.slice(&part.body),
+            Some(span) => part.body.span(span),
             None => part.body.clone(),
         };
 
@@ -470,11 +479,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|_| input.checksum_mode.is_some() && span.is_none()),
         );
 
+        // The bytes this response carries, materialised through the one place that bounds how
+        // large a buffer this process holds: a `None` is the answer above for the same reason.
+        let Some(carried_body) = body.read_whole() else {
+            return Err(crate::service::object_write::body_too_large_to_serve());
+        };
+
         Ok(GetPartOutput {
             // `Content-Length` is the length of the body actually being returned, which for a
             // ranged read is the span's own length rather than the part's.
             content_length: Some(i64::try_from(body.len()).unwrap_or(i64::MAX)),
-            body,
+            body: carried_body,
             // "The entity tag of the part" (`GetPartOutput$ETag`) — the tag the part is
             // identified by whichever state its upload is in, and the tag of the WHOLE part
             // even where this response carries a stretch of it.
@@ -538,7 +553,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 struct AddressedPart {
     /// The part's own bytes — the data `UploadPart` recorded, or the stretch of the completed
     /// object's bytes that part became.
-    body: Vec<u8>,
+    body: crate::state::StoredBytes,
     /// "The entity tag of the part" (`GetPartOutput$ETag`).
     etag: String,
     /// The checksum recorded for THIS part's bytes, or `None` when the write that recorded
@@ -613,7 +628,7 @@ fn addressed_part(
     let Some(span) = object.part_span(input.part_number) else {
         return Err(GetPartErrorModeled::NoSuchPart(NoSuchPart {}).into());
     };
-    let body = span.slice(&object.body);
+    let body = object.body.span(span);
     Ok(AddressedPart {
         // The entity tag of a part is the digest of that part's own bytes — "entity tag
         // returned when the part was uploaded" (`Part$ETag`) — computed the one way every

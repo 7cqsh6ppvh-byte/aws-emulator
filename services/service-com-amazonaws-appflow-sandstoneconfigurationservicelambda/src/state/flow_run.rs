@@ -580,7 +580,8 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         };
         let source_prefix = plan.source.bucket_prefix.clone().unwrap_or_default();
         let source_policy = source_bucket.policy.clone();
-        let mut keyed: Vec<(&str, &Vec<u8>)> = source_bucket
+        let mut keyed: Vec<(&str, &::service_com_amazonaws_s3_amazons3::state::StoredBytes)> =
+            source_bucket
             .objects()
             .filter(|(key, _)| key.starts_with(&source_prefix))
             .map(|(key, object)| (key, &object.body))
@@ -598,7 +599,12 @@ fn read_source<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
                 return Err(TOO_MUCH_SOURCE_DATA);
             }
         }
-        let bodies: Vec<Vec<u8>> = keyed.into_iter().map(|(_, body)| body.clone()).collect();
+        // Each body is taken as one buffer, which the object store bounds the size of: a body
+        // it will not hold as one is not read at all, so the run transfers what it could read.
+        let bodies: Vec<Vec<u8>> = keyed
+            .into_iter()
+            .filter_map(|(_, body)| body.read_whole())
+            .collect();
 
         let mut written = Vec::with_capacity(plan.destinations.len());
         for destination in &plan.destinations {
@@ -956,7 +962,7 @@ fn stored_object(
         // the bytes — through its own function for it, and a read or a listing of the
         // transferred object reports what the same bytes put through `PutObject` report.
         checksum: ::service_com_amazonaws_s3_amazons3::state::stored_object_checksum(None, &body),
-        body,
+        body: ::service_com_amazonaws_s3_amazons3::state::StoredBytes::from(body),
         version_id: None,
         last_modified: SystemTime::now(),
         storage_class: ::service_com_amazonaws_s3_amazons3::state::DEFAULT_STORAGE_CLASS

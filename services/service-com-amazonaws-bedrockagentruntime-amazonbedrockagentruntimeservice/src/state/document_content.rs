@@ -266,7 +266,7 @@ fn document_bytes<Eng: Send + Sync + 'static>(
             (
                 object_media_type(object),
                 object.body.len(),
-                object.body.iter().take(limit).copied().collect(),
+                object.body.slice(0, limit).read_whole().unwrap_or_default(),
             )
         }),
     }

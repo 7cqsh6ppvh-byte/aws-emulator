@@ -370,6 +370,29 @@ pub fn store_full<E>() -> crate::scaffolded::Scaffolded<E> {
     )
 }
 
+/// The refusal a READ whose body this process cannot carry is answered with: the same envelope
+/// a write it can no longer hold earns ([`store_full`]), for the same reason.
+///
+/// A stored object is as large as the copies that assembled it say it is — a server-side copy
+/// shares the bytes it copies, so what one object REPORTS is bounded by nothing this emulator
+/// holds ([`state::StoredBytes`]) — while a response carries its bytes as one buffer in this
+/// process's memory. So the bytes one response may carry are bounded by what the whole store
+/// may hold ([`state::MAX_RETAINED_BYTES_TOTAL`]), and a read asking for more is answered with
+/// the code S3 publishes for a request it is unable to handle rather than by an allocation this
+/// process cannot make. It is no quota of the API: S3 serves an object of any size, in as many
+/// ranged reads as the client asks for, and so does this — each of them inside the bound.
+///
+/// The ONE place that envelope is built for a read, so every operation that serves an object's
+/// or a part's bytes refuses identically.
+pub fn body_too_large_to_serve<E>() -> crate::scaffolded::Scaffolded<E> {
+    store_full()
+}
+
+/// Whether a response carrying `bytes` is one this process can carry ([`body_too_large_to_serve`]).
+pub fn serves_body_of(bytes: usize) -> bool {
+    bytes <= state::MAX_RETAINED_BYTES_TOTAL
+}
+
 /// The query parameter that addresses the RENAME of an object: `?renameObject`, as the model
 /// pins it on the operation's URI (`smithy_query(query="operation",operation="RenameObject")`
 /// reports `http {method: "PUT", uri: "/{Bucket}/{Key+}?renameObject"}`).

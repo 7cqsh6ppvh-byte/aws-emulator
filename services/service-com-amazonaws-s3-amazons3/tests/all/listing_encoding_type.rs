@@ -72,7 +72,7 @@ const KEYS: &[(&str, &str, &str)] = &[
 fn object(body: &[u8]) -> Object {
     Object {
         etag: format!("\"{}\"", "0".repeat(32)),
-        body: body.to_vec(),
+        body: body.into(),
         last_modified: SystemTime::now(),
         storage_class: DEFAULT_STORAGE_CLASS.to_string(),
         content_type: None,

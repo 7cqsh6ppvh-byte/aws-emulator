@@ -645,7 +645,18 @@ fn object_bodies<Eng: Send + Sync + 'static>(
             ));
         }
         *budget -= object.body.len();
-        bodies.push(object.body.clone());
+        // Taken as one buffer, which the object store bounds the size of as well: an object it
+        // will not hold as one is past what one query reads either.
+        let Some(body) = object.body.read_whole() else {
+            return Err(unreadable(
+                PROTECTED_QUERY_ERROR_CODE_INSUFFICIENT_COMPUTE,
+                &format!(
+                    "reading it would scan more than the {MAX_RELATION_BYTES} bytes this \
+                     emulator reads for one protected query"
+                ),
+            ));
+        };
+        bodies.push(body);
     }
     Ok(bodies)
 }
@@ -802,7 +813,7 @@ fn write_object<Eng: Send + Sync + 'static>(
     let object = objects::Object {
         etag: objects::stored_object_etag(&objects::object_etag(&body), &encryption),
         checksum: objects::stored_object_checksum(None, &body),
-        body,
+        body: objects::StoredBytes::from(body),
         version_id: None,
         last_modified: SystemTime::now(),
         storage_class: objects::DEFAULT_STORAGE_CLASS.to_string(),

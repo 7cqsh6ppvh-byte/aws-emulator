@@ -1055,7 +1055,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             // ([`crate::state::Bucket::default_storage_class`]).
             .unwrap_or_else(|| bucket_record.default_storage_class().to_string());
         let body = match input.write_offset_bytes {
-            None => ::std::mem::take(&mut input.body),
+            None => crate::state::StoredBytes::from(::std::mem::take(&mut input.body)),
             Some(offset) => {
                 if !bucket_record.is_directory() {
                     return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
@@ -1095,7 +1095,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
                 }) {
                     return Err(PutObjectErrorModeled::InvalidRequest(InvalidRequest {}).into());
                 }
-                [held, ::std::mem::take(&mut input.body)].concat()
+                // The appended object's bytes are what is already stored followed by what
+                // this write carried, chained rather than copied
+                // ([`crate::state::StoredBytes::concat`]): an append holds what was there once.
+                crate::state::StoredBytes::concat([
+                    &held,
+                    &crate::state::StoredBytes::from(::std::mem::take(&mut input.body)),
+                ])
             }
         };
 

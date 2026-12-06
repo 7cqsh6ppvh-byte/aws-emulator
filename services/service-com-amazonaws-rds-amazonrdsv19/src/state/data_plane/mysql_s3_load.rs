@@ -587,7 +587,12 @@ pub fn objects_to_load(
         };
         match load.source {
             S3Source::File | S3Source::Manifest => match held.object(&key) {
-                Some(object) => vec![(key.clone(), object.body.clone())],
+                // Taken as one buffer, which the object store bounds the size of: an object it
+                // will not hold as one is past what one load reads either ([`too_large`]).
+                Some(object) => match object.body.read_whole() {
+                    Some(body) => vec![(key.clone(), body)],
+                    None => return Err(too_large()),
+                },
                 None => Vec::new(),
             },
             // Taken one object and one byte at a time, so a prefix naming more than this
@@ -606,7 +611,10 @@ pub fn objects_to_load(
                     if taken.len() == MAX_LOAD_OBJECTS {
                         return Err(too_many());
                     }
-                    taken.push((held_key.to_string(), object.body.clone()));
+                    let Some(body) = object.body.read_whole() else {
+                        return Err(too_large());
+                    };
+                    taken.push((held_key.to_string(), body));
                 }
                 taken
             }
@@ -721,7 +729,10 @@ fn manifest_objects(
         if loaded.len() == MAX_LOAD_OBJECTS {
             return Err(too_many());
         }
-        loaded.push((key, object.body.clone()));
+        let Some(body) = object.body.read_whole() else {
+            return Err(too_large());
+        };
+        loaded.push((key, body));
     }
     Ok(loaded)
 }

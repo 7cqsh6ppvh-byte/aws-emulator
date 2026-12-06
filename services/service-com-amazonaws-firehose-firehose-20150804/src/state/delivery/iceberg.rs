@@ -794,8 +794,8 @@ fn current_metadata<Eng: Send + Sync + 'static>(
         ::service_com_amazonaws_glue_awsglue::state::split_s3_location(metadata_location)?;
     let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = state.lock();
-    let body = &store.bucket(&bucket)?.object(&key)?.body;
-    ::serde_json::from_slice(body).ok()
+    let body = store.bucket(&bucket)?.object(&key)?.body.read_whole()?;
+    ::serde_json::from_slice(&body).ok()
 }
 
 /// The metadata document the commit writes: the table's current one with the snapshot this
@@ -1536,7 +1536,7 @@ fn manifest_entries<Eng: Send + Sync + 'static>(
     let body = {
         let state = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
         let store = state.lock();
-        store.bucket(&bucket)?.object(&key)?.body.clone()
+        store.bucket(&bucket)?.object(&key)?.body.read_whole()?
     };
     let reader = ::apache_avro::Reader::new(&body[..])
         .inspect_err(|error| {

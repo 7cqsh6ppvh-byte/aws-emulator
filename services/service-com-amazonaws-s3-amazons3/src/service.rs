@@ -79,6 +79,9 @@ pub mod chunked_upload;
 // The calls on the CONTENTS of an object, which CloudTrail delivers as DATA events into the
 // bucket of every trail whose event selectors admit them — see `service/data_events.rs`.
 pub mod data_events;
+// Where a long digest over an object's bytes runs, which is not the thread the runtime serves
+// other requests on — see `service/digest_work.rs`.
+pub mod digest_work;
 // The calls that ADMINISTER a bucket, which CloudTrail records in the account's event history
 // where `LookupEvents` reports them — see `service/management_events.rs`.
 pub mod management_events;

@@ -77,7 +77,7 @@ pub fn firewall_domain_file_at<Eng: Send + Sync + 'static>(
         if object.body.len() > MAX_DOMAIN_FILE_BYTES {
             return FirewallDomainFile::Undownloadable;
         }
-        object.body.clone()
+        object.body.read_whole().unwrap_or_default()
     };
     let Ok(text) = ::std::str::from_utf8(&body) else {
         // "The file must be a text file": bytes that are not text are not one.

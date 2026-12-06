@@ -135,7 +135,7 @@ pub fn submitted_documents<Eng: Send + Sync + 'static>(
                         .as_ref()
                         .and_then(|store| caller_bucket(store, &location.bucket))
                         .and_then(|bucket| bucket.object(&location.key))
-                        .map(|object| object.body.clone());
+                        .and_then(|object| object.body.read_whole());
                     if held.is_none() {
                         ::tracing::warn!(
                             bucket = %location.bucket,
@@ -342,7 +342,7 @@ pub fn deliver_document<Eng: Send + Sync + 'static>(
     let Some(content) = store
         .bucket(&held_bucket)
         .and_then(|held| held.object(&held_key))
-        .map(|object| object.body.clone())
+        .and_then(|object| object.body.read_whole())
     else {
         ::tracing::warn!(
             bucket = %held_bucket,

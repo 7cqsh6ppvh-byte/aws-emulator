@@ -23,7 +23,7 @@ fn object(size: usize) -> Object {
     let body = vec![b'x'; size];
     Object {
         etag: object_etag(&body),
-        body,
+        body: body.into(),
         last_modified: SystemTime::now(),
         storage_class: DEFAULT_STORAGE_CLASS.to_string(),
         // The media type a write that names none is stored with, which is the one the
@@ -214,8 +214,8 @@ fn the_default_store_holds_every_published_object() {
                 .object(object.key)
                 .unwrap_or_else(|| panic!("the published key {} is held", object.key));
             assert_eq!(
-                stored.body,
-                object.body.as_bytes(),
+                stored.body.read_whole(),
+                Some(object.body.as_bytes().to_vec()),
                 "case {:?}: expected the published bytes",
                 object.key
             );

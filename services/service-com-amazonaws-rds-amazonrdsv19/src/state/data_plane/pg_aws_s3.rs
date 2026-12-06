@@ -856,7 +856,11 @@ pub fn serve(
                 if stored.body.len() > MAX_LOAD_BYTES {
                     return Err(too_large());
                 }
-                stored.body.clone()
+                // Taken as one buffer, which the object store bounds the size of as well.
+                let Some(body) = stored.body.read_whole() else {
+                    return Err(too_large());
+                };
+                body
             };
             let rows = records(options, &body)?;
             let target = CopyTarget {

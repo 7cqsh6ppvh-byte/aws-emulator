@@ -114,9 +114,14 @@ pub fn read_import_source<Eng: Send + Sync + 'static>(
         if taken > MAX_IMPORT_SOURCE_BYTES {
             return Err(ImportSourceFault::TooLarge);
         }
+        // Taken as one buffer, which the object store bounds the size of: an object it will
+        // not hold as one is past what one import reads of it either.
+        let Some(body) = object.body.read_whole() else {
+            return Err(ImportSourceFault::TooLarge);
+        };
         selected.push(ImportObject {
             key: key.to_string(),
-            body: object.body.clone(),
+            body,
         });
     }
     Ok(selected)

@@ -583,8 +583,15 @@ fn resolve(
             location: location.to_string(),
         };
     }
+    let Some(served) = object.body.read_whole() else {
+        return Resolved::Failed {
+            status: crate::state::SERVICE_UNAVAILABLE_STATUS,
+            code: crate::state::SERVICE_UNAVAILABLE_CODE,
+            message: crate::state::SERVICE_UNAVAILABLE_MESSAGE,
+        };
+    };
     Resolved::Served {
-        body: object.body.clone(),
+        body: served,
         media_type: object
             .content_type
             .clone()

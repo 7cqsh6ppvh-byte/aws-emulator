@@ -13,7 +13,13 @@ use super::*;
 #[derive(Debug, Clone)]
 pub struct Object {
     /// The object's bytes, exactly as the request carried them.
-    pub body: Vec<u8>,
+    ///
+    /// Held as [`StoredBytes`]: a server-side copy of an object or of a part "copies data from
+    /// an existing object as data source", so the copy's bytes ARE the source's and sharing
+    /// them is what makes such a copy cost the data nothing — which is also why what this
+    /// holds of the store's byte budget is the memory it keeps alive rather than the object's
+    /// size ([`Self::retained_bytes`]).
+    pub body: StoredBytes,
     /// The version id this stored version is addressed by, or `None` for the `null`
     /// version — a version written while the bucket's versioning status was not `Enabled`.
     ///
@@ -1449,6 +1455,7 @@ impl Object {
         // stores carries the checksum S3 itself adds to such a write — the default
         // algorithm over all of the bytes, whole ([`stored_object_checksum`]) — and a read
         // or a listing of it reports that, exactly as for a `PutObject` of the same bytes.
+        let body = StoredBytes::from(body);
         let checksum = stored_object_checksum(None, &body);
         Self {
             etag: object_etag(&body),
@@ -1490,8 +1497,12 @@ impl Object {
     /// computed from: a one-byte object with large metadata or a large
     /// `Content-Disposition` retains just as much of this process's memory as a large
     /// payload does, so none of it may escape the ceilings.
+    ///
+    /// The payload counts the memory it keeps alive ([`StoredBytes::retained_memory_bytes`]),
+    /// which is not the object's SIZE: a server-side copy shares the bytes it copied, and the
+    /// ceilings bound what this process holds rather than what the objects report.
     pub fn retained_bytes(&self) -> usize {
-        self.body.len()
+        self.body.retained_memory_bytes()
             + self.etag.len()
             + self.storage_class.len()
             + self.version_id.as_ref().map_or(0, String::len)

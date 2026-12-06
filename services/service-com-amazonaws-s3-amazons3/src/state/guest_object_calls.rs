@@ -128,8 +128,18 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
             .bucket(&address.bucket)
             .ok_or_else(|| no_such_bucket(&address.bucket))?;
         let object = bucket.object(&address.key).ok_or_else(no_such_key)?;
+        // The read hands the object's bytes to the caller's own program as one buffer, so an
+        // object larger than this process holds as one ([`StoredBytes::read_whole`]) is refused
+        // with the condition this service states for a request it cannot handle, rather than
+        // attempted.
+        let Some(contents) = object.body.read_whole() else {
+            return Err(::service_common::guest_object_store::ObjectCallRefused::new(
+                SERVICE_UNAVAILABLE_CODE,
+                SERVICE_UNAVAILABLE_MESSAGE,
+            ));
+        };
         Ok(::service_common::guest_object_store::ReadObject {
-            contents: object.body.clone(),
+            contents,
             held: ::service_common::guest_object_store::HeldObject {
                 length: object.body.len(),
                 content_type: object.content_type.clone(),

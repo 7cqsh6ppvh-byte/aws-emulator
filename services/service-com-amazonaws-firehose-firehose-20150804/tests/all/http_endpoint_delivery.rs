@@ -412,7 +412,9 @@ impl Emulator {
             .map(|bucket| {
                 bucket
                     .objects()
-                    .map(|(key, object)| (key.to_string(), object.body.clone()))
+                    .filter_map(|(key, object)| {
+                        Some((key.to_string(), object.body.read_whole()?))
+                    })
                     .collect()
             })
             .unwrap_or_default()

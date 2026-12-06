@@ -162,7 +162,10 @@ pub struct UploadedPart {
     /// The part's data, which a completion assembles into the object's body. "Size in
     /// bytes of the uploaded part data" (`Part$Size`) is its length, so nothing records a
     /// size beside it that could disagree with the bytes.
-    pub body: Vec<u8>,
+    ///
+    /// Held as [`StoredBytes`], so a part a copy recorded shares the source object's bytes
+    /// instead of duplicating them ([`crate::ops::upload_part_copy`]).
+    pub body: StoredBytes,
     /// The digest of THIS part's own bytes, under the algorithm the part write settled, or
     /// `None` when neither the part write nor the initiation named one.
     ///
@@ -185,8 +188,12 @@ impl UploadedPart {
     /// How many bytes this part retains: its data AND the strings kept beside it — the
     /// entity tag and the recorded checksum — the way [`Object::retained_bytes`] counts a
     /// stored object's, so no part of an upload escapes the budgets.
+    ///
+    /// The data counts what it holds of this process's memory rather than the part's SIZE
+    /// ([`StoredBytes::retained_memory_bytes`]), for the reason a stored object's does: a part
+    /// a server-side copy recorded shares the bytes it copied, and shared bytes are held once.
     pub fn retained_bytes(&self) -> usize {
-        self.body.len()
+        self.body.retained_memory_bytes()
             + self.etag.len()
             + self
                 .checksum
@@ -281,8 +288,8 @@ const ALPHANUMERIC_TOKEN_ALPHABET: &[u8] =
 /// One PART of a multipart upload carries the same tag over its own bytes — "Entity tag
 /// returned when the part was uploaded" (`Part$ETag`) — so `UploadPart` renders a part's
 /// tag through here too, rather than deriving one of its own.
-pub fn object_etag(body: &[u8]) -> String {
-    format!("\"{}\"", hex::encode(Md5::digest(body)))
+pub fn object_etag<B: ByteChunks + ?Sized>(body: &B) -> String {
+    format!("\"{}\"", hex::encode(body.md5_digest()))
 }
 
 /// `etag` WITHOUT the double quotes S3 stores and reports it in.
@@ -313,10 +320,16 @@ pub fn unquoted_etag(etag: &str) -> &str {
 /// So the digest is over the raw digest BYTES of each part, not over their hex renderings,
 /// and the count is the number of parts the completion assembled — one part included, which
 /// still carries the dashed form.
-pub fn multipart_object_etag(parts: &[&[u8]]) -> String {
+///
+/// Each part's digest is the part's OWN, "as it is uploaded": the value computed when the
+/// part's bytes were recorded ([`StoredBytes::md5_digest`] holds it for the bytes it
+/// describes), which is also the part's entity tag ([`object_etag`]) — so a completion
+/// composes the digests the upload already answered rather than digesting the assembled
+/// bytes a second time.
+pub fn multipart_object_etag<B: ByteChunks + ?Sized>(parts: &[&B]) -> String {
     let mut digest = Md5::new();
     for part in parts {
-        digest.update(Md5::digest(part));
+        digest.update(part.md5_digest());
     }
     format!("\"{}-{}\"", hex::encode(digest.finalize()), parts.len())
 }
@@ -344,11 +357,11 @@ pub fn multipart_object_etag(parts: &[&[u8]]) -> String {
 /// Stable for the object — the write settles it and every later read reports the one the write
 /// recorded — and sealed, where the encryption the upload was initiated under seals the body,
 /// by the same [`stored_object_etag`] a general purpose bucket's tag goes through.
-pub fn directory_multipart_object_etag(parts: &[&[u8]]) -> String {
+pub fn directory_multipart_object_etag<B: ByteChunks + ?Sized>(parts: &[&B]) -> String {
     use ::sha2::Digest as _;
     let mut digest = ::sha2::Sha256::new();
     for part in parts {
-        digest.update(Md5::digest(part));
+        digest.update(part.md5_digest());
     }
     format!("\"{}-{}\"", hex::encode(digest.finalize()), parts.len())
 }
@@ -1206,7 +1219,16 @@ pub fn upload_checksum_mode(settled: Option<&str>) -> &str {
 /// for `MD5`, `xxhash-rust` for the three `XXHASH` values). The bytes are the digest's own,
 /// big-endian for the integer-valued ones, because that is what a Base64 checksum value and
 /// a composition over part checksums are both built from.
-pub(super) fn checksum_digest(algorithm: &str, data: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn checksum_digest<B: ByteChunks + ?Sized>(algorithm: &str, data: &B) -> Option<Vec<u8>> {
+    // Through the value's own hold on what it was already digested under
+    // ([`ByteChunks::digest_under`]): the digest of an immutable sequence of bytes is a
+    // property of those bytes, so bytes that several objects and parts SHARE are digested
+    // once however many of them report a checksum over them.
+    data.digest_under(algorithm, || computed_checksum_digest(algorithm, data))
+}
+
+/// [`checksum_digest`]'s computation itself, over every byte.
+fn computed_checksum_digest<B: ByteChunks + ?Sized>(algorithm: &str, data: &B) -> Option<Vec<u8>> {
     match algorithm {
         "CRC32" | "CRC32C" | "CRC64NVME" | "SHA1" | "SHA256" => {
             // The SDK crate names these in lowercase, which is the spelling its
@@ -1214,17 +1236,31 @@ pub(super) fn checksum_digest(algorithm: &str, data: &[u8]) -> Option<Vec<u8>> {
             let parsed: ::aws_smithy_checksums::ChecksumAlgorithm =
                 algorithm.to_ascii_lowercase().parse().ok()?;
             let mut checksum = parsed.into_impl();
-            checksum.update(data);
+            data.for_each_chunk(&mut |chunk| checksum.update(chunk));
             Some(checksum.finalize().to_vec())
         }
         "SHA512" => {
             use ::sha2::Digest as _;
-            Some(::sha2::Sha512::digest(data).to_vec())
+            let mut digest = ::sha2::Sha512::new();
+            data.for_each_chunk(&mut |chunk| digest.update(chunk));
+            Some(digest.finalize().to_vec())
         }
-        "MD5" => Some(Md5::digest(data).to_vec()),
-        "XXHASH64" => Some(::xxhash_rust::xxh64::xxh64(data, 0).to_be_bytes().to_vec()),
-        "XXHASH3" => Some(::xxhash_rust::xxh3::xxh3_64(data).to_be_bytes().to_vec()),
-        "XXHASH128" => Some(::xxhash_rust::xxh3::xxh3_128(data).to_be_bytes().to_vec()),
+        "MD5" => Some(data.md5_digest().to_vec()),
+        "XXHASH64" => {
+            let mut hash = ::xxhash_rust::xxh64::Xxh64::new(0);
+            data.for_each_chunk(&mut |chunk| hash.update(chunk));
+            Some(hash.digest().to_be_bytes().to_vec())
+        }
+        "XXHASH3" => {
+            let mut hash = ::xxhash_rust::xxh3::Xxh3::new();
+            data.for_each_chunk(&mut |chunk| hash.update(chunk));
+            Some(hash.digest().to_be_bytes().to_vec())
+        }
+        "XXHASH128" => {
+            let mut hash = ::xxhash_rust::xxh3::Xxh3::new();
+            data.for_each_chunk(&mut |chunk| hash.update(chunk));
+            Some(hash.digest128().to_be_bytes().to_vec())
+        }
         _ => None,
     }
 }
@@ -1235,7 +1271,7 @@ pub(super) fn checksum_digest(algorithm: &str, data: &[u8]) -> Option<Vec<u8>> {
 ///
 /// `None` for an algorithm [`checksum_digest`] has no implementation of, in which case
 /// nothing is recorded and nothing is reported — never a value under another algorithm.
-pub fn full_object_checksum(algorithm: &str, data: &[u8]) -> Option<String> {
+pub fn full_object_checksum<B: ByteChunks + ?Sized>(algorithm: &str, data: &B) -> Option<String> {
     Some(::aws_smithy_types::base64::encode(checksum_digest(
         algorithm, data,
     )?))
@@ -1258,7 +1294,10 @@ pub fn full_object_checksum(algorithm: &str, data: &[u8]) -> Option<String> {
 /// over the same bytes, and the value a later read reports describes those bytes. `None` only
 /// for an algorithm [`checksum_digest`] has no implementation of, in which case the object
 /// carries no checksum rather than one computed under another algorithm.
-pub fn stored_object_checksum(algorithm: Option<&str>, body: &[u8]) -> Option<ObjectChecksum> {
+pub fn stored_object_checksum<B: ByteChunks + ?Sized>(
+    algorithm: Option<&str>,
+    body: &B,
+) -> Option<ObjectChecksum> {
     let algorithm = algorithm.unwrap_or(DEFAULT_CHECKSUM_ALGORITHM);
     Some(ObjectChecksum {
         algorithm: algorithm.to_string(),
@@ -1276,10 +1315,10 @@ pub fn stored_object_checksum(algorithm: Option<&str>, body: &[u8]) -> Option<Ob
 /// composition an entity tag of a multipart object is built with ([`multipart_object_etag`]),
 /// over the request's checksum algorithm instead of MD5. So a COMPOSITE value is the
 /// algorithm's digest of the parts' RAW digests, Base64 encoded, followed by `-<parts>`.
-pub fn composite_checksum(algorithm: &str, parts: &[&[u8]]) -> Option<String> {
+pub fn composite_checksum<B: ByteChunks + ?Sized>(algorithm: &str, parts: &[&B]) -> Option<String> {
     let mut digests: Vec<u8> = Vec::new();
     for part in parts {
-        digests.extend_from_slice(&checksum_digest(algorithm, part)?);
+        digests.extend_from_slice(&checksum_digest(algorithm, *part)?);
     }
     let combined = checksum_digest(algorithm, &digests)?;
     Some(format!(
@@ -1302,17 +1341,21 @@ pub fn composite_checksum(algorithm: &str, parts: &[&[u8]]) -> Option<String> {
 /// type it never agreed to. The value follows from the type — a composition over the parts,
 /// or the digest of the whole assembled object — so the two can never describe different
 /// computations.
-pub fn multipart_checksum(
+pub fn multipart_checksum<B: ByteChunks + ?Sized, A: ByteChunks + ?Sized>(
     algorithm: Option<&str>,
     requested_type: Option<&str>,
-    parts: &[&[u8]],
+    parts: &[&B],
+    assembled: &A,
 ) -> Option<ObjectChecksum> {
     let algorithm = algorithm.unwrap_or(DEFAULT_CHECKSUM_ALGORITHM);
     let checksum_type = settle_multipart_checksum_type(algorithm, requested_type)?;
     let value = if checksum_type == CHECKSUM_TYPE_COMPOSITE {
         composite_checksum(algorithm, parts)?
     } else {
-        full_object_checksum(algorithm, &parts.concat())?
+        // The digest of the WHOLE assembled object, over the object's own bytes: a
+        // FULL_OBJECT checksum "is always a full object checksum" of what was stored, and
+        // the assembly is what was stored.
+        full_object_checksum(algorithm, assembled)?
     };
     Some(ObjectChecksum {
         algorithm: algorithm.to_string(),

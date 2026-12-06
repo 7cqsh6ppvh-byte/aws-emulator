@@ -299,8 +299,16 @@ fn s3_object_version<Eng: Send + Sync + 'static>(
             location_uri,
         )));
     };
+    // Taken as one buffer, which the object store bounds the size of as well: an object it
+    // will not hold as one is no configuration this resolver can serve either.
+    let Some(content) = stored.body.read_whole() else {
+        return Err(unavailable(source_version_unavailable_message(
+            configuration_version,
+            location_uri,
+        )));
+    };
     Ok(SourceConfiguration {
-        content: stored.body.clone(),
+        content,
         // The media type the OBJECT is described by, which is what S3 answers a read of it
         // with; a write that named none stored S3's own default, so there is always one.
         content_type: stored

@@ -228,6 +228,26 @@ pub const MAX_STORED_VERSIONS_TOTAL: usize = 250_000;
 /// session of uploads, multipart or otherwise, leaves in the store.
 pub const MAX_RETAINED_BYTES_TOTAL: usize = 1024 * 1024 * 1024;
 
+/// How many bytes ONE stored object or ONE uploaded part may be, as the object reports its
+/// size.
+///
+/// A body is held as shared segments ([`StoredBytes`]), so a server-side copy costs its bytes
+/// nothing and the size an object reports is no longer the memory it holds. That makes this a
+/// bound of its own, and the WORK is what needs it: every write of a body digests all of its
+/// bytes — an entity tag over them, a checksum over them — so the size a caller can assemble
+/// is the size of one request's digest. The size an object reports is also what a read of the
+/// whole of it would have to carry.
+///
+/// One smallest part past the largest source one server-side copy may read
+/// ([`MAX_COPY_SOURCE_BYTES`] + [`MIN_MULTIPART_PART_BYTES`]), so an object assembled just past
+/// that copy ceiling is still one this emulator holds and can be copied out of a part at a
+/// time, and far below the 5 TiB AWS publishes as the largest object
+/// S3 holds: this is this emulator's own ceiling, like the two above it, and a write past it is
+/// refused with the code S3 answers a request it cannot handle with
+/// ([`SERVICE_UNAVAILABLE_CODE`]) rather than with a quota the API announces.
+pub const MAX_STORED_BODY_BYTES: usize =
+    MAX_COPY_SOURCE_BYTES as usize + MIN_MULTIPART_PART_BYTES;
+
 /// How many sessions `CreateSession` keeps vended at once.
 ///
 /// Each session is a credential this process accepts for signing until it expires, so the
@@ -4822,6 +4842,9 @@ pub mod source_address;
 pub mod guest_object_calls;
 // The bucket map itself, and the operations the store performs on it.
 mod store;
+// The BYTES a stored object or an uploaded part holds, which a server-side copy shares rather
+// than duplicates — see `state/stored_bytes.rs`.
+mod stored_bytes;
 // The customer-provided key an SSE-C write supplies, and what a read of such an object must
 // present.
 pub mod sse_customer;
@@ -4871,6 +4894,7 @@ pub use sse_customer::{
 };
 pub use source_address::*;
 pub use store::*;
+pub use stored_bytes::*;
 pub use tag_key_origin::*;
 pub use uploads::*;
 pub use user_metadata::*;

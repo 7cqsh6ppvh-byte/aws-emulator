@@ -25,8 +25,11 @@ emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
 # The clock a delivery task is bounded by: `tokio::time::timeout` abandons one request's
-# object-event fan-out past `state::notifications::DELIVERY_DEADLINE`.
-tokio = { workspace = true, features = ["time"] }
+# object-event fan-out past `state::notifications::DELIVERY_DEADLINE`. `rt` /
+# `rt-multi-thread`: a long digest over a whole object's bytes is taken off the worker the
+# runtime is serving other requests on (`service::digest_work`), which is what
+# `tokio::task::block_in_place` does on the multi-threaded runtime that serves this emulator.
+tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }

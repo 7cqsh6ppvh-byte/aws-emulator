@@ -80,7 +80,7 @@ pub(crate) fn keys(emulator: &Emulator, bucket: &str) -> Vec<String> {
 pub(crate) fn body_at(emulator: &Emulator, bucket: &str, key: &str) -> Option<Vec<u8>> {
     let store = s3::service_state(&**emulator.engine()).expect("the S3 store");
     let guard = store.lock();
-    Some(guard.bucket(bucket)?.object(key)?.body.clone())
+    guard.bucket(bucket)?.object(key)?.body.read_whole()
 }
 
 /// The `s3` repository definition a case registers: the bucket, the base path it declares (a

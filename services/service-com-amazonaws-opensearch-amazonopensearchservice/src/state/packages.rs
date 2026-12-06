@@ -380,9 +380,10 @@ pub fn imported_content<Eng: Send + Sync + 'static>(
     let (bucket, key) = (source.s3_bucket_name.as_ref()?, source.s3_key.as_ref()?);
     let objects = ::service_com_amazonaws_s3_amazons3::state::service_state(engine)?;
     let store = objects.lock();
-    let body = &store.bucket(bucket)?.object(key)?.body;
+    let body = store.bucket(bucket)?.object(key)?.body.clone();
     let read = body.len().min(MAX_PACKAGE_CONTENT_BYTES);
-    let prefix = body.get(..read)?;
+    let read_bytes = body.slice(0, read).read_whole()?;
+    let prefix = read_bytes.as_slice();
     match ::std::str::from_utf8(prefix) {
         Ok(text) => Some(text.to_owned()),
         // A cut at the byte bound can fall inside a character, which is the ONE error that

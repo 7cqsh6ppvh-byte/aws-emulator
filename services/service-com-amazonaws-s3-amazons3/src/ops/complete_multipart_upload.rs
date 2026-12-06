@@ -511,7 +511,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             ));
         }
 
-        let mut store = state.lock();
+        let store = state.lock();
         let Some(bucket_record) = store.bucket(&input.bucket) else {
             return Err(CompleteMultipartUploadErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
@@ -599,7 +599,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             })
             .map(str::to_string);
 
-        let mut assembled: Vec<&[u8]> = Vec::with_capacity(named_parts.len());
+        let mut assembled: Vec<&crate::state::StoredBytes> = Vec::with_capacity(named_parts.len());
         for (position, named) in named_parts.iter().enumerate() {
             let number = named.part_number.unwrap_or_default();
             let named_etag = crate::state::etag_value(named.e_tag.as_deref().unwrap_or_default());
@@ -672,45 +672,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
             assembled.push(&held.body);
         }
 
-        // "Upon receiving this request, Amazon S3 concatenates all the parts in ascending
-        // order by part number to create a new object": the object's bytes are the parts'
-        // bytes, in the order the list named them, and its entity tag is the multipart tag
-        // over those same parts rather than the digest of the assembled bytes — sealed,
-        // where the encryption the upload was initiated under seals the body, into a tag that
-        // is not that digest either ([`crate::state::stored_object_etag`]), with the
-        // `-<parts>` suffix a multipart tag carries kept.
+        // What the assembly comes to, against the size ONE stored object may be: every byte of
+        // it is digested by the tag and the checksum below, and a read of the whole of it would
+        // have to carry it, so the completion is refused here — before any of those bytes are
+        // walked — when the parts name more than this emulator holds under one key
+        // ([`crate::state::MAX_STORED_BODY_BYTES`]). The store refuses the write for the same
+        // reason; this is the same ceiling, asked before the work rather than after it.
+        let assembled_bytes: usize = assembled
+            .iter()
+            .map(|part| part.len())
+            .fold(0usize, usize::saturating_add);
+        if assembled_bytes > crate::state::MAX_STORED_BODY_BYTES {
+            return Err(crate::service::object_write::store_full());
+        }
+
+        // The upload, the parts and what kind of bucket this is, taken out of the store so the
+        // DIGESTS below are computed with its guard RELEASED: they walk every byte of every
+        // part, which is as many as the ceiling just above admits, and holding the one guard
+        // over this service's state for that long would make one completion the latency of
+        // every other caller. The parts come out as the shared sequences they are, so taking
+        // them copies no bytes. The upload is addressed again under the guard retaken below —
+        // the store's own completion resolves it — so a completion racing an abort is answered
+        // `NoSuchUpload` rather than writing an object no upload backs.
+        let parts_bodies: Vec<crate::state::StoredBytes> =
+            assembled.iter().map(|part| (*part).clone()).collect();
+        let upload = upload.clone();
+        let into_a_directory_bucket = bucket_record.is_directory();
+        drop(store);
+        // The object's bytes, its entity tag, its checksum and the record of how it was
+        // assembled, taken OFF the thread the runtime is serving other requests on
+        // ([`crate::service::digest_work::off_the_worker`]): each of them walks every byte of
+        // every part, which is as many as the ceiling just above admits, so taking the pass on
+        // the request's own worker would leave a timeout, a cancellation and a shutdown nowhere
+        // to land. Nothing of the store is held while they run (the guard is dropped above) and
+        // nothing is copied to digest them: the parts are the shared sequences the upload
+        // holds.
         //
-        // WHICH multipart tag is the addressed bucket's: a general purpose bucket's is the
-        // MD5 composite ([`crate::state::multipart_object_etag`]) and a DIRECTORY bucket's is
-        // the opaque tag that is no MD5 digest of the object data
-        // ([`crate::state::directory_multipart_object_etag`] holds that rule and its source).
-        let etag = crate::state::stored_object_etag(
-            &match bucket_record.is_directory() {
-                true => crate::state::directory_multipart_object_etag(&assembled),
-                false => crate::state::multipart_object_etag(&assembled),
-            },
-            &upload.encryption,
-        );
-        // The checksum the completed object carries: "when you perform a
-        // CreateMultipartUpload request, you specify the checksum algorithm" and the
-        // checksum type "determines how part-level checksums are combined to create an
-        // object-level checksum for multipart objects"
-        // (`CompleteMultipartUploadRequest$ChecksumType`). Computed here from the parts this
-        // completion assembled — the only place that sees them all — so the value describes
-        // the object that was written. An upload that named NO algorithm still completes
-        // into an object carrying one, under the algorithm every object S3 stores is
-        // protected by when the client named none
-        // ([`crate::state::DEFAULT_CHECKSUM_ALGORITHM`]), which is why the value and its type
-        // are reported here and by every later read of the object.
-        //
-        // The `Checksum*` members THIS request carries, on the parts and on the object, are
-        // the client's own values for the same bytes: the response reports what the emulator
-        // computed itself rather than anything echoed back.
-        let checksum = crate::state::multipart_checksum(
-            upload.checksum_algorithm.as_deref(),
-            upload.checksum_type.as_deref(),
-            &assembled,
-        );
+        // * The object's bytes are the parts', chained in the order the list named them rather
+        //   than copied ([`crate::state::StoredBytes::concat`]), so a completion over parts a
+        //   server-side copy recorded holds no second copy of them. Built first, because the
+        //   tag and the checksum both describe exactly these bytes.
+        // * "Upon receiving this request, Amazon S3 concatenates all the parts in ascending
+        //   order by part number to create a new object": its entity tag is the multipart tag
+        //   over those same parts rather than the digest of the assembled bytes — sealed, where
+        //   the encryption the upload was initiated under seals the body, into a tag that is
+        //   not that digest either ([`crate::state::stored_object_etag`]), with the `-<parts>`
+        //   suffix a multipart tag carries kept. WHICH multipart tag is the addressed bucket's:
+        //   a general purpose bucket's is the MD5 composite
+        //   ([`crate::state::multipart_object_etag`]) and a DIRECTORY bucket's is the opaque tag
+        //   that is no MD5 digest of the object data
+        //   ([`crate::state::directory_multipart_object_etag`] holds that rule and its source).
+        // * The checksum: "when you perform a CreateMultipartUpload request, you specify the
+        //   checksum algorithm" and the checksum type "determines how part-level checksums are
+        //   combined to create an object-level checksum for multipart objects"
+        //   (`CompleteMultipartUploadRequest$ChecksumType`). Computed from the parts this
+        //   completion assembled — the only place that sees them all — so the value describes
+        //   the object that was written. An upload that named NO algorithm still completes into
+        //   an object carrying one, under the algorithm every object S3 stores is protected by
+        //   when the client named none ([`crate::state::DEFAULT_CHECKSUM_ALGORITHM`]). The
+        //   `Checksum*` members THIS request carries, on the parts and on the object, are the
+        //   client's own values for the same bytes: the response reports what the emulator
+        //   computed itself rather than anything echoed back.
+        // * And how the object was assembled, kept with it: the parts are gone as parts once
+        //   this completion takes the upload away, so this is the only record of "a collection
+        //   of parts associated with a multipart upload" (`GetObjectAttributesParts`) a later
+        //   read of the object's attributes can report. Each part's own checksum is under the
+        //   object's algorithm, over that part's bytes.
+        let part_numbers: Vec<i32> = named_parts
+            .iter()
+            .map(|named| named.part_number.unwrap_or_default())
+            .collect();
+        let (body, etag, checksum, parts) = crate::service::digest_work::off_the_worker(|| {
+            let assembled: Vec<&crate::state::StoredBytes> = parts_bodies.iter().collect();
+            let body = crate::state::StoredBytes::concat(assembled.iter().copied());
+            let etag = crate::state::stored_object_etag(
+                &match into_a_directory_bucket {
+                    true => crate::state::directory_multipart_object_etag(&assembled),
+                    false => crate::state::multipart_object_etag(&assembled),
+                },
+                &upload.encryption,
+            );
+            let checksum = crate::state::multipart_checksum(
+                upload.checksum_algorithm.as_deref(),
+                upload.checksum_type.as_deref(),
+                &assembled,
+                &body,
+            );
+            let parts: Vec<crate::state::ObjectPartRecord> = part_numbers
+                .iter()
+                .zip(assembled.iter())
+                .map(|(number, part)| crate::state::ObjectPartRecord {
+                    part_number: *number,
+                    size: i64::try_from(part.len()).unwrap_or(i64::MAX),
+                    checksum: upload.checksum_algorithm.as_deref().and_then(|algorithm| {
+                        crate::state::full_object_checksum(algorithm, *part)
+                    }),
+                })
+                .collect();
+            (body, etag, checksum, parts)
+        });
         let reported = crate::state::reported_checksums(checksum.as_ref());
         // The `Checksum*` members THIS request declared, judged against that computed
         // checksum: a completion's checksum member "can be used as a data integrity check
@@ -730,25 +790,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                     rejection.to_string(),
                 )
             })?;
-        // How the object was assembled, kept with it: the parts are gone as parts once this
-        // completion takes the upload away, so this is the only record of "a collection of
-        // parts associated with a multipart upload" (`GetObjectAttributesParts`) a later read
-        // of the object's attributes can report. Each part's own checksum is under the
-        // object's algorithm, over that part's bytes.
-        let parts: Vec<crate::state::ObjectPartRecord> = named_parts
-            .iter()
-            .zip(assembled.iter())
-            .map(|(named, body)| crate::state::ObjectPartRecord {
-                part_number: named.part_number.unwrap_or_default(),
-                size: i64::try_from(body.len()).unwrap_or(i64::MAX),
-                checksum: upload
-                    .checksum_algorithm
-                    .as_deref()
-                    .and_then(|algorithm| crate::state::full_object_checksum(algorithm, body)),
-            })
-            .collect();
-        let body: Vec<u8> = assembled.concat();
-
         // "The expected total object size of the multipart upload request. If there's a
         // mismatch between the specified object size value and the actual object size
         // value, it results in an HTTP 400 InvalidRequest error"
@@ -775,6 +816,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // caller can read the object's tag and retry. An `If-Match` at a key holding no live
         // object names the tag of nothing at all, so what the caller is told there is that
         // the key is not there, the same answer the one-shot write gives it.
+        // The guard again, for the write and for everything judged against what the store
+        // holds NOW: the conditional members below are about the object at the key at the
+        // moment of the write, which is this moment rather than the one the digests were
+        // computed in. A bucket deleted meanwhile holds no upload to complete.
+        let mut store = state.lock();
+        let Some(bucket_record) = store.bucket(&input.bucket) else {
+            return Err(CompleteMultipartUploadErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
+        };
         let held_etag = bucket_record
             .object(&input.key)
             .map(|object| object.etag.clone());

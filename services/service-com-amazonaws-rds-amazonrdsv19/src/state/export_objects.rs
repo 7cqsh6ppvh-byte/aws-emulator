@@ -608,7 +608,9 @@ pub fn write_objects_into(
                 None,
                 &object.body,
             ),
-            body: object.body.clone(),
+            body: ::service_com_amazonaws_s3_amazons3::state::StoredBytes::from(
+                object.body.clone(),
+            ),
             version_id: None,
             last_modified: SystemTime::now(),
             storage_class: ::service_com_amazonaws_s3_amazons3::state::DEFAULT_STORAGE_CLASS

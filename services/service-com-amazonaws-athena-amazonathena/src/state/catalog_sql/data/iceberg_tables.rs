@@ -521,7 +521,11 @@ fn held_object(
         return Err(Failure::location_not_readable(at));
     };
     budget.charge_decoded(relation, held.body.len())?;
-    Ok(held.body.clone())
+    // Taken as one buffer, which the object store bounds the size of as well: a document it
+    // will not hold as one is a location this reader cannot dereference.
+    held.body
+        .read_whole()
+        .ok_or_else(|| Failure::location_not_readable(at))
 }
 
 /// Why a table whose metadata names more of something than one read of it walks is refused.
