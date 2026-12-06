@@ -20,6 +20,11 @@
 //! keyed by `identifier`, so an element a later element with the same identifier
 //! supersedes is not processed, and no bound on its members is weighed —
 //! [`a_superseded_entity_element_is_not_processed_so_refuses_nothing`].
+//!
+//! The third rule is one level up, about the `entities` union itself: a refusal
+//! about what the payload IS — that it is no Cedar entity store — names the ARM the
+//! request carried, `entityList` or `cedarJson`, and never the union
+//! [`a_payload_that_is_no_entity_store_is_refused_at_the_arm_that_carried_it`].
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -133,8 +138,15 @@ async fn fixture() -> Fixture {
 /// The four calls that read an `entities` member, each as `(operation, body)` for
 /// the given entity list.
 fn bodies(fixture: &Fixture, entity_list: &[Value]) -> Vec<(&'static str, Value)> {
+    bodies_carrying(fixture, &json!({ "entityList": entity_list }))
+}
+
+/// The same four calls for an `entities` member in WHICHEVER arm `entities` is:
+/// the member is a union, so a suite about which arm an answer names sends the arm
+/// it means rather than only the modelled list.
+fn bodies_carrying(fixture: &Fixture, entities: &Value) -> Vec<(&'static str, Value)> {
     let store = fixture.store.as_str();
-    let entities = json!({ "entityList": entity_list });
+    let entities = entities.clone();
     let action = json!({ "actionType": "App::Action", "actionId": "view" });
     let resource = json!({ "entityType": ENTITY_TYPE, "entityId": "p0" });
     let principal = json!({ "entityType": "App::User", "entityId": "alice" });
@@ -576,6 +588,207 @@ async fn a_superseded_entity_element_is_not_processed_so_refuses_nothing() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// An entity type Cedar cannot read. `EntityType`'s modelled pattern is `^.*$`
+/// (`smithy_query(query="shape", shape="EntityIdentifier")`), so a string outside
+/// Cedar's entity-type grammar passes the boundary and reaches the point where the
+/// entity store is built.
+const UNREADABLE_ENTITY_TYPE: &str = "123 Not A Type";
+
+/// One entity in Cedar's own entity-store JSON, the form the `cedarJson` arm
+/// carries (`smithy_query(query="shape", shape="EntitiesDefinition")`, member
+/// `cedarJson`).
+fn cedar_entity(entity_type: &str, id: &str) -> Value {
+    json!({
+        "uid": { "type": entity_type, "id": id },
+        "attrs": {},
+        "parents": [],
+    })
+}
+
+/// An `entities` member in the `cedarJson` arm, carrying `text` verbatim — the arm
+/// is a STRING on the wire, so a payload that is no JSON at all is sent this way
+/// too.
+fn cedar_json(text: &str) -> Value {
+    json!({ "cedarJson": text })
+}
+
+/// The same arm carrying `value` as its JSON text.
+fn cedar_json_of(value: &Value) -> Value {
+    cedar_json(&value.to_string())
+}
+
+/// One row: the `entities` member sent, the pointer the refusal must carry and the
+/// reason it must state.
+struct ArmCase {
+    /// What the row is about, named in every assertion.
+    name: &'static str,
+    /// The `entities` member the request carries, in the arm it is sent in.
+    entities: Value,
+    /// The JSON pointer the refusal must name.
+    path: &'static str,
+    /// The reason text the refusal must state.
+    reason: &'static str,
+}
+
+/// RULE: a refusal about what an authorization request's `entities` payload IS —
+/// that it is no Cedar entity store — names the union ARM the request carried
+/// (`/entities/cedarJson` or `/entities/entityList`), never the union itself: only
+/// the arm the client wrote can be spelled that way, which is the same reading the
+/// sibling union `context` is answered under. The arm travels with the payload from
+/// the member that carried it into the evaluation, so WHEN the refusal is raised —
+/// at the parse, before the evaluation, or while the entity store is built — does
+/// not change the pointer, and the four operations that read an `entities` member
+/// answer one and the same payload with one and the same pointer.
+///
+/// The rows span what the payload is instead of an entity store (a JSON object, a
+/// JSON string, a number, an array of non-entities, text that is no JSON at all, a
+/// list of entities Cedar cannot read) and which arm carried it, and every row is
+/// sent to each of the four operations.
+#[tokio::test]
+async fn a_payload_that_is_no_entity_store_is_refused_at_the_arm_that_carried_it() {
+    let fixture = fixture().await;
+
+    let cases: Vec<ArmCase> = vec![
+        ArmCase {
+            name: "a cedarJson payload that is a JSON object",
+            entities: cedar_json("{}"),
+            path: "/entities/cedarJson",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "a cedarJson payload that is a JSON string",
+            entities: cedar_json("\"an entity store\""),
+            path: "/entities/cedarJson",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "a cedarJson payload that is a JSON number",
+            entities: cedar_json("7"),
+            path: "/entities/cedarJson",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "a cedarJson payload that is an array of numbers",
+            entities: cedar_json("[1, 2]"),
+            path: "/entities/cedarJson",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "a cedarJson payload that is not JSON at all",
+            entities: cedar_json("{not json"),
+            path: "/entities/cedarJson",
+            reason: "it is not valid JSON",
+        },
+        ArmCase {
+            name: "a cedarJson store whose entity type Cedar cannot read",
+            entities: cedar_json_of(&json!([cedar_entity(UNREADABLE_ENTITY_TYPE, "r1")])),
+            path: "/entities/cedarJson",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "an entityList item whose entity type Cedar cannot read",
+            entities: json!({
+                "entityList": [
+                    { "identifier": { "entityType": UNREADABLE_ENTITY_TYPE, "entityId": "r1" } },
+                ],
+            }),
+            path: "/entities/entityList",
+            reason: "Cedar entity store",
+        },
+        ArmCase {
+            name: "an entityList item whose parent's entity type Cedar cannot read",
+            entities: json!({
+                "entityList": [{
+                    "identifier": { "entityType": ENTITY_TYPE, "entityId": "p0" },
+                    "parents": [
+                        { "entityType": UNREADABLE_ENTITY_TYPE, "entityId": "a1" },
+                    ],
+                }],
+            }),
+            path: "/entities/entityList",
+            reason: "Cedar entity store",
+        },
+    ];
+
+    for case in &cases {
+        for (operation, body) in bodies_carrying(&fixture, &case.entities) {
+            let (status, answered) = harness::call(&fixture.router, operation, &body).await;
+            let name = case.name;
+            let path = case.path;
+            assert_eq!(
+                status, 400,
+                "case {name:?} on {operation}: expected HTTP 400, got {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                "ValidationException",
+                "case {name:?} on {operation}: expected the ValidationException code, got \
+                 {answered}"
+            );
+            let fields = field_list(&answered);
+            assert_eq!(
+                fields.len(),
+                1,
+                "case {name:?} on {operation}: expected one fieldList entry, got {fields:?}"
+            );
+            let (reported_path, reported_reason) = &fields[0];
+            assert_eq!(
+                reported_path, path,
+                "case {name:?} on {operation}: expected the refusal to name the arm the \
+                 request carried, {path:?}, got {reported_path:?}"
+            );
+            assert!(
+                reported_reason.contains(case.reason),
+                "case {name:?} on {operation}: expected the reason to state {:?}, got \
+                 {reported_reason:?}",
+                case.reason
+            );
+            // The pointer is "the path to the specific element": resolved against
+            // the body that was sent, it must land on a member that body has.
+            assert!(
+                body.pointer(reported_path).is_some(),
+                "case {name:?} on {operation}: the reported path {reported_path:?} does not \
+                 resolve against the request body that was sent"
+            );
+        }
+    }
+}
+
+/// RULE (the accepting side of the same one): a `cedarJson` payload that IS a Cedar
+/// entity store is evaluated rather than refused, so the rows above are refusals of
+/// what the payload is and not of the arm that carried it.
+#[tokio::test]
+async fn a_cedar_json_entity_store_is_evaluated_by_every_caller() {
+    let fixture = fixture().await;
+
+    let accepted: Vec<(&str, Value)> = vec![
+        ("an empty cedarJson store", cedar_json("[]")),
+        (
+            "a cedarJson store of one entity",
+            cedar_json_of(&json!([cedar_entity(ENTITY_TYPE, "p0")])),
+        ),
+        (
+            "a cedarJson store of three entities",
+            cedar_json_of(&json!([
+                cedar_entity(ENTITY_TYPE, "p0"),
+                cedar_entity(ENTITY_TYPE, "p1"),
+                cedar_entity("App::Album", "a1"),
+            ])),
+        ),
+    ];
+
+    for (case, entities) in &accepted {
+        for (operation, body) in bodies_carrying(&fixture, entities) {
+            let (status, answered) = harness::call(&fixture.router, operation, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} on {operation}: a Cedar entity store must be evaluated, got \
+                 {status} {answered}"
+            );
         }
     }
 }

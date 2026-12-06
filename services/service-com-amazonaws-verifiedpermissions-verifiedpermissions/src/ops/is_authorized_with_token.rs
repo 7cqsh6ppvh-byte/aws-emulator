@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(invalid)?,
             path: crate::state::cedar::context_path(input.context.as_ref()),
         };
-        let mut entities = crate::state::cedar::entities_to_cedar_json(
+        let mut entities = crate::state::cedar::RequestEntities::from_member(
             input.entities.as_ref(),
             crate::state::cedar::MAX_ENTITIES_PER_REQUEST,
         )
@@ -282,12 +282,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The `entities` slice of a call whose principal comes from the TOKEN carries only
         // resource and action entities: a principal entity is this call's to build out of
         // the token, and an action entity is named rather than described.
-        let Some(supplied) = entities.as_array_mut() else {
+        let Some(supplied) = entities.json.as_array_mut() else {
             // Only the Cedar-JSON arm can carry something that is no entity LIST, and the
             // principal this call built belongs IN that list: refused here, where that is
-            // assumed, rather than left to the evaluation to discover.
+            // assumed, rather than left to the evaluation to discover — and naming the arm
+            // the payload arrived in, which is the one pointer every authorization
+            // operation answers such a payload with.
             return Err(invalid(crate::ops::InvalidInput::new(
-                crate::ops::paths::ENTITIES_CEDAR_JSON,
+                entities.path,
                 "it is not a Cedar entity store: an entity store is a list of entities",
             )));
         };

@@ -210,7 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(invalid)?,
             path: crate::state::cedar::context_path(input.context.as_ref()),
         };
-        let entities = crate::state::cedar::entities_to_cedar_json(
+        // The entities travel with the member they came from too, so a refusal
+        // raised while the entity store is BUILT names the union arm the client
+        // sent rather than the union.
+        let entities = crate::state::cedar::RequestEntities::from_member(
             input.entities.as_ref(),
             crate::state::cedar::MAX_ENTITIES_PER_REQUEST,
         )
@@ -219,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own action, and which actions exist and which groups they belong to is what
         // the store's schema says, so an action entity in the slice is refused instead
         // of letting caller-supplied data stand in for the schema.
-        crate::state::cedar::check_request_entities(&entities).map_err(invalid)?;
+        crate::state::cedar::check_request_entities(&entities.json).map_err(invalid)?;
 
         let verdict = crate::state::cedar::authorize(
             store,

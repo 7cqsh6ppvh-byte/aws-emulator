@@ -1110,7 +1110,9 @@ pub fn load_policies(store: &super::PolicyStore) -> Result<PreparedPolicies, Ref
 
 /// Build the Cedar entity store one API call evaluates against, from the Cedar
 /// JSON [`entities_to_cedar_json`] already bounded, typed by the store's schema
-/// when the schema types it. The refusal names the `entities` member.
+/// when the schema types it. The refusal names the union ARM the request carried
+/// ([`RequestEntities::path`]), because what a payload has to be to be an entity
+/// store at all is a property of the arm that carried it and not of the union.
 ///
 /// A schema is what gives a schema-declared action its entity and an extension
 /// attribute its type, so the slice is parsed AGAINST the schema first. But
@@ -1125,19 +1127,18 @@ pub fn load_policies(store: &super::PolicyStore) -> Result<PreparedPolicies, Ref
 /// modelled `entityList` is not, because [`entities_to_cedar_json`] has already
 /// collapsed it onto the entity given last.
 pub fn build_entities(
-    entities: serde_json::Value,
+    entities: RequestEntities,
     schema: Option<&cedar_policy::Schema>,
 ) -> Result<cedar_policy::Entities, InvalidInput> {
+    let RequestEntities { json, path } = entities;
     if let Some(schema) = schema {
-        if let Ok(typed) =
-            cedar_policy::Entities::from_json_value(entities.clone(), Some(schema))
-        {
+        if let Ok(typed) = cedar_policy::Entities::from_json_value(json.clone(), Some(schema)) {
             return Ok(typed);
         }
     }
-    cedar_policy::Entities::from_json_value(entities, None).map_err(|e| {
+    cedar_policy::Entities::from_json_value(json, None).map_err(|e| {
         InvalidInput::new(
-            paths::ENTITIES,
+            path,
             format!("the entities are not a valid Cedar entity store: {e}"),
         )
     })
@@ -1271,7 +1272,7 @@ pub fn authorize(
     action: &ScopeEntity,
     resource: &ScopeEntity,
     context: RequestContext<'_>,
-    entities: serde_json::Value,
+    entities: RequestEntities,
 ) -> Result<Verdict, Refusal> {
     let prepared = load_policies(store)?;
     let entities = build_entities(entities, prepared.schema())?;
@@ -1647,6 +1648,52 @@ pub fn entities_to_cedar_json(
     Ok(value)
 }
 
+/// Where the `entities` a call carried lives in the request, which is the member
+/// a refusal about what that payload IS names.
+///
+/// `EntitiesDefinition` is a union of two arms, so — exactly as [`context_path`]
+/// does for `context` — a client is pointed at the one it actually sent: only the
+/// arm it wrote can be spelled wrongly, so only the arm tells it where to look. An
+/// absent entity set evaluates as the empty store, which is the modelled list arm.
+pub fn entities_path(entities: Option<&EntitiesDefinition>) -> &'static str {
+    match entities {
+        Some(EntitiesDefinition::cedarJson(_)) => paths::ENTITIES_CEDAR_JSON,
+        Some(EntitiesDefinition::entityList(_)) | None => paths::ENTITY_LIST,
+    }
+}
+
+/// One call's `entities`: the Cedar JSON an evaluation reads, and the member of
+/// the request it came from — which is the member a refusal about what that
+/// payload is names.
+///
+/// The two travel together for the reason [`RequestContext`] states: the Cedar
+/// JSON alone no longer says which arm of the union the client sent, and a
+/// refusal raised once the entity store is BUILT ([`build_entities`]) still has
+/// to name that arm.
+#[derive(Debug)]
+pub struct RequestEntities {
+    /// The entity store as Cedar JSON, from [`entities_to_cedar_json`].
+    pub json: serde_json::Value,
+    /// Where it came from, from [`entities_path`].
+    pub path: &'static str,
+}
+
+impl RequestEntities {
+    /// Read the request's `entities` member ONCE: its Cedar JSON, bounded at
+    /// `capacity` by [`entities_to_cedar_json`], together with the arm that
+    /// carried it ([`entities_path`]) — so no caller can build the one without
+    /// the other.
+    pub fn from_member(
+        entities: Option<&EntitiesDefinition>,
+        capacity: usize,
+    ) -> Result<Self, InvalidInput> {
+        Ok(Self {
+            json: entities_to_cedar_json(entities, capacity)?,
+            path: entities_path(entities),
+        })
+    }
+}
+
 /// One `EntityItem` as Cedar's entity JSON form.
 ///
 /// `index` is the item's own 0-based position in the `entityList` the request
@@ -1745,7 +1792,9 @@ pub fn is_action_entity_type(entity_type: &str) -> bool {
 /// converted into.
 ///
 /// A payload that is no entity LIST at all carries no entity to inspect; it is refused by
-/// [`build_entities`], where what counts as a Cedar entity store is decided.
+/// [`build_entities`], where what counts as a Cedar entity store is decided — naming the
+/// arm that carried it ([`entities_path`]), because a payload only the Cedar-JSON arm can
+/// spell is not a fault of the union.
 pub fn check_request_entities(entities: &serde_json::Value) -> Result<(), InvalidInput> {
     let Some(supplied) = entities.as_array() else {
         return Ok(());

@@ -249,14 +249,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `entities` is a property of the BATCH, not of one request: one entity
         // slice is built once and every request is evaluated against it, typed by
-        // the store's schema when it holds one. A refusal here names `/entities`
-        // itself, with no request index, because that is where the member lives.
+        // the store's schema when it holds one. A refusal here names the member
+        // itself — the arm of it the client sent, where the refusal is about what
+        // the payload is — with no request index, because that is where it lives.
         //
         // Its capacity is the one THIS operation documents for its own member —
         // the principals and the resources its requests range over together
         // ([`crate::state::cedar::MAX_ENTITIES_PER_BATCH`]) — and not the
         // single-request quota.
-        let entities = crate::state::cedar::entities_to_cedar_json(
+        let entities = crate::state::cedar::RequestEntities::from_member(
             input.entities.as_ref(),
             crate::state::cedar::MAX_ENTITIES_PER_BATCH,
         )
@@ -264,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The slice carries principal and resource entities only, for the reason
         // [`crate::ops::is_authorized`] states: every request of the batch names its own
         // action, and the actions one evaluation knows are the store's schema's.
-        crate::state::cedar::check_request_entities(&entities).map_err(invalid)?;
+        crate::state::cedar::check_request_entities(&entities.json).map_err(invalid)?;
 
         // Every policy of the store, parsed ONCE for the whole batch: a static
         // policy's own Cedar text and a template-linked one's link of its
