@@ -56,6 +56,10 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `proptest`: the generator behind the drawn digest heads of the score-interval suite
+# (`tests/all/score_interval_bounds.rs`), whose subject is a BOUND over every 64-bit
+# head — an invariant, so the heads are drawn rather than listed.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # The ingestion data plane, mounted beside this one in the event-propagation suite: the
 # interactions and item records an inference call reads are put through ITS operations, so
 # the propagation is driven end to end over the wire. It is also a normal dependency of

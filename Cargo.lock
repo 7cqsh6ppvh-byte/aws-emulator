@@ -20995,6 +20995,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "proptest",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-personalizeevents-amazonpersonalizeevents",

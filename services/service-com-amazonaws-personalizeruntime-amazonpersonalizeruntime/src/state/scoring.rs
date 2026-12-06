@@ -71,11 +71,12 @@ fn framed<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
 
 /// The smallest share of an entry's `base_score` any user-specific weight can keep.
 ///
-/// The weight lands in `[FLOOR_WEIGHT, 1.0)`, so a strictly more popular entry can
-/// still be out-ranked for a given user (that is personalization), while the stored
-/// `base_score` remains the dominant term (that is popularity). CHOSEN — AWS
+/// The weight lands in `[FLOOR_WEIGHT, 1.0)` ([`weight`]), so a strictly more popular
+/// entry can still be out-ranked for a given user (that is personalization), while the
+/// stored `base_score` remains the dominant term (that is popularity). CHOSEN — AWS
 /// publishes no scoring function — and documented here so the one place that decides
-/// it is visible.
+/// it is visible. One half, which is a power of two, so the weight composed from it is
+/// a multiple of `2^-(UNIT_BITS + 1)` and carries no rounding of its own.
 const FLOOR_WEIGHT: f64 = 0.5;
 
 /// SHA-256 over `parts`, each part framed by its byte length ([`framed`]).
@@ -91,13 +92,55 @@ pub fn digest_hex(parts: &[&str], bytes: usize) -> String {
     hex::encode(&full[..bytes.min(full.len())])
 }
 
-/// A stable value in `[0.0, 1.0)` derived from `parts`.
-pub fn affinity(parts: &[&str]) -> f64 {
+/// The 64 digest bits of `parts` every user-specific value here is read from: the
+/// leading 8 bytes of [`digest`], big-endian.
+fn head(parts: &[&str]) -> u64 {
     let digest = digest(parts);
     let mut head = [0_u8; 8];
     head.copy_from_slice(&digest[..8]);
-    // `u64::MAX + 1` as f64 is exact (2^64), so the quotient stays below 1.0.
-    u64::from_be_bytes(head) as f64 / (u64::MAX as f64 + 1.0)
+    u64::from_be_bytes(head)
+}
+
+/// How many leading bits of a digest head one unit value is read from.
+///
+/// An `f64` carries a 53-bit significand, so a non-negative integer below `2^53`
+/// converts to `f64` with no rounding at all, and so does a power of two used as a
+/// denominator. 52 of the head's bits are read, which leaves the one bit of headroom
+/// [`weight`] needs to stay below 1.0 as well.
+const UNIT_BITS: u32 = f64::MANTISSA_DIGITS - 1;
+
+/// A stable value in `[0.0, 1.0)` read from the leading [`UNIT_BITS`] bits of `head`.
+///
+/// Both sides of the quotient are exact in `f64` — the numerator is an integer below
+/// `2^UNIT_BITS`, the denominator is `2^UNIT_BITS` — so the quotient is exact and at
+/// most `1 - 2^-UNIT_BITS`: strictly below 1.0 for EVERY head, `u64::MAX` included.
+/// Scaling the WHOLE head by `2^64` could not hold that bound, because the numerator's
+/// conversion rounds: the `f64` spacing just below `2^64` is `2^11`, so every head from
+/// `2^64 - 2^10` upwards converts to exactly `2^64` and the quotient is exactly 1.0 —
+/// the one value a half-open unit interval excludes.
+///
+/// Keyed on the head rather than on the seed parts so the bound can be asserted over
+/// heads — the largest of them above all — that no choice of seed parts can be steered
+/// to.
+pub fn unit_interval(head: u64) -> f64 {
+    let read = head >> (u64::BITS - UNIT_BITS);
+    read as f64 / (1_u64 << UNIT_BITS) as f64
+}
+
+/// A stable value in `[0.0, 1.0)` derived from `parts`.
+pub fn affinity(parts: &[&str]) -> f64 {
+    unit_interval(head(parts))
+}
+
+/// The share of a catalog entry's stored `base_score` the user-specific weight keeps,
+/// for the digest head `head`.
+///
+/// Lands in `[FLOOR_WEIGHT, 1.0)`: with `FLOOR_WEIGHT` one half the result is
+/// `(2^UNIT_BITS + read) / 2^(UNIT_BITS + 1)` for the `read < 2^UNIT_BITS` the head is
+/// [read](unit_interval) as, a quotient whose numerator stays below `2^53` and whose
+/// denominator is a power of two — so it is exact, and at most `1 - 2^-(UNIT_BITS + 1)`.
+pub fn weight(head: u64) -> f64 {
+    FLOOR_WEIGHT + (1.0 - FLOOR_WEIGHT) * unit_interval(head)
 }
 
 /// The prediction score of a catalog entry whose stored popularity is `base_score`
@@ -110,8 +153,7 @@ pub fn affinity(parts: &[&str]) -> f64 {
 /// states, so it is composed in exactly one place — [`Seed`], the entry point every
 /// operation scores through.
 fn relevance(base_score: f64, parts: &[&str]) -> f64 {
-    let weight = FLOOR_WEIGHT + (1.0 - FLOOR_WEIGHT) * affinity(parts);
-    base_score.max(0.0) * weight
+    base_score.max(0.0) * weight(head(parts))
 }
 
 /// Everything about ONE request a stored entry's prediction score is a function of,
