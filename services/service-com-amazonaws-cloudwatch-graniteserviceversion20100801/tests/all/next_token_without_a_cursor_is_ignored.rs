@@ -1,30 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a listing of this service that SERVES a `NextToken` answers a value carrying no cursor of
-//! its own.
+//! The one `NextToken` value carrying no cursor that a listing of this service IGNORES: the
+//! EMPTY member.
 //!
 //! THE RULE: a `NextToken` names a POSITION the enumeration already reached — "The token returned
 //! by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where
-//! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a value this
-//! listing can read no cursor out of names NO position, and a read that refuses no token is left
-//! with the request's own selectors alone: it answers exactly what it answers for the same request
-//! WITHOUT the member — the first page of that selection, carrying the token that page owes —
-//! rather than an empty page, which would tell a caller holding a stale, truncated, logged or
-//! rewritten token that the account holds nothing matching its filters, with no error to retry on.
-//! A listing whose own model declares the refusal it words still REFUSES such a value; the rule is
-//! about what a listing that serves a page does with it.
+//! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — and an EMPTY value is
+//! no continuation at all: the member is a plain string carrying no constraint, so an empty one
+//! satisfies the schema and the only page it can name is the FIRST, exactly as the ABSENT member
+//! does. A caller that passed the absent token of a finished enumeration straight back in is
+//! asking for the beginning, not offering a position. Every OTHER value carrying no cursor of this
+//! listing's own IS a continuation — one minted elsewhere, kept from another walk or rewritten in
+//! transit — which the listing can place nowhere inside its selection and therefore places at the
+//! END: the empty final page, with no token, which terminates the walk rather than restarting it.
+//! A listing whose own model words the refusal still REFUSES such a value; the rule is about what
+//! a listing that serves a page does with it.
 //!
 //! The rows span what the rule generalises over: WHICH listing is read (the three reads of this
 //! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
-//! data query definition listing), the FORM the value takes (a word, a hexadecimal value whose
-//! bytes are no text, a padded base64 blob of the form another service carries a cursor in, a long
-//! opaque value, and a cursor this listing really minted with text appended), the page size the
-//! request asks for (the member left out, one, and a size that cuts the selection) and the
-//! SELECTORS the request narrows the alarm listing by (a name list, a name list with a state
-//! filter, and a name prefix) — beside the values that DO name a position: a cursor the listing
-//! minted, which resumes where it points, and a cursor of this service's form naming a key past
-//! every item, which is the end of the enumeration.
+//! data query definition listing, the last of which declares `NextToken` `length 1..256` and so
+//! admits no empty value at all), the page size the request asks for (the member left out, one,
+//! and a size that cuts the selection), the SELECTORS the request narrows the alarm listing by (a
+//! name list, a name list with a state filter, and a name prefix), and the FORM a non-empty value
+//! carrying no cursor takes (a word, a hexadecimal value whose bytes are no text, a padded base64
+//! blob of the form another service carries a cursor in, a long opaque value, and a cursor this
+//! listing really minted with text appended) — beside the value that DOES name a position: a
+//! cursor the listing minted, which resumes where it points.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -138,6 +140,17 @@ impl Listing {
                 .collect(),
         }
     }
+
+    /// Whether an EMPTY `NextToken` is a value this listing's own member admits at all: the alarm
+    /// and mute rule listings carry the unconstrained `NextToken` shape, while the definition
+    /// listing's declares `length 1..256`, so an empty value there is a request-validation
+    /// refusal rather than a page.
+    fn admits_an_empty_token(self) -> bool {
+        match self {
+            Self::Alarms | Self::MuteRules => true,
+            Self::QueryDefinitions => false,
+        }
+    }
 }
 
 /// The alarm names a `DescribeAlarms` answer reports, in the order it reported them.
@@ -161,13 +174,13 @@ fn next_token(answered: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-/// Each FORM a value carrying no cursor of this service's own takes, `minted` being a cursor a
-/// listing really issued so the last row is that cursor damaged rather than a value written out by
-/// hand.
+/// Each FORM a NON-EMPTY value carrying no cursor of this service's own takes, `minted` being a
+/// cursor a listing really issued so the last row is that cursor damaged rather than a value
+/// written out by hand.
 ///
-/// Every cursor this service mints is hexadecimal text (`crate::state::encode_page_token`), so none
-/// of these carries one: a word is no hexadecimal value at all, `fffe` is hexadecimal whose bytes
-/// are no text, and the blobs are the forms a token travels in between systems.
+/// Every cursor this service mints is hexadecimal text (`crate::state::encode_page_token`), so
+/// none of these carries one: a word is no hexadecimal value at all, `fffe` is hexadecimal whose
+/// bytes are no text, and the blobs are the forms a token travels in between systems.
 fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
     let mut rows = vec![
         ("a word".to_string(), "not-a-real-token-xyz".to_string()),
@@ -191,7 +204,7 @@ fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
 }
 
 #[tokio::test]
-async fn a_next_token_carrying_no_cursor_is_answered_the_page_the_request_asks_for_without_it() {
+async fn an_empty_next_token_is_the_value_carrying_no_cursor_that_asks_for_the_first_page() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -212,7 +225,7 @@ async fn a_next_token_carrying_no_cursor_is_answered_the_page_the_request_asks_f
         .unwrap_or_else(|| panic!("{listing:?}: a page of one of {HELD} items owes a token"));
 
         for page_size in page_sizes {
-            // What the request is answered carrying NO token: the page every row below must be
+            // What the request is answered carrying NO member: the page the EMPTY member must be
             // answered too, token included.
             let baseline = ok(
                 &router,
@@ -230,6 +243,24 @@ async fn a_next_token_carrying_no_cursor_is_answered_the_page_the_request_asks_f
                 expected.0
             );
 
+            if listing.admits_an_empty_token() {
+                let answered = ok(
+                    &router,
+                    listing.operation(),
+                    &listing.request(page_size, Some("")),
+                )
+                .await;
+                let served = (listing.delivered(&answered), next_token(&answered));
+                assert_eq!(
+                    served, expected,
+                    "case {listing:?} in pages of {page_size:?} with an empty NextToken: expected \
+                     the page asked for without the member {expected:?}, got {served:?} in \
+                     {answered}"
+                );
+            }
+
+            // Every NON-EMPTY value carrying no cursor is a continuation instead, which this
+            // listing can place nowhere inside the selection: it names the END of it.
             for (form, token) in carrying_no_cursor(&minted) {
                 let case = format!("{listing:?} in pages of {page_size:?} with {form} ({token:?})");
                 let answered = ok(
@@ -240,9 +271,10 @@ async fn a_next_token_carrying_no_cursor_is_answered_the_page_the_request_asks_f
                 .await;
                 let served = (listing.delivered(&answered), next_token(&answered));
                 assert_eq!(
-                    served, expected,
-                    "case {case:?}: expected the page asked for without the member {expected:?}, \
-                     got {served:?} in {answered}"
+                    served,
+                    (Vec::new(), None),
+                    "case {case:?}: expected the empty final page with no token, got {served:?} \
+                     in {answered}"
                 );
             }
         }
@@ -291,12 +323,12 @@ async fn a_next_token_carrying_no_cursor_is_answered_the_page_the_request_asks_f
 }
 
 #[tokio::test]
-async fn the_selectors_of_the_alarm_listing_still_scope_the_page_such_a_value_is_answered() {
+async fn the_selectors_of_the_alarm_listing_still_scope_the_page_an_empty_member_is_answered() {
     // The rule reaches the SELECTION the request names, not just the unfiltered listing: the page
-    // served is the one those selectors name, which is what a caller replaying a filtered request
-    // with a stale token is owed. The states are forced rather than evaluated, so the state filter
-    // selects a known alarm: "Temporarily sets the state of an alarm for testing purposes."
-    // (`SetAlarmState`).
+    // an empty member is answered is the first page of the selection those selectors name, and
+    // the page a CONTINUATION it cannot place is answered is the end of that same selection. The
+    // states are forced rather than evaluated, so the state filter selects a known alarm:
+    // "Temporarily sets the state of an alarm for testing purposes." (`SetAlarmState`).
     let router = build_router();
     for index in 0..HELD {
         ok(
@@ -340,15 +372,27 @@ async fn the_selectors_of_the_alarm_listing_still_scope_the_page_such_a_value_is
             expected,
             "case {case:?}: expected the selection {expected:?}, got {baseline}"
         );
+
+        // The EMPTY member is no continuation, so the same selection is answered.
+        let mut empty = request.clone();
+        empty["NextToken"] = json!("");
+        let answered = ok(&router, "DescribeAlarms", &empty).await;
+        assert_eq!(
+            alarm_names(&answered),
+            expected,
+            "case {case:?} with an empty NextToken: expected the same selection {expected:?}, got \
+             {answered}"
+        );
+
         for (form, token) in carrying_no_cursor("") {
             let mut resumed = request.clone();
             resumed["NextToken"] = json!(token);
             let answered = ok(&router, "DescribeAlarms", &resumed).await;
             assert_eq!(
                 alarm_names(&answered),
-                expected,
-                "case {case:?} with {form} ({token:?}): expected the same selection {expected:?}, \
-                 got {answered}"
+                Vec::<String>::new(),
+                "case {case:?} with {form} ({token:?}): expected the end of that selection, got \
+                 {answered}"
             );
             // The answer is a page, not a refusal: every list the read reports is present.
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {

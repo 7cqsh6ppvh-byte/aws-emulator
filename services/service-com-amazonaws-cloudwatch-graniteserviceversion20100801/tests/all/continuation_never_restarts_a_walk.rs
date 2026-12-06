@@ -10,23 +10,23 @@
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
 //! one is served the REMAINDER of the listing from that position on, while the ABSENT (or
 //! empty) member asks for the beginning. A listing of this service that SERVES such a token rather
-//! than refusing the modelled `InvalidNextToken` reads no position out of a value carrying no
-//! cursor of its own, so it answers that request as though the member had not been sent — the
-//! first page — while the position a readable cursor past every item names is the end: the item
-//! list present and EMPTY with no token, "If this field is absent, there are no more results to
-//! retrieve." (`ListAlarmMuteRulesOutput$NextToken`).
+//! than refusing the modelled `InvalidNextToken` can place a value carrying no cursor of its own
+//! nowhere inside its selection, so that value names the END of it — exactly like a readable
+//! cursor past every item: the item list present and EMPTY with no token, "If this field is
+//! absent, there are no more results to retrieve."
+//! (`ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! What a client gets from it: an SDK paginator walking with the cursors this listing minted
 //! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
 //! one that resumes with a token this process did not mint (one kept from another run, one a proxy
-//! rewrote, a tampered value) is served the listing from the beginning rather than an empty page
-//! claiming the account holds nothing.
+//! rewrote, a tampered value) is told the walk is over rather than being handed the items it
+//! already has.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
 //! FORM a continuation this process did not mint takes (a word, a padded base64 blob, an unpadded
 //! URL-safe blob, a blob whose bytes are no text, and a long opaque value) — beside a readable
-//! cursor of this service's own form naming a key past every item, which is the end of the
+//! cursor of this service's own form naming a key past every item, which is that same end of the
 //! enumeration.
 
 use serde_json::{json, Value};
@@ -132,7 +132,7 @@ fn next_token(answered: &Value) -> Option<String> {
 
 /// Each FORM a continuation this process did not mint takes — what a replayed or proxied walk
 /// carries back in: none of them is a cursor of this service's own form, so no position of the
-/// enumeration can be read out of any of them and each asks for the first page.
+/// enumeration can be read out of any of them and each names its end.
 fn continuations_this_process_did_not_mint() -> Vec<(&'static str, String)> {
     vec![
         ("a word", "not-a-cursor".to_string()),
@@ -213,9 +213,9 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 );
             }
 
-            // A continuation this process did not mint names no position of this enumeration, so
-            // the request is answered as though it carried no token: the first page, which here
-            // holds the whole selection.
+            // A continuation this process did not mint can be placed nowhere inside this
+            // enumeration, so it names the END of it: the walk carrying it is served the empty
+            // final page rather than the items it already has.
             for (form, token) in continuations_this_process_did_not_mint() {
                 let case = format!("{listing:?}: {total} items continued with {form} ({token:?})");
                 let answered = ok(
@@ -226,13 +226,13 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 .await;
                 assert_eq!(
                     listing.delivered(&answered),
-                    whole,
-                    "case {case:?}: expected the first page {whole:?}, got {answered}"
+                    Vec::<String>::new(),
+                    "case {case:?}: expected the empty final page, got {answered}"
                 );
                 assert_eq!(
                     next_token(&answered),
                     None,
-                    "case {case:?}: a page holding the whole selection owes no token, got \
+                    "case {case:?}: a page at the end of the listing owes no token, got \
                      {answered}"
                 );
             }

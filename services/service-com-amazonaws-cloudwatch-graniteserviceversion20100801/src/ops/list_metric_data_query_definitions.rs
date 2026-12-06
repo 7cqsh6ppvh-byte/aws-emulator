@@ -90,8 +90,8 @@ pub enum ListMetricDataQueryDefinitionsErrorModeled {
     // `InternalServiceFault` is widened in through `extra_errors`: this SERVICE models it and
     // other operations declare it, so an unreachable store has a modelled server failure to
     // answer with rather than the scaffold's 501. The model declares this listing no error of its
-    // own, so a `NextToken` it cannot read a cursor out of is served a page rather than refused
-    // (`crate::state::ResumedAt`).
+    // own, so a `NextToken` it cannot place among its definitions is served the empty final page
+    // rather than refused (`crate::state::ResumedAt`).
     InternalServiceFault(InternalServiceFault),
 }
 
@@ -175,9 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Where this page resumes from, read off the token the request offered
         // (`crate::state::ResumedAt`, the one rule every listing of this service that SERVES an
-        // unreadable token shares): a value this listing can read a cursor out of names the
-        // definition the page starts at, and one it cannot names no position at all, so the
-        // request is answered as though the member had not been sent — the FIRST page.
+        // unplaceable token shares): a value this listing can read a cursor out of names the
+        // definition the page starts at, and one it cannot names the END of the enumeration, so
+        // the walk carrying it is answered the empty final page rather than definitions it has
+        // already been given.
         let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         let store = state.lock();

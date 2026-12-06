@@ -9,18 +9,17 @@
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of returned
 //! results." (`DescribeAlarmsOutput$NextToken`), "The token returned from a previous call to
 //! indicate where to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a
-//! continuation is served the REMAINDER of the enumeration from that position on, and a value no
-//! position can be read out of names none: a listing that SERVES such a token rather than refusing
-//! one answers the request as though the member had not been sent, so the walk resuming with it
-//! starts over at the first page and then runs to the end on the cursors this listing mints —
-//! "If this field is absent, there are no more results to retrieve."
-//! (`ListAlarmMuteRulesOutput$NextToken`). An absent or empty member is no continuation at all and
-//! asks for the first page too. The position a READABLE cursor past every item names is the one
-//! that terminates a walk: the items member present and EMPTY with no token.
+//! continuation is served the REMAINDER of the enumeration from that position on, and a value this
+//! listing can read no position out of is a continuation it can place NOWHERE inside its
+//! selection: it names the END of it, so the walk resuming with it is served the empty final page
+//! and stops — "If this field is absent, there are no more results to retrieve."
+//! (`ListAlarmMuteRulesOutput$NextToken`) — rather than being handed the first page again. An
+//! absent or empty member is no continuation at all and asks for the first page. The position a
+//! READABLE cursor past every item names is that same end.
 //!
-//! What a client gets from it: a caller holding a stale, truncated or rewritten token is served
-//! the resources its filters name rather than a successful page saying there are none — and its
-//! walk still terminates, because every page after the first follows a cursor this listing minted.
+//! What a client gets from it: a caller holding a stale, truncated or rewritten token is told the
+//! walk is over instead of being served items it has already ingested, so its paginator
+//! terminates rather than looping or double-counting.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the three reads of this
 //! service that serve such a token — the alarm listing, the alarm mute rule listing and the metric
@@ -29,7 +28,7 @@
 //! blob, and a long opaque value), and the page size the request asks for (the member left out, one
 //! and a size that cuts the selection) — beside the two values that DO name a position: a cursor
 //! this listing minted, which resumes where it points, and a cursor past every item, which is the
-//! end.
+//! same end.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -204,7 +203,7 @@ fn past_every_item() -> String {
 }
 
 #[tokio::test]
-async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_over_and_still_ends() {
+async fn a_walk_resumed_with_a_continuation_naming_no_position_terminates_at_once() {
     // The page sizes: the member left out, one, and a size that cuts the selection in two.
     let page_sizes: [Option<i64>; 3] = [None, Some(1), Some(2)];
 
@@ -253,7 +252,7 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_over_and_s
             for (form, token) in continuations_naming_no_position() {
                 let case = format!("{listing:?} in pages of {page_size:?} resumed with {form}");
                 // A client's walk: it loops while it is handed a token. Resumed with this value,
-                // it is served the whole selection from the beginning and then stops.
+                // it is served one empty page and stops, having been handed nothing twice.
                 let mut collected: Vec<String> = Vec::new();
                 let mut carried = Some(token.clone());
                 let mut pages = 0_usize;
@@ -274,9 +273,9 @@ async fn a_walk_resumed_with_a_continuation_naming_no_position_starts_over_and_s
                     carried = next_token(&answered);
                 }
                 assert_eq!(
-                    collected, whole,
-                    "case {case:?}: expected the walk to deliver the whole selection {whole:?} \
-                     over {pages} pages, got {collected:?}"
+                    (collected, pages),
+                    (Vec::new(), 1),
+                    "case {case:?}: expected one empty page and no further call"
                 );
             }
 

@@ -7,9 +7,10 @@
 //! returned by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token that marks the start of the next batch of
 //! returned results." (`DescribeAlarmsOutput$NextToken`) — so a value no position of this
-//! enumeration can be read out of names no position at all, and this read, which refuses no token,
-//! answers it exactly as it answers the same request WITHOUT the member: the first page of the
-//! selection, with the token that page owes. WHICH selection the request names is no part of that
+//! enumeration can be read out of is a continuation this read, which refuses no token, can place
+//! nowhere inside the selection: it names the END of it, so the answer is the empty final page,
+//! with every list the read reports present and empty and no token. WHICH selection the request
+//! names is no part of that
 //! decision, so the rule holds for the relationship selections too — "the operation returns
 //! information about the \"children\" alarms of the alarm you specify"
 //! (`DescribeAlarmsInput$ChildrenOfAlarmName`) and "the composite alarms that have AlarmRule
@@ -18,8 +19,8 @@
 //! nothing else.
 //!
 //! What a client gets from it: a walker of a composite alarm's tree that replays a stale,
-//! truncated, logged or rewritten token is served the related alarms rather than a successful page
-//! saying the alarm has no children or no parents, which no error would let it retry.
+//! truncated, logged or rewritten token is told the walk is over rather than being handed the
+//! related alarms it already has, so its paginator terminates instead of looping.
 //!
 //! The rows span what the rule generalises over: WHICH relationship the request asks for and how
 //! many alarms of which kinds it holds (a composite alarm's two metric children and its composite
@@ -28,9 +29,9 @@
 //! member left out, each published bound of `MaxRecords` — range 1..100 — and a size that cuts
 //! the selection) and with the FORM the unreadable value takes (a word, a hexadecimal cursor whose
 //! bytes are no text, an opaque blob of another service's form, a long opaque value, a cursor this
-//! listing minted with its last character cut off, one with text appended, and the empty member,
-//! which is no token at all). Beside them, a cursor this listing really minted, which still
-//! resumes where it points through a relationship walk.
+//! listing minted with its last character cut off, and one with text appended). Beside them, the
+//! empty member, which is no continuation at all and asks for the first page, and a cursor this
+//! listing really minted, which still resumes where it points through a relationship walk.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -133,9 +134,10 @@ async fn given_alarm_tree(router: &MultiServiceRouter) {
 ///
 /// Every cursor this listing mints is hexadecimal text, so none of these carries one: a word is no
 /// hexadecimal value at all, `fffe` is hexadecimal whose bytes are no text, and the blobs are the
-/// forms a token travels in between systems. The empty member is no token either — `NextToken`
-/// declares no constraint, so an empty value satisfies the schema and the only page it can name is
-/// the first.
+/// forms a token travels in between systems. Each is a CONTINUATION this read can place nowhere
+/// inside the relationship it was asked for, so each names its end. The EMPTY member is offered
+/// separately below, because it is no continuation at all — `NextToken` declares no constraint, so
+/// an empty value satisfies the schema and the only page it can name is the first.
 fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
     vec![
         ("a word".to_string(), "garbage-not-a-real-token".to_string()),
@@ -159,7 +161,6 @@ fn carrying_no_cursor(minted: &str) -> Vec<(String, String)> {
             "a minted cursor with text appended".to_string(),
             format!("{minted}zz"),
         ),
-        ("the empty member".to_string(), String::new()),
     ]
 }
 
@@ -173,7 +174,7 @@ fn request(member: &str, named: &str, page_size: Option<i64>) -> Value {
 }
 
 #[tokio::test]
-async fn a_next_token_a_relationship_read_cannot_place_is_answered_as_no_token_at_all() {
+async fn a_next_token_a_relationship_read_cannot_place_names_the_end_of_that_relationship() {
     let router = build_router();
     given_alarm_tree(&router).await;
 
@@ -270,20 +271,38 @@ async fn a_next_token_a_relationship_read_cannot_place_is_answered_as_no_token_a
                     &merged(asked.clone(), &json!({"NextToken": token})),
                 )
                 .await;
-                assert_eq!(
-                    page(&answered),
-                    expected,
-                    "case {case:?}: expected the page the request is answered without the member \
-                     {expected:?}, got {answered}"
-                );
-                // The answer is a page, not a refusal: every list the read reports is present.
+                // The answer is a page, not a refusal: every list the read reports is present,
+                // and at the end of the relationship every one of them is empty, with no token.
                 for member in MEMBERS {
-                    assert!(
-                        answered.get(member).and_then(Value::as_array).is_some(),
-                        "case {case:?}: expected {member} present, got {answered}"
+                    assert_eq!(
+                        answered.get(member).and_then(Value::as_array),
+                        Some(&Vec::new()),
+                        "case {case:?}: expected {member} present and empty, got {answered}"
                     );
                 }
+                assert_eq!(
+                    next_token(&answered),
+                    None,
+                    "case {case:?}: a page at the end of the relationship owes no token, got \
+                     {answered}"
+                );
             }
+
+            // The EMPTY member is no continuation at all and asks for the FIRST page, which is
+            // what makes the empty pages above an answer to a CONTINUATION rather than to every
+            // request.
+            let empty = ok(
+                &router,
+                "DescribeAlarms",
+                &merged(asked.clone(), &json!({"NextToken": ""})),
+            )
+            .await;
+            assert_eq!(
+                page(&empty),
+                expected,
+                "case {selection:?} in pages of {page_size:?} with the empty member: expected the \
+                 first page of the relationship {expected:?}, got {empty}"
+            );
 
             // Nothing those readings consumed: the same request is answered the same page again.
             let untouched = ok(&router, "DescribeAlarms", &asked).await;

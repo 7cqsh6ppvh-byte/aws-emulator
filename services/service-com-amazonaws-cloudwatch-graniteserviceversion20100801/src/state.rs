@@ -3119,39 +3119,47 @@ pub fn requested_page(token: Option<&str>) -> Option<&str> {
 ///
 /// Shared by every listing of this service that SERVES such a token instead of refusing one, so
 /// one rule decides what each kind of value does. A cursor this listing minted names the item it
-/// stopped before. A value it can read NO cursor out of carries no position at all, and such a
-/// listing refuses none: it answers the request as if the member had not been sent — the FIRST
-/// page of the selection the request's own selectors name — which is the answer recorded for one
-/// of these reads handed a value it never minted. A listing that refuses such a token instead
-/// reads the cursor itself ([`decode_page_token`]) and words the refusal its own model declares
-/// ([`invalid_next_token_message`]).
+/// stopped before, so the continuation is served that item and what follows it. A continuation
+/// this listing can place NOWHERE INSIDE the selection — a cursor naming a key past every item,
+/// and equally an opaque value it can read no cursor of its own out of — names a position at or
+/// past the END of the enumeration, which holds no item and owes no token: the empty final page,
+/// which is what TERMINATES a walk. What such a listing never answers a continuation with is an
+/// item a page already delivered, and the first page of the selection is exactly that, so a walk
+/// is never restarted by the token it carries. A listing that REFUSES an unplaceable token
+/// instead reads the cursor itself ([`decode_page_token`]) and words the refusal its own model
+/// declares ([`invalid_next_token_message`]).
 pub enum ResumedAt {
-    /// The beginning: what a request carrying NO token at all asks for, what one carrying an
-    /// empty `NextToken` asks for too, since an empty value is no token ([`requested_page`]), and
-    /// what a value carrying no cursor of this listing's own is answered ([`ResumedAt::of`]).
+    /// The beginning: what a request carrying NO continuation at all asks for, and what one
+    /// carrying an empty `NextToken` asks for too, since an empty value is no token at all
+    /// ([`requested_page`]).
     TheFirstItem,
     /// The item the token's cursor names — the one the page that minted it stopped before, so
     /// the continuation delivers that item and what follows it. A cursor naming a key past every
     /// item of the selection names its end, which holds no item and owes no token
     /// ([`ResumedAt::page_of`]).
     TheItemNamed(String),
+    /// The end of the enumeration: what a continuation this listing can read no cursor of its own
+    /// out of names ([`ResumedAt::of`]), so the walk carrying it is answered the empty final page
+    /// rather than items it was already given.
+    TheEnd,
 }
 
 impl ResumedAt {
-    /// Which of the two `token` asks for.
+    /// Which of the three positions `token` names.
     ///
     /// An EMPTY `NextToken` is no token at all and asks for the first page, the one rule every
     /// paginated read of this service shares ([`requested_page`]). Any other value is read for the
     /// cursor this listing mints ([`decode_page_token`]): one that carries a cursor names the item
-    /// its page resumes at, and one that carries none names no position of this enumeration, so a
-    /// listing that serves such a value rather than refusing it is left with the request's own
-    /// selectors alone and answers the first page — the same answer the request gets without the
-    /// member.
+    /// its page resumes at, and one that carries none is a continuation of a walk this listing
+    /// cannot place among its items — a token minted elsewhere, kept from another walk or
+    /// rewritten in transit — which it therefore places at the END, so the walk holding it is
+    /// served the empty final page and stops instead of being handed its first page again.
     #[must_use]
     pub fn of(token: Option<&str>) -> Self {
-        requested_page(token)
-            .and_then(decode_page_token)
-            .map_or(Self::TheFirstItem, Self::TheItemNamed)
+        match requested_page(token) {
+            None => Self::TheFirstItem,
+            Some(token) => decode_page_token(token).map_or(Self::TheEnd, Self::TheItemNamed),
+        }
     }
 
     /// The page this position asks for, cut out of `selected` — the whole selection in the
@@ -3177,6 +3185,9 @@ impl ResumedAt {
             Self::TheItemNamed(cursor) => {
                 selected.partition_point(|item| key(item) < cursor.as_str())
             }
+            // The end of the selection, wherever it currently ends: a page cut there holds no
+            // item and owes no token, which is the answer that terminates a walk.
+            Self::TheEnd => selected.len(),
         };
         let remainder = selected.get(from..).unwrap_or_default();
         let items = remainder.get(..page_size).unwrap_or(remainder);
@@ -3209,9 +3220,9 @@ pub struct ListingPage<'a, T> {
 /// sentence its own recordings show (`crate::ops::list_metric_streams`), the Contributor Insights
 /// listings their coded one ([`insight_rule_records::invalid_page_token_message`]), and two reads
 /// refuse such a token not at all because they serve a page instead: the alarm listing and the
-/// alarm mute rule listing answer a value they can read no cursor out of with the first page of
-/// the selection, as though the member had not been sent ([`ResumedAt`]). So this
-/// is the sentence of the reads recorded quoting
+/// alarm mute rule listing answer a continuation they can place nowhere inside their selection
+/// with the EMPTY final page of it, which is what their own recordings carry ([`ResumedAt`]). So
+/// this is the sentence of the reads recorded quoting
 /// the token — the alarm HISTORY listing and the alarm CONTRIBUTOR read
 /// (`crate::ops::describe_alarm_contributors`) — not a fourth wording of one class.
 #[must_use]
