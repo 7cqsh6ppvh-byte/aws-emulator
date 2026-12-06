@@ -26,7 +26,9 @@
 
 use serde_json::{json, Value};
 
-use crate::road_graph_metrics::{between_roads, on_a_carriageway_line, on_a_road, PUBLISHED_SNAP_SLACK_DEG};
+use crate::road_graph_metrics::{
+    between_roads, off_the_road_by, on_a_carriageway_line, on_a_road, PUBLISHED_SNAP_SLACK_DEG,
+};
 use crate::routing::{great_circle_m, int, position, post, routes_service, ROUTES, SNAP};
 
 /// Tolerance, in degrees, for reading a coordinate as sitting on a road of the network — the
@@ -93,30 +95,70 @@ fn at_nine_decimals(position: [f64; 2]) -> [f64; 2] {
 /// resolved onto the road network in `Position` — which is the point the leg's own geometry
 /// begins or ends at, so the marker a client draws sits on the line it draws beside it.
 ///
+/// The echo is the submitted double ITSELF, bit for bit: a value re-quantized onto any grid
+/// — including the ten-millionth of a degree this service reports its own computed positions
+/// on — would differ in its bits even where it still prints alike. And how far `Position`
+/// sits from that echo is read off the roads near the submitted coordinate, so it differs
+/// from request to request rather than being one fixed offset: the rows are compared against
+/// EACH OTHER at the end for that, which is a case no per-row expectation can express — a
+/// constant added to the echo satisfies every row's own bound and still reports one distance
+/// for every request.
+///
 /// Rows span what the rule generalises over: how many decimals the request wrote (four, and
-/// the nine [`at_nine_decimals`] holds), whether the coordinate sits on a road or between
-/// roads in one or both axes, the travel mode (so both leg-detail shapes), the hemisphere,
-/// and how many stops the route has (so a middle place that is both an arrival and a
-/// departure). `off_the_network` is true for a row whose two endpoints lie between roads,
-/// where the match has to move BOTH coordinates — a resolution onto a routable segment, not
-/// an offset applied to one axis.
+/// the nine [`at_nine_decimals`] holds), how far the coordinate lies from the road nearest it
+/// (on it, a quarter and two fifths of the grid's spacing off it, and midway between two),
+/// whether that holds in one axis or both, the travel mode (so both leg-detail shapes), the
+/// hemisphere, how many stops the route has (so a middle place that is both an arrival and a
+/// departure), and the request options the answer is computed under. `off_the_network` is
+/// true for a row whose two endpoints lie MIDWAY between two roads, where the match has to
+/// move BOTH coordinates — a resolution onto a routable segment, not an offset applied to one
+/// axis.
 #[tokio::test]
 async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
     let router = routes_service();
-    /// name, the submitted stops in order, travel mode, whether every stop lies off the roads.
-    type PlaceTerminusCase = (&'static str, Vec<[f64; 2]>, &'static str, bool);
-    let cases: [PlaceTerminusCase; 7] = [
+    /// name, the submitted stops in order, travel mode, whether every stop lies off the
+    /// roads, extra request members.
+    type PlaceTerminusCase = (&'static str, Vec<[f64; 2]>, &'static str, bool, Value);
+    let cases: [PlaceTerminusCase; 9] = [
         (
             "both endpoints on a road",
             vec![[on_a_road(-123.1), on_a_road(49.28)], [on_a_road(-123.12), on_a_road(49.26)]],
             "Car",
             false,
+            json!({}),
         ),
         (
             "both endpoints between the roads in both axes",
             vec![[between_roads(-123.1), between_roads(49.28)], [between_roads(-123.12), between_roads(49.26)]],
             "Car",
             true,
+            json!({}),
+        ),
+        (
+            // A quarter of the spacing off the roads, under the travel-mode options a truck
+            // request carries: the match is nearer the roads than the row above it, so the
+            // two rows cannot both come from one offset. `off_the_network` is false because
+            // a coordinate this near its road is slid ALONG it by the road's own bow alone,
+            // which can be finer than the grid the answer is reported on — the both-axes
+            // check belongs to the rows that sit midway between two roads.
+            "a quarter of the spacing off the roads, a truck under its own options",
+            vec![
+                [off_the_road_by(-123.1, 0.25), off_the_road_by(49.28, 0.25)],
+                [off_the_road_by(-123.12, 0.25), off_the_road_by(49.26, 0.25)],
+            ],
+            "Truck",
+            false,
+            json!({ "TravelModeOptions": { "Truck": { "GrossWeight": 7000 } } }),
+        ),
+        (
+            "two fifths of the spacing off the roads, a car asked for no alternative",
+            vec![
+                [off_the_road_by(-123.1, 0.4), off_the_road_by(49.28, 0.4)],
+                [off_the_road_by(-123.12, 0.4), off_the_road_by(49.26, 0.4)],
+            ],
+            "Car",
+            false,
+            json!({ "MaxAlternatives": 0 }),
         ),
         (
             // Nine decimals: more than the ~1 cm grid the service reports its OWN computed
@@ -128,18 +170,21 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
             ],
             "Truck",
             true,
+            json!({}),
         ),
         (
             "a pedestrian leg between the roads",
             vec![[between_roads(-123.1), between_roads(49.28)], [between_roads(-123.102), between_roads(49.278)]],
             "Pedestrian",
             true,
+            json!({}),
         ),
         (
             "a scooter leg in the southern hemisphere",
             vec![[between_roads(151.21), between_roads(-33.87)], [between_roads(151.2), between_roads(-33.86)]],
             "Scooter",
             true,
+            json!({}),
         ),
         (
             // Off the roads in longitude only: the parallel road nearest the latitude is one
@@ -148,6 +193,7 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
             vec![[between_roads(-123.1), on_a_road(49.28)], [on_a_road(-123.12), on_a_road(49.26)]],
             "Car",
             false,
+            json!({}),
         ),
         (
             "three stops, so a place that both arrives and departs",
@@ -158,12 +204,17 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
             ],
             "Car",
             true,
+            json!({}),
         ),
     ];
 
-    for (case, stops, travel_mode, off_the_network) in cases {
+    // How far each place's `Position` sits from its own echo, in metres, over every row: the
+    // match is read off the roads near the submitted coordinate, so these differ.
+    let mut offsets_m: Vec<(String, f64)> = Vec::new();
+
+    for (case, stops, travel_mode, off_the_network, extra) in cases {
         let stops: Vec<[f64; 2]> = stops.into_iter().map(at_nine_decimals).collect();
-        let body = json!({
+        let mut body = json!({
             "Origin": stops[0],
             "Destination": stops[stops.len() - 1],
             "Waypoints": stops[1..stops.len() - 1]
@@ -173,6 +224,9 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
             "TravelMode": travel_mode,
             "LegGeometryFormat": "Simple",
         });
+        for (member, value) in extra.as_object().into_iter().flatten() {
+            body[member.as_str()] = value.clone();
+        }
         let (status, answer, _) = post(&router, ROUTES, &body).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
 
@@ -201,12 +255,19 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
                 let terminus =
                     terminus.unwrap_or_else(|| panic!("case {case:?}: the line carries vertices, got {line:?}"));
 
-                // The echo is the request's own coordinate, to the last digit it wrote.
-                assert_eq!(
-                    original, submitted,
-                    "case {case:?}: OriginalPosition is the position provided in the request, \
-                     un-rounded, got {original:?}"
-                );
+                // The echo is the request's own coordinate, to the last digit it wrote — the
+                // submitted double itself, which a value re-quantized onto any grid would
+                // differ from in its bits even where it still printed alike.
+                for (axis, name) in [(0, "longitude"), (1, "latitude")] {
+                    assert_eq!(
+                        original[axis].to_bits(),
+                        submitted[axis].to_bits(),
+                        "case {case:?}: OriginalPosition is the {name} provided in the request, \
+                         un-rounded and bit for bit, got {:?} against {:?}",
+                        original[axis],
+                        submitted[axis]
+                    );
+                }
                 // The resolved point terminates the line the leg reports: a marker drawn at
                 // the place sits on the geometry drawn beside it.
                 assert_eq!(
@@ -232,9 +293,39 @@ async fn a_leg_place_echoes_the_request_and_terminates_the_leg_geometry() {
                         );
                     }
                 }
+
+                offsets_m.push((case.clone(), great_circle_m(original, reported)));
             }
         }
     }
+
+    // Across the rows the distance from the echo to the match is decided by the roads near
+    // the submitted coordinate, not by a constant: a fixed step added to the echo would
+    // report one distance for every request, however far from a road the request was.
+    let mut distinct: Vec<i64> = offsets_m
+        .iter()
+        .map(|(_, offset_m)| (offset_m * 100.0).round() as i64)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(
+        distinct.len() >= 3,
+        "the distance from a place's echo to its match is read off the network, so it differs \
+         across these rows; got {offsets_m:?}"
+    );
+    let widest = offsets_m
+        .iter()
+        .map(|(_, offset_m)| *offset_m)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let narrowest = offsets_m
+        .iter()
+        .map(|(_, offset_m)| *offset_m)
+        .fold(f64::INFINITY, f64::min);
+    assert!(
+        widest - narrowest > 1.0,
+        "a submitted coordinate farther from the roads is matched farther, so these rows \
+         spread over metres; got {narrowest:.3} m to {widest:.3} m over {offsets_m:?}"
+    );
 }
 
 /// Two requests whose coordinates differ by less than anything this network is built on

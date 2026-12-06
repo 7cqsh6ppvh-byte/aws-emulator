@@ -82,7 +82,18 @@ pub(crate) fn on_a_road(coordinate: f64) -> f64 {
 /// far from either as a position inside this network's coverage gets in that axis, so a
 /// position there is matched onto the road of the other orientation.
 pub(crate) fn between_roads(coordinate: f64) -> f64 {
-    at_the_networks_precision(on_a_road(coordinate) + ROAD_SPACING_DEG / 2.0)
+    off_the_road_by(coordinate, 0.5)
+}
+
+/// `coordinate` moved `phase` of the grid's road spacing past the road nearest it: how far a
+/// submitted coordinate lies from the carriageway it is matched onto is what decides how far
+/// the match moves it, so a suite reading that distance spans it with a row per phase.
+///
+/// The result is written at the network's own precision, a decimal form a JSON request
+/// carries and reads back without loss, so what the service receives is the coordinate the
+/// row names.
+pub(crate) fn off_the_road_by(coordinate: f64, phase: f64) -> f64 {
+    at_the_networks_precision(on_a_road(coordinate) + phase * ROAD_SPACING_DEG)
 }
 
 /// Whether `coordinate` is the coordinate the GRID LINE of a road of the network runs at,

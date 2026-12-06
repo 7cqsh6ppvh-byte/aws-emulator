@@ -69,3 +69,47 @@ Two facts independent of the recording's particular numbers: (1) the emulator's 
 5. In the same response, compare each Place's Position against its own OriginalPosition and against the leg's geometry: Position differs from OriginalPosition only by a small fixed-magnitude offset and does not lie on the leg's road geometry, where AWS returns the access point on the routed road (hundreds of metres away for the arrival in this fixture) consistent with SideOfStreet/AccessPointDetails.
 6. Replay geo-routes-calculate-routes-zero-max-alternatives-returns-single-route#task#1 (same cluster, MaxAlternatives=0) and observe the identical Place behaviour, confirming it is the shared place-building helper and not one fixture's response path.
 7. The fix is confirmed when: OriginalPosition reproduces the submitted coordinate exactly for both Departure and Arrival Places; Position is the routed-network access point for that place (consistent with the leg geometry and with SideOfStreet/AccessPointDetails) rather than OriginalPosition plus an offset; and both fixtures above replay clean.
+
+## Resolution: cause 1 DECLINED — both contracts are already implemented; the two residual values are not derivable from a rule
+
+Closed with no behaviour change, with both RULES the report derives now spanned by a test. The
+report's hypotheses are pinned false: nothing quantizes the echo and nothing offsets the match.
+
+* `OriginalPosition` is the coordinate the request supplied, carried out untouched:
+  `services/service-com-amazonaws-georoutes-routesservice/src/ops/calculate_routes.rs:733`
+  (`SequencePoint::submitted_position` → `state::echoed_position`, which applies nothing to the
+  parsed double), used by both `vehicle_place` and `pedestrian_place`. The same helper carries the
+  echo in `src/ops/snap_to_roads.rs` and `src/ops/optimize_waypoints.rs`, so the rule holds in one
+  place for the crate.
+* `Position` is the point of the road network travel departs from or arrives at:
+  `SequencePoint::reported_position` reports `ComAmazonawsGeoroutesRoutesserviceState::snap`'s
+  projection onto the nearest carriageway (`src/state.rs`), which is the very `SnappedPosition`
+  the leg's geometry begins and ends at (`leg_between` / `PathVertex::endpoint`) and that the
+  leg's distance, duration, travel steps and major-road labels are traversed from. It moves both
+  coordinates and by a distance read off the roads near the submitted coordinate.
+
+Both are now asserted end-to-end through the service's own codec, over a class of inputs rather
+than one row, by
+`services/service-com-amazonaws-georoutes-routesservice/tests/all/response_detail.rs`
+(`a_leg_place_echoes_the_request_and_terminates_the_leg_geometry`, nine rows): the echo equals the
+submitted double by `f64::to_bits`, `Position` lies on a carriageway and equals the leg geometry's
+terminus, and across the rows the echo-to-match distance takes several distinct values spread over
+metres — which a constant offset added to the echo cannot produce.
+
+What remains divergent in the recording, and why it is declined rather than fitted:
+
+* the recorded `OriginalPosition` is the submitted coordinate moved by ONE unit of the seventh
+  decimal of a degree (~1 cm) on three of its four coordinates and unmoved on the fourth — so the
+  recording itself is not the verbatim echo the member's own documentation describes, but that
+  coordinate as AWS's internal fixed-point representation rounds it, below the precision the API
+  publishes. No documented rule and nothing in the model states that rounding; reproducing it
+  would mean re-deriving AWS's float-to-fixed-point conversion from this one recording's four
+  numbers.
+* the recorded `Position` is the access point on AWS's real road graph (~500 m from the submitted
+  coordinate for the arrival place of this fixture, ~1e-4 degrees for the departure). The
+  emulator's is the access point on its own network, which carries a road every ~55 m of mapped
+  territory. The recorded coordinate is a property of AWS's road data, not of a rule, so it cannot
+  be computed here.
+
+Replay therefore still reports these four keys as diverging; both are value-only differences on a
+200 that agrees in status, shape and every other member.
