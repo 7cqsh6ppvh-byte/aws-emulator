@@ -362,7 +362,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         group.begin_test_failover(&node_group_id, now);
-        group.begin_transition(crate::state::STATUS_MODIFYING, now);
+        // The completion of the node replacement is one of the events this
+        // operation documents, and the published event list names it, so the
+        // group's configured topic is owed it once the clock carries the
+        // transition through.
+        group.begin_transition_raising(
+            crate::state::STATUS_MODIFYING,
+            crate::state::EVENT_FAILOVER_COMPLETE,
+            now,
+        );
         store.record_test_failover(now);
 
         // The first of the events this operation documents, "listed here in

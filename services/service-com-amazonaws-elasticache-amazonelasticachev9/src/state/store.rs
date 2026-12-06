@@ -542,7 +542,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     fn record_settled_cluster_transition(
         &mut self,
         cache_cluster_id: &str,
-        settled: &SettledClusterTransition,
+        settled: &SettledResourceTransition,
     ) {
         self.record_transition(
             SOURCE_TYPE_CACHE_CLUSTER,
@@ -552,6 +552,30 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         );
         if let Some(event) = settled.event {
             self.queue_cluster_notification(cache_cluster_id, event);
+        }
+    }
+
+    /// Record the event a replication group's materialised transition is, and
+    /// queue the notification its topic is owed for the completion.
+    ///
+    /// The group counterpart of [`Self::record_settled_cluster_transition`], and
+    /// the one place a settled group transition is written, so the three callers
+    /// that settle a group ([`Self::settled_replication_group_mut`],
+    /// [`Self::settle_replication_groups`] and [`Self::settle_all`]) cannot
+    /// disagree about what a completion records or who is told about it.
+    fn record_settled_group_transition(
+        &mut self,
+        replication_group_id: &str,
+        settled: &SettledResourceTransition,
+    ) {
+        self.record_transition(
+            SOURCE_TYPE_REPLICATION_GROUP,
+            replication_group_id,
+            "Replication group",
+            &settled.transition,
+        );
+        if let Some(event) = settled.event {
+            self.queue_replication_group_notification(replication_group_id, event);
         }
     }
 
@@ -671,7 +695,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         self.purge_deleted_serverless_cache_snapshots(now);
         self.purge_deleted_replication_groups(now);
         self.purge_deleted_cache_clusters(now);
-        let mut settled: Vec<(String, SettledClusterTransition)> = Vec::new();
+        let mut settled: Vec<(String, SettledResourceTransition)> = Vec::new();
         for cluster in self.cache_clusters.values_mut() {
             if let Some(transition) = cluster.settle(now) {
                 settled.push((cluster.cache_cluster_id.clone(), transition));
@@ -680,7 +704,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         let mut snapshots: Vec<(String, Option<String>, SettledTransition)> = Vec::new();
         let mut serverless_snapshots: Vec<(String, SettledTransition)> = Vec::new();
         let mut caches: Vec<(String, SettledTransition)> = Vec::new();
-        let mut groups: Vec<(String, SettledTransition)> = Vec::new();
+        let mut groups: Vec<(String, SettledResourceTransition)> = Vec::new();
         for group in self.replication_groups.values_mut() {
             if let Some(transition) = group.settle(now) {
                 groups.push((group.replication_group_id.clone(), transition));
@@ -727,12 +751,7 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
             );
         }
         for (replication_group_id, transition) in groups {
-            self.record_transition(
-                SOURCE_TYPE_REPLICATION_GROUP,
-                &replication_group_id,
-                "Replication group",
-                &transition,
-            );
+            self.record_settled_group_transition(&replication_group_id, &transition);
         }
         for (snapshot_name, cache_cluster_id, transition) in snapshots {
             // A snapshot is reported under the CLUSTER it was taken from, which
@@ -926,8 +945,14 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
     /// Materialise every status change the clock owes a replication group.
     pub fn settle_replication_groups(&mut self, now: SystemTime) {
         self.purge_deleted_replication_groups(now);
+        let mut settled: Vec<(String, SettledResourceTransition)> = Vec::new();
         for group in self.replication_groups.values_mut() {
-            group.settle(now);
+            if let Some(transition) = group.settle(now) {
+                settled.push((group.replication_group_id.clone(), transition));
+            }
+        }
+        for (replication_group_id, transition) in settled {
+            self.record_settled_group_transition(&replication_group_id, &transition);
         }
     }
 
@@ -1025,9 +1050,20 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         // resolves to nothing rather than to a record reporting `deleting` for
         // ever; see [`Self::purge_deleted_replication_groups`].
         self.purge_deleted_replication_groups(now);
-        let group = self.replication_groups.get_mut(id)?;
-        group.settle(now);
-        Some(group)
+        // Deliberately two lookups, for the reason
+        // [`Self::settled_cluster_mut`] gives: the first settles the record and
+        // ends its borrow so the event the transition records can be written to
+        // the log beside it, the second hands the caller the settled record back.
+        let settled = {
+            let group = self.replication_groups.get_mut(id)?;
+            group
+                .settle(now)
+                .map(|settled| (group.replication_group_id.clone(), settled))
+        };
+        if let Some((replication_group_id, settled)) = settled {
+            self.record_settled_group_transition(&replication_group_id, &settled);
+        }
+        self.replication_groups.get_mut(id)
     }
 
     /// Run `edit` over every member CLUSTER of the replication group `group_id`.
@@ -1650,6 +1686,9 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                 due: new.now + CLUSTER_TRANSITION,
                 status: STATUS_AVAILABLE.to_string(),
             }),
+            // The completion of provisioning is the event this group's
+            // configured topic is owed once the clock owes it `available`.
+            pending_event: Some(EVENT_CREATE_REPLICATION_GROUP_COMPLETE),
             // Nothing has asked to delete a group that is only being created.
             pending_removal: None,
             created_at: new.now,

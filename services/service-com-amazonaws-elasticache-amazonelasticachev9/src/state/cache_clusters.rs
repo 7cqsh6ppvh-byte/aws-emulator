@@ -123,16 +123,17 @@ pub struct PendingTransition {
     pub status: String,
 }
 
-/// A cluster's materialised status change: what the clock did, and the published
-/// ElastiCache event its completion raises.
+/// A resource's materialised status change: what the clock did, and the
+/// published ElastiCache event its completion raises.
 ///
 /// The event is the one named by the call that BEGAN the transition — only that
 /// call knows what the work was — so it travels on the record
-/// ([`CacheClusterRecord::pending_event`]) and comes back out here, where the
-/// store records the event and queues the notification the cluster's topic is
-/// owed.
+/// ([`CacheClusterRecord::pending_event`],
+/// [`super::ReplicationGroupRecord::pending_event`]) and comes back out here,
+/// where the store records the event and queues the notification the resource's
+/// topic is owed.
 #[derive(Debug, Clone)]
-pub struct SettledClusterTransition {
+pub struct SettledResourceTransition {
     /// The change the clock made.
     pub transition: SettledTransition,
     /// The published `ElastiCache:<Event>` name of the completion, or `None`
@@ -165,7 +166,7 @@ pub struct CacheClusterRecord {
     /// while it is provisioned — and the removal is what the clock owes.
     pub pending_removal: Option<SystemTime>,
     /// The published ElastiCache event the completion of that change raises, as
-    /// the call that began it named it; see [`SettledClusterTransition`].
+    /// the call that began it named it; see [`SettledResourceTransition`].
     pub pending_event: Option<&'static str>,
     pub created_at: SystemTime,
     /// The base URL this emulator was reached at when the cluster was created
@@ -480,7 +481,7 @@ impl CacheClusterRecord {
     /// This is the ONE write a reporting operation may make: the transition was
     /// owed at this instant whether or not anybody called. Nothing else about
     /// the cluster moves. `None` means the clock owed nothing.
-    pub fn settle(&mut self, now: SystemTime) -> Option<SettledClusterTransition> {
+    pub fn settle(&mut self, now: SystemTime) -> Option<SettledResourceTransition> {
         let pending = self.pending_status.as_ref()?;
         if now < pending.due {
             return None;
@@ -495,7 +496,7 @@ impl CacheClusterRecord {
         if self.status == STATUS_AVAILABLE {
             self.set_node_status(STATUS_AVAILABLE);
         }
-        Some(SettledClusterTransition {
+        Some(SettledResourceTransition {
             transition: settled,
             event: self.pending_event.take(),
         })

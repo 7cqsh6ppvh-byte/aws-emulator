@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DELIVERY half of a cache cluster's events: the Amazon SNS topic a
-//! cluster's notification configuration names, and the publish every cluster
-//! event owes that topic while the configuration is active.
+//! The DELIVERY half of a cache's events: the Amazon SNS topic a cache cluster's
+//! notification configuration names, and the publish every event this service
+//! records about that cluster — or about the replication group it belongs to —
+//! owes that topic while the configuration is active.
 //!
 //! `NotificationConfiguration` is "a notification topic and its status.
 //! Notification topics are used for publishing ElastiCache events to subscribers
@@ -88,6 +89,21 @@ pub const EVENT_DELETE_CACHE_CLUSTER_COMPLETE: &str = "ElastiCache:DeleteCacheCl
 
 /// The event the completion of a snapshot of a cluster raises.
 pub const EVENT_SNAPSHOT_COMPLETE: &str = "ElastiCache:SnapshotComplete";
+
+/// The event the completion of a replication group's provisioning raises — the
+/// group-level counterpart of [`EVENT_CACHE_CLUSTER_PROVISIONING_COMPLETE`].
+///
+/// A replication group holds no notification configuration of its own: the
+/// configuration `CreateReplicationGroup$NotificationTopicArn` asks for is the
+/// one its MEMBER CLUSTERS carry and report, so the group's own events go to the
+/// topic those members name ([`notified_group_topics`]).
+pub const EVENT_CREATE_REPLICATION_GROUP_COMPLETE: &str =
+    "ElastiCache:CreateReplicationGroupComplete";
+
+/// The event the completion of a failover of one of a group's shards raises: the
+/// node replacement a `TestFailover` begins, whose completion that operation
+/// documents as one of the events it leaves behind.
+pub const EVENT_FAILOVER_COMPLETE: &str = "ElastiCache:FailoverComplete";
 
 /// How many notifications one store holds waiting to be published.
 ///
@@ -185,6 +201,59 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         self.push_cluster_notification(ClusterNotification { topic_arn, message });
     }
 
+    /// Queue the notification the replication group `replication_group_id`'s
+    /// topic is owed for `event`, once per topic its ACTIVE configuration names.
+    ///
+    /// The same rule as [`Self::queue_cluster_notification`], for the other
+    /// resource whose events this service records under a source type of its own:
+    /// a group's configuration is the one its member clusters carry, so the gate
+    /// is read off them ([`Self::notified_group_topics`]) and the document names
+    /// the GROUP the event happened to.
+    pub fn queue_replication_group_notification(&mut self, replication_group_id: &str, event: &str) {
+        let Some(group) = self.replication_groups.get(replication_group_id) else {
+            return;
+        };
+        let named = group.replication_group_id.clone();
+        for topic_arn in self.notified_group_topics(replication_group_id) {
+            let message = notification_document(event, &named);
+            self.push_cluster_notification(ClusterNotification { topic_arn, message });
+        }
+    }
+
+    /// The topics the events of the replication group `replication_group_id` are
+    /// published to: the ACTIVE configurations its member clusters carry, each
+    /// named once however many members name it.
+    ///
+    /// Empty for a group no member of which has a topic configured and active —
+    /// which is a group with nowhere to be told, exactly as for a cluster.
+    pub fn notified_group_topics(&self, replication_group_id: &str) -> Vec<String> {
+        let Some(group) = self.replication_groups.get(replication_group_id) else {
+            return Vec::new();
+        };
+        let mut topics: Vec<String> = Vec::new();
+        for member in group.member_clusters() {
+            let Some(cluster) = self.cache_clusters.get(&member) else {
+                continue;
+            };
+            if cluster.notification_topic_status != NOTIFICATION_STATUS_ACTIVE {
+                continue;
+            }
+            let Some(topic_arn) = cluster.notification_topic_arn.as_deref() else {
+                continue;
+            };
+            // As in [`Self::queue_cluster_notification`]: a value that is not the
+            // ARN of an SNS topic in a Region names nothing this emulator can
+            // publish to.
+            if topic_region(topic_arn).is_none() {
+                continue;
+            }
+            if !topics.iter().any(|held| held == topic_arn) {
+                topics.push(topic_arn.to_string());
+            }
+        }
+        topics
+    }
+
     /// Queue `notification`, holding the queue to [`MAX_PENDING_NOTIFICATIONS`].
     fn push_cluster_notification(&mut self, notification: ClusterNotification) {
         if self.pending_cluster_notifications.len() >= MAX_PENDING_NOTIFICATIONS {
@@ -209,15 +278,18 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
         self.pending_cluster_notifications.drain(..taken).collect()
     }
 
-    /// When the next completion a cluster's ACTIVE notification configuration is
-    /// told about falls due, or `None` when no cluster of this store is waiting
-    /// on one.
+    /// When the next completion a resource's ACTIVE notification configuration is
+    /// told about falls due, or `None` when nothing of this store is waiting on
+    /// one.
     ///
     /// What [`publish_when_due`]'s watcher waits for, and — because it is read
     /// under the same lock that gives the watch back — what decides whether that
-    /// watcher is still needed.
+    /// watcher is still needed. Both resources whose events carry a notification
+    /// are weighed: a cluster's own completion, and the completion of work on a
+    /// replication group, whose configuration its members carry.
     pub fn next_notified_completion(&self) -> Option<SystemTime> {
-        self.cache_clusters
+        let clusters = self
+            .cache_clusters
             .values()
             .filter(|cluster| {
                 cluster.pending_event.is_some()
@@ -227,8 +299,18 @@ impl ComAmazonawsElasticacheAmazonelasticachev9State {
                         .as_deref()
                         .is_some_and(|arn| topic_region(arn).is_some())
             })
-            .filter_map(|cluster| cluster.pending_status.as_ref().map(|pending| pending.due))
-            .min()
+            .filter_map(|cluster| cluster.pending_status.as_ref().map(|pending| pending.due));
+        let groups = self
+            .replication_groups
+            .values()
+            .filter(|group| {
+                group.pending_event.is_some()
+                    && !self
+                        .notified_group_topics(&group.replication_group_id)
+                        .is_empty()
+            })
+            .filter_map(|group| group.pending_status.as_ref().map(|pending| pending.due));
+        clusters.chain(groups).min()
     }
 }
 
@@ -506,7 +588,7 @@ mod tests {
     use super::*;
 
     /// Every published event name this service raises, for the tables below.
-    const EVENTS: [&str; 9] = [
+    const EVENTS: [&str; 11] = [
         EVENT_CACHE_CLUSTER_PROVISIONING_COMPLETE,
         EVENT_CACHE_NODES_REBOOTED,
         EVENT_ADD_CACHE_NODE_COMPLETE,
@@ -516,6 +598,8 @@ mod tests {
         EVENT_CACHE_CLUSTER_SECURITY_GROUP_MODIFIED,
         EVENT_DELETE_CACHE_CLUSTER_COMPLETE,
         EVENT_SNAPSHOT_COMPLETE,
+        EVENT_CREATE_REPLICATION_GROUP_COMPLETE,
+        EVENT_FAILOVER_COMPLETE,
     ];
 
     /// The document names the event and the cluster it happened to, for every

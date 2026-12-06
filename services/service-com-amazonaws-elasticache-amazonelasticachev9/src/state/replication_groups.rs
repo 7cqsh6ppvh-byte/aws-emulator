@@ -726,6 +726,12 @@ pub struct ReplicationGroupRecord {
     pub status: String,
     /// The status change the clock owes this group, if any.
     pub pending_status: Option<PendingTransition>,
+    /// The published `ElastiCache:<Event>` name the COMPLETION of the work this
+    /// group's pending transition carries out raises, or `None` where the
+    /// published event list names no event for that work. Travels on the record
+    /// for the reason [`CacheClusterRecord::pending_event`] gives: only the call
+    /// that began the work knows what the work was.
+    pub pending_event: Option<&'static str>,
     /// When the teardown a `DeleteReplicationGroup` began completes, after which
     /// the group stops resolving at all; see [`ReplicationGroupRecord::begin_deletion`].
     /// `None` for a group nothing has asked to delete.
@@ -918,7 +924,7 @@ impl ReplicationGroupRecord {
     /// past its due instant, and hand back the change it made. See
     /// [`CacheClusterRecord::settle`]: this is the one write a reporting
     /// operation may make.
-    pub fn settle(&mut self, now: SystemTime) -> Option<SettledTransition> {
+    pub fn settle(&mut self, now: SystemTime) -> Option<SettledResourceTransition> {
         let pending = self.pending_status.as_ref()?;
         if now < pending.due {
             return None;
@@ -933,7 +939,10 @@ impl ReplicationGroupRecord {
         for shard in &mut self.node_groups {
             shard.status = self.status.clone();
         }
-        Some(settled)
+        Some(SettledResourceTransition {
+            transition: settled,
+            event: self.pending_event.take(),
+        })
     }
 
     /// Whether a `TestFailover` already accepted on the shard `node_group_id`
@@ -1066,12 +1075,29 @@ impl ReplicationGroupRecord {
         self.begin_transition_over(status, now, CLUSTER_TRANSITION);
     }
 
+    /// [`Self::begin_transition`] for work whose COMPLETION the published event
+    /// list names an event for: `event` is the `ElastiCache:<Event>` the group's
+    /// configured topic is owed once the clock carries this transition through.
+    pub fn begin_transition_raising(
+        &mut self,
+        status: &str,
+        event: &'static str,
+        now: SystemTime,
+    ) {
+        self.begin_transition(status, now);
+        self.pending_event = Some(event);
+    }
+
     /// [`Self::begin_transition`] over a span of its caller's choosing: for work
     /// this service carries out one of at a time, whose window a second call is
     /// refused in has to out-last the call that started it (see
     /// [`RESHARD_WORK`]).
     pub fn begin_transition_over(&mut self, status: &str, now: SystemTime, span: Duration) {
         self.status = status.to_string();
+        // The work beginning now decides what its completion raises, so an event
+        // an earlier transition left behind is dropped rather than published for
+        // this one; [`Self::begin_transition_raising`] names the new one.
+        self.pending_event = None;
         self.pending_status = Some(PendingTransition {
             due: now + span,
             status: STATUS_AVAILABLE.to_string(),
@@ -1096,6 +1122,8 @@ impl ReplicationGroupRecord {
     pub fn begin_deletion(&mut self, now: SystemTime) {
         self.status = STATUS_DELETING.to_string();
         self.pending_status = None;
+        // A group that is going away is owed no completion event either.
+        self.pending_event = None;
         self.pending_removal = Some(now + REPLICATION_GROUP_TEARDOWN);
         for shard in &mut self.node_groups {
             shard.status = STATUS_DELETING.to_string();
