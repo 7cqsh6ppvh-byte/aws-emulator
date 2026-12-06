@@ -115,11 +115,11 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    CodegenFeatureFlags, CodegenJob, CodegenJobGenericDataSchema, CodegenJobRenderConfig,
-    CodegenJobSummary, Component, ComponentBindingPropertiesValue, ComponentChild,
-    ComponentDataConfiguration,
-    ComponentEvent, ComponentProperty, ComponentSummary, ComponentVariant, FieldConfig, Form,
-    FormCTA, FormDataTypeConfig, FormStyle, FormSummary, InvalidParameterException,
+    CodegenDependency, CodegenFeatureFlags, CodegenJob, CodegenJobAsset,
+    CodegenJobGenericDataSchema, CodegenJobRenderConfig, CodegenJobSummary, Component,
+    ComponentBindingPropertiesValue, ComponentChild, ComponentDataConfiguration, ComponentEvent,
+    ComponentProperty, ComponentSummary, ComponentVariant, FieldConfig, Form, FormCTA,
+    FormDataTypeConfig, FormStyle, FormSummary, InvalidParameterException,
     ResourceConflictException, ResourceNotFoundException, SectionalElement, Theme, ThemeSummary,
     ThemeValues,
 };
@@ -492,7 +492,10 @@ impl StoredComponent {
 /// One Amplify UI Builder code generation job, as this emulator persists it.
 ///
 /// Every member a modelled response carries is read from here; nothing in a
-/// response is recomputed from the request.
+/// response is recomputed from the request. So a member the response reports is
+/// a field below — including one whose value a code generation RUN would decide,
+/// which is held as that run's outcome ([`StoredCodegenJob::asset`]) rather than
+/// spelled in the projection.
 #[derive(Debug, Clone)]
 pub struct StoredCodegenJob {
     pub app_id: String,
@@ -513,6 +516,18 @@ pub struct StoredCodegenJob {
     /// One of [`CODEGEN_JOB_IN_PROGRESS`] or [`CODEGEN_JOB_TERMINAL_STATUSES`].
     pub status: String,
     pub status_message: Option<String>,
+    /// What the job's code generation RUN published: `CodegenJob$asset`, the
+    /// location the artifact that run produced is downloaded from, and
+    /// `CodegenJob$dependencies`, the packages it found the generated code needs.
+    ///
+    /// Both are held HERE because the response reports both, so the record stays
+    /// the one place a reported member is read from. A job publishes what its own
+    /// run published and nothing else: neither is filled while the job is still
+    /// running, and this emulator performs no run at all (see
+    /// [`CODEGEN_JOB_NOT_RUN`]), so a job it settles publishes neither.
+    pub asset: Option<CodegenJobAsset>,
+    /// The other half of what the run published — see [`StoredCodegenJob::asset`].
+    pub dependencies: Option<Vec<CodegenDependency>>,
     pub created_at: SystemTime,
     /// When the job last changed. Starting it is the change that first set it, so
     /// it begins at [`StoredCodegenJob::created_at`] and moves to the instant the
@@ -565,7 +580,8 @@ impl StoredCodegenJob {
         );
     }
 
-    /// The `CodegenJob` `StartCodegenJob` and `GetCodegenJob` return.
+    /// The `CodegenJob` `StartCodegenJob` and `GetCodegenJob` return: every member
+    /// the shape declares, read off this record and nothing else.
     pub fn to_codegen_job(&self) -> CodegenJob {
         CodegenJob {
             id: self.id.clone(),
@@ -577,16 +593,11 @@ impl StoredCodegenJob {
             features: self.features.clone(),
             status: Some(self.status.clone()),
             status_message: self.status_message.clone(),
-            // `asset` carries the download URL of the artifact a code generation
-            // RUN publishes, and `dependencies` the packages that run found the
-            // generated code needs. This emulator performs no such run (see
-            // [`CODEGEN_JOB_NOT_RUN`]), so both members are ABSENT rather than
-            // carrying a URL nothing serves or a dependency list nothing computed.
-            asset: None,
+            asset: self.asset.clone(),
             tags: Some(self.tags.clone()),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             modified_at: Some(::aws_smithy_types::DateTime::from(self.modified_at)),
-            dependencies: None,
+            dependencies: self.dependencies.clone(),
         }
     }
 

@@ -226,6 +226,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ends. The terminal status is owed by the clock, not by this call.
             status: crate::state::CODEGEN_JOB_IN_PROGRESS.to_string(),
             status_message: None,
+            // What a code generation RUN publishes: the location its artifact is
+            // downloaded from, and the packages it found the generated code needs.
+            // Starting the job is not running it, so a job this call mints has
+            // published neither; this emulator performs no run at all (see
+            // [`crate::state::CODEGEN_JOB_NOT_RUN`]), so nothing fills them later
+            // either — rather than a URL nothing serves or a dependency list
+            // nothing computed.
+            asset: None,
+            dependencies: None,
             created_at: now,
             modified_at: now,
             next_status_due: Some((
