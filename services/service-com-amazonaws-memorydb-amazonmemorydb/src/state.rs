@@ -169,7 +169,8 @@ pub const MAX_PARAMETER_GROUP_NAME_LEN: usize = 255;
 /// access-control listings serve page sizes the cluster listings refuse and vice versa —
 /// so every paginated listing validates its page size against the window ITS surface
 /// publishes ([`ACCESS_CONTROL_PAGE_SIZE_WINDOW`], [`CLUSTER_PAGE_SIZE_WINDOW`],
-/// [`PARAMETER_PAGE_SIZE_WINDOW`]) through [`PageSizeWindow::rejection`], rather than
+/// [`PARAMETER_PAGE_SIZE_WINDOW`], [`SUBNET_GROUP_PAGE_SIZE_WINDOW`],
+/// [`SNAPSHOT_PAGE_SIZE_WINDOW`]) through [`PageSizeWindow::rejection`], rather than
 /// one window standing in for all of them or each listing inventing its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageSizeWindow {
@@ -213,9 +214,8 @@ pub const ACCESS_CONTROL_PAGE_SIZE_WINDOW: PageSizeWindow = PageSizeWindow {
     noun: "max results",
 };
 
-/// The window the CLUSTER-side listings serve — `DescribeClusters`, `DescribeEvents`,
-/// `DescribeEngineVersions` and `DescribeSnapshots`, whose items are the copies of a
-/// cluster.
+/// The window the CLUSTER-side listings serve — `DescribeClusters`, `DescribeEvents`
+/// and `DescribeEngineVersions`.
 ///
 /// Their refusal names the page size "max records", the noun every `MaxResults` member's
 /// own documentation uses ("The maximum number of records to include in the response").
@@ -246,6 +246,18 @@ pub const SUBNET_GROUP_PAGE_SIZE_WINDOW: PageSizeWindow = PageSizeWindow {
     min: 20,
     max: 100,
     noun: "max records",
+};
+
+/// The window the SNAPSHOT surface serves — `DescribeSnapshots`.
+///
+/// Recorded behaviour: this listing serves page sizes down to a single snapshot per page
+/// and refuses anything outside `1..=50` — the bounds its own refusal names — so it does
+/// NOT share the `20..=100` window of the cluster-side listings even though its items are
+/// copies of a cluster, and its refusal names the page size "max results".
+pub const SNAPSHOT_PAGE_SIZE_WINDOW: PageSizeWindow = PageSizeWindow {
+    min: 1,
+    max: 50,
+    noun: "max results",
 };
 
 /// The number of hash slots a cluster spreads over its shards. Fixed by the Redis

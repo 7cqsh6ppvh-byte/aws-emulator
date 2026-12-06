@@ -173,11 +173,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "the MemoryDB store is unreachable on this engine",
             ));
         };
-        if let Some(message) = crate::state::CLUSTER_PAGE_SIZE_WINDOW.rejection(input.max_results)
+        if let Some(message) = crate::state::SNAPSHOT_PAGE_SIZE_WINDOW.rejection(input.max_results)
         {
-            // A page size outside the window this surface serves names no page: refused
+            // A page size outside the window THIS surface serves names no page: refused
             // with the modelled invalid-value error, the same one every other listing in
-            // this service answers with, rather than served as an empty page.
+            // this service answers with, rather than served as an empty page. The snapshot
+            // surface publishes its own window, which is not the cluster-side one.
             return Err(
                 DescribeSnapshotsErrorModeled::InvalidParameterValueException(
                     InvalidParameterValueException {

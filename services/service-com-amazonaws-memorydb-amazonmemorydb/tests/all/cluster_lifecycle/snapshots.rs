@@ -16,6 +16,10 @@
 //!   captured and nothing written after it;
 //! * the listing selects by `SnapshotName`, `ClusterName` and `Source` and pages over
 //!   the whole set in name order for any page size the surface's window admits;
+//! * the page-size window the listing serves is the SNAPSHOT surface's own: a size inside
+//!   it is served and one outside it is refused with the modelled invalid-value error
+//!   naming that window's bounds, whatever the cluster-side listings do with the same
+//!   size;
 //! * naming a resource that is not in state is the modelled not-found fault, re-using a
 //!   snapshot name is the modelled already-exists fault, and a source cluster that is
 //!   not yet serving is the modelled state fault — each persisting nothing;
@@ -54,10 +58,25 @@ const OPEN_ACCESS: &str = "open-access";
 const TOTAL_SLOTS: i64 = 16_384;
 
 /// The page-size window the snapshot listing serves, mirrored from
-/// `crate::state::CLUSTER_PAGE_SIZE_WINDOW` — the window every cluster-side listing of
-/// this service publishes. Each bound is exercised AT the bound and one past it.
-const PAGE_SIZE_MIN: i64 = 20;
-const PAGE_SIZE_MAX: i64 = 100;
+/// `crate::state::SNAPSHOT_PAGE_SIZE_WINDOW` — the window the SNAPSHOT surface of this
+/// service publishes, which is not the cluster-side one. Each bound is exercised AT the
+/// bound and one past it.
+const PAGE_SIZE_MIN: i64 = 1;
+const PAGE_SIZE_MAX: i64 = 50;
+
+/// The page-size window the CLUSTER-side listings serve (`DescribeClusters` and the rest
+/// of that surface), mirrored from `crate::state::CLUSTER_PAGE_SIZE_WINDOW`, and the
+/// noun those listings name the page size with. Spelled out here rather than taken from
+/// the crate under test, so the cases below are independent of the code that enforces
+/// the windows; they are what shows the snapshot window is the snapshot SURFACE's own and
+/// not the service's.
+const CLUSTER_PAGE_SIZE_MIN: i64 = 20;
+const CLUSTER_PAGE_SIZE_MAX: i64 = 100;
+
+/// What a listing of either surface answers a page size outside its own window with.
+fn window_message(noun: &str, min: i64, max: i64) -> String {
+    format!("Invalid value for {noun}. Must be between {min} and {max}")
+}
 
 /// The longest name a MemoryDB snapshot may be given, mirrored from
 /// `crate::state::MAX_RESOURCE_NAME_LEN`: a name AT this length is accepted, one past it
@@ -940,7 +959,7 @@ async fn snapshot_calls_are_refused_from_state() {
     let listed = ok(
         &router,
         "DescribeSnapshots",
-        &json!({ "MaxResults": PAGE_SIZE_MIN }),
+        &json!({ "MaxResults": PAGE_SIZE_MAX }),
         case,
     )
     .await;
@@ -1187,5 +1206,178 @@ async fn a_snapshots_tags_are_reached_through_its_arn() {
         (FAULT_STATUS, "SnapshotNotFoundFault"),
         "case {case:?}: an ARN naming no snapshot is the snapshot not-found fault, got \
          {status} with {body}"
+    );
+}
+
+/// RULE: the page-size window a listing bounds `MaxResults` by is the one ITS OWN
+/// resource surface publishes — the snapshot listing serves `1..=50` and refuses anything
+/// outside it with the modelled `InvalidParameterValueException` naming those bounds,
+/// while the cluster-side listings serve `20..=100` under their own noun. So one page
+/// size can be served by one surface and refused by the other, and neither window stands
+/// in for the whole service.
+#[tokio::test]
+async fn the_page_size_window_the_snapshot_listing_serves_is_its_own_surfaces() {
+    let router = router();
+    let case = "snapshot page-size window";
+    ok(
+        &router,
+        "CreateCluster",
+        &json!({ "ClusterName": "windowed", "NodeType": NODE_TYPE, "ACLName": OPEN_ACCESS }),
+        case,
+    )
+    .await;
+    super::poll_cluster_status(&router, "windowed", "available", case).await;
+    // More than one snapshot, so a page size the window admits can stop short of the set
+    // and a served size is seen to bound the page rather than merely be tolerated.
+    let mut expected: Vec<String> = Vec::new();
+    for index in 0..3 {
+        let name = format!("windowed-snapshot-{index:03}");
+        ok(
+            &router,
+            "CreateSnapshot",
+            &json!({ "ClusterName": "windowed", "SnapshotName": &name }),
+            case,
+        )
+        .await;
+        expected.push(name);
+    }
+    expected.sort();
+    let total = expected.len();
+
+    // (page size, served by the snapshot listing?, served by the cluster-side listings?).
+    // The rows span both windows: each bound of each, one inside and one past each bound,
+    // the sizes only one surface serves, and sizes neither serves.
+    let rows: &[(i64, bool, bool)] = &[
+        (PAGE_SIZE_MIN, true, false),
+        (PAGE_SIZE_MIN + 1, true, false),
+        (CLUSTER_PAGE_SIZE_MIN - 1, true, false),
+        (CLUSTER_PAGE_SIZE_MIN, true, true),
+        (PAGE_SIZE_MAX - 1, true, true),
+        (PAGE_SIZE_MAX, true, true),
+        (PAGE_SIZE_MAX + 1, false, true),
+        (CLUSTER_PAGE_SIZE_MAX, false, true),
+        (CLUSTER_PAGE_SIZE_MAX + 1, false, false),
+        (0, false, false),
+        (-1, false, false),
+        (i64::from(i16::MAX), false, false),
+    ];
+    let snapshot_refusal = window_message("max results", PAGE_SIZE_MIN, PAGE_SIZE_MAX);
+    let cluster_refusal = window_message(
+        "max records",
+        CLUSTER_PAGE_SIZE_MIN,
+        CLUSTER_PAGE_SIZE_MAX,
+    );
+
+    for (page_size, snapshots_serve, clusters_serve) in rows.iter().copied() {
+        let case = format!("{case}: DescribeSnapshots MaxResults={page_size}");
+        let (status, body) = call(&router, "DescribeSnapshots", &json!({ "MaxResults": page_size })).await;
+        if snapshots_serve {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the snapshot window serves this size, got {status} with \
+                 {body}"
+            );
+            let items = body["Snapshots"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected Snapshots in {body}"));
+            let wanted = total.min(usize::try_from(page_size).unwrap_or(usize::MAX));
+            assert_eq!(
+                items.len(),
+                wanted,
+                "case {case:?}: a page of a set of {total} holds {wanted} snapshots, got \
+                 {body}"
+            );
+            assert_eq!(
+                body["NextToken"].is_string(),
+                items.len() < total,
+                "case {case:?}: a token is handed out exactly when the page stopped short \
+                 of the set, got {body}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {case:?}: expected the modelled invalid-value refusal, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                error_message(&body, &case),
+                snapshot_refusal,
+                "case {case:?}: the refusal must name the snapshot window's own bounds, \
+                 got {body}"
+            );
+        }
+
+        // The SAME page size against a listing of the cluster-side surface: its own
+        // window decides, so the two surfaces disagree about the sizes between them.
+        let case = format!("{case}, DescribeClusters with it");
+        let (status, body) = call(&router, "DescribeClusters", &json!({ "MaxResults": page_size })).await;
+        if clusters_serve {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the cluster-side window serves this size, got {status} \
+                 with {body}"
+            );
+        } else {
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {case:?}: expected the modelled invalid-value refusal, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                error_message(&body, &case),
+                cluster_refusal,
+                "case {case:?}: the refusal must name the cluster-side window's own \
+                 bounds, got {body}"
+            );
+        }
+    }
+
+    // The smallest size the snapshot window serves really pages: a walk at that size
+    // hands out one snapshot plus a token per call and visits the whole set once, in the
+    // listing's own order — the paging loop a client cannot run at all if the size is
+    // refused.
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0_usize;
+    loop {
+        let mut request = json!({ "MaxResults": PAGE_SIZE_MIN });
+        if let Some(token) = token.as_deref() {
+            request["NextToken"] = json!(token);
+        }
+        let body = ok(&router, "DescribeSnapshots", &request, case).await;
+        let items = body["Snapshots"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected Snapshots in {body}"))
+            .clone();
+        token = body["NextToken"].as_str().map(str::to_string);
+        if token.is_some() {
+            assert_eq!(
+                i64::try_from(items.len()).unwrap_or_default(),
+                PAGE_SIZE_MIN,
+                "case {case:?}: a page before the last holds exactly {PAGE_SIZE_MIN} \
+                 snapshots, got {body}"
+            );
+        }
+        walked.extend(
+            items
+                .iter()
+                .map(|snapshot| snapshot["Name"].as_str().unwrap_or_default().to_string()),
+        );
+        pages += 1;
+        assert!(
+            pages <= total,
+            "case {case:?}: the walk must end, got {pages} pages"
+        );
+        if token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        (pages, &walked),
+        (total, &expected),
+        "case {case:?}: a set of {total} takes {total} pages of {PAGE_SIZE_MIN} and the \
+         pages together are the whole listing, in name order"
     );
 }
