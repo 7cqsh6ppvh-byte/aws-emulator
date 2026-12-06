@@ -716,7 +716,9 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // The three resource types this emulator provisions over this signing name are all that
     // service's ([`provisioning::secretsmanager_secret`],
     // [`provisioning::secretsmanager_resource_policy`] and
-    // [`provisioning::secretsmanager_rotation_schedule`]).
+    // [`provisioning::secretsmanager_rotation_schedule`]); the ROTATION SCHEDULE's own provider
+    // words the ATTEMPT-counting shape, which is recorded per provider
+    // ([`SDK_PROVIDER_SHAPES`]).
     (
         SECRETSMANAGER_SIGNING_NAME,
         "SecretsManager",
@@ -1705,6 +1707,35 @@ const SDK_PROVIDER_SHAPES: &[(&str, &str, SdkDiagnostic)] = &[
     ("route53", "CreateTrafficPolicy", SdkDiagnostic::Operation),
     ("route53", "GetTrafficPolicy", SdkDiagnostic::Operation),
     ("route53", "DeleteTrafficPolicy", SdkDiagnostic::Operation),
+    // The `AWS::SecretsManager::RotationSchedule` type's provider
+    // ([`provisioning::secretsmanager_rotation_schedule`]) words the ATTEMPT-counting shape,
+    // where that service's entry above carries the bare envelope its RESOURCE-POLICY provider
+    // words. Read from the recorded `ResourceStatusReason` of an
+    // `AWS::SecretsManager::RotationSchedule` whose rotation function's own policy does not let
+    // that service invoke it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__iam__lambda__secretsmanager.deploy-secretsmanager-rotationschedule-\
+    // missing-invoke-permission-rejected`, whose reason reads `Resource handler returned
+    // message: "<the service's sentence> (Service: SecretsManager, Status Code: 400, Request ID:
+    // …) (SDK Attempt Count: …)" (RequestToken: …, HandlerErrorCode: AccessDenied)`). The cancel
+    // beside the rotation is the same provider's other call — the one its removal makes, which no
+    // other provider of this service makes — and it words the shape that provider words; a
+    // recording of it is what would correct it. The stabilisation and drift READ this provider
+    // makes (`DescribeSecret`) is NOT here, although the same provider makes it: the SECRET's own
+    // provider calls that operation too, and a row is keyed by the operation alone, so a row for
+    // it would word this provider's shape for that one as well — it stays at its service's own
+    // shape until the two providers can be told apart. The SECRET's own provider and the resource
+    // policy's are not here either: the only recorded reason of each carries the bare envelope
+    // their service's entry words.
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "RotateSecret",
+        SdkDiagnostic::Attempts,
+    ),
+    (
+        SECRETSMANAGER_SIGNING_NAME,
+        "CancelRotateSecret",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon RDS has NO row here: its DB instance's and its two parameter-group types'
     // providers were recorded wording the ATTEMPT-counting shape while that service's entry
     // carried the bare envelope, and the DB subnet group's provider — the one that envelope was

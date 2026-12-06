@@ -3,13 +3,13 @@
 //! What a resource of EVERY AWS Secrets Manager type reports when that service refused the
 //! call its provider made, end to end over the awsQuery wire.
 //!
-//! RULE under test: **the SDK diagnostic quoted in a failed resource's
-//! `ResourceStatusReason` belongs to the SERVICE the provider called, not to one resource
-//! type of it: whichever type's provider ran into a refusal, what CloudFormation quotes is
-//! the exception that provider's SDK raised — the owning service's own sentence followed by
-//! that SDK's diagnostic of the call, naming the service as its SDK names it, the HTTP status
-//! the service answered and the id of the call — closed by the `RequestToken` of the resource
-//! request and the `HandlerErrorCode` class the refusal falls in.**
+//! RULE under test: **whichever type's provider ran into a refusal, what CloudFormation quotes
+//! in the failed resource's `ResourceStatusReason` is the exception that provider's SDK raised —
+//! the owning service's own sentence followed by that SDK's diagnostic of the call, naming the
+//! service as its SDK names it, the HTTP status the service answered, the id of the call and,
+//! for a provider whose SDK words one, the number of attempts it made — closed by the
+//! `RequestToken` of the resource request and the `HandlerErrorCode` class the refusal falls
+//! in.**
 //!
 //! Why it matters: the reason is the only place a client sees WHICH service refused a
 //! resource and with what status. Automation routes a stack failure to the service that
@@ -20,11 +20,12 @@
 //! The rows differ along what the rule generalises over: WHICH resource type of the service
 //! the stack declared — the secret itself and the rotation configured on it, deployed by two
 //! different providers calling two different operations — and, with that, which refusal of the
-//! owning service they ran into and which `HandlerErrorCode` class it falls in (a name the
+//! owning service they ran into, which `HandlerErrorCode` class it falls in (a name the
 //! service already holds, a secret it does not hold at all, a well-formed call it will not
-//! carry out). The third type, the resource POLICY of a secret, is held to the same diagnostic
-//! over its own refusals by [`crate::secretsmanager_refusal_sdk_diagnostic`], whose assertion
-//! and secret seeding this suite reads rather than restating.
+//! carry out) and which diagnostic shape the provider that reported it words. The third type,
+//! the resource POLICY of a secret, is held to the same assertion over its own refusals by
+//! [`crate::secretsmanager_refusal_sdk_diagnostic`], whose assertion and secret seeding this
+//! suite reads rather than restating.
 //!
 //! The sentences are the owning service's own, read from the crate that owns them.
 
@@ -94,7 +95,16 @@ struct Row {
     /// from the error code the owning service answered; `None` for a row whose class this
     /// suite does not pin, which is then held only to the model's own value set.
     expected_class: Option<&'static str>,
+    /// The attempt count the provider of this type closes its diagnostic with, or `None` for a
+    /// provider that closes at the envelope: the shape is the PROVIDER's SDK client's and not
+    /// the service's, so each type states its own.
+    expected_attempts: Option<u32>,
 }
+
+/// How many attempts an SDK that counts them reports for a refusal it does not retry — a
+/// refusal of the request, and a resource that is not there, are conditions that cannot clear on
+/// their own, so the call that raised them was the one call the provider asked for.
+const SINGLE_ATTEMPT: u32 = 1;
 
 /// The class a refusal that names a resource the owning service does not hold falls in.
 const NOT_FOUND: &str = "NotFound";
@@ -118,6 +128,9 @@ const ROWS: &[Row] = &[
         // recording this suite can read states it, so the row pins the DIAGNOSTIC and holds
         // the class only to the model's own value set.
         expected_class: None,
+        // No recorded reason of this provider carries an attempt count, so it is held to the
+        // bare envelope its service's own entry words.
+        expected_attempts: None,
     },
     Row {
         // The ROTATION of a secret that service does not hold: a refusal of `RotateSecret`,
@@ -129,6 +142,9 @@ const ROWS: &[Row] = &[
         expected_code: "ResourceNotFoundException",
         expected_status: 400,
         expected_class: Some(NOT_FOUND),
+        // This provider's SDK counts its attempts, as the recorded reason of a rotation whose
+        // function admits no invocation carries.
+        expected_attempts: Some(SINGLE_ATTEMPT),
     },
     Row {
         // The same type over a secret that service DOES hold, refused for the request itself:
@@ -141,6 +157,7 @@ const ROWS: &[Row] = &[
         expected_code: "InvalidRequestException",
         expected_status: 400,
         expected_class: Some(INVALID_REQUEST),
+        expected_attempts: Some(SINGLE_ATTEMPT),
     },
 ];
 
@@ -212,7 +229,13 @@ async fn a_refused_resource_of_any_secretsmanager_type_reports_its_sdk_exception
         )
         .await;
         let (quoted, class) = parts(case, &reason);
-        assert_diagnostic(case, &quoted, &sentence(row), row.expected_status);
+        assert_diagnostic(
+            case,
+            &quoted,
+            &sentence(row),
+            row.expected_status,
+            row.expected_attempts,
+        );
         assert!(
             HANDLER_ERROR_CODE_VALUES.contains(&class.as_str()),
             "case {case:?}: expected one of the model's own HandlerErrorCode values, got \

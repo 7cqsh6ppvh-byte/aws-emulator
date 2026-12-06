@@ -32,6 +32,7 @@ use service_com_amazonaws_secretsmanager_secretsmanager::state::{
     MALFORMED_POLICY_MESSAGE, PUBLIC_POLICY_MESSAGE, SECRET_NOT_FOUND_MESSAGE,
 };
 
+use crate::harness::{assert_sdk_diagnostic, assert_sdk_diagnostic_with_attempts};
 use crate::refused_resource_sdk_exception::parts;
 use crate::stack_lifecycle::{
     create_stack, resource_event_reason, router, settled_stack, xml_text, ACCOUNT_ID,
@@ -41,7 +42,7 @@ use crate::stack_owned_secret_teardown::{poll_to_terminal, secretsmanager};
 /// The name AWS Secrets Manager's own SDK reports that service under, which is its `sdkId`
 /// (`Secrets Manager`) written as one word — and the `cloudFormationName` the type names of
 /// its resources carry.
-const SDK_SERVICE: &str = "Service: SecretsManager";
+const SDK_SERVICE: &str = "SecretsManager";
 
 /// The logical id every row declares its policy under.
 const POLICY: &str = "CredentialPolicy";
@@ -238,12 +239,21 @@ async fn attached_policy(
     }))
 }
 
-/// Hold one quoted exception to the diagnostic AWS Secrets Manager's SDK words: its own
-/// sentence, then the service as its SDK names it, the status that service answered and the id
-/// of the call — each present, and each of the FORM the call answers rather than one recorded
-/// value.
+/// How the attempt-counting shape closes a diagnostic, past the envelope's own closing
+/// parenthesis.
+pub(crate) const ATTEMPTS_OPENS: &str = ") (SDK Attempt Count: ";
+
+/// Hold one quoted exception to the diagnostic the SDK of the provider that made the refused
+/// call words: the owning service's own sentence, then the service as that SDK names it, the
+/// status the service answered and the id of the call — each present, and each of the FORM the
+/// call answers rather than one recorded value.
 ///
-/// `pub(crate)`: the diagnostic is the SERVICE's, not one type's, so the sibling suite that
+/// `expected_attempts` is the attempt count the provider's SDK closes the diagnostic with, for a
+/// provider whose SDK words one, and `None` for a provider that closes at the envelope: which of
+/// the two a provider words is the PROVIDER's and not the service's, so it is stated by the
+/// caller (the per-provider table in this crate's `state::provisioning::sdk_diagnostics`).
+///
+/// `pub(crate)`: the shape of the envelope itself is the SERVICE's, so the sibling suite that
 /// holds the other resource types of this service to it reads THIS assertion rather than
 /// carrying a second copy of it ([`crate::secretsmanager_type_refusal_diagnostics`]).
 pub(crate) fn assert_diagnostic(
@@ -251,49 +261,35 @@ pub(crate) fn assert_diagnostic(
     quoted: &str,
     expected_sentence: &str,
     expected_status: u16,
+    expected_attempts: Option<u32>,
 ) {
-    let diagnostic = quoted
-        .strip_prefix(expected_sentence)
-        .map(str::trim_start)
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the quoted text to open with the service's own \
-                 sentence {expected_sentence:?}, got {quoted:?}"
-            )
-        });
-    let envelope = diagnostic
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected the SDK diagnostic, got {quoted:?}")
-        });
-    let fields: Vec<&str> = envelope.split(", ").collect();
-    assert_eq!(
-        fields.len(),
-        3,
-        "case {case:?}: expected the service, the status and the call's id, got {envelope:?}"
-    );
-    assert_eq!(
-        fields[0], SDK_SERVICE,
-        "case {case:?}: expected the SDK's own name for the service, got {:?}",
-        fields[0]
-    );
-    assert_eq!(
-        fields[1],
-        format!("Status Code: {expected_status}"),
-        "case {case:?}: expected the status the owning service answered, got {:?}",
-        fields[1]
-    );
-    let request_id = fields[2].strip_prefix("Request ID: ").unwrap_or_else(|| {
-        panic!("case {case:?}: expected a Request ID, got {:?}", fields[2])
-    });
     assert!(
-        !request_id.is_empty()
-            && request_id
-                .chars()
-                .all(|held| held.is_ascii_hexdigit() || held == '-'),
-        "case {case:?}: expected the id of the call, got {request_id:?}"
+        quoted.starts_with(expected_sentence),
+        "case {case:?}: expected the quoted text to open with the service's own sentence \
+         {expected_sentence:?}, got {quoted:?}"
     );
+    // The count the diagnostic closes with where it closes with one, which is the only part of
+    // the shape this suite reads itself: the envelope below is the SERVICE's and is read by the
+    // shared harness, while WHICH of the two shapes is words belongs to the provider.
+    let reported_attempts = quoted.split_once(ATTEMPTS_OPENS).map(|(_, attempts)| {
+        attempts.strip_suffix(')').unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the attempt count to close the diagnostic, got {quoted:?}"
+            )
+        })
+    });
+    assert_eq!(
+        reported_attempts,
+        expected_attempts.map(|count| count.to_string()).as_deref(),
+        "case {case:?}: expected the attempt count {expected_attempts:?} of the provider's own \
+         SDK, got {reported_attempts:?} in {quoted:?}"
+    );
+    match expected_attempts {
+        Some(_) => {
+            assert_sdk_diagnostic_with_attempts(case, quoted, SDK_SERVICE, expected_status)
+        }
+        None => assert_sdk_diagnostic(case, quoted, SDK_SERVICE, expected_status),
+    }
 }
 
 #[tokio::test]
@@ -333,7 +329,9 @@ async fn a_refused_secretsmanager_resource_reports_its_sdk_exception() {
         )
         .await;
         let (quoted, class) = parts(case, &reason);
-        assert_diagnostic(case, &quoted, sentence(row), row.expected_status);
+        // The resource-policy provider closes its diagnostic at the envelope: no attempt count
+        // past it, which is what its own recorded reason carries.
+        assert_diagnostic(case, &quoted, sentence(row), row.expected_status, None);
         assert_eq!(
             class, row.expected_class,
             "case {case:?}: expected the {} class for {}, got {class:?} in {reason:?}",

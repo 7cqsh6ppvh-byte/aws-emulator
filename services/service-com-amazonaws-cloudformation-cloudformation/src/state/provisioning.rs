@@ -740,18 +740,24 @@ pub(super) const SECRETSMANAGER_SIGNING_NAME: &str = "secretsmanager";
 pub(super) const SECRETSMANAGER_TARGET_PREFIX: &str = "secretsmanager";
 
 /// Call one AWS Secrets Manager operation on the awsJson1_1 wire its model declares.
+///
+/// The operation is STATED to the call rather than read back off the target, because it is what
+/// says which of this service's providers made it: the rotation schedule's own provider words
+/// another diagnostic shape than the rest (the per-provider table in [`sdk_diagnostics`]), and
+/// that table is keyed by the operation the refused call named.
 pub(super) async fn call_secretsmanager(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
-    call_json_rpc(
+    call_json_rpc_named(
         ctx,
         SECRETSMANAGER_SIGNING_NAME,
         region,
         AWS_JSON_1_1,
         &format!("{SECRETSMANAGER_TARGET_PREFIX}.{operation}"),
+        operation,
         request,
     )
     .await
