@@ -213,6 +213,32 @@ const MALFORMED_INPUT_PROMPT: &str = "Input Prompt is malformed/empty";
 /// bounds `TextPrompt$text` by CHARACTERS (1..200000) and says nothing about tokens.
 const MAX_PROMPT_TOKENS: u32 = 10_000;
 
+/// How many CHARACTERS of a submitted prompt one token of the prompt budget counts.
+///
+/// The budget [`MAX_PROMPT_TOKENS`] states is in tokens, and the length this surface reports
+/// for a prompt past it is the prompt's characters over this figure — the approximation
+/// published for prompt text, which is what a prompt is measured against BEFORE any model
+/// reads it. It is deliberately not a byte-pair encode of the prompt
+/// (`runtime_state::count_text_tokens`, which this emulator counts the tokens a model
+/// actually consumed with): an encode of one text answers a different question — how many
+/// tokens a model charged for it — and the recorded refusal of an over-long prompt reports
+/// the approximation's count rather than the encode's (corpus `simparity-wire-aws-v1`,
+/// fixture `bedrock-agent-runtime-optimize-prompt-text-refused-before-stream`, step
+/// `task#3`, whose prompt an encode makes about a fifth shorter than the refusal states).
+const PROMPT_CHARACTERS_PER_TOKEN: usize = 4;
+
+/// How long `prompt` is in the tokens the prompt budget is counted in
+/// ([`PROMPT_CHARACTERS_PER_TOKEN`]).
+///
+/// Measured in CHARACTERS, the unit `TextPrompt$text` is itself bounded in, so one prompt has
+/// one length however many bytes its characters take. The division rounds UP: a prompt with
+/// any character in it is at least one token, and a part of a token still occupies one.
+#[must_use]
+pub fn prompt_tokens(prompt: &str) -> u32 {
+    let tokens = prompt.chars().count().div_ceil(PROMPT_CHARACTERS_PER_TOKEN);
+    u32::try_from(tokens).unwrap_or(u32::MAX)
+}
+
 /// The refusal the prompt `prompt` earns before any optimization is attempted, or `None` for
 /// a prompt this operation may be asked to optimize.
 ///
@@ -221,31 +247,33 @@ const MAX_PROMPT_TOKENS: u32 = 10_000;
 ///
 /// * a prompt with no character a reader would see carries no prompt at all, so there is
 ///   nothing to rewrite;
-/// * a prompt is read by a model one TOKEN at a time and its context is bounded in tokens
-///   rather than in characters, so a prompt of more than [`MAX_PROMPT_TOKENS`] tokens is past
-///   what one can be asked to optimize. How many tokens a text is comes from the ONE
-///   tokenizer this emulator counts with — the Bedrock Runtime data plane's byte-pair
-///   tokenizer over its published vocabulary (`runtime_state::count_text_tokens`), which
-///   every token count of this emulator is measured by — so this plane and that one cannot
-///   disagree about the length of one text.
+/// * a prompt is read by a model one TOKEN at a time, so the length one may be asked to
+///   optimize is a budget of TOKENS ([`MAX_PROMPT_TOKENS`]) rather than of characters, and a
+///   prompt whose length against that budget ([`prompt_tokens`]) is past it is refused.
 ///
 /// Each sentence states the documented `ValidationException` text ([`VALIDATION_FAILED`])
 /// and then what was wrong, which is how AWS words a refusal of this class; the token
-/// sentence carries the length of the prompt the request actually sent.
+/// sentence carries the length of the prompt the request actually sent and the budget it is
+/// read against, so a caller learns both the length it submitted and the one that is served,
+/// and closes with what to do about it ([`SHORTEN_INPUT`]).
 #[must_use]
 pub fn prompt_refusal(prompt: &str) -> Option<String> {
     if prompt.trim().is_empty() {
         return Some(format!("{VALIDATION_FAILED} {MALFORMED_INPUT_PROMPT}"));
     }
-    let tokens = runtime_state::count_text_tokens(prompt);
+    let tokens = prompt_tokens(prompt);
     if tokens > MAX_PROMPT_TOKENS {
         return Some(format!(
             "{VALIDATION_FAILED} The input you've provided is {tokens} tokens, which exceeds \
-             the maximum prompt length of {MAX_PROMPT_TOKENS} tokens."
+             the maximum prompt length of {MAX_PROMPT_TOKENS} tokens. {SHORTEN_INPUT}"
         ));
     }
     None
 }
+
+/// The sentence a refusal of an over-long prompt closes with, as AWS words the remedy for
+/// this error class. FIXED text — nothing of the request is in it.
+const SHORTEN_INPUT: &str = "Shorten your input and try again.";
 
 /// The sentence the model documents for this operation's `ValidationException`
 /// (`smithy_query(query="shape",shape="ValidationException")`), which AWS states first and

@@ -11,12 +11,16 @@
 //!   `application/json` body carrying the sentence the service states for that class — never
 //!   with the 200 event stream a served optimization answers, which a client's error handler
 //!   has no branch for;
+//! * the length that bound is read against is the prompt's own, four characters to the
+//!   token, and the refusal states it — not what a byte-pair encode of the same text makes
+//!   of it, which answers the different question of what a model would be charged for it;
 //! * that refusal is decided from the REQUEST alone, so it is the answer whatever
 //!   `targetModelId` the request named — a model this emulator publishes, or none at all.
 //!
 //! The rows span what those rules generalise over: which whitespace the blank prompt is made
-//! of, how far past the accepted length the long one is, the shortest and longest prompt the
-//! rules admit, and whether the request's target model is one this emulator serves.
+//! of, both sides of the exact length boundary, how far past it a long prompt is, how long
+//! its words are, whether a character takes one byte or several, and whether the request's
+//! target model is one this emulator serves.
 
 use serde_json::{json, Value};
 
@@ -95,50 +99,71 @@ async fn a_prompt_with_nothing_in_it_is_refused_before_the_stream() {
     }
 }
 
+/// The bound the refusal states, in tokens — the service's maximum prompt length.
+const MAX_PROMPT_TOKENS: u32 = 10_000;
+
+/// The characters one token of that bound counts, so a row's side of the bound is computed
+/// here the way the service computes it (`state::target_model::prompt_tokens`).
+const CHARACTERS_PER_TOKEN: usize = 4;
+
+/// The longest prompt the bound admits, in characters.
+const LONGEST_SERVED_CHARACTERS: usize = MAX_PROMPT_TOKENS as usize * CHARACTERS_PER_TOKEN;
+
+/// The sentence a prompt of `tokens` tokens past the bound earns.
+fn too_long(tokens: u32) -> String {
+    format!(
+        "{VALIDATION_FAILED} The input you've provided is {tokens} tokens, which exceeds \
+         the maximum prompt length of {MAX_PROMPT_TOKENS} tokens. Shorten your input and \
+         try again."
+    )
+}
+
 /// RULE: a prompt longer than the length this operation accepts is refused, and the refusal
 /// states how long the submitted prompt is — so a client learns both the length it sent and
-/// the length that is accepted. A prompt's length is measured in the TOKENS this emulator's
-/// one tokenizer counts (the Bedrock Runtime data plane's, which every token count of this
-/// emulator is measured by), so the test measures each prompt the same way rather than
-/// assuming a character ratio.
+/// the length that is accepted. A prompt's length for that bound is the prompt's CHARACTERS
+/// at four to the token, which is how the service reports the length of a prompt it refuses.
 #[tokio::test]
 async fn a_prompt_past_the_accepted_length_is_refused_naming_its_length() {
-    use service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::count_text_tokens;
+    use service_com_amazonaws_bedrockagentruntime_amazonbedrockagentruntimeservice::state::target_model::prompt_tokens;
 
-    /// The sentence a prompt of `tokens` tokens past the bound earns.
-    fn too_long(tokens: u32) -> String {
-        format!(
-            "{VALIDATION_FAILED} The input you've provided is {tokens} tokens, which exceeds \
-             the maximum prompt length of 10000 tokens."
-        )
-    }
-
-    /// The bound the refusal states, in tokens.
-    const MAX_PROMPT_TOKENS: u32 = 10_000;
-
-    // Each row is a prompt, spanning both sides of the bound: a short one, one of about the
-    // bound built from a repeated word, and ones of two and four times that many words. Which
-    // side of the bound a row falls on is read from the tokenizer, so the rule is asserted
-    // against the measure the service uses rather than against a guess at it.
-    let rows: [(&str, String); 5] = [
+    // Each row is a prompt, spanning both sides of the bound and what the measure
+    // generalises over: how short, both sides of the exact boundary, how far past it, how
+    // long the words are, and whether a character takes one byte or several. Which side of
+    // the bound a row falls on is computed from its length rather than written down, so the
+    // rows and the rule cannot drift apart.
+    let rows: [(&str, String); 8] = [
         ("a short prompt", "optimise this report".to_string()),
         (
-            "about half the accepted length in words",
-            "token ".repeat(5_000),
+            "half the accepted length",
+            "word ".repeat(LONGEST_SERVED_CHARACTERS / 10),
         ),
         (
-            "about the accepted length in words",
-            "token ".repeat(MAX_PROMPT_TOKENS as usize),
+            "exactly the longest prompt the bound admits",
+            "w".repeat(LONGEST_SERVED_CHARACTERS),
         ),
         (
-            "twice the accepted length in words",
-            "token ".repeat(2 * MAX_PROMPT_TOKENS as usize),
+            "one character past the longest prompt the bound admits",
+            "w".repeat(LONGEST_SERVED_CHARACTERS + 1),
         ),
         (
-            // Longer words, still inside the `@length` ceiling the model puts on the text
-            // (200000 characters), so what refuses this row is the token bound.
-            "longer words, past the bound by their token count",
-            "optimisation ".repeat(12_000),
+            "a repeated word whose characters are past the bound",
+            "word ".repeat(9_000),
+        ),
+        (
+            // Still inside the `@length` ceiling the model puts on the text (200000
+            // characters), so what refuses this row is the prompt-length bound.
+            "many times the accepted length",
+            "optimise this report ".repeat(9_000),
+        ),
+        (
+            // Multi-byte characters: the length is the prompt's characters, so this row
+            // takes twice as many bytes as it has characters and is still served.
+            "the longest prompt the bound admits, in two-byte characters",
+            "é".repeat(LONGEST_SERVED_CHARACTERS),
+        ),
+        (
+            "two-byte characters past the bound",
+            "é".repeat(LONGEST_SERVED_CHARACTERS + 4),
         ),
     ];
 
@@ -146,7 +171,7 @@ async fn a_prompt_past_the_accepted_length_is_refused_naming_its_length() {
     let mut served = 0usize;
     let mut refused = 0usize;
     for (case, prompt) in rows {
-        let tokens = count_text_tokens(&prompt);
+        let tokens = prompt_tokens(&prompt);
         let reply = optimize(&emulator, request(&prompt, SERVED_MODEL)).await;
         if tokens > MAX_PROMPT_TOKENS {
             refused += 1;
@@ -161,6 +186,12 @@ async fn a_prompt_past_the_accepted_length_is_refused_naming_its_length() {
                 reply.content_type, JSON,
                 "case {case:?}: a refused request must not answer an event stream, got {:?}",
                 reply.content_type
+            );
+            assert_eq!(
+                reply.error_code(case),
+                "ValidationException",
+                "case {case:?}: expected ValidationException, got {:?}",
+                reply.error_code(case)
             );
             assert_eq!(
                 reply.message(case),
@@ -192,6 +223,65 @@ async fn a_prompt_past_the_accepted_length_is_refused_naming_its_length() {
     );
 }
 
+/// RULE: the length the bound is read against is the prompt's own length at four characters
+/// to the token — NOT what a byte-pair encode of the same text makes of it, which is a
+/// different measure and (for prose made of short words) a smaller number. A prompt whose
+/// encoded length is well inside the bound is therefore still refused when its characters
+/// are past it, and the refusal states the length the bound was read against.
+#[tokio::test]
+async fn the_bound_is_read_against_the_prompt_s_own_length_not_an_encode_of_it() {
+    use service_com_amazonaws_bedrockagentruntime_amazonbedrockagentruntimeservice::state::target_model::prompt_tokens;
+    use service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::count_text_tokens;
+
+    // Each row is a prompt a byte-pair encode makes SHORTER than the bound while its own
+    // length is past it: repeated short words, each of which an encode spends about one
+    // token on, and a long run of one letter, which an encode packs several characters to
+    // the token. Each row's two measures are asserted before the call, so a row that stops
+    // standing for this class says so rather than passing vacuously.
+    let rows: [(&str, String); 3] = [
+        ("a repeated short word", "word ".repeat(8_100)),
+        ("a repeated longer word", "understanding ".repeat(2_900)),
+        (
+            "one long run of a single letter",
+            "a".repeat(LONGEST_SERVED_CHARACTERS + 1),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (case, prompt) in rows {
+        let encoded = count_text_tokens(&prompt);
+        let tokens = prompt_tokens(&prompt);
+        assert!(
+            encoded <= MAX_PROMPT_TOKENS && tokens > MAX_PROMPT_TOKENS,
+            "case {case:?}: the row must be inside the bound when encoded and past it by its \
+             own length, got {encoded} encoded and {tokens} counted"
+        );
+        let reply = optimize(&emulator, request(&prompt, SERVED_MODEL)).await;
+        assert_eq!(
+            reply.status,
+            400,
+            "case {case:?}: expected 400, got {} {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            reply.content_type, JSON,
+            "case {case:?}: a refused request must not answer an event stream, got {:?}",
+            reply.content_type
+        );
+        assert_eq!(
+            reply.message(case),
+            too_long(tokens),
+            "case {case:?}: expected the prompt's own length in the refusal, got {:?}",
+            reply.message(case)
+        );
+        assert!(
+            !reply.header("x-amzn-errortype").is_empty(),
+            "case {case:?}: a refusal must name its error type in the header"
+        );
+    }
+}
+
 /// RULE: the prompt's own rules are decided from the request alone, so a prompt this
 /// operation cannot be asked to optimize is refused for the PROMPT whatever model the
 /// request named — including a `targetModelId` naming no model this emulator serves.
@@ -218,17 +308,9 @@ async fn the_prompt_is_read_before_the_target_model_is_resolved() {
             "a prompt past the accepted length beside a model id in no catalogue",
             "token ".repeat(20_000),
             "no-such-model",
-            {
-                let prompt = "token ".repeat(20_000);
-                let tokens =
-                    service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::count_text_tokens(
-                        &prompt,
-                    );
-                format!(
-                    "{VALIDATION_FAILED} The input you've provided is {tokens} tokens, which \
-                     exceeds the maximum prompt length of 10000 tokens."
-                )
-            },
+            too_long(service_com_amazonaws_bedrockagentruntime_amazonbedrockagentruntimeservice::state::target_model::prompt_tokens(
+                &"token ".repeat(20_000),
+            )),
         ),
     ];
 
