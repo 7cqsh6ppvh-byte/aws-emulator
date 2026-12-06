@@ -9,9 +9,11 @@
 //! no mapping under is the modelled not-found, and so is one whose deletion was ALREADY
 //! accepted: from that call onwards the mapping is on its way out, which is a mapping no
 //! further call may act on, even while a READ still reports the `Deleting` state the
-//! teardown is in. A mapping that is still applying an update it accepted is refused with
-//! the modelled `ResourceInUseException` instead, whose own documentation names that window
-//! ("you tried to delete an event source mapping currently UPDATING").
+//! teardown is in. A mapping that has not SETTLED yet — one still being stood up by its own
+//! create as much as one still applying an update it accepted — is refused with the modelled
+//! `ResourceInUseException` instead, whose own documentation names that window ("you tried to
+//! delete an event source mapping currently UPDATING"), and the identical delete is accepted
+//! once the clock has closed it.
 //!
 //! ## Shape of an operation
 //!
@@ -310,14 +312,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // And a mapping that is still applying a change it already acknowledged is not
-        // available either: `ResourceInUseException` names that window itself — "you tried
-        // to delete an event source mapping currently UPDATING" — so the delete is refused
-        // while the `UpdateEventSourceMapping` it accepted is still settling, and the
-        // identical delete is accepted once the clock has closed that window. The window a
-        // CREATE opens is not one of them: the modelled sentence names `Updating` for a
-        // delete, and a mapping nobody has changed is deletable from the moment it exists.
-        if record.is_updating() {
+        // And a mapping that has not SETTLED is not available either: `ResourceInUseException`
+        // is "The operation conflicts with the resource's availability. For example, you tried
+        // to update an event source mapping in the CREATING state, or you tried to delete an
+        // event source mapping currently UPDATING" — the windows a move the clock still owes
+        // is outstanding in — so the delete is refused while the create that stood the mapping
+        // up, or the update it accepted, is still settling, and the identical delete is
+        // accepted once the clock has closed that window
+        // ([`crate::state::EventSourceMappingRecord::is_settling`]).
+        if record.is_settling() {
             return Err(DeleteEventSourceMappingErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     r#type: None,

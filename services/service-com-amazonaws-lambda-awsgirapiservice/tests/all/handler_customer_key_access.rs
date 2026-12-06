@@ -31,7 +31,7 @@ use crate::event_source_mapping_role_access::{
     assert_refused, create_body, create_function_as, given_role, iam, router_with_iam,
     QUEUE_READS,
 };
-use crate::event_source_mappings::{call, create_mapping, get_mapping};
+use crate::event_source_mappings::{await_mapping_state, call, create_mapping, get_mapping, STATE_ENABLED};
 
 /// The queue a row's mapping is made on, which is the source the role's reads are judged
 /// against.
@@ -155,7 +155,10 @@ async fn an_attached_policy_is_in_force_on_what_an_execution_role_may_do() {
         );
         // The accepted mapping is given up again: an enabled mapping is polled for as long as
         // it is held, and this suite is about the decision that admitted it rather than about
-        // what its poller then does.
+        // what its poller then does. A mapping still being stood up is not available to be
+        // deleted, so the delete follows the state its create's own setting asks for — waited
+        // for by LOOKING for it.
+        await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
         let deleted = call(
             &router,
             "DELETE",

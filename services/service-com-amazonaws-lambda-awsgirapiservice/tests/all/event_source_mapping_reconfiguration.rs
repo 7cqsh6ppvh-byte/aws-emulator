@@ -4,19 +4,21 @@
 //! `UpdateEventSourceMapping` "updates an event source mapping. You can change the function
 //! that Lambda invokes, or pause invocation and resume later from the same location."
 //!
-//! RULE: a mapping this account holds takes an update whatever state it is in — a state a
-//! move the clock still owes leaves it in, its own create's `Creating` included, withholds it
-//! from no update — so every update is accepted, including one that arrives while a change
-//! this mapping already acknowledged is still being applied; and a member of the request is
-//! decided against the VALUE it carries, which no state of the mapping shadows.
+//! RULE: a mapping this account holds takes an update once it is AVAILABLE — once the move
+//! the clock owes it, its own create's as much as an earlier update's, has fallen due — so a
+//! run of updates, each following the settle of the one before it, is accepted step by step,
+//! each answering the transitional state of the change it accepted; and a member of the
+//! request is decided against the VALUE it carries, which no state of the mapping shadows — a
+//! value outside its own published range is refused for being that value even while the
+//! mapping is still applying a change.
 //!
 //! Each row drives real HTTP requests through the router — over the ONE mapping harness this
 //! binary has, [`crate::event_source_mappings`] — and reads the mapping back through
 //! `GetEventSourceMapping`, so a change that was answered but never persisted fails here.
 //! The rows differ along what the rule generalises over: WHICH member a step states (the
 //! Amazon SQS scaling configuration, the batch size, the batching window, a pause), how many
-//! steps follow one another without a settle in between, and whether the value a step states
-//! is inside the range its own member publishes.
+//! steps follow one another, and whether the value a step states is inside the range its own
+//! member publishes.
 
 use std::sync::Arc;
 
@@ -84,8 +86,8 @@ async fn given_settled_queue_mapping(
 }
 
 /// One row of [`a_settled_mapping_takes_every_update_in_a_run`]: a run of update bodies sent
-/// one after another with no settle in between, what the mapping must report at the end of
-/// the run, and the state it settles into.
+/// one after another, each after the settle of the one before it, what the mapping must report
+/// at the end of the run, and the state it settles into.
 struct RunCase {
     name: &'static str,
     function: &'static str,
@@ -178,7 +180,14 @@ async fn a_settled_mapping_takes_every_update_in_a_run() {
         let router = router_on(&engine);
         let uuid = given_settled_queue_mapping(&router, label, case.function).await;
 
+        // The state the mapping settles into after the step just accepted, which is what the
+        // NEXT step waits for: a mapping still applying a change it accepted is not available
+        // to take another ([`crate::event_source_mapping_delete_in_use`] pins that refusal),
+        // so each step follows the settle of the one before it — waited for by LOOKING for the
+        // state rather than for a span of wall clock.
+        let mut settled_as = STATE_ENABLED;
         for (step, body) in case.steps.iter().enumerate() {
+            await_mapping_state(&router, label, &uuid, settled_as).await;
             let answer = update_mapping(&router, &uuid, body).await;
             assert_eq!(
                 answer.status,
@@ -198,6 +207,11 @@ async fn a_settled_mapping_takes_every_update_in_a_run() {
                 "case {label:?}: step {step} must answer the mapping as {wanted}, got {}",
                 answer.text()
             );
+            // An accepted PAUSE settles into the paused state it asked for; every other step
+            // leaves the polling setting where it found it.
+            if wanted == STATE_DISABLING {
+                settled_as = STATE_DISABLED;
+            }
         }
 
         // Read back: the run's LAST value of each member it stated is the stored one.
@@ -293,12 +307,14 @@ async fn a_value_outside_a_members_range_is_refused_whatever_the_mapping_is_doin
             "case {label:?}: a refused update must change nothing, got {}",
             reading.text()
         );
-        // A value INSIDE the range is accepted at the same instant, and then removed again so
-        // the next row starts from the same mapping.
+        // A value INSIDE the range is accepted once the mapping is available to take it — a
+        // mapping still applying the change the row before it made is not — and is then
+        // removed again so the next row starts from the same mapping.
         for accepted in [
             json!({ "ScalingConfig": { "MaximumConcurrency": CONCURRENCY_FLOOR } }),
             json!({ "ScalingConfig": {} }),
         ] {
+            await_mapping_state(&router, label, &uuid, STATE_ENABLED).await;
             let answer = update_mapping(&router, &uuid, &accepted).await;
             assert_eq!(
                 answer.status,

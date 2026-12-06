@@ -238,6 +238,7 @@ fn make_everything_due(engine: &Arc<engine::InMemoryEngine>) {
         }
     }
     for mapping in store.event_source_mappings.values_mut() {
+        mapping.settled_due = past;
         if mapping.removal_due.is_some() {
             mapping.removal_due = Some(past);
         }
@@ -393,6 +394,10 @@ async fn every_resource_that_does_not_exist_is_refused_with_the_one_canonical_se
     let gone_uuid = created
         .string("UUID")
         .expect("the create answers a UUID the mapping is held under");
+    // A mapping still being stood up by its own create is not available to be deleted, so the
+    // instant the clock would close that window at is moved into the past first — which is
+    // what the clock itself would do — rather than slept through.
+    make_everything_due(&engine);
     let deleted_mapping = call(
         &router,
         "DELETE",

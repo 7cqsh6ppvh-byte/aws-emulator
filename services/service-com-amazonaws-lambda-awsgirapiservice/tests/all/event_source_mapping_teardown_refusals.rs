@@ -15,9 +15,8 @@
 //! there, so this not-found is not about it; a mapping being deleted is on its way out.
 //!
 //! The rows differ along what the rule generalises over: WHICH event source the mapping
-//! polls (a queue, a Kinesis stream, a DynamoDB stream), WHICH call arrives after the delete
-//! (a second delete, and an update of a different member per row), and whether the delete
-//! was accepted inside the mapping's own `Creating` window or after it had settled. Every
+//! polls (a queue, a Kinesis stream, a DynamoDB stream) and WHICH call arrives after the
+//! delete (a second delete, and an update of a different member per row). Every
 //! row also carries a POSITIVE CONTROL — a twin mapping on the same source, held by a second
 //! function, that nobody deleted — so a blanket refusal fails here instead of passing as the
 //! rule.
@@ -103,8 +102,7 @@ fn assert_not_found(case: &str, what: &str, answered: &Answer) {
     );
 }
 
-/// One row: a mapping on one event source, the update that arrives after its delete, and
-/// whether the delete was accepted before or after the create's own settle.
+/// One row: a mapping on one event source and the update that arrives after its delete.
 struct Row {
     case: &'static str,
     /// The function the mapping under test is held by, and the stem of its twin's name.
@@ -115,12 +113,9 @@ struct Row {
     /// The update that arrives once the delete has been accepted — and which the twin takes
     /// at that same instant.
     update: Value,
-    /// Whether the row waits out the create's settle before deleting.
-    settled_first: bool,
 }
 
-/// The rows: one per event source and per member an update states, across both sides of the
-/// create's own settle.
+/// The rows: one per event source and per member an update states.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -129,15 +124,13 @@ fn rows() -> Vec<Row> {
             event_source: QUEUE_SOURCE,
             create_extras: json!({ "BatchSize": 5 }),
             update: json!({ "BatchSize": 2 }),
-            settled_first: true,
         },
         Row {
-            case: "a queue mapping deleted inside its own creating window, then paused",
+            case: "a settled queue mapping that an update would have paused",
             function: "esm-gone-pause",
             event_source: QUEUE_SOURCE,
             create_extras: json!({ "BatchSize": 5 }),
             update: json!({ "Enabled": false }),
-            settled_first: false,
         },
         Row {
             case: "a kinesis mapping whose filter criteria an update states",
@@ -147,7 +140,6 @@ fn rows() -> Vec<Row> {
             update: json!({
                 "FilterCriteria": { "Filters": [{ "Pattern": "{\"eventName\":[\"INSERT\"]}" }] },
             }),
-            settled_first: true,
         },
         Row {
             case: "a dynamodb mapping whose retry settings an update states",
@@ -155,7 +147,6 @@ fn rows() -> Vec<Row> {
             event_source: DYNAMODB_SOURCE,
             create_extras: json!({ "StartingPosition": "TRIM_HORIZON" }),
             update: json!({ "MaximumRetryAttempts": 3 }),
-            settled_first: false,
         },
     ]
 }
@@ -204,9 +195,10 @@ async fn a_mapping_whose_delete_was_accepted_refuses_every_further_change() {
         );
         let twin_uuid = uuid_of(case, &twin);
 
-        if row.settled_first {
-            await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
-        }
+        // A mapping still being stood up by its own create is not available to be deleted,
+        // so each row waits for the state its create's own setting asks for — by LOOKING for
+        // it — before the delete under test.
+        await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
 
         let deleted = delete_mapping(&router, &uuid).await;
         assert_eq!(

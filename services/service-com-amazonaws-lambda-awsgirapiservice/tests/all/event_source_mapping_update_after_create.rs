@@ -1,34 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the call a client makes IMMEDIATELY after `CreateEventSourceMapping`:
+//! End-to-end tests for the calls a client makes right after `CreateEventSourceMapping`:
 //! `UpdateEventSourceMapping` "updates an event source mapping. You can change the function
 //! that Lambda invokes, or pause invocation and resume later from the same location."
 //!
-//! RULE: a mapping whose create has been acknowledged is one the service holds, so the very
-//! next call may change it — an update of it is accepted (202), stores every member the
-//! request states and supersedes whatever move the clock still owes the mapping, whichever
-//! transitional `State` it is reporting while that move is outstanding. A member whose own
+//! RULE: a mapping is available to be updated exactly when no move the clock owes it is
+//! outstanding — an update sent while the create that stood its poller up, or the update it
+//! last accepted, is still settling is refused with the modelled `ResourceInUseException`
+//! (HTTP 400) and changes nothing, while a create that stood no poller up (one that asked for
+//! polling to be paused) leaves nothing outstanding and takes the update in the very next
+//! call. Each accepted update stores every member the request states and answers the
+//! transitional `State` of the change it accepted. A member whose own
 //! documentation gives the EMPTY value a meaning is read that way: `ScalingConfig` is
 //! "(Amazon SQS only) The scaling configuration for the event source. To remove the
 //! configuration, pass an empty value" (`smithy_query(query="doc",
 //! shape="UpdateEventSourceMappingRequest", member="ScalingConfig")`), so an empty one removes
 //! the member from the answer and from every later reader.
 //!
-//! What is pinned here, and nowhere else, is that NO WAIT sits between the create and the
-//! update: every row sends its updates in the calls straight after the create, so a mapping
-//! that withheld itself from its own caller while a move the clock owed was outstanding fails
-//! this suite. The rows differ along what the rule generalises over: WHICH members an update
+//! What is pinned here is the pair of answers that window decides, over a run of updates: the
+//! refusal inside the window a create opened, and the acceptance of the same request outside
+//! it. The rows differ along what the rule generalises over: WHICH members an update
 //! states (the Amazon SQS scaling configuration raised, set from none, moved to each end of
 //! its published range and removed; a batch size; a resume; a batching window and filter
 //! criteria; the stream error-handling settings), WHICH event source the mapping polls (a
 //! queue and both shard sources, whose pollers differ), whether the create asked for polling
-//! or for a pause, and how many updates follow one another with nothing in between.
+//! or for a pause, and how many updates follow one another.
 //!
 //! Every row drives real HTTP requests through the router — over the ONE mapping harness this
 //! binary has, [`crate::event_source_mappings`] — and reads the mapping back through
 //! `GetEventSourceMapping` and `ListEventSourceMappings`, so a change that was answered but
-//! never persisted fails here. Nothing sleeps: the terminal state each row ends on is waited
-//! for by LOOKING until the mapping reports it
+//! never persisted fails here. Nothing sleeps: every state a row waits for is waited for by
+//! LOOKING until the mapping reports it
 //! ([`crate::event_source_mappings::await_mapping_state`]).
 
 use std::sync::Arc;
@@ -38,9 +40,17 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, list_mappings, router_on, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
-    QUEUE_SOURCE, STATE_DISABLED, STATE_ENABLED,
+    get_mapping, list_mappings, refusal_message, router_on, settled_state, Answer, DYNAMODB_SOURCE,
+    KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
+
+/// The modelled error a write of a mapping that has not settled is refused with, at HTTP 400,
+/// and the whole FIXED sentence it carries for an update
+/// (`state::EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`), written out here so a change to that
+/// constant fails this suite.
+const RESOURCE_IN_USE: &str = "ResourceInUseException";
+/// See [`RESOURCE_IN_USE`].
+const UPDATE_IN_USE_MESSAGE: &str = "Cannot update the event source mapping because it is in use.";
 
 /// The ends of the range `ScalingConfig$MaximumConcurrency` publishes
 /// (`smithy_query(query="shape", shape="MaximumConcurrency")`: `@range(min: 2, max: 1000)`),
@@ -212,10 +222,10 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: the call straight after a create reaches a mapping the service holds, so every
-/// update of it is accepted, persisted and reported by every reader — and an empty
-/// `ScalingConfig` removes the member rather than storing a configuration that limits
-/// nothing.
+/// RULE: the window a create opened is what decides whether the next call may change the
+/// mapping — an update inside it is refused and changes nothing, and outside it every update
+/// is accepted, persisted and reported by every reader, an empty `ScalingConfig` removing the
+/// member rather than storing a configuration that limits nothing.
 #[tokio::test]
 async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
     for row in rows() {
@@ -249,13 +259,45 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
             )
         });
 
-        // Every step is sent in the call straight after the one before it: nothing waits for
-        // the mapping to settle, which is the whole point of this suite.
         assert!(
             !row.steps.is_empty(),
             "case {case:?}: a row states at least one update"
         );
+
+        // A create that stood a poller up left a move the clock owes outstanding, so an update
+        // sent inside that window is refused and changes nothing — while a create that stood
+        // none up has no window at all, so its first step below is taken in the very next
+        // call.
+        if created_state(&row.create_extras) == STATE_CREATING {
+            let refused = update_mapping(&router, &uuid, &row.steps[0].0).await;
+            assert_eq!(
+                (refused.status, refused.error_code().contains(RESOURCE_IN_USE)),
+                (400, true),
+                "case {case:?}: an update inside the create's window must be refused with \
+                 {RESOURCE_IN_USE}, got {} {}",
+                refused.status,
+                refused.text()
+            );
+            assert_eq!(
+                refusal_message(&refused),
+                Some(UPDATE_IN_USE_MESSAGE.to_string()),
+                "case {case:?}: expected {UPDATE_IN_USE_MESSAGE:?}, got {}",
+                refused.text()
+            );
+            let untouched = get_mapping(&router, &uuid).await;
+            assert_eq!(
+                untouched.string("State"),
+                Some(STATE_CREATING.to_string()),
+                "case {case:?}: the refused update may not have moved the mapping, got {}",
+                untouched.text()
+            );
+        }
+
+        // Each step follows the settle of the one before it: the state the mapping settles
+        // into is waited for by LOOKING for it.
+        let mut settled_as = settled_state(&row.create_extras);
         for (step, (body, wanted)) in row.steps.iter().enumerate() {
+            await_mapping_state(&router, case, &uuid, settled_as).await;
             let answer = update_mapping(&router, &uuid, body).await;
             assert_eq!(
                 answer.status,
@@ -280,6 +322,15 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
                     reported(&answer.json(), member),
                     answer.text()
                 );
+            }
+            // A step that states the polling setting decides the state the mapping settles
+            // into; every other step leaves it where it found it.
+            if let Some(polling) = body.get("Enabled").and_then(Value::as_bool) {
+                settled_as = if polling {
+                    STATE_ENABLED
+                } else {
+                    STATE_DISABLED
+                };
             }
         }
 

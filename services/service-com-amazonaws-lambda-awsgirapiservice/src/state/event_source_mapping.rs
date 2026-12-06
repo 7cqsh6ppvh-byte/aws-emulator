@@ -141,6 +141,14 @@ pub const LAST_PROCESSING_RESULT_NO_RECORDS: &str = "No records processed";
 pub const EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE: &str =
     "Cannot delete the event source mapping because it is in use.";
 
+/// See [`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]: the same refusal, worded for the
+/// other write a mapping that is not available withholds —
+/// `UpdateEventSourceMapping`, which is the half the modelled sentence names first ("you
+/// tried to update an event source mapping in the CREATING state"). Entirely FIXED text
+/// too, naming neither the mapping nor the state it is in.
+pub const EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE: &str =
+    "Cannot update the event source mapping because it is in use.";
+
 /// How long after `CreateEventSourceMapping` or `UpdateEventSourceMapping` the move out
 /// of `Creating` or `Updating` becomes due.
 ///
@@ -148,10 +156,14 @@ pub const EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE: &str =
 /// change to a running one, is not in the model), deliberately non-zero for the same
 /// reason as [`crate::state::ACTIVATION_DELAY`]: a caller that reads the mapping straight
 /// after creating or updating it sees the `Creating` or `Updating` state the call answered
-/// with. What the span decides is what a mapping REPORTS, never whether it takes a further
-/// update: the mapping is reconfigurable from the instant its create was acknowledged. The
-/// instant the move becomes due is stored on the record and nothing sleeps for it.
-pub const EVENT_SOURCE_MAPPING_SETTLE_DELAY: Duration = Duration::from_millis(500);
+/// with — and, because that state is one a mapping is NOT available for a further write in
+/// ([`EventSourceMappingRecord::is_settling`]), a caller acting straight after the call
+/// also meets the refusal that state carries. It is SEVERAL seconds and not a fraction of
+/// one for the same reason [`EVENT_SOURCE_MAPPING_DELETE_DELAY`] is: every observation of
+/// the window costs the client a round trip, so a window shorter than one round trip is a
+/// state no client can act on. The instant the move becomes due is stored on the record and
+/// nothing sleeps for it.
+pub const EVENT_SOURCE_MAPPING_SETTLE_DELAY: Duration = Duration::from_secs(3);
 
 /// How long after `DeleteEventSourceMapping` the mapping's REMOVAL becomes due.
 ///
@@ -841,6 +853,18 @@ impl EventSourceMappingRecord {
     /// window `Creating`, `Enabling`, `Disabling` and `Updating` name, which the clock
     /// closes at [`Self::settled_due`].
     ///
+    /// It is also the window the mapping is NOT AVAILABLE to be written in:
+    /// `ResourceInUseException` is "The operation conflicts with the resource's
+    /// availability. For example, you tried to update an event source mapping in the
+    /// CREATING state, or you tried to delete an event source mapping currently UPDATING",
+    /// so a mapping in it refuses both of the calls that change it
+    /// ([`EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`] and
+    /// [`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]) and the identical call is accepted
+    /// once the clock has closed it. Both states the sentence names are states a change the
+    /// clock still owes is outstanding in, and so are the two it leaves unnamed — a mapping
+    /// being resumed or paused is applying an accepted change exactly as one taking a
+    /// configuration change is — so the one window answers for all of them.
+    ///
     /// Read it only after [`Self::materialize`], so a window the clock has already closed
     /// is not reported as still open.
     #[must_use]
@@ -945,30 +969,6 @@ impl EventSourceMappingRecord {
         is_stream_source(
             self.event_source_arn.as_deref().and_then(event_source_vendor),
             self.self_managed_event_source.is_some(),
-        )
-    }
-
-    /// Whether a change this mapping already accepted is still being applied — the window
-    /// [`Self::begin_update`] opens, whichever of its three transitional states names the
-    /// change, and the clock closes at [`Self::settled_due`].
-    ///
-    /// What it is for: `ResourceInUseException` names that window as the one a mapping is NOT
-    /// available to be DELETED in ("you tried to delete an event source mapping currently
-    /// UPDATING"), so a teardown asked for inside it is refused until the change the mapping
-    /// acknowledged has settled — and a mapping that is still pausing or resuming is applying
-    /// an accepted change exactly as one that is still taking a configuration change is, so
-    /// the window is the same one however the update was worded. A further UPDATE inside it is
-    /// accepted, and supersedes the change still outstanding: no state a mapping is settling
-    /// through withholds it from an update of its own.
-    /// Read it only after [`Self::materialize`], so a window the clock has already closed
-    /// is not read as still open.
-    #[must_use]
-    pub fn is_updating(&self) -> bool {
-        matches!(
-            self.state.as_str(),
-            EVENT_SOURCE_MAPPING_STATE_UPDATING
-                | EVENT_SOURCE_MAPPING_STATE_ENABLING
-                | EVENT_SOURCE_MAPPING_STATE_DISABLING
         )
     }
 

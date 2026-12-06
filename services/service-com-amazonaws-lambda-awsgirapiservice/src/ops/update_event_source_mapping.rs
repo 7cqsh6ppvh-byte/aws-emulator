@@ -91,15 +91,18 @@
 //! `Updating` — so a client that paused a consumer and is waiting for the pause to take hold
 //! reads the pause's own window rather than a state that names an unrelated change.
 //!
-//! A mapping this operation finds is AVAILABLE to take the change whatever transitional state
-//! it is reporting — the one its own create opened as much as the one an earlier accepted
-//! change opened. Those states are what the mapping REPORTS while a move the clock owes is
-//! still outstanding; they are not windows the service withholds the resource from its own
-//! caller in, so a mapping is reconfigurable from the instant its create was acknowledged.
-//! Every update is therefore taken, one after another and without waiting for the one before
-//! it to settle, and the last change accepted is the one that stands — which is what makes a
-//! setting raisable, lowerable and clearable at all. A value a member states is decided
-//! against its own constraints whatever the mapping is doing.
+//! A mapping this operation finds has to be AVAILABLE to take the change: a move the clock
+//! still owes it — the one its own create opened as much as the one an earlier accepted change
+//! opened — is a conflict with "the resource's availability", which is what
+//! `ResourceInUseException` (HTTP 400) states: "The operation conflicts with the resource's
+//! availability. For example, you tried to update an event source mapping in the CREATING
+//! state, or you tried to delete an event source mapping currently UPDATING." So while the
+//! mapping reports one of the transitional states that move is outstanding in, the update is
+//! refused with that modelled error carrying its own fixed sentence and NOTHING is changed —
+//! an independent read still reports every member as it was — and the identical update is
+//! accepted once the clock has closed the window. That is what makes two writers racing a
+//! freshly created mapping one accepted and one refused, which is the signal a client backs
+//! off and retries on.
 //!
 //! A mapping whose DELETION has already been accepted is the one case an update does not
 //! reach: it is one on its way out, with nothing left to change, so an update of it answers
@@ -502,10 +505,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
                 ));
             }
-            // A mapping that is still settling a change — its own create's as much as a
-            // later one's — IS available to take this one: the move out of that state is
-            // owed by the clock, and the change this call accepts supersedes whatever was
-            // still outstanding. See the module docs.
+            // A mapping that has not SETTLED yet is not available to be WRITTEN, which is
+            // settled below — after the values this request states have been judged, since
+            // those are facts about the request itself — and before anything is changed.
         }
 
         // The event source this mapping polls, which no update changes: a `FunctionName`
@@ -836,6 +838,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "Lambda lost the event source mapping between resolving it and updating it",
             ));
         };
+
+        // Every value this request states has been judged by now, so what is left is whether
+        // the MAPPING is available to take them: a move the clock still owes it — out of the
+        // state its own create answered with as much as out of the one an earlier accepted
+        // update answered with — is a conflict with "the resource's availability", so the
+        // update is refused with the modelled `ResourceInUseException` and changes nothing,
+        // and the identical update is accepted once the clock has closed that window
+        // ([`crate::state::EventSourceMappingRecord::is_settling`]). See the module docs.
+        if record.is_settling() {
+            return Err(UpdateEventSourceMappingErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    r#type: None,
+                    message: Some(
+                        crate::state::EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         // Whether this mapping was POLLING when the update arrived, read before any member
         // is replaced: which transitional state the accepted change reports follows from

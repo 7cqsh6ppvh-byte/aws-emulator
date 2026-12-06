@@ -10,14 +10,16 @@
 //! member="Enabled")`), so a create that asked to poll answers the transitional `Creating` of
 //! the poller being stood up and the CLOCK settles it into `Enabled`, while a create that asked
 //! to be paused answers the terminal `Disabled` it asked for. The CONSEQUENCE pinned here is
-//! what the window the first kind opens does and does not
-//! decide: it decides what the mapping REPORTS, and not whether the mapping takes a change —
-//! an update arriving inside it is applied and answered 202, and so is the one that follows
-//! once the mapping reports the state it asked for.
+//! what the window the first kind opens decides: the mapping is not AVAILABLE to be written
+//! while it is open, so an update arriving inside it is refused with the modelled
+//! `ResourceInUseException` (HTTP 400) and changes nothing, while the identical update is
+//! accepted once the mapping reports the state its setting asked for — and a create that
+//! opened no window at all, because it asked to be paused, takes that update at once.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) crossed with the event source the mapping polls (a queue and both shard
-//! sources, whose pollers differ), and therefore along which terminal state the clock owes.
+//! sources, whose pollers differ), and therefore along whether a window is opened at all and
+//! which terminal state the clock owes.
 //!
 //! Every row drives real HTTP requests through the router, over the ONE mapping harness this
 //! test binary has ([`crate::event_source_mappings`]), and reads the mapping back through
@@ -31,9 +33,17 @@ use serde_json::{json, Value};
 
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
-    STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    get_mapping, refusal_message, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
+    QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
+
+/// The modelled error a write of a mapping that has not settled is refused with, at HTTP 400.
+const RESOURCE_IN_USE: &str = "ResourceInUseException";
+
+/// The whole sentence that refusal carries for an UPDATE — entirely fixed text
+/// (`state::EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`), written out here so a change to
+/// that constant fails this suite.
+const UPDATE_IN_USE_MESSAGE: &str = "Cannot update the event source mapping because it is in use.";
 
 /// One row: the mapping to create, and the terminal state its polling setting asks for.
 struct Row {
@@ -87,7 +97,9 @@ fn rows() -> Vec<Row> {
 
 /// RULE: a create answers the state its polling setting asks for — transitional where it asked
 /// to poll, terminal where it asked to be paused — the clock settles the mapping into the state
-/// its setting asks for, and the mapping the create answers is already there to be changed.
+/// its setting asks for, and the mapping is available to be written exactly outside the
+/// transitional window: an update inside it is refused with the modelled
+/// `ResourceInUseException` and changes nothing, and the identical one is accepted after it.
 #[tokio::test]
 async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing() {
     for row in rows() {
@@ -131,9 +143,11 @@ async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing()
             )
         });
 
-        // Inside the window the create opened, the mapping is already there to be changed:
-        // the move out of `Creating` is owed by the clock and withholds nothing from the
-        // caller that created it.
+        // Inside the window the create opened, the mapping is NOT available to be written:
+        // the move out of `Creating` is still owed by the clock, which is the conflict with
+        // "the resource's availability" `ResourceInUseException` states. A create that opened
+        // no window — one that asked to be paused — has nothing outstanding, so the same
+        // update is accepted straight away.
         let straight_away = call(
             &router,
             "PUT",
@@ -141,30 +155,60 @@ async fn a_create_answers_the_state_its_polling_asks_for_and_withholds_nothing()
             &json!({ "BatchSize": 7 }),
         )
         .await;
-        assert_eq!(
-            straight_away.status,
-            202,
-            "case {case:?}: an update inside the create's own window is accepted, got {} {}",
-            straight_away.status,
-            straight_away.text()
-        );
-        assert_eq!(
-            straight_away.json().get("BatchSize").cloned(),
-            Some(json!(7)),
-            "case {case:?}: that update must answer the value it stated, got {}",
-            straight_away.text()
-        );
-        let inside = get_mapping(&router, &uuid).await;
-        assert_eq!(
-            (inside.status, inside.json().get("BatchSize").cloned()),
-            (200, Some(json!(7))),
-            "case {case:?}: the change made inside the window came out of the store, got {} {}",
-            inside.status,
-            inside.text()
-        );
+        if row.created_as == STATE_CREATING {
+            assert_eq!(
+                (
+                    straight_away.status,
+                    straight_away.error_code().contains(RESOURCE_IN_USE)
+                ),
+                (400, true),
+                "case {case:?}: an update inside the create's own window is refused with \
+                 {RESOURCE_IN_USE}, got {} {}",
+                straight_away.status,
+                straight_away.text()
+            );
+            assert_eq!(
+                refusal_message(&straight_away),
+                Some(UPDATE_IN_USE_MESSAGE.to_string()),
+                "case {case:?}: expected {UPDATE_IN_USE_MESSAGE:?}, got {}",
+                straight_away.text()
+            );
+            // A refused update changes nothing: the batch size it stated is nowhere in the
+            // mapping an independent read reports.
+            let untouched = get_mapping(&router, &uuid).await;
+            assert_ne!(
+                untouched.json().get("BatchSize").cloned(),
+                Some(json!(7)),
+                "case {case:?}: the refused update may not have been applied, got {}",
+                untouched.text()
+            );
+        } else {
+            assert_eq!(
+                straight_away.status,
+                202,
+                "case {case:?}: a create that opened no window takes the update at once, got \
+                 {} {}",
+                straight_away.status,
+                straight_away.text()
+            );
+            assert_eq!(
+                straight_away.json().get("BatchSize").cloned(),
+                Some(json!(7)),
+                "case {case:?}: that update must answer the value it stated, got {}",
+                straight_away.text()
+            );
+            let inside = get_mapping(&router, &uuid).await;
+            assert_eq!(
+                (inside.status, inside.json().get("BatchSize").cloned()),
+                (200, Some(json!(7))),
+                "case {case:?}: the accepted change came out of the store, got {} {}",
+                inside.status,
+                inside.text()
+            );
+        }
 
         // And once the clock has settled the mapping into the state its own setting asked
-        // for, a further update is taken just the same.
+        // for, the update is taken — nothing about the request changed.
         await_mapping_state(&router, case, &uuid, row.settles_into).await;
         let accepted = call(
             &router,

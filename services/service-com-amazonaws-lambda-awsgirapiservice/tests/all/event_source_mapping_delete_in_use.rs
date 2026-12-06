@@ -2,15 +2,18 @@
 
 //! End-to-end tests for the one state a `DeleteEventSourceMapping` is REFUSED in.
 //!
-//! The rule under test: a mapping that is still applying a change it already acknowledged
-//! is not available to be deleted. `ResourceInUseException` names that window itself — "The
+//! The rule under test: a mapping that has not SETTLED is not available to be deleted.
+//! `ResourceInUseException` names that window itself — "The
 //! operation conflicts with the resource's availability. For example, you tried to update
 //! an event source mapping in the CREATING state, or you tried to delete an event source
-//! mapping currently UPDATING" — so while `State=Updating` the delete is refused with that
+//! mapping currently UPDATING" — so while the mapping is still being stood up by its own
+//! create (`State=Creating`) or still applying a change it accepted (`Updating`,
+//! `Enabling`, `Disabling`) the delete is refused with that
 //! modelled error (HTTP 400) and the fixed sentence `Cannot delete the event source
 //! mapping because it is in use.`, the mapping stays readable, and the IDENTICAL delete is
-//! accepted once the clock has closed the window. A mapping nobody has updated is
-//! deletable throughout, which is the positive control every row carries.
+//! accepted once the clock has closed the window. A mapping whose create opened no window
+//! at all, because it asked for polling to be paused, is deletable at once — which is the
+//! positive control every row carries.
 //!
 //! The rows differ along what the rule generalises over: the event source the mapping
 //! polls (a queue, a Kinesis stream, a DynamoDB stream), the member the update stated (the
@@ -168,9 +171,10 @@ async fn a_delete_is_refused_while_the_mapping_is_applying_an_update() {
         let uuid = uuid_of(case.name, &created);
 
         // A twin on the SAME event source, held by a second function, that no update
-        // touches: the POSITIVE CONTROL, so a blanket refusal fails here rather than
-        // passing as the rule. (One function polls one source once: a second mapping of
-        // the same pair is the modelled conflict, so the twin needs its own function.)
+        // touches and whose own create has settled by the wait below: the POSITIVE CONTROL,
+        // so a blanket refusal fails here rather than passing as the rule. (One function
+        // polls one source once: a second mapping of the same pair is the modelled
+        // conflict, so the twin needs its own function.)
         let twin_function = "esm-inuse-twin";
         create_function(&router, twin_function).await;
         let twin = create_mapping(
@@ -234,8 +238,9 @@ async fn a_delete_is_refused_while_the_mapping_is_applying_an_update() {
             still_there.text()
         );
 
-        // The twin, which nobody updated, is deletable at this same instant: the gate is
-        // scoped to the state and not to the source, the function or the account.
+        // The twin, which nobody updated and whose own create has settled, is deletable at
+        // this same instant: the gate is scoped to the window and not to the source, the
+        // function or the account.
         let twin_deleted = delete_mapping(&router, &twin_uuid).await;
         assert_eq!(
             (twin_deleted.status, twin_deleted.string("State")),
@@ -262,11 +267,11 @@ async fn a_delete_is_refused_while_the_mapping_is_applying_an_update() {
     }
 }
 
-/// RULE: the gate is the UPDATE's window alone — a mapping nobody has updated is deletable
-/// from the moment it exists, including inside its own `Creating` window, which the
-/// modelled sentence does not name for a delete.
+/// RULE: the window a CREATE opens is one of those windows too — a mapping still being stood
+/// up by its own create is refused the same delete, with the same sentence, and the identical
+/// delete is accepted once the clock has settled it.
 #[tokio::test]
-async fn a_mapping_no_update_touched_is_deletable_in_every_state_it_reaches() {
+async fn a_mapping_still_being_created_is_not_deletable_until_it_settles() {
     for (name, settled) in [
         ("inside its own creating window", false),
         ("once it has settled", true),
@@ -296,12 +301,47 @@ async fn a_mapping_no_update_touched_is_deletable_in_every_state_it_reaches() {
         }
 
         let deleted = delete_mapping(&router, &uuid).await;
-        assert_eq!(
-            (deleted.status, deleted.string("State")),
-            (202, Some(STATE_DELETING.to_string())),
-            "case {name:?}: a mapping no update touched must delete cleanly, got {} {}",
-            deleted.status,
-            deleted.text()
-        );
+        if settled {
+            assert_eq!(
+                (deleted.status, deleted.string("State")),
+                (202, Some(STATE_DELETING.to_string())),
+                "case {name:?}: a settled mapping must delete cleanly, got {} {}",
+                deleted.status,
+                deleted.text()
+            );
+        } else {
+            assert_eq!(
+                (deleted.status, deleted.error_code().contains(RESOURCE_IN_USE)),
+                (400, true),
+                "case {name:?}: expected 400 {RESOURCE_IN_USE}, got {} {}",
+                deleted.status,
+                deleted.text()
+            );
+            let reported = message(&deleted);
+            assert_eq!(
+                reported, IN_USE_MESSAGE,
+                "case {name:?}: expected {IN_USE_MESSAGE:?}, got {reported:?}"
+            );
+            // A refused delete deletes nothing, and the identical delete is accepted once
+            // the clock has closed the create's own window.
+            let still_there = get_mapping(&router, &uuid).await;
+            assert_eq!(
+                still_there.status,
+                200,
+                "case {name:?}: the refused mapping must still read back, got {} {}",
+                still_there.status,
+                still_there.text()
+            );
+            tokio::time::sleep(EVENT_SOURCE_MAPPING_SETTLE_DELAY + SLACK).await;
+            let accepted = delete_mapping(&router, &uuid).await;
+            assert_eq!(
+                (accepted.status, accepted.string("State")),
+                (202, Some(STATE_DELETING.to_string())),
+                "case {name:?}: the identical delete must be accepted once the create \
+                 settled, got {} {}",
+                accepted.status,
+                accepted.text()
+            );
+        }
     }
 }

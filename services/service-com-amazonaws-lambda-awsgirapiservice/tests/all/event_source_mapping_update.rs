@@ -8,9 +8,11 @@
 //! members the request states, leaves every member it omits at the value the store holds,
 //! and is ACCEPTED rather than applied — the operation answers 202 with the mapping in
 //! `Updating`, and the move to the state its `Enabled` setting asks for is owed by the
-//! clock. A state a move the clock still owes leaves the mapping in withholds it from no
-//! update, so every further update is accepted: two updates in a row are both taken and the
-//! last one is the change that stands. A UUID no mapping is held under, and a
+//! clock. While that move is outstanding the mapping is not available to be written, so of
+//! two writers racing one mapping exactly ONE is admitted: the second is refused with the
+//! modelled `ResourceInUseException` (HTTP 400), the FIRST writer's change is the one that
+//! stands, and the second writer's identical update is accepted once the clock has settled
+//! the mapping. A UUID no mapping is held under, and a
 //! `FunctionName` that names no function, are refused with the modelled
 //! `ResourceNotFoundException` without changing anything.
 //!
@@ -66,6 +68,14 @@ fn created_settles_into(extras: &Value) -> &'static str {
         STATE_ENABLED
     }
 }
+
+/// The modelled error a write of a mapping that has not settled is refused with, at HTTP 400,
+/// and the whole FIXED sentence it carries for an update
+/// (`state::EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`), written out here so a change to
+/// that constant fails this suite.
+const RESOURCE_IN_USE: &str = "ResourceInUseException";
+/// See [`RESOURCE_IN_USE`].
+const UPDATE_IN_USE_MESSAGE: &str = "Cannot update the event source mapping because it is in use.";
 
 /// A UUID of the length `UUIDString` requires (`@length(min: 36, max: 36)`) that no mapping
 /// is held under.
@@ -312,8 +322,12 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
     }
 }
 
+/// RULE: of two writers racing one mapping exactly one is admitted — the first update is
+/// accepted and the second, arriving while that change is still being applied, is refused
+/// with the modelled `ResourceInUseException` and changes nothing — and the refused writer's
+/// identical update is accepted once the clock has settled the mapping.
 #[tokio::test]
-async fn of_two_updates_of_one_settled_mapping_the_last_one_stands() {
+async fn of_two_writers_racing_one_mapping_exactly_one_is_admitted() {
     // Each row sends two updates of one mapping with no settle in between. They differ in
     // what the two writers ask for, so which change stands is observable in the stored
     // mapping rather than only in the status codes.
@@ -351,44 +365,82 @@ async fn of_two_updates_of_one_settled_mapping_the_last_one_stands() {
             .unwrap_or_else(|| panic!("case {label:?}: the create answers a UUID"));
         await_mapping_state(&router, label, &uuid, STATE_ENABLED).await;
 
-        let mut answers = Vec::new();
-        for body in [&first, &second] {
-            answers.push(update_mapping(&router, &uuid, body).await);
-        }
-        let statuses: Vec<u16> = answers.iter().map(|answer| answer.status).collect();
-        assert!(
-            answers.iter().all(|answer| answer.status == 202),
-            "case {label:?}: a settled mapping takes both updates, got statuses {statuses:?} \
-             and {:?}",
-            answers
-                .iter()
-                .map(Answer::text)
-                .collect::<Vec<String>>()
+        // The first writer is admitted; what it asked for is in the answer and in the store.
+        let admitted = update_mapping(&router, &uuid, &first).await;
+        assert_eq!(
+            admitted.status,
+            202,
+            "case {label:?}: the first writer of a settled mapping is admitted, got {} {}",
+            admitted.status,
+            admitted.text()
+        );
+        let after_first = stored(&engine, &uuid)
+            .unwrap_or_else(|| panic!("case {label:?}: the mapping must still be held"));
+
+        // The second writer arrives while that change is still being applied, so it is
+        // refused — and the first writer's mapping is left exactly as it was.
+        let refused = update_mapping(&router, &uuid, &second).await;
+        assert_eq!(
+            (refused.status, refused.error_code().contains(RESOURCE_IN_USE)),
+            (400, true),
+            "case {label:?}: the second writer must be refused with {RESOURCE_IN_USE}, got {} {}",
+            refused.status,
+            refused.text()
+        );
+        assert_eq!(
+            refused
+                .string("message")
+                .or_else(|| refused.string("Message")),
+            Some(UPDATE_IN_USE_MESSAGE.to_string()),
+            "case {label:?}: expected {UPDATE_IN_USE_MESSAGE:?}, got {}",
+            refused.text()
+        );
+        assert_eq!(
+            stored(&engine, &uuid),
+            Some(after_first.clone()),
+            "case {label:?}: the refused update must change nothing, expected {after_first:?}"
+        );
+        let reading = get_mapping(&router, &uuid).await;
+        assert_eq!(
+            reading.json().get("BatchSize").and_then(Value::as_i64),
+            Some(i64::from(after_first.0)),
+            "case {label:?}: an independent read must still report the first writer's batch \
+             size {}, got {}",
+            after_first.0,
+            reading.text()
         );
 
-        // The stored mapping is the LAST writer's.
-        let last = answers
-            .last()
-            .unwrap_or_else(|| panic!("case {label:?}: both updates answered"));
-        let held = stored(&engine, &uuid)
-            .unwrap_or_else(|| panic!("case {label:?}: the mapping must still be held"));
+        // And once the clock has settled the mapping, the refused writer's IDENTICAL update is
+        // accepted and stands — nothing about the request changed.
+        await_mapping_state(
+            &router,
+            label,
+            &uuid,
+            created_settles_into(&first),
+        )
+        .await;
+        let accepted = update_mapping(&router, &uuid, &second).await;
+        assert_eq!(
+            accepted.status,
+            202,
+            "case {label:?}: the identical update must be accepted once the mapping settled, \
+             got {} {}",
+            accepted.status,
+            accepted.text()
+        );
         let last_batch_size = i32::try_from(
-            last.json()
+            accepted
+                .json()
                 .get("BatchSize")
                 .and_then(Value::as_i64)
                 .unwrap_or_default(),
         )
         .unwrap_or_default();
+        let held = stored(&engine, &uuid)
+            .unwrap_or_else(|| panic!("case {label:?}: the mapping must still be held"));
         assert_eq!(
             held.0, last_batch_size,
-            "case {label:?}: the stored mapping must be the last writer's, got {held:?}"
-        );
-        let reading = get_mapping(&router, &uuid).await;
-        assert_eq!(
-            reading.string("State"),
-            Some(STATE_UPDATING.to_string()),
-            "case {label:?}: the last change accepted is still being applied, got {}",
-            reading.text()
+            "case {label:?}: the stored mapping must be the admitted writer's, got {held:?}"
         );
     }
 }

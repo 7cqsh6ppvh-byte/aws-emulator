@@ -86,13 +86,13 @@ const TAGS_PROPERTY: &str = "Tags";
 /// How long [`await_settled`] waits between asking Lambda whether the mapping has left the
 /// transitional state a further call on it is refused in, and how many times it asks.
 ///
-/// Sized exactly as [`super::lambda_function`]'s own wait: short enough that a settled
-/// mapping is noticed about as soon as it settles, and long enough to cover the window Lambda
-/// holds one open for on a loaded machine. A wait that runs out is not a failure of its own —
-/// what fails then is the call that needed the mapping available, reported as Lambda's own
-/// refusal of it.
+/// Sized as [`super::lambda_function`]'s own wait is: short enough between checks that a
+/// settled mapping is noticed about as soon as it settles, and long enough OVERALL — about ten
+/// seconds — to cover the window Lambda holds one open for, with room for a loaded machine. A
+/// wait that runs out is not a failure of its own — what fails then is the call that needed
+/// the mapping available, reported as Lambda's own refusal of it.
 const SETTLE_CHECK_INTERVAL: Duration = Duration::from_millis(25);
-const SETTLE_CHECKS: usize = 80;
+const SETTLE_CHECKS: usize = 400;
 
 /// Every property `AWS::Lambda::EventSourceMapping` publishes. A declared property this list
 /// does not carry is REFUSED rather than dropped, so a trigger is never reported as created

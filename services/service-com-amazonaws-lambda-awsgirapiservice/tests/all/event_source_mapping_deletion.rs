@@ -22,8 +22,13 @@
 //! removed a record the clock had not yet made due, fails here. The rows differ along what
 //! the rule generalises over: WHICH event source the deleted mapping polls (a queue, each
 //! of the two shard sources, an MSK cluster and a self-managed Kafka cluster), whether the
-//! mapping had already settled out of `Creating` when the delete arrived, whether it was
+//! mapping was watched through the transitional `Creating` its create answered with before
+//! the delete was issued, whether it was
 //! enabled, and which optional settings it carried.
+//!
+//! Every delete here follows the window its create opened rather than racing it, because a
+//! mapping that has not settled is not available to be deleted at all — that refusal is
+//! [`crate::event_source_mapping_delete_in_use`]'s own subject.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -76,7 +81,8 @@ fn stored_uuids(engine: &Arc<engine::InMemoryEngine>) -> Vec<String> {
 }
 
 /// One deletion row: which event source the deleted mapping polls, what else its create
-/// stated, and whether the delete arrives after the mapping settled out of `Creating`.
+/// stated, and whether the mapping is watched through the transitional state its create
+/// answered with before the delete is issued.
 struct DeleteCase {
     name: &'static str,
     function: &'static str,
@@ -84,8 +90,8 @@ struct DeleteCase {
     /// named by `SelfManagedEventSource` instead.
     event_source: Option<&'static str>,
     request_extras: Value,
-    /// Whether the delete waits for the clock to settle the mapping out of `Creating`
-    /// first.
+    /// Whether the row goes straight to the wait for the settle, or READS the mapping inside
+    /// the window its create opened first.
     settled_first: bool,
 }
 
@@ -210,6 +216,10 @@ async fn a_deleted_mapping_reports_deleting_until_the_clock_removes_it() {
                 reading.status,
                 reading.text()
             );
+            // A mapping in that window is not available to be deleted, so this row waits it
+            // out too: what the refusal inside it is, is
+            // [`crate::event_source_mapping_delete_in_use`]'s subject.
+            tokio::time::sleep(EVENT_SOURCE_MAPPING_SETTLE_DELAY + SLACK).await;
         }
 
         // "When you delete an event source mapping, it enters a Deleting state": the

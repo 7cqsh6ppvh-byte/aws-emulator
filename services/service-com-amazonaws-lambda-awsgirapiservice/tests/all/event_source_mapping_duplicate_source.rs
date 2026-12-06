@@ -32,8 +32,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    call, create_function, create_mapping, given_broker, list_mappings, router_on, Answer,
-    MAPPINGS_URI, MSK_SOURCE, QUEUE_SOURCE,
+    await_mapping_state, call, create_function, create_mapping, given_broker, list_mappings,
+    router_on, Answer, MAPPINGS_URI, MSK_SOURCE, QUEUE_SOURCE, STATE_ENABLED,
 };
 
 /// The region the harness signs for, and the account every emulator ARN carries.
@@ -549,6 +549,10 @@ async fn a_deleted_mapping_frees_the_records_it_held() {
             refused.text()
         );
 
+        // The mapping is deletable once its create has settled — a mapping still being
+        // stood up is not available to be written — so the run waits for the state the
+        // create's own polling setting asks for by LOOKING for it.
+        await_mapping_state(&router, name, &first_uuid, STATE_ENABLED).await;
         let deleted = delete_mapping(&router, &first_uuid).await;
         assert_eq!(
             deleted.status,

@@ -33,6 +33,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::EVENT_SOURCE_MAPPING_SETTLE_DELAY;
 
 use crate::event_source_mappings::{
     await_mapping_state, create_function, create_mapping, create_request, get_mapping,
@@ -270,16 +271,24 @@ async fn every_mapping_is_created_as_its_polling_asks_and_settles_there() {
             settled.status,
             settled.text()
         );
-        // The transition moves the date to the instant the clock owed it at, which is a
-        // FRACTION of a second after the create (the state-settle span this crate chooses),
-        // while the member is reported at whole-second resolution (see
-        // `crate::event_source_mapping_instant_and_attempt`): so the date the transition
-        // stamps is the creation's own second or the one after it, and never any other.
+        // The transition moves the date to the instant the clock owed it at, which is the
+        // state-settle span this crate chooses after the create
+        // (`state::EVENT_SOURCE_MAPPING_SETTLE_DELAY`), while the member is reported at
+        // whole-second resolution (see `crate::event_source_mapping_instant_and_attempt`): so
+        // the date the transition stamps is the second that span lands in, counted off the
+        // creation's own second, or the one after it, and never any other — and the create's
+        // own second for a row created in the state its setting asks for, which owes no
+        // transition at all.
+        let owed_after = if row.created_state == row.settles_into {
+            created_at
+        } else {
+            created_at + EVENT_SOURCE_MAPPING_SETTLE_DELAY.as_secs_f64().floor()
+        };
         let settled_at = settled.json().get("LastModified").and_then(Value::as_f64);
         assert!(
-            settled_at.is_some_and(|modified| modified == created_at || modified == created_at + 1.0),
+            settled_at.is_some_and(|modified| modified == owed_after || modified == owed_after + 1.0),
             "case {label:?}: LastModified must move with the transition to the second the \
-             clock owed it in, {created_at} or the next, got {settled_at:?}"
+             clock owed it in, {owed_after} or the next, got {settled_at:?}"
         );
         assert_eq!(
             response_types(&settled.json()),

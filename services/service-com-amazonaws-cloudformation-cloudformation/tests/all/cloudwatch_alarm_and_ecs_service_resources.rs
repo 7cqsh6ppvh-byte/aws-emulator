@@ -28,10 +28,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::dynamodb_table_resources::failure_reasons;
+use crate::harness::settled_stack;
 use crate::hotswapped_function_code::lambda;
 use crate::stack_lifecycle::{
-    acknowledging_iam, create_stack, describe_stack, router, wait_for_the_transition, xml_blocks,
-    xml_text, REGION,
+    acknowledging_iam, create_stack, router, xml_blocks, xml_text, REGION,
 };
 
 /// The awsJson version Amazon CloudWatch's model declares (`awsJson1_0`), and the service
@@ -210,12 +210,11 @@ async fn deployed(router: &MultiServiceRouter, case: &str, stack: &str, template
         status, 200,
         "case {case:?}: expected HTTP 200 from CreateStack, got {status} with {body}"
     );
-    wait_for_the_transition().await;
-    let (status, described) = describe_stack(router, stack).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with {described}"
-    );
+    // A stack's terminal status is due at an instant this service records, and the trigger
+    // this template declares holds its own resource open until AWS Lambda reports the mapping
+    // settled — so the wait is for the STATUS to appear, looked for again until it does
+    // ([`crate::harness::settled_stack`]), rather than for a span of wall clock.
+    let described = settled_stack(case, router, REGION, stack).await;
     let reported = xml_text(&described, "StackStatus");
     assert_eq!(
         reported.as_deref(),

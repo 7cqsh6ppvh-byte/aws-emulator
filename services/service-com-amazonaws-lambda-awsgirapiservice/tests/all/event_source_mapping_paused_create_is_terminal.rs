@@ -10,8 +10,9 @@
 //! mapping asked for with polling OFF has no poller being stood up for it and is created in the
 //! terminal `Disabled` its setting asks for — the state its create answers and every reader then
 //! reports — while one asked for with polling ON is the mapping being stood up, answers the
-//! transitional `Creating` and is settled into `Enabled` by the CLOCK. Either way the mapping the
-//! create answers is already there to be changed, so a change arriving at once is taken.
+//! transitional `Creating` and is settled into `Enabled` by the CLOCK. A create that stood no
+//! poller up leaves nothing outstanding, so the mapping it answers is available to be changed
+//! at once — which a create that is still standing one up is not until the clock settles it.
 //!
 //! The rows differ along what the rule generalises over: WHICH event source the mapping polls
 //! (a queue, both shard sources and an MSK cluster, whose pollers and defaults differ), what
@@ -107,8 +108,9 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE: a create that asks for polling to be paused answers the terminal `Disabled` its
-/// setting asks for, the mapping it answers is already there to be changed, and a create that
-/// asks to poll answers the transitional state the clock settles into `Enabled`.
+/// setting asks for and the mapping it answers is available to be changed at once, while a
+/// create that asks to poll answers the transitional state the clock settles into `Enabled`
+/// and takes the same change once it has.
 #[tokio::test]
 async fn a_create_with_polling_off_answers_the_terminal_state_and_takes_a_change_at_once() {
     for row in rows() {
@@ -146,8 +148,14 @@ async fn a_create_with_polling_off_answers_the_terminal_state_and_takes_a_change
             )
         });
 
-        // A change arriving at once is taken whichever state the create answered: a state a
-        // create reports withholds nothing from the caller.
+        // A create that asked to be PAUSED stood no poller up, so nothing is outstanding and
+        // the change arriving at once is taken. A create that asked to POLL is still standing
+        // that poller up, which is a window the mapping is not available to be written in (see
+        // [`crate::event_source_mapping_create_window_scope`]), so that row waits for the
+        // state its setting asks for — by LOOKING for it — before making the same change.
+        if row.created_as != STATE_DISABLED {
+            await_mapping_state(&router, case, &uuid, row.settles_into).await;
+        }
         let at_once = call(
             &router,
             "PUT",
@@ -158,7 +166,7 @@ async fn a_create_with_polling_off_answers_the_terminal_state_and_takes_a_change
         assert_eq!(
             at_once.status,
             202,
-            "case {case:?}: the mapping takes the change at once, got {} {}",
+            "case {case:?}: the mapping takes the change, got {} {}",
             at_once.status,
             at_once.text()
         );

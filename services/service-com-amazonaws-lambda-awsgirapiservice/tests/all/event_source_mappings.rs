@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_lambda_awsgirapiservice::state::{
-    claim_poll_passes, poll_passes_once, PollSession,
+    claim_poll_passes, poll_passes_once, PollSession, EVENT_SOURCE_MAPPING_SETTLE_DELAY,
 };
 use service_com_amazonaws_lambda_awsgirapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1776,6 +1776,9 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
                 .unwrap_or_else(|| {
                     panic!("case {label:?}: the create reports LastModified as a timestamp")
                 }),
+            // Whether a move the CLOCK owes is outstanding at all: a row created in the state
+            // its setting asks for has none, so its instant stays the create's own.
+            created_state != *expected,
         ));
     }
 
@@ -1783,7 +1786,7 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
     // the emulator's behalf, it waits for the STATE the transition brings — looking again
     // until it holds or this crate's own budget for clock-owed work passes
     // ([`await_mapping_state`]).
-    for (label, uuid, expected, created_at) in uuids {
+    for (label, uuid, expected, created_at, settles_later) in uuids {
         await_mapping_state(&router, label, &uuid, expected).await;
         let mut settled_at = None;
         for read in 1..=2 {
@@ -1802,17 +1805,23 @@ async fn a_mapping_settles_into_the_state_its_enabled_setting_asks_for() {
             // A row created in the state it asked for owes no transition, so its instant
             // stays the create's own ([`created_state`]).
             let reported = fetched.json().get("LastModified").and_then(Value::as_f64);
-            // The transition's own instant is a FRACTION of a second after the create
-            // (`EVENT_SOURCE_MAPPING_SETTLE_DELAY`), while the member is reported at
-            // whole-second resolution (see
+            // The transition's own instant is the state-settle span this crate chooses after
+            // the create (`EVENT_SOURCE_MAPPING_SETTLE_DELAY`), while the member is reported
+            // at whole-second resolution (see
             // `crate::event_source_mapping_instant_and_attempt`). So the date the
-            // transition stamps is the creation's own second or the one after it, and
-            // never any other.
+            // transition stamps is the second that span lands in, counted off the creation's
+            // own second, or the one after it, and never any other — and the create's own
+            // second for a row that owed no transition at all.
+            let owed_from = if settles_later {
+                created_at + EVENT_SOURCE_MAPPING_SETTLE_DELAY.as_secs_f64().floor()
+            } else {
+                created_at
+            };
             assert!(
-                reported
-                    .is_some_and(|modified| modified == created_at || modified == created_at + 1.0),
+                reported.is_some_and(|modified| modified == owed_from
+                    || modified == owed_from + 1.0),
                 "case {label:?} read {read}: LastModified must move with the state change \
-                 to the second the clock owed it in, {created_at} or the next, got \
+                 to the second the clock owed it in, {owed_from} or the next, got \
                  {reported:?}"
             );
             if let Some(before) = settled_at {
