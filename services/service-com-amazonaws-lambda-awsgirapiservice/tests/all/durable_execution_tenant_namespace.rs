@@ -13,8 +13,9 @@
 //! own execution and answered with it.
 //!
 //! The rows differ along what the rule generalises over: which tenant invokes (the one that
-//! started the execution, another tenant, no tenant at all), whether the name is one already
-//! held, and whether the payload is the same one.
+//! started the execution, another tenant, a third one), whether the name is one already held,
+//! and whether the payload is the same one. The function is configured for TENANT ISOLATION,
+//! because an invocation that names a tenant is an invocation of such a function.
 //!
 //! The test RUNS handlers, so it takes the one invocation stream the suites that run handlers
 //! share ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]): this emulator serves
@@ -50,10 +51,11 @@ const FUNCTION: &str = "durable-tenant-namespace";
 const SHARED_NAME: &str = "shared-execution";
 const OWN_NAME: &str = "own-execution";
 
-/// The tenants the rows invoke as. Both satisfy `TenantId`'s pattern
+/// The tenants the rows invoke as. All satisfy `TenantId`'s pattern
 /// (`^[a-zA-Z0-9\._:\/=+\-@ ]+$`, length 1..256).
 const TENANT_ALPHA: &str = "tenant-alpha";
 const TENANT_BETA: &str = "tenant-beta";
+const TENANT_GAMMA: &str = "tenant-gamma";
 
 /// The error code a start under a name already held is refused with, and its status — from
 /// the model (`Invoke` errors: `DurableExecutionAlreadyStartedException`, `httpError` 409).
@@ -175,6 +177,11 @@ async fn create_function(engine: &Arc<engine::InMemoryEngine>, router: &MultiSer
             "Runtime": "python3.12",
             "Handler": "index.handler",
             "Timeout": 30,
+            // Every invocation below names a tenant, which is what an invocation of a
+            // function configured for TENANT ISOLATION does: an environment of such a
+            // function is dedicated to the tenant it serves, and an invocation of a function
+            // configured for no tenancy names no tenant at all.
+            "TenancyConfig": { "TenantIsolationMode": "PER_TENANT" },
             "Code": {
                 "ZipFile": base64::engine::general_purpose::STANDARD.encode(package()),
             },
@@ -273,13 +280,14 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         refused.text()
     );
 
-    // And so is an invocation that names NO tenant: the untenanted namespace is its own.
-    let untenanted = invoke(&router, SHARED_NAME, None, TENANT_ALPHA).await;
+    // And so is an invocation of a THIRD tenant: each tenant's namespace is its own, and a
+    // name one of them holds is held against every other.
+    let untenanted = invoke(&router, SHARED_NAME, Some(TENANT_GAMMA), TENANT_ALPHA).await;
     assert_eq!(
         (untenanted.status, untenanted.error_code().as_str()),
         (CONFLICT_STATUS, ALREADY_STARTED),
-        "case \"no tenant, the same name\": expected {CONFLICT_STATUS} {ALREADY_STARTED}, got \
-         {} {}",
+        "case \"a third tenant, the same name\": expected {CONFLICT_STATUS} {ALREADY_STARTED}, \
+         got {} {}",
         untenanted.status,
         untenanted.text()
     );

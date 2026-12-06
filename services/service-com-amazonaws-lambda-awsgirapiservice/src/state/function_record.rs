@@ -556,6 +556,13 @@ impl FunctionRecord {
     /// documents the window on `CreateFunction` ("During this time, you can't invoke or modify
     /// the function") — so a qualifier whose own state is not [`STATE_ACTIVE`] is refused on
     /// that state rather than on the function's.
+    ///
+    /// It is NOT what refuses the one qualifier of a SETTLED function that cannot be invoked
+    /// directly: the unpublished configuration of a function that names a capacity provider
+    /// reports [`STATE_ACTIVE_NON_INVOCABLE`] to a read of it ([`Self::reported_state`]), and
+    /// an invocation that resolves to it is refused on the capacity provider's own
+    /// precondition instead, in the error AWS answers that precondition with
+    /// (`crate::state::capacity_provider_invocation_refusal`).
     #[must_use]
     pub fn serving_state(&self, version: &str) -> String {
         match self.version_lifecycle(version) {

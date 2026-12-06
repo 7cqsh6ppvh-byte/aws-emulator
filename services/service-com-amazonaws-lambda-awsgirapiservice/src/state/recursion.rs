@@ -21,8 +21,8 @@
 //!   detected from it. Counting is Lambda's own bookkeeping and happens whatever the
 //!   function's configuration says, because the configuration decides only what is done
 //!   once a loop IS detected.
-//! * STOP. Past [`MAX_REQUEST_CHAIN_INVOCATIONS`] invocations of one function in one
-//!   chain, Lambda has detected the loop. A function configured `Terminate` then has the
+//! * STOP. At the [`MAX_REQUEST_CHAIN_INVOCATIONS`]th invocation of one function in one
+//!   chain, Lambda has detected the loop. A function configured `Terminate` then has that
 //!   invocation STOPPED — nothing is queued and nothing runs — and one configured `Allow`
 //!   has it served exactly as any other ([`guardrail`]).
 //! * METER. Every invocation the guardrail stops is one datapoint of
@@ -57,13 +57,15 @@ pub const RECURSIVE_LOOP_TERMINATE: &str = "Terminate";
 /// loop."
 pub const RECURSIVE_LOOP_ALLOW: &str = "Allow";
 
-/// How many invocations of one function ONE request chain may produce before Lambda has
-/// detected a recursive loop.
+/// The DEPTH one request chain reaches in one function at which Lambda has detected a
+/// recursive loop.
 ///
-/// Lambda's recursive-loop detection counts how many times a request has been processed
-/// and stops the chain once that count passes 16, which is the number AWS publishes for
-/// the guardrail. So the first sixteen hops of a chain are served and the seventeenth is
-/// the one a `Terminate` function has stopped.
+/// Lambda's recursive-loop detection counts how many times a request has been processed and
+/// stops the chain AT a depth of 16, which is the number AWS publishes for the guardrail. So
+/// the hops before that depth are served and the sixteenth is the one a `Terminate` function
+/// has stopped: the count a hop arrives with is its own depth in the chain
+/// ([`FunctionRecord::count_chain_invocation`]), so the comparison is against that depth
+/// rather than one past it.
 pub const MAX_REQUEST_CHAIN_INVOCATIONS: u32 = 16;
 
 /// The request header a tracing header arrives on, as X-Ray spells it.
@@ -86,13 +88,18 @@ pub const MAX_TRACKED_REQUEST_CHAINS: usize = 64;
 /// belongs to is a new one that reuses the id, and it is counted from the start.
 pub const REQUEST_CHAIN_IDLE_WINDOW: Duration = Duration::from_secs(900);
 
-/// Lambda's sentence for an invocation its recursive-loop guardrail stopped, which is what
-/// the modelled `RecursiveInvocationException` documents it as: this is the whole of what
-/// the client is told, because the loop is a property of the chain rather than of the one
-/// request that was refused.
+/// Lambda's sentence for an invocation its recursive-loop guardrail stopped: the request
+/// passed the depth the guardrail counts to, which is the whole of what the caller is told,
+/// because the loop is a property of the chain rather than of the one request that was
+/// refused.
+///
+/// It is the RECORDED sentence for this refusal, not the modelled shape's own documentation
+/// (`RecursiveInvocationException` is documented "Lambda has detected your function being
+/// invoked in a recursive loop with other Amazon Web Services resources and stopped your
+/// function's invocation", which describes the condition rather than wording the answer).
+/// Fixed text with no variable part.
 pub const RECURSIVE_INVOCATION_MESSAGE: &str =
-    "Lambda has detected your function being invoked in a recursive loop with other Amazon \
-     Web Services resources and stopped your function's invocation.";
+    "The invocation request exceeded maximum recursion depth.";
 
 /// What ONE function has seen of ONE request chain.
 #[derive(Debug, Clone)]
@@ -150,7 +157,7 @@ pub fn guardrail(
         return Guardrail::Proceed;
     };
     let invocations = record.count_chain_invocation(root, now);
-    if invocations > MAX_REQUEST_CHAIN_INVOCATIONS
+    if invocations >= MAX_REQUEST_CHAIN_INVOCATIONS
         && record.recursive_loop == RECURSIVE_LOOP_TERMINATE
     {
         Guardrail::Stopped

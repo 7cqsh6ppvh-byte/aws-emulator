@@ -400,6 +400,65 @@ pub fn is_shard_source(vendor: Option<&str>) -> bool {
     vendor.and_then(ShardSource::of_vendor).is_some()
 }
 
+/// The Smithy member name of the per-shard PROCESSING WINDOW, which the model scopes to the
+/// shard sources: "(Kinesis and DynamoDB Streams only) The duration in seconds of a
+/// processing window for DynamoDB and Kinesis Streams event sources"
+/// (`TumblingWindowInSeconds`).
+pub const TUMBLING_WINDOW_MEMBER: &str = "TumblingWindowInSeconds";
+
+/// The Smithy member name of the per-shard CONCURRENCY, scoped the same way: "(Kinesis and
+/// DynamoDB Streams only) The number of batches to process from each shard concurrently"
+/// (`ParallelizationFactor`).
+pub const PARALLELIZATION_FACTOR_MEMBER: &str = "ParallelizationFactor";
+
+/// The sentence a request stating a parameter the mapping's event source does not take is
+/// refused with, as this service words that refusal
+/// ([`event_source_mapping_destination::UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE`] is the
+/// same sentence over the one member AWS recorded it for).
+///
+/// The MEMBER is the one variable part — it is the parameter the caller has to drop — and the
+/// sentence names neither the source it was stated for nor the sources that do take it,
+/// because what the caller acts on is the parameter.
+#[must_use]
+pub fn unsupported_parameter_for_source_message(member: &str) -> String {
+    format!("Unsupported {member} parameter for given event source mapping type.")
+}
+
+/// The refusal a request owes for a SHARD-ONLY option it stated for a mapping whose event
+/// source delivers no shards, and `None` for a mapping on one of the shard sources or a
+/// request that states neither option.
+///
+/// `TumblingWindowInSeconds` and `ParallelizationFactor` are both "(Kinesis and DynamoDB
+/// Streams only)": each is a property of reading ONE SHARD — a window the records of a shard
+/// are aggregated over, and how many batches of that shard are processed at once — so a
+/// mapping on a source with no shards (an Amazon SQS queue, an Amazon MQ broker, an Amazon
+/// DocumentDB cluster, a Kafka cluster's topic) has neither. A mapping storing one would
+/// report windowing or concurrency no poller of it could ever apply, so both calls that state
+/// a mapping's options refuse it instead, before anything is stored or changed.
+///
+/// The options are read in the order the model declares them, so a request stating both is
+/// told about the first of them and a fix for one does not change which sentence the other
+/// gets.
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn shard_source_only_refusal(
+    vendor: Option<&str>,
+    tumbling_window_in_seconds: Option<i32>,
+    parallelization_factor: Option<i32>,
+) -> Option<String> {
+    if is_shard_source(vendor) {
+        return None;
+    }
+    if parallelization_factor.is_some() {
+        return Some(unsupported_parameter_for_source_message(
+            PARALLELIZATION_FACTOR_MEMBER,
+        ));
+    }
+    tumbling_window_in_seconds
+        .map(|_| unsupported_parameter_for_source_message(TUMBLING_WINDOW_MEMBER))
+}
+
 /// Whether the event source is one of the STREAM sources the model scopes its error
 /// handling options to: "The following error handling options are available for stream
 /// sources (DynamoDB, Kinesis, Amazon MSK, and self-managed Apache Kafka)".

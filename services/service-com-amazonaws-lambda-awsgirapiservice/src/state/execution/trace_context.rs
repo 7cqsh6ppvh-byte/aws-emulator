@@ -142,6 +142,21 @@ pub struct Recorded {
 }
 
 impl InvocationTrace {
+    /// The request CHAIN this invocation belongs to: the root of the tracing header it RUNS
+    /// under.
+    ///
+    /// Every invocation has one — the chain its caller named, or the one Lambda minted for it
+    /// where the caller named none (see [`invocation_trace_context`]) — so this is what the
+    /// recursive-loop guardrail counts the invocation against
+    /// ([`crate::state::recursion`]): the hop a client makes with no tracing header of its own
+    /// is the FIRST hop of the chain Lambda minted for it, and the invocations the handler
+    /// then makes carry that same root onward, so the depth the guardrail counts is the depth
+    /// of the whole chain rather than of the part of it a caller happened to name.
+    #[must_use]
+    pub fn chain(&self) -> Option<&str> {
+        ::service_common::xray_trace::trace_root(&self.header)
+    }
+
     /// The same context, with `upstream` as the chains the segments of a RECORDED invocation
     /// link back to ([`Recorded::linked_traces`]).
     ///

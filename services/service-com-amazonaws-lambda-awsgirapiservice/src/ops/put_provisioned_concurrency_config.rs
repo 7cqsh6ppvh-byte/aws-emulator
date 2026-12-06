@@ -243,6 +243,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
+            // A TENANT-ISOLATED function keeps no provisioned environments: provisioned
+            // concurrency keeps initialised environments of one qualifier warm for whatever
+            // invocation arrives next, while "tenant isolation mode allows for invocation to
+            // be sent to a corresponding execution environment dedicated to a specific tenant
+            // ID" — so there is no environment such a function could be provisioned with, and
+            // AWS refuses the call rather than reporting an allocation
+            // (`crate::state::tenant_isolated_feature_refusal`). The configuration read is
+            // the addressed QUALIFIER's own.
+            if let Some(message) = crate::state::tenant_isolated_feature_refusal(
+                record
+                    .config_of(&qualifier)
+                    .unwrap_or(&record.config)
+                    .tenancy_config
+                    .as_ref(),
+                crate::state::PROVISIONED_CONCURRENCY_FEATURE,
+            ) {
+                return Err(invalid_parameter(message));
+            }
+
             // Provisioned concurrency keeps initialised environments of a version warm,
             // and SnapStart restores each environment from a snapshot instead, so one
             // version cannot be served both ways: the call that would add the second of

@@ -930,6 +930,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::snap_start_unsupported_message(runtime.as_deref()),
                 ));
             }
+            // SnapStart and TENANT ISOLATION ask for opposite execution environments, so a
+            // request applying SnapStart to a function configured for tenant isolation is
+            // refused and the configuration is left as it stands
+            // (`crate::state::tenant_isolated_feature_refusal`). The tenancy configuration
+            // read is the STORED one, because it "cannot be modified after function creation"
+            // (`TenancyConfig`) and this operation models no member for it.
+            if let Some(message) = crate::state::tenant_isolated_feature_refusal(
+                record.config.tenancy_config.as_ref(),
+                crate::state::SNAP_START_FEATURE,
+            ) {
+                return Err(invalid_parameter(message));
+            }
         }
 
         // The attachment a configuration this request installs ASKS FOR, stood up in the

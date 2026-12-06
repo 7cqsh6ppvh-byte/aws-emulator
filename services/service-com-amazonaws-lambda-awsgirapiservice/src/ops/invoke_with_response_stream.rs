@@ -259,9 +259,20 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
     ) -> RtResponse {
         let response = crate::service::fault_class::with_fault_class(
             OPERATION_NAME,
-            match self.invoke(protocol, req, ctx).await {
-                Ok(response) => response,
-                Err(error) => error_response(protocol, &error),
+            // A request whose PAYLOAD is past the quota of the synchronous invocation this
+            // route makes is refused on its size alone, before the request is read as an
+            // input at all — so the refusal is answered for the request rather than for
+            // anything it would have run, in the envelope and under the error code AWS
+            // answers it with (`crate::service::request_quota`). Every other operation of
+            // this service is held to its own quota in the wrapper the generated routing
+            // table serves it behind, which this `@streaming`-output one is not served
+            // through, so the question is asked here.
+            match crate::service::request_quota::refusing_streamed_payload(req) {
+                Some(refusal) => refusal,
+                None => match self.invoke(protocol, req, ctx).await {
+                    Ok(response) => response,
+                    Err(error) => error_response(protocol, &error),
+                },
             },
         );
         tracing::info!(
@@ -313,12 +324,9 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
         // "By default, Lambda invokes your function synchronously (i.e. the
         // InvocationType is RequestResponse)" — the one default the member documents, and
         // the constraint walk above has already held the value to the set this route admits.
-        // What the value names is reported back in a refusal that quotes a quota of the
-        // invocation type; the run itself is the same for every admitted value.
-        let invocation_type = input
-            .invocation_type
-            .clone()
-            .unwrap_or_else(|| INVOCATION_TYPE_REQUEST_RESPONSE.to_string());
+        // The run itself is the same for every admitted value, and the one refusal that quotes
+        // the invocation type reads it off the request before this handler is reached
+        // (`crate::service::request_quota`), so nothing here branches on it.
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
@@ -401,36 +409,20 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
 
         let payload = input.payload.as_deref().unwrap_or_default();
         // "Up to 3,583 bytes of base64-encoded data about the invoking client to pass to
-        // the function in the context object": the handler is given the DECODED document,
-        // and a value carrying no such document — one that is not base64, or whose base64 is
-        // no JSON object — is refused rather than passed on as itself
-        // (`crate::state::invocation_client_context`).
-        let client_context = match input.client_context.as_deref() {
-            None => None,
-            Some(encoded) => match crate::state::client_context_document(encoded) {
-                Some(decoded) => Some(decoded),
-                None => {
-                    return Err(invalid_request_content(
-                        crate::state::INVALID_CLIENT_CONTEXT_MESSAGE.to_string(),
-                    ))
-                }
-            },
-        };
-        // "For synchronous invocations, the maximum payload size is 6 MB" (`Invoke`): a
-        // response-streaming invocation is a synchronous one, and the request half of it
-        // is bounded the same way. The refusal is the one sentence this service states a
-        // payload past its invocation type's cap in — the size submitted, that type, and the
-        // cap — so this entry point words no copy of it
-        // (`crate::service::request_quota::payload_too_large_message`).
-        if payload.len() > MAX_SYNCHRONOUS_PAYLOAD_BYTES {
-            return Err(request_too_large(
-                crate::service::request_quota::payload_too_large_message(
-                    payload.len(),
-                    &invocation_type,
-                    MAX_SYNCHRONOUS_PAYLOAD_BYTES,
-                ),
-            ));
-        }
+        // the function in the context object": the handler is given the DECODED document, a
+        // value carrying no such document — one that is not base64, or whose base64 is no
+        // JSON object — is refused rather than passed on as itself, and a value past the
+        // quota is refused because this route DELIVERS it: every invocation it serves is
+        // synchronous (`crate::state::invocation_client_context`).
+        let client_context = crate::state::invocation_client_context(
+            input.client_context.as_deref(),
+            CLIENT_CONTEXT_IS_DELIVERED,
+        )
+        .map_err(invalid_request_content)?;
+        // The PAYLOAD half is held to the synchronous cap before this handler is reached, on
+        // the request's own body and in the envelope and error code AWS answers that refusal
+        // in (`crate::service::request_quota::refusing_streamed_payload`), so there is no
+        // second check here.
         // "The JSON that you want to provide to your Lambda function as input": a body
         // that is not JSON is refused with the modelled 400 carrying the parse diagnostic
         // (`crate::state::invocation_payload`), and an absent or empty one is the
@@ -459,14 +451,38 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             .cloned()
             .unwrap_or_else(|| record.config.clone());
 
+        // A function that runs on a CAPACITY PROVIDER is invoked through a PUBLISHED version
+        // registered with that provider, on this entry point exactly as on `Invoke`: this
+        // operation binds the same `NoPublishedVersionException`, and the refusal is read in
+        // one place (see [`crate::state::capacity_provider_invocation_refusal`]).
+        if let Some(refusal) = crate::state::capacity_provider_invocation_refusal(
+            record,
+            &executed_version,
+            crate::state::named_qualifier(&input.function_name, input.qualifier.as_deref())
+                .as_deref(),
+        ) {
+            return Err(match refusal {
+                crate::state::CapacityProviderInvocationRefusal::NoPublishedVersion(message) => {
+                    no_published_version(message)
+                }
+                crate::state::CapacityProviderInvocationRefusal::UnpublishedVersion(message) => {
+                    invalid_parameter(message)
+                }
+            });
+        }
+
         // "Tenant isolation mode allows for invocation to be sent to a corresponding
         // execution environment dedicated to a specific tenant ID": a response-streaming
         // invocation is an invocation of the function, so a function configured that way
-        // requires one to name its tenant here exactly as `Invoke` does (see
-        // [`crate::state::untenanted_invocation_refusal`]).
-        if let Some(message) = crate::state::untenanted_invocation_refusal(
+        // requires one to name its tenant here exactly as `Invoke` does — and one configured
+        // for NO tenancy refuses an invocation that names a tenant, because no environment of
+        // it is keyed by one (see [`crate::state::tenancy_invocation_refusal`]). Every
+        // invocation this route serves RUNS the function, whichever invocation type named it,
+        // so each of them enters an execution environment.
+        if let Some(message) = crate::state::tenancy_invocation_refusal(
             resolved_config.tenancy_config.as_ref(),
             input.tenant_id.as_deref(),
+            ENTERS_AN_EXECUTION_ENVIRONMENT,
         ) {
             return Err(invalid_parameter(message));
         }
@@ -478,8 +494,17 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
         // `RecursiveInvocationsDropped` datapoint (`crate::state::recursion`). The metric is
         // published with the store lock released, because it goes into CloudWatch's own
         // store.
-        let chain = crate::state::request_chain(ctx);
-        let stopped = crate::state::guardrail(record, chain.as_deref(), now)
+        //
+        // The chain is the one this invocation RUNS under — the caller's, or the one Lambda
+        // minted for it where the caller named none — so a hop that carries no tracing header
+        // of its own is the first hop of its chain and the invocations the handler then makes
+        // carry that same root onward, exactly as on `Invoke`.
+        let invocation_trace = crate::state::invocation_trace_context(
+            crate::state::supplied_trace_header(ctx).as_deref(),
+            &resolved_config.tracing_mode,
+            now,
+        );
+        let stopped = crate::state::guardrail(record, invocation_trace.chain(), now)
             == crate::state::Guardrail::Stopped;
         let function_name = record.config.name.clone();
         let metered =
@@ -521,12 +546,9 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
             request_id: crate::state::mint_request_id(),
             // The X-Ray trace context this invocation runs with: the chain the caller
             // named, under the rule the function's `TracingConfig` mode gives
-            // (`crate::state::execution::trace_context`).
-            trace: Some(crate::state::invocation_trace_context(
-                crate::state::supplied_trace_header(ctx).as_deref(),
-                &resolved_config.tracing_mode,
-                now,
-            )),
+            // (`crate::state::execution::trace_context`). It is the very context the
+            // guardrail counted this hop against above.
+            trace: Some(invocation_trace.clone()),
             // Which kind of environment serves it is the admission's to decide, below:
             // nothing has been admitted while the store guard is still held.
             initialization_type: crate::state::execution_slot::INITIALIZATION_TYPE_ON_DEMAND,
@@ -905,12 +927,6 @@ const OPERATION_NAME: &str = "InvokeWithResponseStream";
 /// The last segment of this operation's route.
 const RESPONSE_STREAMING_INVOCATIONS: &str = "response-streaming-invocations";
 
-/// The `InvocationType` an invocation that names none is: "RequestResponse (default) –
-/// Invoke the function synchronously" (the member's own documentation). The whole set this
-/// route admits is
-/// [`ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES`](response_stream_shapes::ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES).
-const INVOCATION_TYPE_REQUEST_RESPONSE: &str = "RequestResponse";
-
 /// The `StatusCode` this route answers an admitted invocation with: "For the
 /// `RequestResponse` invocation type, this status code is 200."
 const REQUEST_RESPONSE_STATUS: i32 = 200;
@@ -934,10 +950,21 @@ const RESPONSE_CONTENT_TYPE: &str = "application/json";
 const PAYLOAD_CHUNK_CONTENT_TYPE: &str = "application/octet-stream";
 
 /// "For synchronous invocations, the maximum payload size is 6 MB" (the model's own
-/// `Invoke` documentation), read from the one place this service states that quota
-/// (`crate::service::request_quota`) rather than held as a second copy of the number.
-const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize =
-    crate::service::request_quota::MAX_SYNCHRONOUS_PAYLOAD_BYTES;
+/// `Invoke` documentation). The REQUEST half of a response-streaming invocation is held to
+/// it before this handler is reached, on the request's own body and in the envelope and
+/// error code AWS answers that refusal in (`crate::service::request_quota`), so there is no
+/// second check here and no second copy of the number.
+///
+/// Every invocation this route serves is SYNCHRONOUS — it runs the function and streams
+/// what the handler produced, whichever invocation type named it — so the client context it
+/// carries is both capped and delivered
+/// (`crate::state::invocation_client_context`), and each invocation enters an execution
+/// environment, which is what the tenancy requirement turns on
+/// (`crate::state::tenancy_invocation_refusal`).
+const CLIENT_CONTEXT_IS_DELIVERED: bool = true;
+
+/// See [`CLIENT_CONTEXT_IS_DELIVERED`].
+const ENTERS_AN_EXECUTION_ENVIRONMENT: bool = true;
 
 /// How a request the model's own walk REFUSED is answered: the 400 `ValidationException`
 /// every refusal of a bad request on this service carries, worded by the one renderer this
@@ -972,6 +999,15 @@ fn invalid_parameter(message: String) -> InvokeWithResponseStreamError {
     .into()
 }
 
+/// The modelled 400 for an invocation of a function that has no published version to run.
+fn no_published_version(message: String) -> InvokeWithResponseStreamError {
+    InvokeWithResponseStreamErrorModeled::NoPublishedVersionException(NoPublishedVersionException {
+        r#type: None,
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The modelled 404 for a name and qualifier that name no function or no such version.
 fn not_found(message: String) -> InvokeWithResponseStreamError {
     InvokeWithResponseStreamErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
@@ -984,15 +1020,6 @@ fn not_found(message: String) -> InvokeWithResponseStreamError {
 /// The modelled 409 for an invocation of a function that is not ready to take one.
 fn resource_conflict(message: String) -> InvokeWithResponseStreamError {
     InvokeWithResponseStreamErrorModeled::ResourceConflictException(ResourceConflictException {
-        r#type: None,
-        message: Some(message),
-    })
-    .into()
-}
-
-/// The modelled 413 for a payload past the documented synchronous limit.
-fn request_too_large(message: String) -> InvokeWithResponseStreamError {
-    InvokeWithResponseStreamErrorModeled::RequestTooLargeException(RequestTooLargeException {
         r#type: None,
         message: Some(message),
     })

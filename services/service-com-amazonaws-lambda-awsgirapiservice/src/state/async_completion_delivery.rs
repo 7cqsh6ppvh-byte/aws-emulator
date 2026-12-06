@@ -81,10 +81,10 @@
 //!   is the one configuration whose chain the completion path itself sustains;
 //! * every hop beyond that carries this invocation's own tracing header
 //!   ([`super::execution::AwsAccess`]), so it is a HOP OF THE SAME REQUEST CHAIN and Lambda's
-//!   recursive-loop guardrail counts it: past
-//!   [`super::recursion::MAX_REQUEST_CHAIN_INVOCATIONS`] the chain is stopped for a function
-//!   whose configuration is `Terminate`, which is the value a function carries before anyone
-//!   sets one;
+//!   recursive-loop guardrail counts it: at
+//!   [`super::recursion::MAX_REQUEST_CHAIN_INVOCATIONS`] hops the chain is stopped for a
+//!   function whose configuration is `Terminate`, which is the value a function carries
+//!   before anyone sets one;
 //! * the delivery runs on the attempt's own task, under the permit that bounds how many
 //!   asynchronous deliveries this emulator makes at once
 //!   ([`super::MAX_IN_FLIGHT_DELIVERIES`]), and each function keeps at most

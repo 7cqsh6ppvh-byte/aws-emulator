@@ -227,7 +227,8 @@ pub const ARN_NAMESPACE: &str = "lambda";
 /// function slice the tagging surface reaches them through.
 pub mod capacity_provider;
 pub use capacity_provider::{
-    capacity_provider_arn, capacity_provider_name_message, parse_capacity_provider_name,
+    capacity_provider_arn, capacity_provider_invocation_refusal, capacity_provider_name_message,
+    parse_capacity_provider_name, CapacityProviderInvocationRefusal,
     CAPACITY_PROVIDER_RESOURCE_TYPE,
 };
 
@@ -523,7 +524,10 @@ pub use invocation_payload::unparseable_payload_message;
 /// is re-exported here for the same reason as [`capacity_provider`]: every operation that
 /// takes a client context names it as `crate::state::…`.
 pub mod invocation_client_context;
-pub use invocation_client_context::{client_context_document, INVALID_CLIENT_CONTEXT_MESSAGE};
+pub use invocation_client_context::{
+    client_context_document, invocation_client_context, INVALID_CLIENT_CONTEXT_MESSAGE,
+    MAX_CLIENT_CONTEXT_BYTES,
+};
 
 /// The managed runtime VERSION a function runs on — the ARN it is addressed by, the digest
 /// that ARN carries, the BUILD an execution environment reports initialising on, and the
@@ -2646,8 +2650,9 @@ pub use event_source_mapping::{
     event_source_mapping_transition_reason, event_source_vendor, is_kafka_source, is_shard_source,
     is_stream_source, metrics_config_refusal, mint_event_source_mapping_uuid, names_event_source,
     queue_visibility_refusal, queue_visibility_timeout_seconds, reported_date,
-    scaling_config_sets_no_limit,
-    supports_at_timestamp, supports_starting_position, unsupported_starting_position_message,
+    scaling_config_sets_no_limit, shard_source_only_refusal, supports_at_timestamp,
+    supports_starting_position, unsupported_parameter_for_source_message,
+    unsupported_starting_position_message,
     DEFAULT_BATCHING_WINDOW_SECONDS,
     DEFAULT_BATCH_SIZE_QUEUE, DEFAULT_BATCH_SIZE_STREAM, DEFAULT_PARALLELIZATION_FACTOR,
     DYNAMODB_STREAM_SEGMENT, EVENT_SOURCE_MAPPING_DELETE_DELAY,
@@ -4605,10 +4610,14 @@ mod code_signing;
 /// publisher; see the module's own header.
 mod package_signature;
 pub use package_signature::{verified_package_signature, DeploymentSignature, SignerState};
-/// What a function's TENANT ISOLATION configuration requires of an invocation of it; see the
-/// module's own header.
+/// What a function's TENANT ISOLATION configuration requires of an invocation of it, and
+/// which features it rules out for the function; see the module's own header.
 mod tenant_isolation;
-pub use tenant_isolation::{untenanted_invocation_refusal, ABSENT_TENANT_ID_MESSAGE};
+pub use tenant_isolation::{
+    tenancy_invocation_refusal, tenant_isolated, tenant_isolated_feature_message,
+    tenant_isolated_feature_refusal, ABSENT_TENANT_ID_MESSAGE, FUNCTION_URL_FEATURE,
+    PROVISIONED_CONCURRENCY_FEATURE, SNAP_START_FEATURE, UNEXPECTED_TENANT_ID_MESSAGE,
+};
 /// The LAYER records: a layer, its versions and where each version's archive came from; see
 /// the module's own header.
 mod layer_records;

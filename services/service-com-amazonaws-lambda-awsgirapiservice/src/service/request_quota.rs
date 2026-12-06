@@ -31,7 +31,9 @@
 //! caller chose that type, and changing it (or splitting the payload) is what gets the request
 //! under the cap. So that refusal states what the caller acts on: the size submitted, the
 //! invocation type that imposed the cap, and the cap
-//! ([`payload_too_large_message`]).
+//! ([`payload_too_large_message`]). The RESPONSE-STREAMING invocation carries a payload too,
+//! and is held to the synchronous cap in that same sentence
+//! ([`refusing_streamed_payload`]).
 //!
 //! # What this emulator can and cannot refuse here
 //!
@@ -264,6 +266,41 @@ fn refusing_payload(operation: &str, req: &RtRequest, body_bytes: usize) -> Opti
     )))
 }
 
+/// How the RESPONSE-STREAMING invocation whose payload is past the synchronous cap is
+/// refused.
+///
+/// `InvokeWithResponseStream` is synchronous whatever invocation type names it — it runs the
+/// function and streams what the handler produced — so the request half of it is held to
+/// [`MAX_SYNCHRONOUS_PAYLOAD_BYTES`], the same figure every synchronous invocation is held
+/// to, measured on the request's own body before it is read as an input at all.
+///
+/// The sentence is the ONE every invocation payload is refused in
+/// ([`payload_too_large_message`]): the size submitted, the invocation type the request
+/// named — defaulting to the one an invocation that names none is ("RequestResponse (default)
+/// – Invoke the function synchronously") — and the cap. A header carrying a type this route
+/// does not admit names no invocation type to state, so the request falls through to the
+/// boundary validator, which refuses the value itself.
+///
+/// It is answered in the same envelope and under the same error code as every other size
+/// refusal of this service ([`too_large_response`]).
+pub(crate) fn refusing_streamed_payload(req: &RtRequest) -> Option<RtResponse> {
+    let body_bytes = req.body().bytes().map_or(0, <[u8]>::len);
+    if body_bytes <= MAX_SYNCHRONOUS_PAYLOAD_BYTES {
+        return None;
+    }
+    let invocation_type = match req.headers().get(INVOCATION_TYPE_HEADER) {
+        None => INVOCATION_TYPE_REQUEST_RESPONSE,
+        Some(named) => *crate::ops::ADMITTED_RESPONSE_STREAMING_INVOCATION_TYPES
+            .iter()
+            .find(|known| **known == named)?,
+    };
+    Some(too_large_response(&payload_too_large_message(
+        body_bytes,
+        invocation_type,
+        MAX_SYNCHRONOUS_PAYLOAD_BYTES,
+    )))
+}
+
 /// The refusal itself: this service's JSON error envelope, at the status the error shape
 /// declares.
 fn too_large_response(message: &str) -> RtResponse {
@@ -489,6 +526,106 @@ mod tests {
                 "case {}: expected {expected:?}, got {document}",
                 quota.operation
             );
+        }
+    }
+
+    /// RULE: the response-streaming invocation's request is held to the synchronous payload
+    /// quota, and a request past it is refused in the sentence AWS answers that operation
+    /// with — the measured size, the invocation type the request named and the quota.
+    ///
+    /// The rows span what the rule generalises over: the size (under the quota, exactly it,
+    /// one byte over it, far over it) and the invocation type the request named, including
+    /// the absent header that names the synchronous default and a value this route does not
+    /// admit.
+    #[test]
+    fn a_streamed_payload_is_refused_past_the_synchronous_quota() {
+        // (case, the invocation type the request named, the body size, the sentence)
+        let cases: &[(&str, Option<&str>, usize, Option<String>)] = &[
+            ("no type, a small payload", None, 16, None),
+            (
+                "no type, exactly the quota",
+                None,
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES,
+                None,
+            ),
+            (
+                "no type, one byte over the quota",
+                None,
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
+                Some(format!(
+                    "{} byte payload is too large for the RequestResponse invocation type \
+                     (limit {MAX_SYNCHRONOUS_PAYLOAD_BYTES} bytes)",
+                    MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1
+                )),
+            ),
+            (
+                "RequestResponse, far over the quota",
+                Some("RequestResponse"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 4_096,
+                Some(format!(
+                    "{} byte payload is too large for the RequestResponse invocation type \
+                     (limit {MAX_SYNCHRONOUS_PAYLOAD_BYTES} bytes)",
+                    MAX_SYNCHRONOUS_PAYLOAD_BYTES + 4_096
+                )),
+            ),
+            (
+                "Event, one byte over the quota",
+                Some("Event"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
+                Some(format!(
+                    "{} byte payload is too large for the Event invocation type (limit \
+                     {MAX_SYNCHRONOUS_PAYLOAD_BYTES} bytes)",
+                    MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1
+                )),
+            ),
+            (
+                "DryRun, one byte over the quota",
+                Some("DryRun"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1,
+                Some(format!(
+                    "{} byte payload is too large for the DryRun invocation type (limit \
+                     {MAX_SYNCHRONOUS_PAYLOAD_BYTES} bytes)",
+                    MAX_SYNCHRONOUS_PAYLOAD_BYTES + 1
+                )),
+            ),
+            (
+                "an unmodelled type, far over the quota",
+                Some("NotAType"),
+                MAX_SYNCHRONOUS_PAYLOAD_BYTES * 2,
+                None,
+            ),
+        ];
+        for (case, invocation_type, body_bytes, expected) in cases {
+            let stated = refusing_streamed_payload(&request(*body_bytes, *invocation_type));
+            match (stated, expected) {
+                (None, None) => {}
+                (Some(response), Some(expected)) => {
+                    assert_eq!(
+                        response.status().as_u16(),
+                        REQUEST_TOO_LARGE_STATUS,
+                        "case {case:?}: expected the status the model declares, got {}",
+                        response.status().as_u16()
+                    );
+                    assert_eq!(
+                        response.headers().get("x-amzn-errortype"),
+                        Some(REQUEST_TOO_LARGE),
+                        "case {case:?}: expected the error code AWS answers, got {:?}",
+                        response.headers().get("x-amzn-errortype")
+                    );
+                    let document = decoded(&response);
+                    assert_eq!(
+                        document
+                            .get(MESSAGE_MEMBER)
+                            .and_then(::serde_json::Value::as_str),
+                        Some(expected.as_str()),
+                        "case {case:?}: expected {expected:?}, got {document}"
+                    );
+                }
+                (stated, expected) => panic!(
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    stated.map(|response| response.status().as_u16())
+                ),
+            }
         }
     }
 

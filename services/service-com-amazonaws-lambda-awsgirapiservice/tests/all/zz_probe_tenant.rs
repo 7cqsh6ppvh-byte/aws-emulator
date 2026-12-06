@@ -45,6 +45,10 @@ const FUNCTION: &str = "stream-quoted-value";
 
 /// Create that function and bring it to `Active`, so a refusal below is about the value and
 /// not about the function's state.
+///
+/// It is configured for TENANT ISOLATION, because a tenant is a value only an invocation of
+/// such a function names: the corpus fixture this rule is recorded on
+/// (`invoke-stream-tenant-id-length-bounds-on-isolated-function`) names one too.
 async fn given_function(
     router: &smithy_server_runtime::MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -56,6 +60,7 @@ async fn given_function(
             "Role": ROLE,
             "Runtime": "python3.12",
             "Handler": "lambda_function.lambda_handler",
+            "TenancyConfig": { "TenantIsolationMode": "PER_TENANT" },
             "Code": {
                 "ZipFile": base64::engine::general_purpose::STANDARD.encode(
                     crate::synchronous_invoke_run::package(

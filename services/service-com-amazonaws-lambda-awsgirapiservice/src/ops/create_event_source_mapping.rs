@@ -745,6 +745,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message.to_string()));
         }
 
+        // `TumblingWindowInSeconds` and `ParallelizationFactor` are each "(Kinesis and
+        // DynamoDB Streams only)" — both are properties of reading ONE SHARD — so a mapping
+        // on a source that delivers no shards has neither, and a request stating one for such
+        // a source is refused rather than stored as windowing or concurrency no poller of it
+        // could apply (see [`crate::state::shard_source_only_refusal`]).
+        if let Some(message) = crate::state::shard_source_only_refusal(
+            vendor,
+            input.tumbling_window_in_seconds,
+            input.parallelization_factor,
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // `StartingPosition` is "Required for Amazon Kinesis and Amazon DynamoDB Stream
         // event sources".
         if shard_source && input.starting_position.is_none() {

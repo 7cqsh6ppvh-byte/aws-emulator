@@ -535,6 +535,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
+        // And the two SHARD-ONLY options are held to the source the mapping polls, which no
+        // update changes: `TumblingWindowInSeconds` and `ParallelizationFactor` are each
+        // "(Kinesis and DynamoDB Streams only)", so one stated for a mapping on a source that
+        // delivers no shards changes nothing and is refused exactly as the create's is (see
+        // [`crate::state::shard_source_only_refusal`]).
+        if let Some(message) = crate::state::shard_source_only_refusal(
+            mapped_source
+                .as_deref()
+                .and_then(crate::state::event_source_vendor),
+            input.tumbling_window_in_seconds,
+            input.parallelization_factor,
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
         // A `DestinationConfig` this update states is held to exactly what the create's is,
         // the SLOT it states first: only the on-failure slot configures a mapping —
         // "OnSuccess is not supported in CreateEventSourceMapping or UpdateEventSourceMapping

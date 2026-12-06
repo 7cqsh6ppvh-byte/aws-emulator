@@ -13,7 +13,10 @@
 //!   (`X-Amz-Tenant-Id`, which the runtime reports as `context.tenant_id`) is served only in
 //!   an environment built for that tenant, and an invocation naming none only in an
 //!   environment built for none — so nothing a handler cached in its interpreter for one
-//!   tenant is reachable from another tenant's invocation.
+//!   tenant is reachable from another tenant's invocation. A tenant is named for a function
+//!   configured for tenant isolation, and an invocation of a function configured for no
+//!   tenancy names none, so the rows about tenants and the row about none address one function
+//!   of each kind.
 //! * The ENVIRONMENT VARIABLES an invocation reads are its own: the variables of the
 //!   invocation before it are replaced rather than left behind, including the X-Ray tracing
 //!   header AWS documents as changing with each invocation, and a variable the guest of an
@@ -131,21 +134,36 @@ async fn call(
 /// Create a function whose code is `source` and wait out the provisioning window the create
 /// documents.
 async fn create_function(router: &MultiServiceRouter, name: &str, source: &str) {
+    create_function_with(router, name, source, false).await;
+}
+
+/// The same, configured for TENANT ISOLATION when `isolated`: a tenant is a value only an
+/// invocation of such a function names, because an environment of a function configured for no
+/// tenancy is keyed by no tenant.
+async fn create_function_with(
+    router: &MultiServiceRouter,
+    name: &str,
+    source: &str,
+    isolated: bool,
+) {
+    let mut body = json!({
+        "FunctionName": name,
+        "Role": ROLE,
+        "Runtime": "python3.12",
+        "Handler": HANDLER,
+        "Timeout": 10,
+        "Code": {
+            "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
+        },
+    });
+    if isolated {
+        body["TenancyConfig"] = json!({ "TenantIsolationMode": "PER_TENANT" });
+    }
     let created = call(
         router,
         "POST",
         FUNCTIONS_URI,
-        &serde_json::to_vec(&json!({
-            "FunctionName": name,
-            "Role": ROLE,
-            "Runtime": "python3.12",
-            "Handler": HANDLER,
-            "Timeout": 10,
-            "Code": {
-                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
-            },
-        }))
-        .expect("the create body serializes"),
+        &serde_json::to_vec(&body).expect("the create body serializes"),
         &[],
     )
     .await;
@@ -218,7 +236,12 @@ async fn an_invocation_is_served_only_in_an_environment_of_its_own_tenant() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let name = "probe-environment-tenant";
-    create_function(&router, name, REPORTS_TENANT).await;
+    create_function_with(&router, name, REPORTS_TENANT, true).await;
+    // The invocation naming NO tenant is of a function configured for no tenancy: an
+    // environment of an isolated function is keyed by a tenant, so an invocation of one that
+    // names none is refused rather than served in an environment built for none.
+    let untenanted = "probe-environment-untenanted";
+    create_function_with(&router, untenanted, REPORTS_TENANT, false).await;
 
     let first = invoke(&router, name, &[("x-amz-tenant-id", "tenant-a")]).await;
     assert_eq!(
@@ -248,16 +271,20 @@ async fn an_invocation_is_served_only_in_an_environment_of_its_own_tenant() {
 
     // Another tenant, and no tenant at all: each is served in an environment of its own, and
     // neither is the one that served the invocations above.
-    let cases: &[(&str, Option<&str>)] = &[
-        ("another tenant of the same function", Some("tenant-b")),
-        ("an invocation naming no tenant at all", None),
+    let cases: &[(&str, Option<&str>, &str)] = &[
+        ("another tenant of the same function", Some("tenant-b"), name),
+        (
+            "an invocation naming no tenant at all",
+            None,
+            untenanted,
+        ),
     ];
     let mut elsewhere = vec![tenant_a.clone()];
-    for (case, tenant) in cases {
+    for (case, tenant, function) in cases {
         let headers: Vec<(&str, &str)> = tenant
             .map(|tenant| vec![("x-amz-tenant-id", tenant)])
             .unwrap_or_default();
-        let answered = invoke(&router, name, &headers).await;
+        let answered = invoke(&router, function, &headers).await;
         assert_eq!(
             answered.status,
             200,

@@ -233,6 +233,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing is opened and the URL is published on the emulator's own endpoint, which
         // serves it by path. A create this operation then refuses drops the handle, which
         // closes the port.
+        // WHO may invoke through that address is NOT decided here and is not a property of
+        // the socket: the listener is a second ADDRESS of this emulator rather than a second
+        // emulator, so every request it accepts is forwarded into this emulator's own front
+        // door over the callback handed in here
+        // (`crate::state::function_url_endpoint`). There the stored `AuthType` of the URL the
+        // address names selects which function-URL plane serves it, and the plane for an
+        // `AWS_IAM` URL declares the SigV4 scheme, so the emulator verifies the caller's
+        // signature before the invocation happens — exactly as it does for a request that
+        // arrives at the emulator's own endpoint (`crate::service::function_url`). Nothing
+        // about the credential is therefore conveyed to, or decided by, the socket.
         let has_room = state.lock().make_room_for_a_function_url_endpoint();
         let endpoint = if has_room {
             crate::state::open_function_url_endpoint(
@@ -285,6 +295,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             }
         })?;
+
+        // A TENANT-ISOLATED function has no function URL: "Tenant isolation mode allows for
+        // invocation to be sent to a corresponding execution environment dedicated to a
+        // specific tenant ID", while a function URL is an endpoint whose requests name no
+        // tenant at all — so AWS refuses the create rather than publishing an address no
+        // invocation of this function could be served through
+        // (`crate::state::tenant_isolated_feature_refusal`). It is read off the
+        // configuration the QUALIFIER this URL would belong to is served under, and nothing
+        // is stored for a refused create.
+        if let Some(message) = crate::state::tenant_isolated_feature_refusal(
+            record
+                .config_of(&version)
+                .unwrap_or(&record.config)
+                .tenancy_config
+                .as_ref(),
+            crate::state::FUNCTION_URL_FEATURE,
+        ) {
+            return Err(
+                CreateFunctionUrlConfigErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        r#type: None,
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
 
         // The function URL belongs to the qualifier it was created on, and that
         // qualifier has at most one: "another operation is in progress" is not the only

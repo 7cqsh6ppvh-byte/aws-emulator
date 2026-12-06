@@ -180,7 +180,7 @@ const NAMES_NO_CLASS: &[NamesNoClass] = &[
     // response-streaming invocation of a tenant-isolated function that names no tenant is
     // answered `400 InvalidParameterValueException` with no `Type` member at all). The same
     // refusal on `Invoke` — the sibling invoking operation, which binds the same member and
-    // applies the same requirement (`crate::state::untenanted_invocation_refusal`) — is
+    // applies the same requirement (`crate::state::tenancy_invocation_refusal`) — is
     // recorded WITH the member, which is why this row names the response-streaming operation
     // alone.
     NamesNoClass {

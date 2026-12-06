@@ -495,6 +495,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // SnapStart and TENANT ISOLATION ask for opposite execution environments: SnapStart
+        // serves every invocation from one snapshot of an initialised environment, while
+        // "tenant isolation mode allows for invocation to be sent to a corresponding
+        // execution environment dedicated to a specific tenant ID" — so a request that asks
+        // for both is refused and no function is created
+        // (`crate::state::tenant_isolated_feature_refusal`). The configuration this call
+        // would create is the one the question is asked of, and it is the only chance to ask
+        // it for the tenancy half: "tenant isolation configuration cannot be modified after
+        // function creation" (`TenancyConfig`).
+        if crate::state::applies_snap_start(
+            input
+                .snap_start
+                .as_ref()
+                .and_then(|snap_start| snap_start.apply_on.as_deref()),
+        ) {
+            if let Some(message) = crate::state::tenant_isolated_feature_refusal(
+                input.tenancy_config.as_ref(),
+                crate::state::SNAP_START_FEATURE,
+            ) {
+                return Err(invalid_parameter(message));
+            }
+        }
+
         // AWS's published Lambda quotas "Function timeout: 900 seconds (15 minutes)" and
         // "Function memory allocation: 128 MB to 10,240 MB" are narrower than the model's
         // `Timeout` (1..5400) and `MemorySize` (128..32768) ranges, so the wider bounds the

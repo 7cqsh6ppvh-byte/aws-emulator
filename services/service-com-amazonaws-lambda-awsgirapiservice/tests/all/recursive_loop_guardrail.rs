@@ -19,9 +19,9 @@
 //! along what the rule generalises over: the configuration the function holds (the
 //! documented default, `Terminate` set explicitly, `Allow`), the invocation type each hop
 //! uses (asynchronous, synchronous, the dry run that invokes nothing), how deep the chain is
-//! driven (one hop, exactly the published limit, one past it, far past it), whether the hops
-//! belong to ONE chain or to a fresh chain each, and whether they carry a tracing header at
-//! all.
+//! driven (one hop, one short of the published depth, exactly it, far past it), whether the
+//! hops belong to ONE chain or to a fresh chain each, and whether they carry a tracing header
+//! at all.
 //!
 //! Every name here is written as a literal, taken from the AWS Lambda metric reference
 //! rather than from this crate's constants, so a series published under a name no AWS reader
@@ -321,10 +321,11 @@ struct Row {
     stopped: u32,
 }
 
-/// The rows. The published limit is 16 invocations of one function in one chain, so a chain
-/// of 16 hops is served in full, the 17th is the first one stopped, and a chain driven to 24
-/// — past any plausible threshold — has its last 8 stopped. Every count here is written out
-/// rather than computed from the crate's own constant.
+/// The rows. The published depth is 16: a chain reaching its 16th invocation of one function
+/// is the one Lambda has detected the loop at, so a chain of 15 hops is served in full, the
+/// 16th is the first one stopped, and a chain driven to 24 — past any plausible threshold —
+/// has its last 9 stopped. Every count here is written out rather than computed from the
+/// crate's own constant.
 const ROWS: &[Row] = &[
     Row {
         case: "a single asynchronous hop of a chain",
@@ -336,19 +337,19 @@ const ROWS: &[Row] = &[
         stopped: 0,
     },
     Row {
-        case: "a chain driven to exactly the published limit",
+        case: "a chain driven to one hop short of the published depth",
         configured: None,
         invocation_type: EVENT,
-        hops: 16,
+        hops: 15,
         one_chain: true,
         traced: true,
         stopped: 0,
     },
     Row {
-        case: "a chain driven one hop past the published limit",
+        case: "a chain driven to exactly the published depth",
         configured: None,
         invocation_type: EVENT,
-        hops: 17,
+        hops: 16,
         one_chain: true,
         traced: true,
         stopped: 1,
@@ -360,7 +361,7 @@ const ROWS: &[Row] = &[
         hops: 24,
         one_chain: true,
         traced: true,
-        stopped: 8,
+        stopped: 9,
     },
     Row {
         case: "the same chain of synchronous invocations",
@@ -369,7 +370,7 @@ const ROWS: &[Row] = &[
         hops: 20,
         one_chain: true,
         traced: true,
-        stopped: 4,
+        stopped: 5,
     },
     Row {
         case: "a chain of dry runs, which invoke nothing",
@@ -650,9 +651,9 @@ async fn the_count_is_kept_per_function_within_one_chain() {
         create_active_function(&router, &engine, function, &package_bytes(64)).await;
     }
 
-    // The published limit of invocations of EACH function, in one chain: 32 hops, and no
-    // loop in either.
-    for hop in 1..=16 {
+    // One hop short of the published depth of invocations of EACH function, in one chain: 30
+    // hops, and no loop in either.
+    for hop in 1..=15 {
         for function in ["first", "second"] {
             let answer = invoke(
                 &router,
@@ -693,7 +694,7 @@ async fn the_count_is_kept_per_function_within_one_chain() {
     assert_eq!(
         answer.status,
         STOPPED_STATUS,
-        "case {case:?}: the 17th invocation of first must be stopped, got {} {}",
+        "case {case:?}: the 16th invocation of first must be stopped, got {} {}",
         answer.status,
         String::from_utf8_lossy(&answer.body)
     );
@@ -722,7 +723,7 @@ async fn a_chain_idle_past_the_longest_invocation_is_counted_as_a_new_one() {
     let root = chain(13);
     create_active_function(&router, &engine, function, &package_bytes(64)).await;
 
-    for hop in 1..=16 {
+    for hop in 1..=15 {
         let answer = invoke(
             &router,
             function,
@@ -756,7 +757,7 @@ async fn a_chain_idle_past_the_longest_invocation_is_counted_as_a_new_one() {
         }
     }
 
-    // The 17th invocation of the id would have been stopped inside the window; after it, it
+    // The 16th invocation of the id would have been stopped inside the window; after it, it
     // is the first hop of a new chain.
     let answer = invoke(
         &router,

@@ -448,25 +448,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the function in the context object": the handler is given the DECODED document,
         // which is what `context.client_context` is on the real runtime. A value carrying no
         // such document — one that is not base64, or whose base64 is no JSON object — is
-        // refused rather than passed on as itself
+        // refused rather than passed on as itself, a value past the quota is refused where it
+        // would be DELIVERED, and an asynchronous invocation — whose answer "only includes a
+        // status code" and whose queued event is not this request — is handed none of it
         // (`crate::state::invocation_client_context`).
-        let client_context = match input.client_context.as_deref() {
-            None => None,
-            Some(encoded) => match crate::state::client_context_document(encoded) {
-                Some(decoded) => Some(decoded),
-                None => {
-                    return Err(InvokeErrorModeled::InvalidRequestContentException(
-                        InvalidRequestContentException {
-                            r#type: None,
-                            message: Some(
-                                crate::state::INVALID_CLIENT_CONTEXT_MESSAGE.to_string(),
-                            ),
-                        },
-                    )
-                    .into())
-                }
-            },
-        };
+        let client_context = crate::state::invocation_client_context(
+            input.client_context.as_deref(),
+            invocation_type != INVOCATION_TYPE_EVENT,
+        )
+        .map_err(|message| {
+            InvokeError::from(InvokeErrorModeled::InvalidRequestContentException(
+                InvalidRequestContentException {
+                    r#type: None,
+                    message: Some(message),
+                },
+            ))
+        })?;
         // WHO this invocation is made by, as the runtime reports it to the handler in
         // `context.identity`: the Amazon Cognito identity the CALLER's credential was vended
         // to, resolved off the credential this request was signed with
@@ -628,20 +625,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned()
             .unwrap_or_else(|| record.config.clone());
 
+        // A function that runs on a CAPACITY PROVIDER is invoked through a PUBLISHED version
+        // registered with that provider: its unpublished configuration runs on no compute of
+        // the provider, so an invocation that resolved to the unpublished version is refused
+        // here, before anything is run or metered, in the modelled error AWS answers that
+        // precondition with (see [`crate::state::capacity_provider_invocation_refusal`]).
+        if let Some(refusal) = crate::state::capacity_provider_invocation_refusal(
+            record,
+            &executed_version,
+            crate::state::named_qualifier(&input.function_name, input.qualifier.as_deref())
+                .as_deref(),
+        ) {
+            return Err(match refusal {
+                crate::state::CapacityProviderInvocationRefusal::NoPublishedVersion(message) => {
+                    InvokeErrorModeled::NoPublishedVersionException(NoPublishedVersionException {
+                        r#type: None,
+                        message: Some(message),
+                    })
+                }
+                crate::state::CapacityProviderInvocationRefusal::UnpublishedVersion(message) => {
+                    InvokeErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            r#type: None,
+                            message: Some(message),
+                        },
+                    )
+                }
+            }
+            .into());
+        }
+
         // "Tenant isolation mode allows for invocation to be sent to a corresponding
         // execution environment dedicated to a specific tenant ID": a function configured
         // that way has no un-tenanted environment to run in, so an invocation of it that
         // names no tenant is refused here — before the run, before an environment is chosen
-        // and before the invocation is metered — rather than served with no tenant context.
+        // and before the invocation is metered — rather than served with no tenant context,
+        // and an invocation that names a tenant of a function configured for NO tenancy names
+        // a tenant no environment of it is keyed by, so it is refused as well.
         // The requirement is the FUNCTION's and conditional on its stored configuration,
         // which no input constraint can state, so Lambda words the refusal itself, in its own
         // text for this error class, carried by the modelled 400 AWS answers it with (see
-        // [`crate::state::untenanted_invocation_refusal`]). The DRY RUN
-        // returns below this point deliberately: it "validate[s] parameter values", and this
-        // is one of them.
-        if let Some(message) = crate::state::untenanted_invocation_refusal(
+        // [`crate::state::tenancy_invocation_refusal`]). The DRY RUN enters NO execution
+        // environment — it "validate[s] parameter values and verif[ies] that the user or role
+        // has permission to invoke the function" and runs nothing — so no tenant has to be
+        // named for one; it is still held to the surplus-tenant half, which is a statement
+        // about the value the request carried, and the dry run validates exactly those.
+        if let Some(message) = crate::state::tenancy_invocation_refusal(
             resolved_config.tenancy_config.as_ref(),
             input.tenant_id.as_deref(),
+            invocation_type != INVOCATION_TYPE_DRY_RUN,
         ) {
             return Err(InvokeErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
@@ -687,8 +719,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The DRY RUN returns above this point deliberately: it "validate[s] parameter
         // values and verif[ies] that the user or role has permission to invoke the
         // function" and invokes nothing, so it is no hop of any chain.
-        let chain = crate::state::request_chain(ctx);
-        let stopped = crate::state::guardrail(record, chain.as_deref(), now)
+        //
+        // The chain this invocation belongs to is the one it RUNS under: the chain its caller
+        // named, or the one Lambda minted for it where the caller named none — "every
+        // invocation has one", and the invocations the handler then makes carry that same
+        // root onward (`crate::state::execution::trace_context`). So the hop a client makes
+        // with no tracing header of its own is counted as the FIRST hop of the chain Lambda
+        // minted for it, and the depth the guardrail counts is the depth of the whole chain
+        // rather than of the part of it a caller happened to name.
+        let invocation_trace = crate::state::invocation_trace_context(
+            supplied_trace.as_deref(),
+            &resolved_config.tracing_mode,
+            now,
+        );
+        let stopped = crate::state::guardrail(record, invocation_trace.chain(), now)
             == crate::state::Guardrail::Stopped;
         let function_name = record.config.name.clone();
         // An invocation the guardrail did not stop is one Lambda ADMITS to the function, and
@@ -803,15 +847,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // its CALLER named, read off this request's own tracing header, under
                     // the rule the function's `TracingConfig` mode gives, linking back to
                     // the chains of the records it was handed
-                    // (`crate::state::execution::trace_context`).
-                    trace: Some(
-                        crate::state::invocation_trace_context(
-                            supplied_trace.as_deref(),
-                            &resolved_config.tracing_mode,
-                            now,
-                        )
-                        .linking_to(supplied_links.clone()),
-                    ),
+                    // (`crate::state::execution::trace_context`). It is the very context the
+                    // guardrail counted this hop against above, so the chain this delivery
+                    // runs under is the one its own depth was read off.
+                    trace: Some(invocation_trace.clone().linking_to(supplied_links.clone())),
                     // A queued event is delivered off the response path, so no execution
                     // environment has been chosen for it at this point and none of the
                     // qualifier's provisioned ones is holding it: the delivery runs on an
@@ -1019,15 +1058,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the handler in `_X_AMZN_TRACE_ID`: the chain this caller named, continued or
             // started under the rule the function's `TracingConfig` mode gives, linking back
             // to the chains of the records it was handed
-            // (`crate::state::execution::trace_context`).
-            trace: Some(
-                crate::state::invocation_trace_context(
-                    supplied_trace.as_deref(),
-                    &resolved_config.tracing_mode,
-                    now,
-                )
-                .linking_to(supplied_links.clone()),
-            ),
+            // (`crate::state::execution::trace_context`). It is the very context the
+            // guardrail counted this hop against above, so the chain the handler's own
+            // invocations carry onward is the one this hop's depth was read off.
+            trace: Some(invocation_trace.clone().linking_to(supplied_links.clone())),
             initialization_type: admitted.initialization_type,
             // The AWS SDK this runtime supplies the handler reaches the rest of this
             // emulator through the callback the framework handed THIS request, signing

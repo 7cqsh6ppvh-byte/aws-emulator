@@ -9,14 +9,18 @@
 //! `@required`, "Tenant isolation mode allows for invocation to be sent to a corresponding
 //! execution environment dedicated to a specific tenant ID") — so a function configured that
 //! way has no un-tenanted execution environment to be invoked in, and an invocation of it
-//! that names no `TenantId` is refused: nothing runs, and no version is reported as having
-//! executed. The requirement is CONDITIONAL on the function's stored configuration, which no
+//! that ENTERS one while naming no `TenantId` is refused: nothing runs, and no version is
+//! reported as having executed. The requirement is CONDITIONAL on the function's stored
+//! configuration, which no
 //! constraint of an input shape can express, so Lambda words the refusal itself, carried by
 //! the modelled `InvalidParameterValueException` (HTTP 400) — and the sentence it words it in
 //! is Lambda's OWN text for this error class ([`ABSENT_TENANT_ID_MESSAGE`] below), fixed
 //! text with no variable part, the same whatever the call left the tenant out of. An
-//! invocation that names a tenant is served, and a function configured for no tenancy at all
-//! is invoked with or without one exactly as before.
+//! invocation that names a tenant is served; a DRY RUN, which "validate[s] parameter values"
+//! and runs nothing, enters no execution environment and so needs no tenant named for it; and
+//! an invocation that names a tenant of a function configured for NO tenancy names a tenant no
+//! environment of it is keyed by, which is refused in the same error class with the sentence
+//! for that direction ([`UNEXPECTED_TENANT_ID_MESSAGE`]).
 //!
 //! The rows differ along what the rule generalises over: whether the function carries the
 //! configuration, whether the call names a tenant and what form that tenant id takes (a
@@ -80,6 +84,16 @@ const DRY_RUN: &str = "DryRun";
 /// with no variable part, so every refused row below is pinned to this one string.
 const ABSENT_TENANT_ID_MESSAGE: &str = "The invoked function is enabled with tenancy \
      configuration. Add a valid tenant ID in your request and try again.";
+
+/// The sentence the OTHER direction of the same requirement carries: a tenant named for a
+/// function configured for no tenancy. Fixed text as well, so every row refused on that side
+/// is pinned to this one string.
+const UNEXPECTED_TENANT_ID_MESSAGE: &str = "The invoked function is not enabled with tenancy \
+     configuration. Remove the tenant ID from your request and try again.";
+
+/// The status a dry run answers: "For the `DryRun` invocation type, this status code is 204"
+/// (`InvocationResponse$StatusCode`).
+const DRY_RUN_STATUS: u16 = 204;
 
 /// The `message` of a wire error, under either casing the JSON envelopes use.
 fn message(answer: &Answer) -> String {
@@ -222,13 +236,15 @@ fn rows() -> Vec<Row> {
             refused: true,
         },
         Row {
-            // A dry run "validate[s] parameter values", and this is one of them.
+            // A dry run "validate[s] parameter values" and runs nothing, so it enters no
+            // execution environment: there is no environment to choose for it, and no tenant
+            // has to be named for one.
             case: "an isolated function dry-run with no tenant",
             call: Call::Invoke,
             isolated: true,
             tenant: None,
             invocation_type: Some(DRY_RUN),
-            refused: true,
+            refused: false,
         },
         Row {
             case: "an isolated function invoked for no tenant on the streaming path",
@@ -247,12 +263,14 @@ fn rows() -> Vec<Row> {
             refused: false,
         },
         Row {
+            // The other direction of the same requirement: an environment of this function is
+            // keyed by no tenant, so a call naming one names an environment it has none of.
             case: "a function configured for no tenancy, invoked with a tenant anyway",
             call: Call::Invoke,
             isolated: false,
             tenant: Some("tenant-a"),
             invocation_type: None,
-            refused: false,
+            refused: true,
         },
     ]
 }
@@ -300,10 +318,17 @@ async fn an_invocation_of_a_tenant_isolated_function_has_to_name_its_tenant() {
                 "case {case:?}: expected {INVALID_PARAMETER}, got {}",
                 answer.error_code()
             );
+            // The sentence is the one for the DIRECTION this row broke: the isolated
+            // function's rows name no tenant, the others name one it has no environment for.
+            let expected = if row.isolated {
+                ABSENT_TENANT_ID_MESSAGE
+            } else {
+                UNEXPECTED_TENANT_ID_MESSAGE
+            };
             assert_eq!(
                 message(&answer),
-                ABSENT_TENANT_ID_MESSAGE,
-                "case {case:?}: expected {ABSENT_TENANT_ID_MESSAGE:?}, got {:?}",
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
                 message(&answer)
             );
             // Nothing executed: a refused invocation reports no version as having run.
@@ -316,14 +341,25 @@ async fn an_invocation_of_a_tenant_isolated_function_has_to_name_its_tenant() {
             continue;
         }
 
+        // A DRY RUN runs nothing and answers the documented status for it with no payload;
+        // every other served row runs the handler and answers what it returned.
+        let dry_run = row.invocation_type == Some(DRY_RUN);
+        let expected_status = if dry_run { DRY_RUN_STATUS } else { 200 };
         assert_eq!(
             answer.status,
-            200,
-            "case {case:?}: expected HTTP 200, got {} {}",
+            expected_status,
+            "case {case:?}: expected HTTP {expected_status}, got {} {}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
         let body = String::from_utf8_lossy(&answer.body).to_string();
+        if dry_run {
+            assert!(
+                body.is_empty(),
+                "case {case:?}: a dry run runs nothing, so it answers no payload, got {body:?}"
+            );
+            continue;
+        }
         assert!(
             body.contains("\"ran\""),
             "case {case:?}: expected the handler's own answer, got {body:?}"
