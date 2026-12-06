@@ -362,7 +362,7 @@ fn rows() -> Vec<Row> {
             value: Some(5.0),
             unit: "None",
             adjustable: true,
-            description: None,
+            description: Some("The maximum number of IAM roles associated with a DB cluster"),
             period: Some((1, "HOUR")),
             metric: Some(resource_count("RDS", "DBClusterRoles")),
         },
@@ -385,8 +385,10 @@ fn rows() -> Vec<Row> {
             unit: "None",
             adjustable: false,
             description: Some(
-                "The maximum number of requests to an Aurora Serverless v1 DB cluster that \
-                 use the same secret and can be processed at the same time.",
+                "The maximum number of Data API requests to an Aurora Serverless v1 DB \
+                 cluster that use the same secret and can be processed at the same time. \
+                 Additional requests are queued and processed as in-process requests \
+                 complete.",
             ),
             period: None,
             metric: None,
@@ -451,7 +453,10 @@ fn rows() -> Vec<Row> {
             value: Some(100.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some(
+                "The maximum number of AWS accounts that you can authorize to restore a \
+                 snapshot, per KMS key.",
+            ),
             period: None,
             metric: None,
         },
@@ -464,7 +469,7 @@ fn rows() -> Vec<Row> {
             value: Some(10.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some("The maximum number of tags you can assign to an Amazon S3 object"),
             period: None,
             metric: None,
         },
@@ -486,7 +491,10 @@ fn rows() -> Vec<Row> {
             value: Some(5.0),
             unit: "Gigabytes",
             adjustable: false,
-            description: None,
+            description: Some(
+                " The maximum size (in GB) of an Amazon S3 object part in a Multipart upload \
+                 using the API",
+            ),
             period: None,
             metric: None,
         },
@@ -497,7 +505,7 @@ fn rows() -> Vec<Row> {
             value: Some(20.0),
             unit: "None",
             adjustable: false,
-            description: None,
+            description: Some("Maximum Regions per Multi-Region Access Point."),
             period: None,
             metric: None,
         },
@@ -507,8 +515,8 @@ fn rows() -> Vec<Row> {
             quota_name: "Multi-Region Access Points",
             value: Some(100.0),
             unit: "None",
-            adjustable: true,
-            description: None,
+            adjustable: false,
+            description: Some("Multi-Region Access Points per Account."),
             period: None,
             metric: None,
         },

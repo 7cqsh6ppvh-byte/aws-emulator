@@ -7,9 +7,11 @@ use super::*;
 /// The sentence this service publishes for a plane of the ACCOUNT: what the plane counts,
 /// for the account in the Region the catalog is read in.
 ///
-/// SOURCE: the recorded default-quota listing of `redshift`, whose subnet-group plane reads
-/// `The maximum number of subnet groups for this account in the current AWS Region.` One
-/// builder fills the form so two planes of the account cannot drift apart.
+/// SOURCE: the recorded default-quota listing of `redshift`, which states exactly this
+/// sentence around each plane's own counted phrase for the subnet-group plane (`The maximum
+/// number of subnet groups for this account in the current AWS Region.`), the security-group
+/// plane and the parameter-group plane. One builder fills the form so two planes of the
+/// account cannot drift apart.
 fn account_region_sentence(counted: &str) -> String {
     format!("The maximum number of {counted} for this account in the current AWS Region.")
 }
@@ -26,16 +28,20 @@ fn account_region_sentence(counted: &str) -> String {
 /// that listing reports, so those rows are left to the default-quota-set gap rather
 /// than published under a guessed binding (see [`super::descriptive_quota_code`]).
 ///
-/// That listing does state six further quotas of this service: the RA3 node plane of a
+/// That listing does state ten further quotas of this service: the RA3 node plane of a
 /// cluster (`L-93AC8AE6`, published as adjustable, with the sentence it states for it), the
-/// CONCURRENCY level the account's user-defined manual WLM queues share (`L-24D7B305`,
-/// published as the concurrency level of the queues manual workload management defines), the
-/// SUBNET-GROUP plane of the account (`L-BE12F428`, at the limit and with the sentence it
-/// states for it), its RESERVED NODES (`L-58C8C0E8`), its EVENT SUBSCRIPTIONS
-/// (`L-2B30DCFE`) and the snapshot-sharing plane of one AWS KMS key (`L-7097B286`, published
-/// as NOT adjustable), so those are published here under those codes. A sentence that
-/// listing does not state is worded through [`account_region_sentence`], the form it states
-/// for this service's planes of the account, rather than cited.
+/// query SLOTS the account's user-defined manual WLM queues share (`L-24D7B305`, with the
+/// sentence it states for it), the SUBNET-GROUP plane of the account (`L-BE12F428`, at the
+/// limit and with the sentence it states for it), its RESERVED NODES (`L-58C8C0E8`), its
+/// EVENT SUBSCRIPTIONS (`L-2B30DCFE`), its SECURITY GROUPS (`L-890444C0`, published as
+/// adjustable), its PARAMETER GROUPS (`L-A3830BB3`), the SUBNETS one subnet group may hold
+/// (`L-6C6B6042`), the CONNECTIONS a cluster of RA3 nodes may carry (`L-7CB1CC00`, published
+/// as NOT adjustable) and the snapshot-sharing plane of one KMS key (`L-7097B286`, published
+/// as NOT adjustable and with the sentence it states for it), so those are published here
+/// under those codes. The sentence of a plane of the ACCOUNT is published through
+/// [`account_region_sentence`], the form that listing states for those planes; a sentence it
+/// does not state at all is worded around the plane's own counted phrase and marked where the
+/// row is built.
 pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
     vec![
         // The STORED-PROCEDURE plane of a database, which the recorded listing publishes
@@ -46,10 +52,10 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
             .code("L-21B48DE6")
             .fixed()
             .describe("The maximum number of stored procedures."),
-        // The CONCURRENCY level the account's user-defined manual WLM queues share — the
-        // query slots they may run together — published under the code and at the limit the
-        // recorded listing states for it, and as not adjustable: the slot count is a
-        // property of workload management rather than an account allowance.
+        // The query SLOTS the account's user-defined manual WLM queues share — the queries
+        // they may run together — published under the code, at the limit and with the
+        // sentence the recorded listing states for it, and as not adjustable: the slot count
+        // is a property of workload management rather than an account allowance.
         quota(
             "Concurrency level (query slots) for all user-defined manual WLM queues",
             50.0,
@@ -57,8 +63,8 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
         .code("L-24D7B305")
         .fixed()
         .describe(
-            "The maximum concurrency level (query slots) for all user-defined queues \
-             defined by manual workload management.",
+            "The maximum query slots for all user-defined queues defined by manual workload \
+             management.",
         ),
         // The EVENT-SUBSCRIPTION plane of the account, published under the code and at the
         // limit the recorded listing states for it, in the voice this service words a plane
@@ -72,9 +78,14 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
         quota("Reserved nodes", 200.0)
             .code("L-58C8C0E8")
             .describe(&account_region_sentence("reserved nodes")),
-        // The snapshot-sharing plane of ONE AWS KMS key, the companion of the per-snapshot
-        // plane below: published under the code and at the limit the recorded listing states
-        // for it, and as not adjustable, with the sentence that plane's own wording gives.
+        // The SUBNET plane of ONE subnet group, published under the code, at the limit and
+        // with the sentence the recorded listing states for it.
+        quota("Subnets in a subnet group", 20.0)
+            .code("L-6C6B6042")
+            .describe("The maximum number of subnets for a subnet group."),
+        // The snapshot-sharing plane of ONE KMS key, the companion of the per-snapshot
+        // plane below: published under the code, at the limit and with the sentence the
+        // recorded listing states for it, and as not adjustable.
         quota(
             "AWS accounts that you can authorize to restore a snapshot per AWS KMS key",
             100.0,
@@ -83,8 +94,24 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
         .fixed()
         .describe(
             "The maximum number of AWS accounts that you can authorize to restore a \
-             snapshot, per AWS KMS key.",
+             snapshot, per KMS key.",
         ),
+        // The CONNECTIONS a cluster of RA3 nodes may carry, published under the code, at the
+        // limit and with the adjustability the recorded listing states for it: a hard limit
+        // of the node type rather than an account allowance. The sentence AWS publishes for
+        // the plane is not among the data available here, so the row words it around the
+        // plane's own counted phrase, as this service's cluster planes above are worded, and
+        // it is replaced the moment the published one can be sourced.
+        quota("Maximum number of connections for RA3 nodes", 2000.0)
+            .code("L-7CB1CC00")
+            .fixed()
+            .describe("The maximum number of connections for RA3 nodes."),
+        // The SECURITY-GROUP plane of the account, published under the code, at the limit,
+        // with the adjustability and with the sentence the recorded listing states for it —
+        // the form it states for this service's planes of the account.
+        quota("Security groups", 20.0)
+            .code("L-890444C0")
+            .describe(&account_region_sentence("security groups")),
         // The schema plane of a database, which AWS publishes as not adjustable.
         quota("Schemas in each database per cluster", 9900.0)
             .code("L-4E1FE923")
@@ -138,6 +165,13 @@ pub(in crate::state) fn redshift_quotas() -> Vec<QuotaRow> {
         quota("RA3 nodes in a cluster", 128.0)
             .code("L-93AC8AE6")
             .describe("The maximum number of RA3 nodes that you can allocate to a cluster."),
+        // The PARAMETER-GROUP plane of the account, published under the code, at the limit,
+        // with the adjustability — a hard limit — and with the sentence the recorded listing
+        // states for it, which is the form it states for this service's planes of the account.
+        quota("Parameter groups", 20.0)
+            .code("L-A3830BB3")
+            .fixed()
+            .describe(&account_region_sentence("parameter groups")),
         // The two TABLE planes of a cluster node type, and the node plane of a
         // cluster: AWS publishes all three as NOT adjustable, so no increase can be
         // asked for them.

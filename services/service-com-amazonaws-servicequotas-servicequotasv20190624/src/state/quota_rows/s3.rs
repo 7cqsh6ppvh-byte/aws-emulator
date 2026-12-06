@@ -15,19 +15,21 @@ use super::*;
 /// left to the default-quota-set gap rather than published under a guessed binding
 /// (see [`super::descriptive_quota_code`]).
 ///
-/// That listing does state six further quotas of this service: the PART plane of one
+/// That listing does state eight further quotas of this service: the PART plane of one
 /// multipart upload (`L-DEBF781C`, with the sentence it states for it and as NOT
 /// adjustable), the MINIMUM and the MAXIMUM size a part of such an upload may have
-/// (`L-CD1053C4`, published in megabytes and with the sentence that names the one part the
-/// minimum does not hold for, and `L-2A85EAC1`, published in gigabytes), the TAG plane of
-/// one OBJECT (`L-6AF88990`) and the MULTI-REGION ACCESS POINT planes of the account and of
-/// one such access point (`L-881EA1F4` and `L-2431D3AF`), so those are published here under
-/// those codes. A sentence that listing does not state is worded in this service's own voice
-/// rather than cited, and the part-size and tag planes are published as NOT adjustable: each
-/// is a property of the multipart-upload and tagging APIs rather than an account allowance.
-/// The tag plane of a RESOURCE the object-tag binding displaced is carried by `L-3E24E5F9`,
-/// a code that listing states in this catalog whose own quota no source available here names
-/// (see the module header).
+/// (`L-CD1053C4`, published in megabytes, and `L-2A85EAC1`, published in gigabytes, each
+/// with the sentence it states for the plane), the TAG plane of one OBJECT (`L-6AF88990`,
+/// with that sentence too) and of one BUCKET (`L-55BA2C6C`, at the limit it states and as
+/// NOT adjustable), the MULTI-REGION ACCESS POINT planes of the account and of one such
+/// access point (`L-881EA1F4`, published as NOT adjustable, and `L-2431D3AF`, each with the
+/// sentence it states) and the EVENT-NOTIFICATION plane of one bucket (`L-3E24E5F9`, with
+/// the sentence it states for it), so those are published here under those codes. A
+/// sentence that listing does not state is worded in this service's own voice rather than
+/// cited, and the part-size and tag planes are published as NOT adjustable: each is a
+/// property of the multipart-upload and tagging APIs rather than an account allowance. The
+/// tag plane of a RESOURCE the object-tag binding displaced is left with no code of its own,
+/// so this catalog publishes no row for it (see the module header).
 pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
     vec![
         // The lifecycle-rule plane of a bucket, which AWS publishes as fixed: its
@@ -57,27 +59,26 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
                  across all replication rules.",
             ),
         // The REGION plane of one Multi-Region Access Point, published under the code, at
-        // the limit and with the adjustability the recorded listing states for it: the
-        // Regions a single access point may span, which the service publishes as fixed. Its
-        // sentence is not among the data available here, so it is worded in the voice this
-        // service words a counted plane with rather than cited.
+        // the limit, with the sentence and the adjustability the recorded listing states for
+        // it: the Regions a single access point may span, which the service publishes as
+        // fixed.
         quota("Multi-Region Access Point Regions", 20.0)
             .code("L-2431D3AF")
             .fixed()
-            .describe(
-                "The number of Regions that you can include in an Amazon S3 Multi-Region \
-                 Access Point",
-            ),
+            .describe("Maximum Regions per Multi-Region Access Point."),
         // The MAXIMUM size a part of a multipart upload may have, the companion of the
-        // minimum below: published under the code the recorded listing states for it, in
-        // the gigabytes a part is measured in and as not adjustable — a property of the
-        // multipart-upload API rather than an account allowance.
+        // minimum below: published under the code, in the gigabytes a part is measured in,
+        // with the sentence the recorded listing states for the plane and as not adjustable
+        // — a property of the multipart-upload API rather than an account allowance. That
+        // sentence OPENS WITH A SPACE, which is how this service publishes it: the space is
+        // verbatim and must not be tidied away.
         quota("Maximum part size", 5.0)
             .code("L-2A85EAC1")
             .unit("Gigabytes")
             .fixed()
             .describe(
-                "The maximum size (in GB) of a part in an Amazon S3 Multipart upload",
+                " The maximum size (in GB) of an Amazon S3 object part in a Multipart upload \
+                 using the API",
             ),
         // A quota published as a RATE of data moved rather than as a count, so it
         // carries the one-second window AWS publishes it over.
@@ -89,22 +90,29 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
                 "The maximum Replication Time Control transfer rate that you can replicate \
                  from the source region in this account.",
             ),
-        // The quota this code publishes is one no source available here names, so the row
-        // carries the plane the object-tag binding below displaced: the tag plane of one
-        // resource. It is not a claim that AWS publishes that plane under this code — see
-        // the module header — and it is replaced the moment this code's own quota can be
-        // sourced.
-        quota("Tags per resource", 50.0)
+        // The EVENT-NOTIFICATION plane of ONE bucket, published under the code, at the limit,
+        // with the sentence and the adjustability the recorded listing states for it: how
+        // many notification configurations a single bucket may carry is a property of the
+        // service rather than an account allowance. The tag plane of a RESOURCE this catalog
+        // had published here is left with no code of its own by that binding, so no row
+        // carries it (see the module header).
+        quota("Event notifications", 100.0)
             .code("L-3E24E5F9")
             .fixed()
-            .describe("The number of tags that you can add to an Amazon S3 resource"),
-        // The TAG plane of one OBJECT, published under the code and at the limit the
-        // recorded listing states for it, and as not adjustable. The tag plane of a
-        // resource this catalog had served here is carried by `L-3E24E5F9` above.
+            .describe("The maximum number of event notifications per Amazon S3 bucket"),
+        // The TAG plane of one BUCKET, the companion of the object plane below: published
+        // under the code, at the limit, in the unit, with the adjustability and with the
+        // sentence the recorded listing states for it.
+        quota("Bucket tags", 50.0)
+            .code("L-55BA2C6C")
+            .fixed()
+            .describe("The maximum number of tags you can assign to an Amazon S3 bucket"),
+        // The TAG plane of one OBJECT, published under the code, at the limit and with the
+        // sentence the recorded listing states for it, and as not adjustable.
         quota("Object tags", 10.0)
             .code("L-6AF88990")
             .fixed()
-            .describe("The number of tags that you can add to an Amazon S3 object"),
+            .describe("The maximum number of tags you can assign to an Amazon S3 object"),
         // The POLICY-size plane of a bucket, measured in kilobytes and published as NOT
         // adjustable: how large a bucket policy document may be is a property of the
         // service. The recorded listing publishes its sentence with the kilobytes named
@@ -124,16 +132,14 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The number of Amazon S3 directory buckets that you can create in an account",
             ),
-        // The MULTI-REGION ACCESS POINT plane of the account, published under the code and
-        // at the limit the recorded listing states for it: the access points of that kind
-        // that may be created in an account, worded the way the access-point plane below
-        // is.
+        // The MULTI-REGION ACCESS POINT plane of the account, published under the code, at
+        // the limit, with the sentence and the adjustability the recorded listing states for
+        // it: the access points of that kind an account may hold, which the service
+        // publishes as a hard limit.
         quota("Multi-Region Access Points", 100.0)
             .code("L-881EA1F4")
-            .describe(
-                "The number of Amazon S3 Multi-Region Access Points that you can create in \
-                 an account",
-            ),
+            .fixed()
+            .describe("Multi-Region Access Points per Account."),
         // A plane measured in the SIZE of one object rather than in a count of them,
         // and a HARD limit of the service: AWS publishes it as not adjustable, so no
         // increase can be asked for it.
@@ -164,18 +170,19 @@ pub(in crate::state) fn s3_quotas() -> Vec<QuotaRow> {
                 "The maximum number of rules you can specify in an Amazon S3 Replication \
                  configuration",
             ),
-        // The MINIMUM size a part of a multipart upload may have, published under the code
-        // the recorded listing states for it, in the megabytes it states, as not adjustable
-        // and with the sentence it states for the plane — which names the one part the
-        // minimum does not hold for.
+        // The MINIMUM size a part of a multipart upload may have, published under the code,
+        // in the megabytes and with the sentence the recorded listing states for the plane,
+        // and as not adjustable. That sentence's closing clause — the one part the minimum
+        // does not hold for — is not among the data available here, so the row keeps the
+        // clause it has carried for it and it is replaced the moment the published one can be
+        // sourced (see the module header).
         quota("Minimum part size", 5.0)
             .code("L-CD1053C4")
             .unit("Megabytes")
             .fixed()
             .describe(
-                "The minimum size (in MB) of a part in an Amazon S3 Multipart upload, \
-                 except for the last part. The last part uploaded can be less than the \
-                 stated minimum",
+                "The minimum size (in MB) of an Amazon S3 object part in a Multipart upload \
+                 using the API. The last part uploaded can be less than the stated minimum",
             ),
         quota("General purpose buckets", 10_000.0)
             .code("L-DC2B2D3D")

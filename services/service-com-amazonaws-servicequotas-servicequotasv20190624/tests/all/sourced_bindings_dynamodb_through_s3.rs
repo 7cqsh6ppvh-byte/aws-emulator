@@ -82,8 +82,6 @@ struct Row {
 /// members of such a row and asserts nothing about its wording.
 const WORDING_NOT_SOURCED: &[(&str, &str)] = &[
     ("ebs", "L-94D7AB7D"),
-    ("redshift", "L-24D7B305"),
-    ("s3", "L-6AF88990"),
     ("s3", "L-CD1053C4"),
 ];
 
@@ -491,8 +489,10 @@ const ROWS: &[Row] = &[
         value: 500.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum number of requests to an Aurora Serverless v1 DB cluster \
-                      that use the same secret and can be processed at the same time.",
+        description: "The maximum number of Data API requests to an Aurora Serverless v1 DB \
+                      cluster that use the same secret and can be processed at the same \
+                      time. Additional requests are queued and processed as in-process \
+                      requests complete.",
         period: None,
         metric: None,
     },
@@ -529,8 +529,8 @@ const ROWS: &[Row] = &[
         value: 50.0,
         unit: "None",
         adjustable: false,
-        description: "The maximum concurrency level (query slots) for all user-defined \
-                      queues defined by manual workload management.",
+        description: "The maximum query slots for all user-defined queues defined by manual \
+                      workload management.",
         period: None,
         metric: None,
     },
@@ -651,8 +651,8 @@ const ROWS: &[Row] = &[
         value: 5.0,
         unit: "Megabytes",
         adjustable: false,
-        description: "The minimum size (in MB) of a part in an Amazon S3 Multipart upload, \
-                      except for the last part. The last part uploaded can be less than the \
+        description: "The minimum size (in MB) of an Amazon S3 object part in a Multipart \
+                      upload using the API. The last part uploaded can be less than the \
                       stated minimum",
         period: None,
         metric: None,
@@ -664,7 +664,7 @@ const ROWS: &[Row] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "The number of tags that you can add to an Amazon S3 object",
+        description: "The maximum number of tags you can assign to an Amazon S3 object",
         period: None,
         metric: None,
     },

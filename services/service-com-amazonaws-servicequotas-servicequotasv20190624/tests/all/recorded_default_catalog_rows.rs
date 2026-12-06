@@ -1321,9 +1321,9 @@ const ROWS: &[Row] = &[
         metric: Metric::None,
         context: None,
     },
-    // The agent planes of the account: the tool executions it may run at once, which AWS
-    // publishes as a hard limit, and the connectors it may have installed. The sentence AWS
-    // publishes for either is one this catalog cannot cite.
+    // The agent planes of the account: the tool executions it may run at once, the
+    // connectors it may have installed and the artifacts one user may store, each a HARD
+    // limit and each with the sentence AWS publishes under its own code.
     Row {
         service_code: "quicksight",
         service_name: "Amazon QuickSight",
@@ -1332,7 +1332,8 @@ const ROWS: &[Row] = &[
         value: 20.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "The maximum number of tool executions that can run concurrently within a \
+                      conversation.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1344,8 +1345,8 @@ const ROWS: &[Row] = &[
         quota_name: "Maximum installed connectors",
         value: 100.0,
         unit: "None",
-        adjustable: true,
-        description: "",
+        adjustable: false,
+        description: "The maximum number of connectors (A2A and MCP) a user can have installed.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -1358,6 +1359,36 @@ const ROWS: &[Row] = &[
         quota_name: "Maximum total artifact storage per user",
         value: 51_200.0,
         unit: "Megabytes",
+        adjustable: false,
+        description: "The maximum total size in megabytes (MBs) of all artifacts stored in a \
+                      user's personal space.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    // The data capacity ONE INDEX may hold, measured in megabytes and published as a hard
+    // limit, and the credentials of the account's automation: two planes this service
+    // publishes no sentence for, so neither row publishes one.
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-2EDD261C",
+        quota_name: "Maximum total data capacity of an index",
+        value: 60_000.0,
+        unit: "Megabytes",
+        adjustable: false,
+        description: "",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-29203CBA",
+        quota_name: "Amazon Quick Automate Maximum Credentials",
+        value: 200.0,
+        unit: "None",
         adjustable: true,
         description: "",
         period: None,
