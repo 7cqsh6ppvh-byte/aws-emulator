@@ -438,14 +438,14 @@ struct IdRow {
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
 /// `Id` it cannot resolve, under the sentence the value's own form decides: the key reported
-/// ABSENT where the value could be an identifier CloudFront issued for a public key — the
-/// identifier alphabet, no wider than the width one is issued at, and at exactly that width
-/// under this kind's own letter — and the identifier reported UNREADABLE where it could never
+/// ABSENT where the value could be an identifier CloudFront issued for a public key — this kind's
+/// own letter over a body of the issued width, a value of the alphabet claiming no namespace of
+/// this mint, and anything written outside that alphabet, which claims none either — and the
+/// identifier reported UNREADABLE where it could never
 /// be one: a well-formed identifier of another resource kind this service mints (a
-/// distribution, a key group's UUID, a field-level encryption profile or configuration), the
-/// public key namespace wider than CloudFront issues one at, a lower-cased identifier, a
-/// name, a caller reference, a word of no id shape at all. No refusal touches the key the
-/// account really holds.
+/// distribution, a key group's UUID, a field-level encryption profile or configuration) and the
+/// public key's own namespace at a width no identifier of it is issued at. No refusal touches the
+/// key the account really holds.
 #[tokio::test]
 async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentence_its_form_decides(
 ) {
@@ -508,12 +508,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentenc
             message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
-            // A UUID carries no namespace marker at all and is the form every kind this service
-            // identifies by one is minted in, so it says which kind issued it no more than a
-            // letter no kind issues under does: the store is what answers for it.
+            // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
+            // groups and its policy kinds — so a value written as one IS an identifier of one of
+            // them and no public key could ever have answered to it.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under
@@ -532,20 +532,21 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_under_the_sentenc
         },
         IdRow {
             // In the public key namespace (`PUBLIC_KEY_ID_PREFIX`) though narrower than any
-            // minted id: the store holds no key under it either, which is all this read asks.
+            // identifier of it is issued: the value claims that namespace without being written
+            // as one of its identifiers, so it is the identifier the route cannot read.
             case: "the public key prefix with too short a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the public key prefix with too long a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "the stored id with one character appended",
             id: format!("{known}9"),
-            message: NO_SUCH_PUBLIC_KEY,
+            message: UNREADABLE_PUBLIC_KEY_ID,
         },
         IdRow {
             case: "a public key id of this namespace that was never minted",

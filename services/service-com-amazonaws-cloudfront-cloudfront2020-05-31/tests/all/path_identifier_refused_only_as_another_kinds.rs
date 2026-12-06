@@ -26,8 +26,10 @@
 //! are the identifier
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record; the public
-//! key's routes read the one claim above and nothing else, and resolve every other value against
-//! the store whatever characters it carries.
+//! key's routes read the NAMESPACE a value of the alphabet claims and the identifier forms of
+//! the kinds this service mints under a UUID or a namespace label, and resolve every other
+//! value against the store — including one written outside the alphabet, which claims no
+//! namespace of this service at all.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -231,10 +233,10 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 }
 
 /// The UUID form CloudFront issues the identifiers of its other kinds in: written in lower-case
-/// hex around separators, so OUTSIDE the alphabet an entity identifier is written in. What it
-/// earns is each kind's recorded contract — the routes that read the alphabet report the
-/// identifier they cannot read, the public key's routes resolve it against the store — so each
-/// case below pairs it with its own sentence.
+/// hex around separators, so OUTSIDE the alphabet an entity identifier is written in. A value
+/// written exactly as the kinds of that mint are issued IS an identifier of one of them, so
+/// every route addressed by an identifier of the letter mint reports the identifier it cannot
+/// read for it.
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 /// The namespace letters this service issues an identifier under, each the leading character of
@@ -261,6 +263,19 @@ fn wider_than_issued(letter: char, issued: usize) -> Vec<(String, String)> {
             format!("NONEXISTENTRECORD{body}"),
         ),
     ]
+}
+
+/// Whether `id` CLAIMS a namespace this service issues identifiers in that the kind whose own
+/// identifiers open with `letter` at `issued` characters does not own: it opens with one of
+/// [`ISSUED_NAMESPACE_LETTERS`] and is not written exactly as that kind's identifiers are issued.
+///
+/// The one reading both arms below share, so the two kinds cannot be held to two different
+/// readings of the same claim.
+fn claims_another_namespace(letter: char, issued: usize, id: &str) -> bool {
+    id.chars()
+        .next()
+        .is_some_and(|opening| ISSUED_NAMESPACE_LETTERS.contains(&opening))
+        && !(id.starts_with(letter) && id.len() == issued)
 }
 
 /// A body of `width` characters of the identifier alphabet, cycling its digits and uppercase
@@ -299,8 +314,10 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
 }
 
 /// RULE, on the four operations addressed by a PUBLIC KEY `Id`: only an identifier issued for
-/// another kind of this service is refused on its form; every other value, in any characters and
-/// at any width, is resolved against the store.
+/// another kind of this service is refused on its form — a value of the alphabet claiming a
+/// namespace a public key's identifiers are not issued in, or one written in the form a kind of
+/// another mint is issued in — and every other value, in any characters, is resolved against the
+/// store.
 #[tokio::test]
 async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     let router = emulator();
@@ -315,7 +332,14 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
         .into_iter()
         .chain(wider_than_issued(letter, issued))
-        .map(|(case, id)| (case, id, NO_SUCH_PUBLIC_KEY))
+        .map(|(case, id)| {
+            let expected = if claims_another_namespace(letter, issued, &id) {
+                UNREADABLE_IDENTIFIER
+            } else {
+                NO_SUCH_PUBLIC_KEY
+            };
+            (case, id, expected)
+        })
         .collect();
     // The recorded probe class: a name a caller writes for a resource of its own, in lower case
     // around separators, which claims no namespace of this service at all.
@@ -332,7 +356,7 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     rows.push((
         "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
         UUID_FORM.to_string(),
-        NO_SUCH_PUBLIC_KEY,
+        UNREADABLE_IDENTIFIER,
     ));
     // And the one class the form rules out: an identifier this account really holds for another
     // kind of this service.
@@ -413,17 +437,11 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
         // with one of the letters this service issues identifiers under names that namespace, so
         // the addressed record could have answered to it only where it is written exactly as
         // that kind's identifiers are issued.
-        let claims_another_namespace = |id: &str| {
-            id.chars()
-                .next()
-                .is_some_and(|opening| ISSUED_NAMESPACE_LETTERS.contains(&opening))
-                && !(id.starts_with(letter) && id.len() == issued)
-        };
         let mut rows: Vec<(String, String, &str)> = carried_to_the_store(letter, issued)
             .into_iter()
             .chain(wider_than_issued(letter, issued))
             .map(|(case, id)| {
-                let expected = if claims_another_namespace(&id) {
+                let expected = if claims_another_namespace(letter, issued, &id) {
                     UNREADABLE_IDENTIFIER
                 } else {
                     absent

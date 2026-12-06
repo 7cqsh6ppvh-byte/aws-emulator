@@ -7,17 +7,21 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — so the MESSAGE is the whole of what
 //! tells two conditions apart, and what decides it is whether the submitted value IS an
-//! identifier CloudFront ISSUED FOR ANOTHER KIND of this service: a value written exactly as an
-//! identifier is ISSUED — the identifier alphabet at the issued width — under another kind's
-//! namespace letter names that other kind's record, so no public key could ever answer to it
-//! and it is the identifier the route reports it cannot READ. Every OTHER value is carried
+//! identifier CloudFront ISSUED FOR ANOTHER KIND of this service: a value of the identifier
+//! alphabet that CLAIMS a namespace of the letter mint a public key's identifiers are not issued
+//! in — another kind's namespace letter, or the public key's own letter over a body of a width no
+//! identifier of it is issued at — and a value written in the form a kind of another MINT is
+//! issued in (the UUID the key groups and the policy kinds are keyed by, the namespace label over
+//! an opaque body, the Anycast static IP list's own form) are each an identifier of something
+//! else, so no public key could ever answer to them and they are the identifier the route reports
+//! it cannot READ. Every OTHER value is carried
 //! through to the STORE, and the key it holds none under is the key reported ABSENT: `Id` is a
 //! plain `string` `@httpLabel` with no `@pattern` and no `@length`, WHICH identifier of this
-//! kind was ever issued is a property of the store, and the alphabet and the width this service
-//! MINTS in are one form CloudFront writes an identifier in rather than the only one — so a
-//! value of that alphabet at another width, a value under a letter no kind issues under, a
-//! value carrying lower case or a separator, the UUID form CloudFront issues its other kinds'
-//! identifiers in and a word of no identifier shape at all are each resolved against the store.
+//! kind was ever issued is a property of the store, and a value that claims no namespace of this
+//! mint says nothing about the kind it was issued for — so a value of that alphabet under a
+//! letter no kind issues under, a
+//! value carrying lower case or a separator and a word of no identifier shape at all are each
+//! resolved against the store.
 //! Both sentences are fixed text and echo nothing the request sent.
 //!
 //! The rows span what the rule generalises over — the RELATION a value has to the identifier
@@ -135,7 +139,7 @@ async fn one_code_carries_both_sentences_over_every_public_key_route() {
         (
             "a live key group id, drawn as a UUID",
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a field-level encryption profile id",
@@ -150,12 +154,12 @@ async fn one_code_carries_both_sentences_over_every_public_key_route() {
         (
             "the public key prefix with too short a body",
             format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key prefix with too long a body",
             format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a public key id of this namespace that was never minted",
@@ -170,7 +174,7 @@ async fn one_code_carries_both_sentences_over_every_public_key_route() {
         (
             "the stored id with one character appended",
             format!("{known}9"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the caller reference rather than the id",

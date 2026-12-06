@@ -6,11 +6,12 @@
 //! `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, so its MESSAGE is what tells two conditions apart:
-//! a value that IS an identifier CloudFront issued for ANOTHER kind of this service — the
-//! identifier alphabet at the issued width under another kind's namespace letter — is the
+//! a value that IS an identifier CloudFront issued for ANOTHER kind of this service — one of the
+//! identifier alphabet claiming a namespace of the letter mint a public key's identifiers are not
+//! issued in, or one written in the form a kind of another mint is issued in — is the
 //! identifier the route reports it cannot READ, while EVERY other value is resolved against the
-//! STORE and the key it holds none under is the key that is ABSENT, whatever alphabet and width
-//! it is written in (`Id` is a plain `string` the model constrains no further). Both sentences
+//! STORE and the key it holds none under is the key that is ABSENT, whatever characters it is
+//! written in (`Id` is a plain `string` the model constrains no further). Both sentences
 //! echo nothing the request submitted.
 //!
 //! The rows span what the rule generalises over — a value's RELATION to this service's
@@ -110,12 +111,12 @@ async fn a_public_key_id_earns_the_sentence_its_own_form_decides() {
         (
             "a key group id that really names a key group",
             group_id,
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the public key prefix with a body of no minted id's width",
             format!("{PUBLIC_KEY_ID_PREFIX}2AA"),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a field-level encryption profile id",

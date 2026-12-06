@@ -8,21 +8,21 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — so the MESSAGE tells two conditions
 //! apart, and what decides it is whether the value IS an identifier CloudFront issued for
-//! another kind of this service: a value written as an identifier is ISSUED (the identifier
-//! alphabet at the issued width) under ANOTHER kind's namespace letter names that other kind's
-//! record, so no public key could ever answer to it and it is the identifier the route reports
-//! it cannot READ. Every other value is carried through to the STORE, whatever width and
-//! whatever characters it is written in, and the key the store holds none under is the key
-//! reported ABSENT: `Id` is a plain `string` `@httpLabel` the model constrains no further, and
-//! the width this service MINTS at is one width CloudFront writes an identifier in rather than
-//! the only one.
+//! another kind of this service: a value of the identifier alphabet CLAIMS the namespace of the
+//! letter it opens with, so one written under a namespace letter this service issues identifiers
+//! under could have been a public key's only where it is written exactly as a public key's are
+//! issued — that letter over a body of the issued width. Every other value is carried through to
+//! the STORE, whatever characters it is written in, and the key the store holds none under is the
+//! key reported ABSENT: `Id` is a plain `string` `@httpLabel` the model constrains no further,
+//! and a value that claims no namespace of this mint says nothing about the kind it was issued
+//! for.
 //!
 //! The sibling suites span the NAMESPACE the value belongs to
 //! ([`crate::public_key_id_is_resolved_against_the_store`],
 //! [`crate::refusal_message_fidelity`]); what this one spans is the WIDTH: the body one
 //! character short of what this service mints, exactly that width, and one character past it,
 //! plus the alphabet at that exact width (a lower-cased body, one carrying a separator) and
-//! that width under another kind's letter, which is the one row the refusal belongs to. The
+//! that width under another kind's letter. The
 //! width is not written out here — it is read off an id `CreatePublicKey` MINTED in this test,
 //! so the rows cannot drift from what the service issues.
 //!
@@ -69,10 +69,11 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
     .await
 }
 
-/// RULE: the width an identifier is issued at is the boundary — a value no wider than it, in the
-/// alphabet and under this kind's letter, earns the absent-key sentence, and a wider one earns
-/// the unreadable-identifier sentence — and the key the account really holds is left alone by
-/// every row.
+/// RULE: the width an identifier is issued at is the boundary — a value of the alphabet under
+/// this kind's own letter earns the absent-key sentence at exactly that width and the
+/// unreadable-identifier sentence at every other width, while a value the alphabet does not
+/// admit claims no namespace at all and earns the absent-key sentence — and the key the account
+/// really holds is left alone by every row.
 #[tokio::test]
 async fn the_width_of_an_id_decides_which_sentence_a_refusal_carries() {
     let router = emulator();
@@ -110,7 +111,7 @@ async fn the_width_of_an_id_decides_which_sentence_a_refusal_carries() {
         (
             "a body one character short of the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of exactly the minted width, never issued".to_string(),
@@ -125,7 +126,7 @@ async fn the_width_of_an_id_decides_which_sentence_a_refusal_carries() {
         (
             "a body one character past the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width in lower case".to_string(),
@@ -144,7 +145,7 @@ async fn the_width_of_an_id_decides_which_sentence_a_refusal_carries() {
         (
             "the namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            NO_SUCH_PUBLIC_KEY,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a body of the minted width under another namespace letter".to_string(),

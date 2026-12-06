@@ -38,8 +38,11 @@
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
-//!   is the identifier they report they cannot read, and every other value — in any characters,
-//!   at any width — is carried through to the store ([`unresolved_public_key`]);
+//!   is the identifier they report they cannot read ([`super::is_issued_for_another_kind`]) —
+//!   a value claiming a namespace of the letter mint a public key does not own, or one written
+//!   in the form a kind of another mint is issued in — and every other value, claiming no
+//!   namespace of this service at all, is carried through to the store
+//!   ([`unresolved_public_key`]);
 //! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
 //!   that kind could have been issued in — under a namespace label
 //!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
@@ -90,21 +93,33 @@ pub const ADDRESSED_BY_ID: &str = "Id";
 /// `Id` they cannot resolve), so one code and one status cover two conditions and the MESSAGE is
 /// what tells them apart — decided from the value alone, and therefore before the store is
 /// consulted. These routes read ONE thing of the value, which their recorded answers are what
-/// settles: whether it IS an identifier CloudFront issued for another kind of this service
-/// ([`is_issued_for_another_kind`]) — the id alphabet at the issued width under another kind's
-/// namespace letter — in which case it names that other kind's record and the route reports the
-/// identifier it cannot READ ([`id_format_invalid_message`]).
+/// settles: whether it IS an identifier CloudFront issued for another kind of this service, in
+/// which case it names that other kind's record and the route reports the identifier it cannot
+/// READ ([`id_format_invalid_message`]). A value is written as one in two ways, and the one
+/// reading these routes share ([`is_issued_for_another_kind`]) covers both:
+///
+/// * it CLAIMS a namespace of the letter mint a public key does not own
+///   ([`claims_another_namespace`]) — another kind's namespace letter, or this kind's own letter
+///   over a body of a width no identifier of it is issued at;
+/// * it is written in the form a kind whose identifiers come from a mint of its OWN is issued in
+///   ([`is_issued_under_another_mint`]) — the UUID a key group, a cache policy, an origin request
+///   policy, a response headers policy, a continuous deployment policy and a key value store are
+///   keyed by, the namespace label over an opaque body a distribution tenant, a connection group,
+///   a connection function, a VPC origin and a trust store carry, and the Anycast static IP
+///   list's own form.
 ///
 /// EVERY other value is carried through to the store, however it is spelled: `Id` is a plain
 /// `string` `@httpLabel` the model constrains no further (no `@pattern`, no `@length`), WHICH
 /// identifier of this kind was ever issued is a property of the STORE rather than of the value,
-/// and the widths and alphabets this service MINTS in are one form CloudFront writes an
-/// identifier in rather than the only one — so a value of the alphabet at another width, a value
-/// under a letter no kind issues under, a value carrying lower case or a separator and a value
-/// of no identifier shape at all are each resolved against the store, and the key it holds none
-/// under is the key that is simply ABSENT. This is what the recorded answers of these routes
-/// report: a probe written in lower case around separators, and one of the alphabet written
-/// wider than a key's identifier is issued, are each answered with the absent-key sentence.
+/// and a value that claims no namespace of this mint says nothing about the kind it was issued
+/// for — so a value of the alphabet under a letter no kind issues under, a value carrying lower
+/// case or a separator and a value of no identifier shape at all are each resolved against the
+/// store, and the key it holds none under is the key that is simply ABSENT. This is what the
+/// recorded answers of these routes report: a probe written in lower case around separators and
+/// one of the alphabet written wider than a key's identifier under no namespace letter are each
+/// answered with the absent-key sentence, while a probe carrying the identifier of a CloudFront
+/// resource of another TYPE, and one written under the public key's own letter at a width no
+/// identifier of it is issued at, are answered with the unreadable-identifier sentence.
 ///
 /// Only an identifier that ADDRESSES the operation is judged this way: a public key id borne by a
 /// submitted DOCUMENT (a key group's `Items` member, a field-level encryption profile's

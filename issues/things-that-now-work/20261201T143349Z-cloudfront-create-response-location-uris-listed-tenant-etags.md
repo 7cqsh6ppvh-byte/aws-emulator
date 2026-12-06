@@ -115,3 +115,56 @@ Message anatomy (cause 5): 'Id format is invalid' is fixed text in full for its 
 6. Cause 5: replay cloudfront-get-public-key-wrong-resource-type-id-rejected, step task#3 - GET /2020-05-31/public-key/{Id} with an id of a different CloudFront resource type. The emulator answers 404 'The specified CloudFront public key does not exist.'; AWS answers 404 with Error.Message 'Id format is invalid' (same status, same error code). Reproduced again by cloudfront-public-key-and-key-group-lifecycle#task#10. Positive control: GET the same route with a WELL-FORMED public-key id that names no key - that must keep the public-key not-found sentence, so the fix must distinguish the two branches rather than swap the sentences.
 7. Confirm the modeled contract with smithy_query(query='operation', operation='CreateInvalidation,CreateConnectionFunction,CreateInvalidationForDistributionTenant,ListDistributionTenants,GetPublicKey', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='DistributionTenantSummary,NoSuchPublicKey,Invalidation,ConnectionFunctionSummary').
 8. Re-replay all five representative steps (cfdeep-invalidation-pagination-walk#task#2, cloudfront-connection-function-publish-lifecycle#task#1, cloudfront-distribution-tenant-create-and-invalidate#task#5, cloudfront-distribution-tenant-lifecycle#task#4, cloudfront-get-public-key-wrong-resource-type-id-rejected#task#3) plus the 12-step CreateInvalidation cluster; all five causes must close before submitting.
+
+## Resolution
+
+Cause 5 FIXED (both of its fixtures replay green and the replay reports its key `fixed`);
+causes 1-4 DECLINED as per-run, server-generated values, each with the rule it is about
+already pinned by this crate's suites.
+
+- Cause 5: the one admission check the four `Id`-addressed public key operations go through
+  (`src/state/path_identifiers.rs::unresolved_public_key`, through
+  `src/state/identity.rs::is_issued_for_another_kind`) now reads BOTH ways a submitted value
+  is written as an identifier this service issued for another KIND: a value of the identifier
+  alphabet that claims a namespace of the letter mint a public key's identifiers are not
+  issued in (another kind's namespace letter, or the public key's own letter over a body of a
+  width no identifier of it is issued at), and a value written in the form a kind of another
+  MINT is issued in (the UUID the key groups and policy kinds are keyed by, the namespace
+  label over an opaque or token body the tenants, connection groups, connection functions,
+  VPC origins and trust stores carry, the Anycast static IP list's own form). Every other
+  value — a value of the alphabet under a letter no kind issues under, one carrying lower
+  case or a separator, a name, a word — still goes through to the store, whose miss keeps the
+  absent-key sentence. The two branches are pinned apart over all four operations by the new
+  `tests/all/public_key_id_of_another_kinds_namespace.rs` and by the suites whose rows this
+  change moved (`public_key_id_form_boundary`, `public_key_absent_id_one_sentence`,
+  `public_key_id_is_resolved_against_the_store`, `public_key_read_resolves_each_minted_id`,
+  `refusal_message_fidelity`, `read_by_id_admission_before_lookup`,
+  `path_identifier_refused_only_as_another_kinds`,
+  `uuid_form_identifier_names_another_kinds_record`).
+- Causes 1-3 DECLINED: the announced URI is already the created resource's own path under the
+  endpoint the request REACHED, terminated by the identifier that same response publishes
+  (`state::announced_url`, `state::location_uri`), pinned by
+  `tests/all/create_location_header.rs` (CreateInvalidation), `announced_location_identifier.rs`
+  (CreateConnectionFunction's ARN and the tenant invalidation's nested id) and
+  `announced_location_uri.rs` / `announced_location_on_a_served_endpoint.rs` (the authority).
+  What still differs is the minted id in the final segment: a per-run, server-generated value.
+  The recorded expectation for it is identical across replays of two different mints (the
+  resolved 20261109T120741Z issue quotes the same expected invalidation id against a
+  14-character actual, this one against a 26-character actual), so it is the recording's own
+  id rather than a value the replay binds, and no implementation can match it without fitting
+  that one recording. The authority this issue asks for — AWS's published control-plane host —
+  is what that same resolved issue reported as a defect (verdict `host_not_own`: the emulator
+  announced an address it does not serve), and announcing a URI a caller cannot reach is what
+  this tree's convention forbids.
+- Cause 4 DECLINED: a tenant's version token lives in ONE field of its record, minted only by
+  the calls that change the tenant, and every projection that reports an `ETag` — both
+  listings' summary (`store::distribution_tenant_summary`), the tenant's own read, its create,
+  its update and its web ACL association — reads that field;
+  `tests/all/tenant_listing_version_token.rs`,
+  `tests/all/tenant_version_token_is_minted_by_a_write.rs` and
+  `tests/all/tenant_listed_version_token_is_the_delete_precondition.rs` pin the listed token
+  against the tenant's own read and against the `If-Match` of its update and its delete. What
+  remains is the TEXT of the token, which this service generates per run; the recorded
+  expectation has been the same literal across four replays spanning very different code
+  bases while the emulator's value tracked its own mint, which is what a recorded per-run
+  value looks like.

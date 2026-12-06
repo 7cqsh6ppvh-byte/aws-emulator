@@ -14,8 +14,10 @@
 //! apart, and it is decided from the VALUE alone, before the lookup:
 //!
 //! * a value that IS an identifier CloudFront issued for ANOTHER kind of this service — the
-//!   alphabet of decimal digits and uppercase letters at the width an identifier is issued at,
-//!   under another kind's namespace letter — is the identifier the PUBLIC KEY's routes report
+//!   alphabet of decimal digits and uppercase letters under another kind's namespace letter, this
+//!   kind's own letter over a body of a width no identifier of it is issued at, or the form a kind
+//!   of this service's other MINT is issued in (a UUID, a namespace label over an opaque body) —
+//!   is the identifier the PUBLIC KEY's routes report
 //!   they cannot READ ("Id format is invalid"), which is the one thing their recorded answers
 //!   read of a value;
 //! * HOW MUCH of the value a route reads is the addressed kind's own recorded contract: the
@@ -28,9 +30,10 @@
 //!   mint they do not own — another kind's namespace letter, or their own letter at a width no
 //!   identifier of this mint is issued at;
 //! * every other value is carried through to the STORE — WHICH identifier of a kind was ever
-//!   issued is a property of the store rather than of the value, and the width this service
-//!   issues at is one width CloudFront writes an identifier in rather than the only one, so a
-//!   value NARROWER or WIDER than it under a letter no kind issues an identifier under could be
+//!   issued is a property of the store rather than of the value, and a value that claims no
+//!   namespace of this mint says nothing about the kind it was issued for, so a
+//!   value NARROWER or WIDER than the issued width under a letter no kind issues an identifier
+//!   under could be
 //!   one too — and the record the store holds none under is the resource reported ABSENT, under
 //!   that kind's own fixed sentence.
 //!
@@ -135,8 +138,9 @@ impl Kind {
     }
 
     /// Whether this kind's routes refuse a value that IS an identifier CloudFront issued for
-    /// ANOTHER kind of this service — the identifier alphabet at the issued width under another
-    /// kind's namespace letter — as their recorded answers report: the public key's do, while the
+    /// ANOTHER kind of this service — one of the identifier alphabet under another kind's namespace
+    /// letter, or one written in the form a kind of another MINT is issued in — as their recorded
+    /// answers report: the public key's do, while the
     /// distribution's and the field-level encryption records' read the ALPHABET alone and carry
     /// such a value through to the store.
     fn refuses_another_kinds_identifier(self) -> bool {
@@ -164,13 +168,11 @@ impl Kind {
     /// Whether this kind's routes refuse a value of the identifier alphabet that CLAIMS a
     /// namespace of this mint the addressed kind does not own — another kind's namespace letter,
     /// or the kind's own letter at a width no identifier of this mint is issued at — as their
-    /// recorded answers report: the field-level encryption records' do, while the public key's
-    /// and the distribution's carry such a value through to the store.
+    /// recorded answers report: the field-level encryption records' and the public key's do,
+    /// while the distribution's, whose letter is SHARED by four kinds, carries such a value
+    /// through to the store.
     fn reads_the_claimed_namespace(self) -> bool {
-        matches!(
-            self,
-            Self::FieldLevelEncryptionProfile | Self::FieldLevelEncryptionConfig
-        )
+        self != Self::Distribution
     }
 
     /// Address `id` through this kind's read.
@@ -437,7 +439,10 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
             id: "00000000-0000-0000-0000-000000000000".to_string(),
             outside_the_alphabet: true,
             claims_another_namespace: false,
-            issued_for_another_kind: false,
+            // The form the kinds of this service's OTHER mint are issued in, so the value IS an
+            // identifier of one of them however it reads to a route that only weighs the
+            // alphabet.
+            issued_for_another_kind: true,
         },
         Row {
             case: "the issued width with its body broken by a separator".to_string(),
@@ -488,7 +493,9 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 ///
 /// How much of a value a route reads is the addressed kind's own recorded contract. The public
 /// key's routes read ONE thing: whether the value IS an identifier issued for another kind of
-/// this service, which is the identifier they report they cannot read. The distribution's and the
+/// this service — the NAMESPACE a value of the alphabet claims, and the forms the kinds of
+/// another mint are issued in — which is the identifier they report they cannot read. The
+/// distribution's and the
 /// field-level encryption records' routes read the identifier ALPHABET instead, so a value
 /// written outside it is unreadable to them while every value written in it — another kind's
 /// issued identifier included — is carried through to their store; the field-level encryption
@@ -499,8 +506,8 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// A value written in the OTHER form CloudFront issues an identifier in — the UUID its key
 /// groups and policy kinds are minted with — is written in lower-case hex around separators, so
 /// it is outside the alphabet an entity identifier is written in: the routes that read the
-/// alphabet refuse it, and the public key's, which read the namespace alone, find nothing in it
-/// to contradict the addressed kind and carry it through to the store.
+/// alphabet refuse it for that, and the public key's for being an identifier of one of those
+/// kinds.
 fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
     if live.names_another_kinds_record(kind, &row.id) && kind.refuses_another_kinds_record() {
         return UNREADABLE_IDENTIFIER;
