@@ -282,6 +282,20 @@ pub const CONTRACT_TYPE_SERVICE_SPECIFIC: &str = "Service-Specific";
 /// (same doc).
 pub const CONTRACT_TYPE_OTHER: &str = "Other";
 
+/// The resource id of the provisioned agreement whose terms apply across
+/// multiple Amazon Web Services services ([`CONTRACT_TYPE_CROSS_SERVICE`]) —
+/// named here because the investment terms provisioned into it hang off this
+/// very agreement (see the `provisioned_investments` module).
+pub(crate) const PROVISIONED_CROSS_SERVICE_CONTRACT_ID: &str = "ppa-cross-service";
+
+/// The resource id of the provisioned agreement whose terms apply to one
+/// service ([`CONTRACT_TYPE_SERVICE_SPECIFIC`]).
+pub(crate) const PROVISIONED_SERVICE_SPECIFIC_CONTRACT_ID: &str = "ppa-service-specific";
+
+/// The resource id of the provisioned agreement whose terms apply to other
+/// arrangements ([`CONTRACT_TYPE_OTHER`]).
+pub(crate) const PROVISIONED_OTHER_ARRANGEMENT_CONTRACT_ID: &str = "ppa-other-arrangement";
+
 /// One private pricing agreement this emulator's account holds, as its
 /// agreement document states it — the facts of the paper contract, before the
 /// clock the store is created on turns its term into two instants.
@@ -322,7 +336,7 @@ struct ProvisionedContract {
 /// keyed in, and more than one page of them.
 const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
     ProvisionedContract {
-        contract_id: "ppa-cross-service",
+        contract_id: PROVISIONED_CROSS_SERVICE_CONTRACT_ID,
         document_id: "CTR-1750318",
         contract_type: CONTRACT_TYPE_CROSS_SERVICE,
         term_began_months_ago: 12,
@@ -330,7 +344,7 @@ const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
         legal_entities: &["Example Holdings Pte. Ltd.", "Example Holdings K.K."],
     },
     ProvisionedContract {
-        contract_id: "ppa-service-specific",
+        contract_id: PROVISIONED_SERVICE_SPECIFIC_CONTRACT_ID,
         document_id: "CTR-1750319",
         contract_type: CONTRACT_TYPE_SERVICE_SPECIFIC,
         term_began_months_ago: 0,
@@ -338,7 +352,7 @@ const PROVISIONED_CONTRACTS: &[ProvisionedContract] = &[
         legal_entities: &["Example Holdings Pte. Ltd."],
     },
     ProvisionedContract {
-        contract_id: "ppa-other-arrangement",
+        contract_id: PROVISIONED_OTHER_ARRANGEMENT_CONTRACT_ID,
         document_id: "CTR-1750320",
         contract_type: CONTRACT_TYPE_OTHER,
         term_began_months_ago: 6,

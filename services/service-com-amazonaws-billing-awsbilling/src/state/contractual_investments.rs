@@ -8,10 +8,10 @@
 //! and by which multipliers an attested quantity becomes a monetary value are
 //! negotiated with Amazon Web Services outside this API — exactly like the
 //! contract itself, so nothing in this service mints an investment and the
-//! store is empty on a fresh emulator (see the `private_pricing_contracts`
-//! module, and
+//! awards of the account's own agreements are provisioned with the store (see
+//! the `private_pricing_contracts` and `provisioned_investments` modules, and
 //! [`ComAmazonawsBillingAwsbillingState::record_contractual_investment_summary`]
-//! for the recording seam this service's test suite writes it through).
+//! for the recording seam a summary recorded after that is written through).
 //!
 //! What an API call DOES mint is an attestation:
 //! `CreateContractualInvestmentAttestation` submits one against an investment

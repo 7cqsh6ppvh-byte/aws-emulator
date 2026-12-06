@@ -17,7 +17,9 @@
 //! it saw.
 //!
 //! A contract and its investment terms are negotiated with Amazon Web Services
-//! outside this API, so the store holds none on a fresh emulator: a
+//! outside this API, so the account's own agreements and the awards written into
+//! them are provisioned with the store, while an attestation of one is minted
+//! only by a submission: a
 //! `contractArn` that resolves to no contract of the caller's account, and an
 //! `investmentSummaryId` the contract records no summary under, are refused
 //! with the modeled 404 rather than served an empty page — the same two

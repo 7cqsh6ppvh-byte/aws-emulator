@@ -59,9 +59,11 @@
 //! thing a caller can do to it.
 //!
 //! An investment is a term of a contract negotiated with Amazon Web Services
-//! outside this API, so a fresh emulator records none and every submission is
-//! refused until one is recorded — the same reason the contract store starts
-//! empty.
+//! outside this API, so the awards of the account's own agreements are
+//! provisioned with the store and a submission against one is served from a
+//! fresh emulator with no prior call; a summary or an investment that resolves
+//! to nothing is refused with the modeled 404 — the same reading the contract
+//! store takes of a negotiated record.
 //!
 //! ## Shape of an operation
 //!

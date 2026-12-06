@@ -77,10 +77,12 @@
 //! agreements are provisioned with the store rather than minted by a call, the
 //! way its PRIMARY billing view is. Beside them
 //! [`ComAmazonawsBillingAwsbillingState::contractual_investments`]
-//! holds the investments those contracts award and
+//! holds the investments those contracts award — provisioned with the agreement
+//! that awards them, for the same reason — and
 //! [`ComAmazonawsBillingAwsbillingState::investment_attestations`] the
 //! attestations `CreateContractualInvestmentAttestation` submits to claim one —
-//! see the `private_pricing_contracts` and `contractual_investments` modules.
+//! see the `private_pricing_contracts`, `provisioned_investments` and
+//! `contractual_investments` modules.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -198,6 +200,13 @@ pub use private_pricing_contracts::*;
 mod contractual_investments;
 
 pub use contractual_investments::*;
+
+/// The investment terms the account's provisioned agreements award, which
+/// `ListContractualInvestmentSummaries` and `ListContractualInvestments`
+/// report.
+mod provisioned_investments;
+
+pub use provisioned_investments::*;
 
 /// The lifecycle a submitted attestation runs through on the clock — the
 /// executive's approval, the review it starts, and the disbursement or the
@@ -1022,9 +1031,12 @@ pub struct ComAmazonawsBillingAwsbillingState {
     /// ARN, then the summary id), so one contract's summaries are a contiguous
     /// range. Bounded by [`ContractualInvestmentSummary::MAX_RESIDENT`].
     ///
-    /// Empty on a fresh emulator: an investment is a TERM of a contract
-    /// negotiated with Amazon Web Services outside this API, so no call of this
-    /// service mints one — see the `contractual_investments` module.
+    /// Provisioned with the investment terms written into the account's own
+    /// agreements ([`provisioned_contractual_investments`]): an investment is a
+    /// TERM of a contract negotiated with Amazon Web Services outside this API,
+    /// so no call of this service mints one and an agreement that awards one
+    /// awards it before the account's first call — see the
+    /// `provisioned_investments` module.
     pub contractual_investments: BTreeMap<String, ContractualInvestmentSummary>,
     /// Every investment attestation submitted under a contract, keyed and
     /// ordered by [`ContractualInvestmentAttestation::key`] (the contract's
@@ -1090,6 +1102,12 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             caller_account_id().to_string(),
             MANAGEMENT_ACCOUNT_NAME.to_string(),
         );
+        // The agreements the account holds, and the investment terms written
+        // into them: each summary hangs off the agreement it is a term of, so
+        // the awards in the store are the awards of the agreements in it.
+        let private_pricing_contracts = provisioned_private_pricing_contracts(now);
+        let contractual_investments =
+            provisioned_contractual_investments(&private_pricing_contracts);
         Self {
             billing_views,
             billing_view_segments,
@@ -1137,11 +1155,12 @@ impl Default for ComAmazonawsBillingAwsbillingState {
             // PRIMARY view above and the price schedule below are. Their terms
             // are read off the civil calendar around this instant, so each one
             // covers the emulator's own present.
-            private_pricing_contracts: provisioned_private_pricing_contracts(now),
-            // An investment is a TERM negotiated into such a contract, which
-            // the agreements above award none of, and nothing has been attested
-            // against one.
-            contractual_investments: BTreeMap::new(),
+            private_pricing_contracts,
+            // An investment is a TERM negotiated into such an agreement, so it
+            // is provisioned with the agreement that awards it, off that
+            // agreement's own term. Nothing has been attested against one yet:
+            // an attestation IS minted through this API.
+            contractual_investments,
             investment_attestations: BTreeMap::new(),
             // The first attestation minted is the first submission.
             next_attestation_id: 1,

@@ -16,11 +16,12 @@
 //! exactly what it saw.
 //!
 //! A contract and its investment terms are negotiated with Amazon Web Services
-//! outside this API, so the store holds none on a fresh emulator and a
-//! `contractArn` or an `investmentSummaryId` that resolves to nothing is
-//! refused with the modeled 404 rather than served an empty page; a summary
-//! recorded with no investment at all answers the empty list the required
-//! `items` member still carries.
+//! outside this API, so the account's own agreements and the awards written into
+//! them are provisioned with the store and this read reports them from a fresh
+//! emulator with no prior call; a `contractArn` or an `investmentSummaryId` that
+//! resolves to nothing is refused with the modeled 404 rather than served an
+//! empty page, and a summary recorded with no investment at all answers the
+//! empty list the required `items` member still carries.
 //!
 //! ## Shape of an operation
 //!
