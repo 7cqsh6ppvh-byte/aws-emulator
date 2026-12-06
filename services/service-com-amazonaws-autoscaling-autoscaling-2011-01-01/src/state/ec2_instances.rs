@@ -25,7 +25,7 @@
 //! two locks are never taken in the other order and no cycle exists.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types::{
     EbsBlockDevice, IamInstanceProfile, IamInstanceProfileSpecification, LaunchSpecification,
@@ -580,16 +580,23 @@ pub fn launch<Eng: Send + Sync + 'static>(
 /// them again — what a warm pool does to the instances it holds.
 ///
 /// `at` is the instant the move was OWED, which every writer here is anchored at (see
-/// [`terminate`]).
+/// [`terminate`]), and `span` is how long after that instant Amazon EC2's own record of it
+/// settles.
 ///
 /// A warm pool keeps its instances in "the instance state to transition to after the
 /// lifecycle actions are complete" (`WarmPoolConfiguration$PoolState`), and only
 /// `Running` leaves them running: a `Stopped` or `Hibernated` pool holds instances
 /// Amazon EC2 reports `stopped`, which is the whole point of the pool — a pre-initialized
 /// instance that costs nothing to keep. So this is the same move Amazon EC2 makes for a
-/// stop or a start of its own: the instance is `stopping` and reaches `stopped` on EC2's
-/// own clock (or `pending` and then `running`), so a caller that reads it straight after
-/// the pool settled still sees it on its way. An instance already in (or on its way to)
+/// stop or a start of its own: the instance is `stopping` and reaches `stopped` (or
+/// `pending` and then `running`) when `span` is due.
+///
+/// The CALLER states that span, because it is the caller's own move that this record is the
+/// other half of: a lifecycle state this service reports settled is a state Amazon EC2
+/// reports settled, so a caller that has already moved the instance in its own store hands
+/// the span it settled that move on ([`crate::state::LIFECYCLE_TRANSITION`]) rather than
+/// leaving Amazon EC2's own clock to run on past it — the same way a launch of this
+/// service's own settles the instance it minted. An instance already in (or on its way to)
 /// the asked-for state is left alone, one on its way to `terminated` is left alone too,
 /// and an id the store holds nothing for changes nothing.
 pub fn set_running<Eng: Send + Sync + 'static>(
@@ -597,6 +604,7 @@ pub fn set_running<Eng: Send + Sync + 'static>(
     instance_ids: &[String],
     running: bool,
     at: SystemTime,
+    span: Duration,
 ) {
     if instance_ids.is_empty() {
         return;
@@ -605,6 +613,13 @@ pub fn set_running<Eng: Send + Sync + 'static>(
         return;
     };
     let mut store = state.lock();
+    // Amazon EC2's own clock-owed moves are retired through EC2's own pass FIRST, for the
+    // reason [`held`] states and one more: the move below lands on the instance as the clock
+    // has already left it. An instance a launch of this service minted is `pending` with its
+    // first boot owed, and that boot is what RUNS its user-data program — so a stop applied
+    // over the top of it would leave an instance that was never initialised at all, which is
+    // exactly what a warm pool's pre-initialized instances exist to have done.
+    store.materialize_due_transitions();
     let now = at;
     for instance_id in instance_ids {
         let Some(instance) = store.instances.get_mut(instance_id) else {
@@ -616,9 +631,10 @@ pub fn set_running<Eng: Send + Sync + 'static>(
         match (running, instance.state) {
             (false, ec2::InstanceStateName::Pending | ec2::InstanceStateName::Running) => {
                 instance.state = ec2::InstanceStateName::Stopping;
-                instance.pending_transition = Some(ec2::PendingTransition::starting_at(
+                instance.pending_transition = Some(ec2::PendingTransition::due_after(
                     ec2::InstanceStateName::Stopped,
                     now,
+                    span,
                 ));
                 instance.state_transition_reason = Some(ec2::user_initiated_reason(now));
                 instance.state_reason = Some((
@@ -632,13 +648,16 @@ pub fn set_running<Eng: Send + Sync + 'static>(
             // while a stop was in progress would leave the instance stopped.
             (true, ec2::InstanceStateName::Stopped | ec2::InstanceStateName::Stopping) => {
                 instance.state = ec2::InstanceStateName::Pending;
-                instance.pending_transition = Some(ec2::PendingTransition::starting_at(
+                instance.pending_transition = Some(ec2::PendingTransition::due_after(
                     ec2::InstanceStateName::Running,
                     now,
+                    span,
                 ));
                 // A stopped instance has no running operating system, so starting it
-                // brings the guest up again, exactly as Amazon EC2's own start does.
-                instance.boot_due = Some(now + ec2::TRANSITION_DELAY);
+                // brings the guest up again, exactly as Amazon EC2's own start does — and
+                // it comes up when the start itself settles, so a machine this service
+                // reports in service is one whose operating system has come up.
+                instance.boot_due = Some(now + span);
                 // The instance is on its way up again, so the reason recorded for the
                 // stop no longer describes its state.
                 instance.state_transition_reason = None;

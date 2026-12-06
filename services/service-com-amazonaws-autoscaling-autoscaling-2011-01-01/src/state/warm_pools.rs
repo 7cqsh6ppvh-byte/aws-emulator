@@ -778,7 +778,12 @@ impl AutoScalingState {
             instance.load_balancer_registration_withheld = withhold_registration;
         }
         group.instances.extend(taken);
-        super::ec2_instances::set_running(engine, &ids, true, now);
+        // The instance is coming into service, so Amazon EC2 settles the start of it on the
+        // span THIS service brings a member into service on ([`super::LAUNCH_TRANSITION`]),
+        // exactly as it settles the launch of a member this service minted
+        // ([`super::ec2_instances::launch`]): a member the group reports in service is an
+        // instance Amazon EC2 reports running, on a machine whose guest has come up.
+        super::ec2_instances::set_running(engine, &ids, true, now, super::LAUNCH_TRANSITION);
         self.hold_lifecycle_transition(engine, group_name, HeldTransition::Launching, &ids, now);
         ids
     }
@@ -957,7 +962,10 @@ impl AutoScalingState {
             .filter(|instance| instance.lifecycle_state == warmed)
             .map(|instance| instance.instance_id.clone())
             .collect();
-        super::ec2_instances::set_running(engine, &settled, running, now);
+        // The pool's own move is settled above, so Amazon EC2's record of it settles on the
+        // same span ([`super::LIFECYCLE_TRANSITION`]): an instance this service reports in
+        // the pool's state is an instance Amazon EC2 reports in that state.
+        super::ec2_instances::set_running(engine, &settled, running, now, LIFECYCLE_TRANSITION);
     }
 
     /// Launch what the pool is missing and take out what it holds beyond its target,
