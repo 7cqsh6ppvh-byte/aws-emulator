@@ -61,12 +61,13 @@ fn absent_function(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:000000000000:function:{name}")
 }
 
-/// What Lambda answers for a function it does not hold, as this service's trigger failure
+/// What an invocation of a function nothing created earns, as this service's trigger failure
 /// states it: the trigger's name, then the CLASS the invocation was refused with, in the
-/// sentence an invocation that produced no answer from the function carries. The function's
-/// own ARN is not part of it.
+/// sentence an invocation that produced no answer from the function carries. No policy can be
+/// in force on a function that is not there, so the class is the authorization failure. The
+/// function's own ARN is not part of it.
 fn trigger_failure(trigger: &str) -> String {
-    format!("{trigger} invocation failed due to error ResourceNotFoundException.")
+    format!("{trigger} invocation failed due to error AccessDeniedException.")
 }
 
 /// Create a symmetric key and return the ARN the key service minted for it.

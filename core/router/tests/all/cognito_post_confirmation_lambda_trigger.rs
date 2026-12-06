@@ -357,16 +357,17 @@ async fn a_confirmation_invokes_the_pools_post_confirmation_function() {
             error_code(&answer)
         );
         if !expected_code.is_empty() {
-            // The refusal states the trigger and the CLASS Lambda refused the invocation
-            // with — the trigger taken from the request's own pool, the class from what
-            // Lambda answered about the invocation it did not complete. A function Lambda
-            // holds no record of is such a refusal, and the sentence quotes none of the
-            // pool's configuration: the function's own ARN is not part of it.
+            // The refusal states the trigger and the CLASS the invocation was refused
+            // with — the trigger taken from the request's own pool. A function Lambda holds
+            // no record of carries no resource-based policy that could admit this service
+            // the invocation, so the refusal is the authorization failure, and the sentence
+            // quotes none of the pool's configuration: the function's own ARN is not part
+            // of it.
             assert_eq!(
                 message(&answer),
-                "PostConfirmation invocation failed due to error ResourceNotFoundException.",
-                "case {case:?}: expected the trigger failure to name the class Lambda refused \
-                 the invocation with, got {answer}"
+                "PostConfirmation invocation failed due to error AccessDeniedException.",
+                "case {case:?}: expected the trigger failure to name the class the \
+                 invocation was refused with, got {answer}"
             );
         }
 
@@ -419,9 +420,9 @@ async fn every_confirming_operation_invokes_the_trigger() {
     );
     assert_eq!(
         message(&answer),
-        "PostConfirmation invocation failed due to error ResourceNotFoundException.",
+        "PostConfirmation invocation failed due to error AccessDeniedException.",
         "case \"ConfirmSignUp with an absent trigger function\": expected the failure to name \
-         the class Lambda refused the invocation with, got {answer}"
+         the class the invocation was refused with, got {answer}"
     );
     // The confirmation it fired from is still a confirmation.
     let stored = stored_status(&router, &user_pool_id, username).await;
@@ -474,9 +475,9 @@ async fn every_confirming_operation_invokes_the_trigger() {
     );
     assert_eq!(
         message(&answer),
-        "PostConfirmation invocation failed due to error ResourceNotFoundException.",
+        "PostConfirmation invocation failed due to error AccessDeniedException.",
         "case \"ConfirmForgotPassword with an absent trigger function\": expected the failure to \
-         name the class Lambda refused the invocation with, got {answer}"
+         name the class the invocation was refused with, got {answer}"
     );
     // The reset the trigger followed is settled too: its code is spent, so presenting it
     // again finds nothing outstanding.

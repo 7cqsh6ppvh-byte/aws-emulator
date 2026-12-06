@@ -990,7 +990,8 @@ async fn a_failing_pre_sign_up_function_registers_nobody() {
     .await;
 
     // The sentence a raised handler earns states the trigger and the error the function
-    // reported; the one an unreachable function earns states what Lambda answered about it.
+    // reported; the one an unreachable function earns states the class the invocation of it
+    // was refused with, which for a function nothing created is the authorization failure.
     let raised = "this address is not allowed to register";
     // (case, pool, client, validation statements, expected code, expected message)
     type RefusalRow<'row> = (
@@ -1016,7 +1017,7 @@ async fn a_failing_pre_sign_up_function_registers_nobody() {
             &absent_client,
             vec![],
             "UnexpectedLambdaException",
-            "PreSignUp invocation failed due to error ResourceNotFoundException.".to_string(),
+            "PreSignUp invocation failed due to error AccessDeniedException.".to_string(),
         ),
     ];
 

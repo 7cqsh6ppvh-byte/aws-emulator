@@ -48,10 +48,12 @@
 //! narrowed by — which is how a permission added for one pool admits its triggers and no
 //! other pool's. A function whose policy admits this service nothing is NOT invoked, and the
 //! operation that fired the trigger reports that it could not be ([`Failure::NotInvokable`]).
+//! A function Lambda holds NO RECORD of is the same refusal rather than a resolution failure:
+//! no resource-based policy can be in force on a resource that is not there, so nothing
+//! admits this service the invoking action and the invocation is an authorization failure.
 //!
 //! Nothing is refused on evidence this emulator does not have: an emulator with no Lambda to
-//! ask, and a function Lambda answers nothing about, each leave the invocation to be made and
-//! reported on its own answer.
+//! ask leaves the invocation to be made and reported on its own answer.
 
 use std::collections::HashMap;
 
@@ -208,7 +210,9 @@ const LAMBDA_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The class an invocation no policy in force on the function allows is refused with, which
 /// is the error class Amazon Cognito reports for a trigger it could not invoke
-/// ([`invocation_failed_message`]): IAM's own authorization failure.
+/// ([`invocation_failed_message`]): IAM's own authorization failure. A function Lambda holds
+/// no record of carries no policy that could be in force on it, so an invocation of one is
+/// refused with this same class and never with Lambda's resolution failure.
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 
 /// The class Lambda states for an invocation that failed inside the service itself: "the
@@ -1080,11 +1084,13 @@ pub async fn invoke(
     let output = match answer {
         Ok(output) => output,
         // Lambda says this account holds no such function: the pool's trigger names a
-        // function that cannot be invoked, which is the operation's failure to report.
+        // function that cannot be invoked, which is the operation's failure to report. No
+        // policy can be in force on a function that is not there, so the invocation was not
+        // authorized rather than unresolved ([`ACCESS_DENIED_EXCEPTION`]).
         Err(error) if function_is_absent(&error) => {
             return Err(Failure::NotInvokable(invocation_failed_message(
                 dispatch.trigger,
-                &error_class(&error),
+                ACCESS_DENIED_EXCEPTION,
             )));
         }
         // Any other answer is this emulator failing to ASK, not Lambda reporting a
@@ -1137,8 +1143,10 @@ pub async fn invoke(
 /// itself. The two readings, in order:
 ///
 /// * the function AS LAMBDA HOLDS IT, whose ARN is the resource a statement grants on. A
-///   function Lambda answers nothing about — an emulator with no Lambda mounted, a record it
-///   holds none of — establishes nothing here, so nothing is refused on it and the
+///   function Lambda answers it holds NO RECORD of carries no policy that could admit this
+///   service anything, so the invocation of it is refused as unauthorized. A function Lambda
+///   answers nothing at all about — an emulator with no Lambda mounted, a read that failed
+///   for any other reason — establishes nothing here, so nothing is refused on it and the
 ///   invocation below reports whatever Lambda says about it.
 /// * its resource-based policy. A function Lambda holds and reports no policy for carries
 ///   none at all, so no document grants this service the invocation; every other failure of
@@ -1150,13 +1158,21 @@ async fn refused_by_the_function(
     use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
 
     let client = lambda_client(ctx, &dispatch.region);
-    let function_arn = client
+    let function_arn = match client
         .get_function_configuration()
         .function_name(&dispatch.function_arn)
         .send()
         .await
-        .ok()?
-        .function_arn?;
+    {
+        Ok(configuration) => configuration.function_arn?,
+        // Lambda holds no record of the configured function: there is no resource the
+        // invocation could be granted on, so no document admits this service's principal the
+        // invoking action and the invocation is an authorization failure.
+        Err(error) if error.code() == Some(LAMBDA_RESOURCE_NOT_FOUND) => {
+            return Some(ACCESS_DENIED_EXCEPTION.to_string());
+        }
+        Err(_) => return None,
+    };
     let document = match client
         .get_policy()
         .function_name(&dispatch.function_arn)
