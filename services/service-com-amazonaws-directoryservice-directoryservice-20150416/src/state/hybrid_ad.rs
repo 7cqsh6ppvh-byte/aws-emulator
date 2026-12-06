@@ -82,16 +82,60 @@ pub fn secret_entries_defect() -> String {
     )
 }
 
-/// The `ClientException` message for a secret whose value the service that OWNS secrets
-/// would not hand over at all: the account holds no such secret, the secret it holds was
-/// marked for deletion, or it carries no current version.
+/// The fixed text an `InvalidParameterException` names a `SecretArn` the service cannot
+/// resolve to a secret value with, and the separator between several such values.
 ///
-/// This service's OWN sentence rather than the owner's, the way a placement naming a VPC the
-/// account does not have is refused with this service's [`super::INVALID_VPC_ID`] rather than
-/// with Amazon EC2's wording, and FIXED text: what a caller has to fix is the secret the
-/// request named, and nothing of that secret's state is disclosed to a caller who may not be
-/// allowed to read it. [`super::refusal`] appends the request id, once.
-pub const SECRET_UNUSABLE: &str = "Invalid secret ARN.";
+/// Plural-tolerant, as the parameter family is: the sentence states the member's values that
+/// are not valid, however many of them a request carried.
+const INVALID_SECRET_ARNS_PREFIX: &str = "Invalid Secret ARN(s): ";
+const SECRET_ARN_SEPARATOR: &str = ", ";
+
+/// The `InvalidParameterException` message for `SecretArn` values that do not resolve, for
+/// this account, to a secret value a create can be authorised by: the account holds no such
+/// secret, the secret it holds was marked for deletion, or it carries no current version.
+///
+/// The refused values are read off the REQUEST and named after the fixed prefix, so a caller
+/// and its tooling can see WHICH reference was not valid; nothing of the secret's own state is
+/// disclosed to a caller who may not be allowed to read it, and nothing of its value is
+/// quoted. [`super::refusal`] appends the request id, once.
+#[must_use]
+pub fn invalid_secret_arns<'a>(secret_arns: impl IntoIterator<Item = &'a str>) -> String {
+    let named = secret_arns
+        .into_iter()
+        .collect::<Vec<&str>>()
+        .join(SECRET_ARN_SEPARATOR);
+    format!("{INVALID_SECRET_ARNS_PREFIX}{named}.")
+}
+
+/// Why a secret cannot authorise a hybrid directory's create: the modelled CLASS the refusal
+/// belongs to, carrying the sentence that class states.
+///
+/// The two causes are NOT the same parameter fault. A `SecretArn` that does not resolve to a
+/// secret value at all is a value of that member which is not valid, so it is refused as the
+/// invalid parameter it is and named in the message ([`invalid_secret_arns`]). A value that
+/// WAS retrieved and does not carry the two documented entries is a well-formed reference to a
+/// secret whose content the operation cannot act on, which is the client fault
+/// [`secret_entries_defect`] states the rule of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretDefect {
+    /// The reference does not resolve to a usable secret: refused as
+    /// `InvalidParameterException`.
+    UnresolvableArn(String),
+    /// The resolved value does not carry both documented entries: refused as
+    /// `ClientException`.
+    Entries(String),
+}
+
+impl SecretDefect {
+    /// The sentence this defect is refused in, without the request-id suffix
+    /// [`super::refusal`] appends.
+    #[must_use]
+    pub fn stated(&self) -> &str {
+        match self {
+            Self::UnresolvableArn(message) | Self::Entries(message) => message,
+        }
+    }
+}
 
 /// The `ClientException` message for an assessment that has not validated the self-managed
 /// AD environment: the assessment the request named and the status it is actually in.
@@ -154,11 +198,11 @@ impl Directory {
 /// THE RULE, in one place: the create is authorised by the credentials the secret's
 /// AWSCURRENT version holds, so a secret the owner of secrets answers a definite negative
 /// about — one the account does not hold, one marked for deletion, one with no AWSCURRENT
-/// version — and one whose current value does not carry the two documented entries cannot
-/// authorise it. Each is refused in THIS service's own sentence ([`SECRET_UNUSABLE`],
-/// [`secret_entries_defect`]), the way a placement naming a VPC the account does not have is
-/// refused in this service's own ([`super::INVALID_VPC_ID`]) rather than in the wording of
-/// the service that was asked.
+/// version — is a `SecretArn` value that is not valid and is refused as such, naming the
+/// reference it was given ([`SecretDefect::UnresolvableArn`], [`invalid_secret_arns`]); and a
+/// secret whose current value WAS retrieved and does not carry the two documented entries is
+/// refused as the client fault the documented rule states
+/// ([`SecretDefect::Entries`], [`secret_entries_defect`]).
 ///
 /// `request_region` is the Region the call was signed for, used only where `secret_arn`
 /// names none: a secret is resolved in the Region that holds it, which its own ARN names.
@@ -173,7 +217,7 @@ pub async fn secret_defect(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     secret_arn: &str,
     request_region: &str,
-) -> Option<String> {
+) -> Option<SecretDefect> {
     let region = ::service_common::arn::region_of(secret_arn, SECRETS_MANAGER_VENDOR)
         .unwrap_or(request_region);
     let client = secrets_manager(ctx, region)?;
@@ -187,8 +231,9 @@ pub async fn secret_defect(
         // The entries are read from the value and the value is then dropped: what the
         // create keeps of a secret is whether it carried both documented keys.
         Ok(retrieved) => (!carries_both_entries(retrieved.secret_string()))
-            .then(secret_entries_defect),
-        Err(error) => definite_negative(region, &error),
+            .then(|| SecretDefect::Entries(secret_entries_defect())),
+        Err(error) => names_no_usable_secret(region, &error)
+            .then(|| SecretDefect::UnresolvableArn(invalid_secret_arns([secret_arn]))),
     }
 }
 
@@ -234,22 +279,22 @@ fn carries_both_entries(document: Option<&str>) -> bool {
         })
 }
 
-/// This service's own sentence for a secret the owner would not hand the value over for —
-/// [`SECRET_UNUSABLE`], when `error` is a definite negative ABOUT THE SECRET — and `None`
-/// when the answer says something about Secrets Manager or about the call instead (a fault, a
-/// throttle, a hop that was never made), which establishes nothing.
+/// Whether `error` is a definite negative ABOUT THE SECRET — the owner would not hand the
+/// value over, so the reference resolves to nothing this create can be authorised by — and
+/// `false` when the answer says something about Secrets Manager or about the call instead (a
+/// fault, a throttle, a hop that was never made), which establishes nothing.
 ///
 /// A definite negative is a CLIENT refusal whose code is one of
 /// [`SECRET_ABSENT_ERROR_CODES`]: a 5xx is about the owner rather than about the secret
 /// whatever code travels with it, and an answer no owner of secrets produced at all — the
 /// shape a hop takes when nothing routed to that service beside this one — says nothing about
 /// a secret either.
-fn definite_negative(
+fn names_no_usable_secret(
     region: &str,
     error: &::aws_sdk_secretsmanager::error::SdkError<
         ::aws_sdk_secretsmanager::operation::get_secret_value::GetSecretValueError,
     >,
-) -> Option<String> {
+) -> bool {
     let client_refusal = error
         .raw_response()
         .is_some_and(|response| response.status().is_client_error());
@@ -260,7 +305,7 @@ fn definite_negative(
             .iter()
             .any(|known| known.eq_ignore_ascii_case(code))
     {
-        return Some(SECRET_UNUSABLE.to_string());
+        return true;
     }
     // At `debug`, for the reason this crate's other cross-service hops log there: a hop that
     // established nothing is not a fault of this service, but it IS why a create was
@@ -271,7 +316,7 @@ fn definite_negative(
         error = %::aws_smithy_types::error::display::DisplayErrorContext(error),
         "Secrets Manager established nothing about the credentials secret a hybrid create named"
     );
-    None
+    false
 }
 
 /// An AWS SDK client for Secrets Manager over the in-process callback into this same
@@ -380,8 +425,7 @@ mod tests {
     }
 
     /// RULE: the refusal a caller reads states the rule the check applies — both key names
-    /// the read looks for, and nothing of the secret's own content — and a secret whose value
-    /// the owner withholds is refused in this service's own fixed sentence.
+    /// the read looks for, and nothing of the secret's own content.
     #[test]
     fn the_entries_refusal_states_the_two_keys_the_read_looks_for() {
         let stated = secret_entries_defect();
@@ -391,10 +435,71 @@ mod tests {
                 "case {key:?}: expected the required key in the sentence, got {stated:?}"
             );
         }
+    }
+
+    /// RULE: a `SecretArn` that resolves to no usable secret is refused in the fixed prefix
+    /// followed by the ARN(s) the request carried and a terminating full stop — one value or
+    /// several — and nothing of the secret's own content is quoted into it.
+    #[test]
+    fn the_unresolvable_arn_refusal_names_the_references_the_request_carried() {
+        // (case, the request's SecretArn values, the sentence they are refused in)
+        let rows: [(&str, &[&str], &str); 3] = [
+            (
+                "one reference",
+                &["arn:aws:secretsmanager:us-west-2:000000000000:secret:hybrid-AbCdEf"],
+                "Invalid Secret ARN(s): \
+                 arn:aws:secretsmanager:us-west-2:000000000000:secret:hybrid-AbCdEf.",
+            ),
+            (
+                "a reference in another Region and account",
+                &["arn:aws:secretsmanager:eu-central-1:123456789012:secret:ad/svc_acct-9zYxWv"],
+                "Invalid Secret ARN(s): \
+                 arn:aws:secretsmanager:eu-central-1:123456789012:secret:ad/svc_acct-9zYxWv.",
+            ),
+            (
+                "several references",
+                &[
+                    "arn:aws:secretsmanager:us-west-2:000000000000:secret:one-AbCdEf",
+                    "arn:aws:secretsmanager:us-west-2:000000000000:secret:two-GhIjKl",
+                ],
+                "Invalid Secret ARN(s): \
+                 arn:aws:secretsmanager:us-west-2:000000000000:secret:one-AbCdEf, \
+                 arn:aws:secretsmanager:us-west-2:000000000000:secret:two-GhIjKl.",
+            ),
+        ];
+        for (case, secret_arns, expected) in rows {
+            let stated = invalid_secret_arns(secret_arns.iter().copied());
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+            assert!(
+                !stated.contains(SECRET_PASSWORD_KEY),
+                "case {case:?}: expected nothing of the secret's content in the sentence, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the two causes carry the two different classes a caller reads them by, and each
+    /// states its own sentence.
+    #[test]
+    fn each_secret_defect_states_the_sentence_of_its_class() {
+        let unresolvable = SecretDefect::UnresolvableArn(invalid_secret_arns([
+            "arn:aws:secretsmanager:us-west-2:000000000000:secret:hybrid-AbCdEf",
+        ]));
         assert!(
-            !SECRET_UNUSABLE.is_empty() && !SECRET_UNUSABLE.contains(SECRET_PASSWORD_KEY),
-            "case \"a withheld value\": expected this service's own sentence, naming nothing of \
-             the secret, got {SECRET_UNUSABLE:?}"
+            unresolvable.stated().starts_with(INVALID_SECRET_ARNS_PREFIX),
+            "case \"an unresolvable reference\": expected the invalid-parameter prefix, got {:?}",
+            unresolvable.stated()
+        );
+        let entries = SecretDefect::Entries(secret_entries_defect());
+        assert_eq!(
+            entries.stated(),
+            secret_entries_defect(),
+            "case \"a value missing the documented entries\": expected the documented rule, got \
+             {:?}",
+            entries.stated()
         );
     }
 }

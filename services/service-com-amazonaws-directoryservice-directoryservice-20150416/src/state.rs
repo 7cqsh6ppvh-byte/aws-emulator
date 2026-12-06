@@ -142,8 +142,9 @@ pub use ec2_security_groups::{
 };
 pub use ec2_subnets::{resolve_subnet_networks, vpc_absence, SubnetResolution};
 pub use hybrid_ad::{
-    assessment_names_no_domain, assessment_not_successful, secret_defect, secret_entries_defect,
-    ASSESSMENT_REPORT_TYPE_SYSTEM, ASSESSMENT_STATUS_SUCCESS, EDITION_HYBRID, SECRET_UNUSABLE,
+    assessment_names_no_domain, assessment_not_successful, invalid_secret_arns, secret_defect,
+    secret_entries_defect, SecretDefect, ASSESSMENT_REPORT_TYPE_SYSTEM, ASSESSMENT_STATUS_SUCCESS,
+    EDITION_HYBRID,
 };
 pub use event_topics::{
     EventTopicRegistration, SnsTopics, TOPIC_STATUS_REGISTERED, TOPIC_STATUS_TOPIC_NOT_FOUND,

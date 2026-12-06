@@ -11,8 +11,10 @@
 //! named assessment, which has to exist and to have SUCCEEDED ("you must have a successful
 //! directory assessment using StartADAssessment to validate your environment compatibility
 //! before you use this operation"). A secret the owner of secrets will not hand the value
-//! over for, and one whose current value does not carry both entries, are refused with the
-//! modelled `ClientException` in this service's own sentence rather than in the owner's; an
+//! over for is refused as the `SecretArn` value that is not valid
+//! (`InvalidParameterException`, naming the reference the request carried), one whose current
+//! value does not carry both entries with the modelled `ClientException` stating that
+//! documented rule rather than in the owner's wording; an
 //! `AssessmentId` naming no stored assessment with `EntityDoesNotExistException`; and a
 //! served create reports a directory whose domain, placement and self-managed side are the
 //! ones the assessment it names was run against.
@@ -67,10 +69,13 @@ fn entries_sentence() -> String {
     )
 }
 
-/// The sentence Directory Service refuses a secret whose value the service that OWNS secrets
-/// will not hand over with: this service's own fixed text, the way it refuses a placement
-/// whose VPC the account does not have with "Invalid VPC ID." rather than with EC2's wording.
-const SECRET_UNUSABLE: &str = "Invalid secret ARN.";
+/// The sentence Directory Service refuses a `SecretArn` the service that OWNS secrets will
+/// not hand a value over for with: the fixed, plural-tolerant prefix followed by the
+/// reference(s) the request carried and a terminating full stop.
+fn unresolvable_arns_sentence<'a>(secret_arns: impl IntoIterator<Item = &'a str>) -> String {
+    let named = secret_arns.into_iter().collect::<Vec<&str>>().join(", ");
+    format!("Invalid Secret ARN(s): {named}.")
+}
 
 /// A secret document carrying both documented entries, so the create gets past the secret.
 fn good_document() -> String {
@@ -271,14 +276,20 @@ fn reached_the_assessment_lookup(
     );
 }
 
-/// Assert the create was refused for its SECRET, with the modelled `ClientException` and
+/// Assert the create was refused for its SECRET, with the modelled error `class` and
 /// `sentence`.
-fn refused_for_the_secret(answered: &(u16, String, String, Value), sentence: &str, case: &str) {
+fn refused_for_the_secret(
+    answered: &(u16, String, String, Value),
+    class: &str,
+    sentence: &str,
+    case: &str,
+) {
     let (status, code, message, parsed) = answered;
     assert_eq!(
         (*status, code.as_str()),
-        (400, "ClientException"),
-        "case {case:?}: expected the secret refusal class, got {status} {code} with {parsed}"
+        (400, class),
+        "case {case:?}: expected the secret refusal class {class}, got {status} {code} with \
+         {parsed}"
     );
     assert_eq!(
         message, sentence,
@@ -333,7 +344,7 @@ async fn the_secret_must_carry_both_documented_credential_entries() {
         if admitted {
             reached_the_assessment_lookup(&answered, ABSENT_ASSESSMENT, case);
         } else {
-            refused_for_the_secret(&answered, &entries_sentence(), case);
+            refused_for_the_secret(&answered, "ClientException", &entries_sentence(), case);
         }
     }
 }
@@ -369,7 +380,7 @@ async fn only_the_awscurrent_version_of_the_secret_authorises_the_create() {
         if admitted {
             reached_the_assessment_lookup(&answered, ABSENT_ASSESSMENT, case);
         } else {
-            refused_for_the_secret(&answered, &entries_sentence(), case);
+            refused_for_the_secret(&answered, "ClientException", &entries_sentence(), case);
         }
     }
 }
@@ -386,7 +397,12 @@ async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retriev
     let absent_secret =
         format!("arn:aws:secretsmanager:{REGION}:000000000000:secret:hybrid-absent-AbCdEf");
     let answered = create_hybrid_ad(&router, &absent_secret, ABSENT_ASSESSMENT, None).await;
-    refused_for_the_secret(&answered, SECRET_UNUSABLE, case);
+    refused_for_the_secret(
+        &answered,
+        "InvalidParameterException",
+        &unresolvable_arns_sentence([absent_secret.as_str()]),
+        case,
+    );
 
     let case = "a secret scheduled for deletion, then restored";
     let secret_arn = create_secret(&router, "hybrid-deleted", &good_document(), case).await;
@@ -398,7 +414,12 @@ async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retriev
     )
     .await;
     let answered = create_hybrid_ad(&router, &secret_arn, ABSENT_ASSESSMENT, None).await;
-    refused_for_the_secret(&answered, SECRET_UNUSABLE, case);
+    refused_for_the_secret(
+        &answered,
+        "InvalidParameterException",
+        &unresolvable_arns_sentence([secret_arn.as_str()]),
+        case,
+    );
 
     secrets(
         &router,
@@ -409,6 +430,113 @@ async fn a_secret_whose_value_the_owner_withholds_is_refused_until_it_is_retriev
     .await;
     let answered = create_hybrid_ad(&router, &secret_arn, ABSENT_ASSESSMENT, None).await;
     reached_the_assessment_lookup(&answered, ABSENT_ASSESSMENT, case);
+}
+
+/// How a row's `SecretArn` relates to the secrets the account holds.
+enum Reference {
+    /// A well-formed reference nothing was ever created under.
+    NeverCreated,
+    /// The created secret, scheduled for deletion, so its value can no longer be retrieved.
+    ScheduledForDeletion,
+    /// The created secret's reference with another Region's label in it \u2014 "an ARN naming
+    /// another Region's secret names nothing here".
+    AnotherRegion(&'static str),
+    /// The created secret's reference with another account's id in it.
+    AnotherAccount(&'static str),
+    /// The created secret itself: retrievable, and carrying both documented entries.
+    Retrievable,
+}
+
+/// `secret_arn` with its colon-separated field at `index` replaced by `value`: the ARN form
+/// `arn:aws:secretsmanager:<region>:<account>:secret:<name>-<six characters>` the modelled
+/// `SecretArn` pattern admits, whichever Region or account id it names.
+fn with_arn_field(secret_arn: &str, index: usize, value: &str) -> String {
+    let mut fields: Vec<&str> = secret_arn.splitn(7, ':').collect();
+    fields[index] = value;
+    fields.join(":")
+}
+
+#[tokio::test]
+async fn an_unresolvable_secret_arn_is_refused_as_the_invalid_parameter_it_is() {
+    // RULE: a `SecretArn` this account holds no retrievable secret for is a value of that
+    // member which is not valid, so the create is refused with `InvalidParameterException`
+    // whose message is the fixed prefix followed by the reference(s) the REQUEST carried \u2014
+    // whatever it is that leaves the reference unresolvable. The rows differ along that:
+    // nothing was ever created under it, the secret it names can no longer be retrieved, it
+    // names another Region, or it names another account. The last row is the control: a
+    // retrievable secret carrying both documented entries gets past the secret, so what is
+    // refused above is the reference and not every call.
+    let rows: [(&str, Reference, bool); 5] = [
+        ("a reference nothing was created under", Reference::NeverCreated, false),
+        (
+            "a secret whose value can no longer be retrieved",
+            Reference::ScheduledForDeletion,
+            false,
+        ),
+        (
+            "a reference naming another Region",
+            Reference::AnotherRegion("eu-central-1"),
+            false,
+        ),
+        (
+            "a reference naming another account",
+            Reference::AnotherAccount("123456789012"),
+            false,
+        ),
+        ("a retrievable secret", Reference::Retrievable, true),
+    ];
+    for (index, (case, reference, admitted)) in rows.into_iter().enumerate() {
+        let (router, _engine) = emulator();
+        let held =
+            create_secret(&router, &format!("hybrid-arn-{index}"), &good_document(), case).await;
+        let named = match reference {
+            Reference::NeverCreated => format!(
+                "arn:aws:secretsmanager:{REGION}:000000000000:secret:hybrid-never-{index}-AbCdEf"
+            ),
+            Reference::ScheduledForDeletion => {
+                secrets(
+                    &router,
+                    "DeleteSecret",
+                    json!({ "SecretId": held, "RecoveryWindowInDays": 7 }),
+                    case,
+                )
+                .await;
+                held.clone()
+            }
+            Reference::AnotherRegion(region) => with_arn_field(&held, 3, region),
+            Reference::AnotherAccount(account) => with_arn_field(&held, 4, account),
+            Reference::Retrievable => held.clone(),
+        };
+
+        let answered = create_hybrid_ad(&router, &named, ABSENT_ASSESSMENT, None).await;
+        if admitted {
+            reached_the_assessment_lookup(&answered, ABSENT_ASSESSMENT, case);
+            continue;
+        }
+        refused_for_the_secret(
+            &answered,
+            "InvalidParameterException",
+            &unresolvable_arns_sentence([named.as_str()]),
+            case,
+        );
+        // The reference the message names is the one the REQUEST carried, not the one the
+        // account holds: a row that rewrote a field must not read the held ARN back.
+        let (_, _, message, _) = &answered;
+        assert!(
+            message.contains(&named),
+            "case {case:?}: expected the refused reference in the sentence, got {message:?}"
+        );
+        // A refused create persists nothing.
+        let described = ds(&router, "DescribeDirectories", json!({}), case).await;
+        let directories = described["DirectoryDescriptions"]
+            .as_array()
+            .map(Vec::len)
+            .unwrap_or_default();
+        assert_eq!(
+            directories, 0,
+            "case {case:?}: expected a refused create to leave no directory, got {described}"
+        );
+    }
 }
 
 #[tokio::test]
