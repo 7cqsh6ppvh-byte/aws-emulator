@@ -716,24 +716,66 @@ fn awaits_provisioning(domain: &Domain, change: &ConfigChange) -> bool {
 /// nothing, which is the empty list rather than no list: a caller enumerating what is
 /// being modified has a list to enumerate.
 ///
-/// `ActiveValue` is "the current value of the domain property that is being modified",
-/// and a property the change in flight is SETTING — every property of a domain being
-/// created — had no value before it: the member is reported as the empty value rather
-/// than left out.
+/// `ActiveValue` is "the current value of the domain property that is being modified":
+/// the value still IN EFFECT while the change is being applied, which is the value the
+/// property held in the configuration that change was applied on top of
+/// ([`active_property_values`]). A property the change is SETTING rather than moving —
+/// every property of a domain being created, which was applied on no earlier
+/// configuration at all — had no value in effect before it, and is reported as the
+/// empty value rather than left out.
 fn reported_modifying_properties(domain: &Domain) -> Vec<ModifyingProperties> {
     let Some(change) = domain.latest_change().filter(|change| change.in_progress()) else {
         return Vec::new();
     };
+    let active = active_property_values(domain, change);
     change_leaf_values(domain, &change.properties, &DESCRIPTOR_PROPERTIES)
         .into_iter()
         .map(|property| {
             let pending = property.reported_text();
+            let name = property.name;
             ModifyingProperties {
-                name: Some(property.name),
-                active_value: Some(String::new()),
+                active_value: Some(
+                    active
+                        .iter()
+                        .find(|(reported, _)| *reported == name)
+                        .map(|(_, value)| value.clone())
+                        .unwrap_or_default(),
+                ),
+                name: Some(name),
                 value_type: Some(property_value_type(&pending).to_string()),
                 pending_value: Some(pending),
             }
+        })
+        .collect()
+}
+
+/// The value still in effect for each property `change` is applying to `domain`, beside
+/// the name the descriptor of a domain names that property by.
+///
+/// A change is applied ON TOP of the configuration the domain held when it was accepted,
+/// and that configuration stays in effect until the change lands — so the values a caller
+/// reads as active are that earlier configuration's, read through the SAME enumeration the
+/// pending values are read through ([`change_leaf_values`] over
+/// [`DESCRIPTOR_PROPERTIES`]): the two halves of an entry then name one property and are
+/// rendered one way, and a caller can diff them.
+///
+/// EMPTY for a change that was applied on no earlier configuration — the one a create
+/// starts, which establishes the whole configuration rather than moving any of it, and one
+/// there is no going back from ([`ConfigChange::revert_to`]).
+fn active_property_values(domain: &Domain, change: &ConfigChange) -> Vec<(String, String)> {
+    let Some(options) = change.revert_to.clone() else {
+        return Vec::new();
+    };
+    // The configuration the change moved the domain away from, as a record the one
+    // enumeration can be read off: the stored domain with those option values put back, so
+    // nothing but the options a change can move differs from the domain being reported.
+    let mut before = domain.clone();
+    options.restore(&mut before);
+    change_leaf_values(&before, &change.properties, &DESCRIPTOR_PROPERTIES)
+        .into_iter()
+        .map(|property| {
+            let value = property.reported_text();
+            (property.name, value)
         })
         .collect()
 }
