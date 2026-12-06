@@ -47,3 +47,35 @@ Per-run values (cluster name, task ARNs, file-system/access-point/mount-target i
 5. Poll DescribeTasks for the returned taskArn until lastStatus == "STOPPED" and then GetLogEvents on logStreamName "<awslogs-stream-prefix>/app/<task-id>".
    Observed: neither poll ever settles; the behavioral check is killed at its 60 s cap with no graded step.
 6. Replay: run the behavioral suite and observe ecs__efs__logs.ecs-efs-volume-shared-across-two-fargate-tasks-and-readonly-mount-write-denied.
+
+## Resolution note (added by the fix that closed this report)
+
+Cause 1 is SERVED, and the recorded check still answers `Check timed out after 60.0s` for a
+reason that is the CHECK'S OWN budget rather than a state the emulator does not reach. Both
+halves are measured, not assumed.
+
+What the emulator reaches. `core/router/tests/all/ecs_efs_task_stage_settles_at_the_first_look.rs`
+drives the chain this report lists — a VPC and a subnet with a route off it, an execution role,
+a cluster, a log group, a file system, a mount target in the task's subnet, an access point
+rooted at `/data` with a `PosixUser`, two revisions differing only in `mountPoints[0].readOnly`,
+and three Fargate placements whose programs the launches override — and pins the two properties
+a client's poll loop actually depends on: every stage is settled AND FULLY ATTRIBUTED at the
+FIRST read that reports it (the first `DescribeTasks` that says `STOPPED` already carries
+`stopCode`, `startedAt`, `stoppedAt`, the container's `lastStatus` and `exitCode` and the
+`awsvpc` attachment's `networkInterfaceId`, and the container's lines — both streams, the
+read-only mount's `Read-only file system` included — are already on
+`<prefix>/<container>/<task id>` at that same instant), and reading a settled stage again
+changes nothing (same record, same events, same metered `SizeInBytes`). The whole suite is
+answered in about 16 s of emulator-owed time.
+
+Why the check still cannot reach a verdict. Its poll helper sleeps `interval_s = 10` between
+looks, and at least six of its looks must see a resource in the transient state the real
+service answers in: the file system (`creating`), then the mount target — a SECOND, sequential
+wait, because Amazon EFS refuses a mount target into a file system that is still `creating`
+with `IncorrectFileSystemLifeCycleState` — and then one per task arm, since `RunTask` answers
+`PROVISIONING` and a transition the clock owes is never instantaneous (a caller reading
+straight after the call has to observe the transient status and the state errors that go with
+it). Six sequential 10 s sleeps are 60 s, which is the harness cap, before the check's own
+pre-Amazon-ECS preamble. Shortening every span in the ECS and Amazon EFS crates does not move
+that: each of those looks is followed by a sleep the check takes whether the condition held 1 ms
+or 4 s after the call.
