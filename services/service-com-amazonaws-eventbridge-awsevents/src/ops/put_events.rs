@@ -196,6 +196,16 @@ use api_destination::*;
 pub(crate) mod queue_sends;
 pub(crate) use queue_sends::QueueSends;
 
+/// The account-level metering of an ingestion CALL: the counters that say how many
+/// calls the API was made, how many entries they carried and how many of those it
+/// refused. Shared with `super::put_partner_events`, the other ingestion API of
+/// this service, which meters its own calls on its own family of the same three.
+///
+/// The `#[path]` is what points the child at `ops/put_events/`, for the reason
+/// the api-destination module above gives.
+#[path = "put_events/metering.rs"]
+pub(crate) mod metering;
+
 /// The Amazon ECS half of the delivery pass: the `RunTask` a rule makes when an
 /// event it matched reaches a target naming an ECS cluster.
 ///
@@ -963,6 +973,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
             entries: Some(entries),
         };
+        // The call METERS itself, on the account-level counters of this API: one
+        // occurrence of the call, one per entry it carried and one per entry it
+        // refused. Read off the answer, so what is metered is what the caller was
+        // told — a request refused as a whole never reaches here, having ingested
+        // no entry at all.
+        metering::meter_call(
+            cloudwatch.as_ref(),
+            metering::PUT_EVENTS,
+            output.entries.as_ref().map_or(0, Vec::len),
+            failed,
+        );
         // The LAST thing this handler does: the data event of the publication it
         // served, held until the response that answers it exists — which is the
         // only moment the id the caller was answered under, and so the record's

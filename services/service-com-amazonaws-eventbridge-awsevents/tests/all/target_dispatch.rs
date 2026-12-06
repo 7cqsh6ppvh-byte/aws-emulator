@@ -1506,7 +1506,34 @@ async fn metric_sum_in_window(
         .unwrap_or_default()
 }
 
-/// Every series CloudWatch holds in EventBridge's namespace.
+/// The account-level METERING counters of the ingestion APIs themselves, which
+/// count an ask of the API — a call, the entries it carried, the entries it
+/// refused — rather than anything a bus, a rule or an event did.
+///
+/// Named here so the enumerations below can leave them out: they are no part of
+/// what a RULE reports, and their counts follow from how many calls a suite
+/// happened to make. The suite that owns them (`put_events_metering`) asserts
+/// each one's value and its exact undimensioned identity.
+pub(crate) const INGESTION_METERING_COUNTERS: [&str; 6] = [
+    "PutEventsApproximateCallCount",
+    "PutEventsEntriesCount",
+    "PutEventsFailedEntriesCount",
+    "PutPartnerEventsApproximateCallCount",
+    "PutPartnerEventsEntriesCount",
+    "PutPartnerEventsFailedEntriesCount",
+];
+
+/// Whether `series`, as `ListMetrics` reports it, is one of the series a bus or a
+/// rule reports — everything in the namespace but the ingestion APIs' own metering
+/// counters ([`INGESTION_METERING_COUNTERS`]).
+pub(crate) fn is_not_ingestion_metering(series: &Value) -> bool {
+    !INGESTION_METERING_COUNTERS.contains(&series["MetricName"].as_str().unwrap_or_default())
+}
+
+/// Every series CloudWatch holds in EventBridge's namespace for a bus or a rule,
+/// which is what the suites below read: the whole enumeration of the namespace
+/// less the ingestion APIs' own metering counters
+/// ([`INGESTION_METERING_COUNTERS`]).
 pub(crate) async fn published_series(emulator: &Emulator) -> Vec<Value> {
     let (status, listed) = cloudwatch(
         emulator,
@@ -1515,7 +1542,13 @@ pub(crate) async fn published_series(emulator: &Emulator) -> Vec<Value> {
     )
     .await;
     assert_eq!(status, 200, "ListMetrics answered {status} {listed}");
-    listed["Metrics"].as_array().cloned().unwrap_or_default()
+    listed["Metrics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(is_not_ingestion_metering)
+        .collect()
 }
 
 /// The series CloudWatch holds in EventBridge's namespace that carry the

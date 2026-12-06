@@ -47,8 +47,8 @@ use service_com_amazonaws_eventbridge_awsevents::state::{
 };
 
 use crate::target_dispatch::{
-    bus_dimensions, cloudwatch, drain, emulator, events, given_queue, ordered,
-    published_dimension_sets, rule_dimensions, rule_series,
+    bus_dimensions, cloudwatch, drain, emulator, events, given_queue, is_not_ingestion_metering,
+    ordered, published_dimension_sets, published_series, rule_dimensions, rule_series,
     series_filtered_by, Emulator, DELIVERY_LATENCY_METRICS, DETAIL_TYPE, SOURCE,
 };
 
@@ -402,7 +402,8 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
 
     // The series CloudWatch holds in the namespace: the matched rule's counters,
     // each under the dimension set(s) that counter is published under, and nothing
-    // for the rule that matched nothing.
+    // for the rule that matched nothing. The ingestion APIs' own metering counters
+    // are left out, for the reason `target_dispatch::published_series` gives.
     let mut metrics = ROUTING_METRICS.to_vec();
     if row.targeted {
         metrics.push(INVOCATIONS_CREATED_METRIC);
@@ -414,17 +415,7 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
         metrics.extend(DELIVERY_LATENCY_METRICS);
     }
     let expected = rule_series(row.bus, MATCHING_RULE, &metrics);
-    let (status, listed) = cloudwatch(
-        emulator,
-        "ListMetrics",
-        &json!({ "Namespace": METRIC_NAMESPACE }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ListMetrics answered {status} {listed}"
-    );
-    let series = listed["Metrics"].as_array().cloned().unwrap_or_default();
+    let series = published_series(emulator).await;
     assert_eq!(
         ordered(&series),
         ordered(&expected),
@@ -474,7 +465,13 @@ async fn assert_reads(emulator: &Emulator, row: &Row, pass: u32, matched: f64) {
         status, 200,
         "case {case:?}: ListMetrics answered {status} {listed}"
     );
-    let recent = listed["Metrics"].as_array().cloned().unwrap_or_default();
+    let recent: Vec<Value> = listed["Metrics"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(is_not_ingestion_metering)
+        .collect();
     assert_eq!(
         ordered(&recent),
         ordered(&expected),

@@ -318,10 +318,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        Ok(PutPartnerEventsOutput {
+        let output = PutPartnerEventsOutput {
             failed_entry_count: i32::try_from(failed).unwrap_or(i32::MAX),
             entries: Some(entries),
-        })
+        };
+        // The call METERS itself the way a publication through `PutEvents` does
+        // (`super::put_events::metering`), on the counters of THIS API: one
+        // occurrence of the call, one per entry it carried and one per entry it
+        // refused.
+        super::put_events::metering::meter_call(
+            cloudwatch.as_ref(),
+            super::put_events::metering::PUT_PARTNER_EVENTS,
+            output.entries.as_ref().map_or(0, Vec::len),
+            failed,
+        );
+        Ok(output)
     }
 }
 
