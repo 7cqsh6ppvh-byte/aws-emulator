@@ -167,11 +167,13 @@ pub fn vpc_peering_pending_acceptance_message(accepter_owner_id: &str) -> String
 
 /// The `VpcPeeringConnectionStateReason$Message` of a request that could not be set up.
 ///
-/// The sentence the Amazon VPC Peering Guide's troubleshooting of a failed peering gives
-/// for one: the request named a VPC, an account or an address range that cannot be peered.
-/// It carries no value of its own, so the one cause this emulator can establish — two
-/// overlapping CIDR blocks — is reported in the same words AWS reports every such failure
-/// in.
+/// The sentence the Amazon VPC Peering Guide gives for a peering in this state, in its
+/// lifecycle table: the request named a VPC, an account or an address range that cannot be
+/// peered. It carries no value of its own, so the one cause this emulator can establish — two
+/// overlapping CIDR blocks, "if you create a VPC peering connection request between VPCs with
+/// overlapping CIDR blocks, the VPC peering connection has a status of failed"
+/// (`CreateVpcPeeringConnection`) — is reported in the same words AWS reports every such
+/// failure in.
 pub const VPC_PEERING_CONNECTION_FAILED_MESSAGE: &str =
     "Failed due to incorrect VPC-ID, Account ID, or overlapping CIDR range";
 
@@ -717,15 +719,16 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`Self::insert_carrier_gateway`] charges a gateway's, so a writer cannot store them
     /// uncharged.
     ///
-    /// The status is settled HERE because it is a fact of the two VPCs' address space rather
-    /// than of the request: "If you create a VPC peering connection request between VPCs
-    /// with overlapping CIDR blocks, the VPC peering connection has a status of failed"
-    /// (`CreateVpcPeeringConnection`). A request this store can see both sides of — the peer
-    /// VPC belongs to this account — is `failed` when any block of the one meets any block of
-    /// the other, and a failed request expires at no instant, having nothing left to accept.
-    /// Every other request starts `initiating-request`, with `pending-acceptance` owed to the
-    /// clock one [`super::TRANSITION_DELAY`] later and an expiry
-    /// [`VPC_PEERING_CONNECTION_REQUEST_LIFETIME`] after it was made.
+    /// EVERY request starts `initiating-request` — the state EC2 takes a request in, which is
+    /// all the create itself establishes — and the MOVE the clock owes it is where the two
+    /// VPCs' address space is answered: "If you create a VPC peering connection request between
+    /// VPCs with overlapping CIDR blocks, the VPC peering connection has a status of failed"
+    /// (`CreateVpcPeeringConnection`) is a state the request reaches, not one it is taken in.
+    /// A request this store can see both sides of — the peer VPC belongs to this account — is
+    /// owed `failed` when any block of the one meets any block of the other, and
+    /// `pending-acceptance` otherwise, one [`super::TRANSITION_DELAY`] later either way. A
+    /// request that cannot be set up expires at no instant, having nothing to accept; every
+    /// other one expires [`VPC_PEERING_CONNECTION_REQUEST_LIFETIME`] after it was made.
     ///
     /// The two instants are read off two clocks on purpose, and `created_at` is only one of
     /// them: the EXPIRY is a wall-clock instant, dated from `created_at` so a caller (and a
@@ -742,10 +745,19 @@ impl ComAmazonawsEc2Amazonec2State {
         let vpc_peering_connection_id = self.next_id(VPC_PEERING_CONNECTION_ID_PREFIX);
         let requester_owner_id = ::engine::emulator_account_id().to_string();
         let overlapping = self.peered_cidr_blocks_overlap(&spec);
-        let status_code = if overlapping {
+        // Every request is TAKEN in the state EC2 takes one in, whatever the two VPCs' address
+        // space does: `initiating-request` is the state of a request that has just been made,
+        // which is the one thing the create itself establishes. Whether the two sides can be
+        // joined is settled AFTER that — "if you create a VPC peering connection request
+        // between VPCs with overlapping CIDR blocks, the VPC peering connection HAS A STATUS
+        // OF failed" (`CreateVpcPeeringConnection`) is a state the request REACHES, so it is
+        // the move the clock owes this one, in place of the `pending-acceptance` a request
+        // that can still be answered is owed.
+        let status_code = VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST;
+        let owed = if overlapping {
             VPC_PEERING_CONNECTION_STATE_FAILED
         } else {
-            VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST
+            VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE
         };
         let view = VpcPeeringConnection {
             vpc_peering_connection_id: Some(vpc_peering_connection_id.clone()),
@@ -798,9 +810,7 @@ impl ComAmazonawsEc2Amazonec2State {
         self.add_stored_bytes(vpc_peering_connection_payload_bytes(
             view.tags.as_deref().unwrap_or_default(),
         ));
-        let pending = (status_code == VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST).then(|| {
-            PendingStateMove::starting_now(VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE)
-        });
+        let pending = Some(PendingStateMove::starting_now(owed));
         self.vpc_peering_connections.insert(
             vpc_peering_connection_id.clone(),
             VpcPeeringConnectionRecord { view, pending },

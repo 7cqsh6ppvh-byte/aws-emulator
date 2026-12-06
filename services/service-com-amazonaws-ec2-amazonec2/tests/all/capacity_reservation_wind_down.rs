@@ -55,7 +55,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::capacity_reservation_cancellation_quotes::{
     ReservationCase, create_future_dated, quote_params, reported_quote, start_date,
 };
-use super::ec2_query::{element, error_code, error_message, indexed};
+use super::ec2_query::{element, error_code, indexed};
 use super::wire::param;
 
 /// The Region every call here is signed for, and the zone in it the reserved capacity sits in.
@@ -390,22 +390,20 @@ async fn a_charged_cancel_winds_the_commitment_down_before_the_reservation_is_ca
             again, state,
             "case {case:?}: a second read must report the same state, got {again:?}"
         );
-        // And the refusal of a cancel now names the state the reservation ended in, EC2's own
-        // wording for a request a resource's state forbids.
-        let (status, refusal) = cancel(&router, &id, Some(&quote_id)).await;
+        // And a cancel of the reservation that is ALREADY cancelled is answered rather than
+        // refused: it is already in the state the call writes, its capacity already released,
+        // so the request is a repeat that writes nothing.
+        let (status, answered) = cancel(&router, &id, Some(&quote_id)).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a cancel of the cancelled reservation: expected HTTP 400, got \
-             {status} with body {refusal}"
+            status, 200,
+            "case {case:?}: a cancel of the cancelled reservation: expected HTTP 200, got \
+             {status} with body {answered}"
         );
+        let after = reported_state(&router, case, &id).await;
         assert_eq!(
-            error_message(&refusal),
-            format!(
-                "Capacity Reservation '{id}' is in the \
-                 '{CAPACITY_RESERVATION_STATE_CANCELLED}' state."
-            ),
-            "case {case:?}: expected the refusal to name the state the reservation is in, got \
-             {refusal}"
+            after, state,
+            "case {case:?}: a repeated cancel must leave the reservation where it was, got \
+             {after:?}"
         );
     }
 }
@@ -817,12 +815,14 @@ async fn a_charged_cancel_also_finishes_the_allocation_it_released() {
         );
 
         // And a WRITE materialises both ends in the store, so the record a later writer reads
-        // holds what every reader above reported.
-        let (status, refusal) = cancel(&router, &source, Some(&quote_id)).await;
+        // holds what every reader above reported. A cancel of the already-cancelled source is
+        // the repeat the call answers rather than refuses, which is what makes it a write that
+        // changes nothing.
+        let (status, answered) = cancel(&router, &source, Some(&quote_id)).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a cancel of the cancelled source: expected HTTP 400, got {status} \
-             with body {refusal}"
+            status, 200,
+            "case {case:?}: a cancel of the cancelled source: expected HTTP 200, got {status} \
+             with body {answered}"
         );
         let (state, owed) = written(&engine, case, &source);
         assert_eq!(

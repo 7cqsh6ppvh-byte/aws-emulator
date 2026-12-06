@@ -423,6 +423,35 @@ async fn every_reported_route_reads_the_availability_of_its_target() {
     .await;
     let vpc_peering_connection_id =
         member("the peering connection", &body, "vpcPeeringConnectionId");
+    // A peering connection carries traffic only while it is ACTIVE, so the one this row routes
+    // across is accepted and then LOOKED AT AGAIN until the describe reports it active: that is
+    // what makes the route to it available, which is the state the row's own event takes away.
+    ok(
+        "the peering connection",
+        &router,
+        "AcceptVpcPeeringConnection",
+        &[param("VpcPeeringConnectionId", &vpc_peering_connection_id)],
+    )
+    .await;
+    poll_until(
+        "the peering connection",
+        "the peering connection to reach active",
+        || async {
+            let body = ok(
+                "the peering connection",
+                &router,
+                "DescribeVpcPeeringConnections",
+                &[param(
+                    "VpcPeeringConnectionId.1",
+                    &vpc_peering_connection_id,
+                )],
+            )
+            .await;
+            element(&body, "code").as_deref()
+                == Some(ec2::state::VPC_PEERING_CONNECTION_STATE_ACTIVE)
+        },
+    )
+    .await;
 
     // An egress-only internet gateway of the VPC, the one target of this table reached over
     // IPv6.

@@ -904,6 +904,10 @@ impl ::service_common::posix_shell_volume::DatagramSink for GuestServices {
 /// ([`super::guest_sockets`]) and the one that reports the INITIALISATION of the boot `stage`
 /// is of ([`super::guest_cloud_init`]).
 ///
+/// `network` is what this machine can reach over the account's own network, which is what its
+/// HTTP client answers a request to ANOTHER machine's address through
+/// ([`super::guest_http_client`]).
+///
 /// The ONE construction of them, so the boot's own user-data program and a command something
 /// later sends the guest have the same programs over the same machine.
 #[must_use]
@@ -912,6 +916,7 @@ pub fn installed_programs(
     services: &GuestServices,
     disks: &super::guest_disk_io::GuestDisks,
     stage: super::guest_cloud_init::BootStage,
+    network: &super::guest_network_paths::GuestNetworkView,
 ) -> Box<dyn EnvironmentPrograms> {
     let own: Box<dyn EnvironmentPrograms> = Box::new(GuestEnvironment {
         metadata: super::guest_metadata::guest_programs(machine),
@@ -921,6 +926,7 @@ pub fn installed_programs(
             image_id: machine.image_id.clone(),
             instance_type: machine.instance_type.clone(),
         },
+        network: network.clone(),
     });
     // The programs a guest reads its own MEMORY with ([`super::guest_memory`]), for a machine
     // whose memory size this emulator holds: asked AFTER the programs above, so nothing here
@@ -1002,6 +1008,10 @@ struct GuestEnvironment {
     /// The facts of this machine the CloudWatch agent's configuration resolves its own
     /// `${aws:…}` references against ([`super::guest_cloudwatch_agent::AgentHost`]).
     agent_host: super::guest_cloudwatch_agent::AgentHost,
+    /// What this machine can REACH over the account's own network, which is what a request its
+    /// HTTP client makes to another machine's address is answered through
+    /// ([`super::guest_network_paths::GuestNetworkView`]).
+    network: super::guest_network_paths::GuestNetworkView,
 }
 
 impl EnvironmentPrograms for GuestEnvironment {
@@ -1107,13 +1117,17 @@ impl GuestEnvironment {
             || name == super::guest_agents::TRANSFER_PROGRAM
         {
             // A request to an address of this machine's OWN loopback interface is answered by
-            // the server of THIS guest listening there ([`super::guest_http_client`]): the
-            // client and the server are in one machine, which is the one request a machine
-            // makes entirely inside itself.
+            // the server of THIS guest listening there, and one to an address of ANOTHER
+            // machine of the account by that machine's own server, over the network between the
+            // two ([`super::guest_http_client`]).
             let listening = self.held().listening.clone();
-            if let Some(streams) =
-                super::guest_http_client::fetched(name, arguments, files, &listening)
-            {
+            if let Some(streams) = super::guest_http_client::fetched(
+                name,
+                arguments,
+                files,
+                &listening,
+                &self.network,
+            ) {
                 return Some(streams);
             }
             return super::guest_agents::downloaded(name, arguments, files).map(written);

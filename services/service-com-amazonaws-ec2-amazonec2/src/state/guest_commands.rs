@@ -402,6 +402,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // How many bytes this machine's storage may hold, which is its own bound and never more
         // than the store has room for ([`super::guest_disk_io::MAX_GUEST_DATA_BYTES`]).
         let storage_bytes = self.guest_storage_allowance(instance_id);
+        // What this machine can REACH over the account's own network, read out of the store
+        // BEFORE the script runs — the same view the machine's own boot program is given
+        // ([`super::guest_network_paths`]) — so a command of this run may probe the machine next
+        // to it while this store's guard is given up.
+        let network = self.guest_network_view(instance_id);
         let volume = guest_volume(
             &machine,
             &boot_id,
@@ -465,6 +470,15 @@ impl ComAmazonawsEc2Amazonec2State {
                     booted_at,
                     finished: true,
                 },
+                &network,
+            );
+            // ... and the program it opens a CONNECTION to another address of the account
+            // with, asked after them so nothing here can shadow one of them — the same layer
+            // the machine's own boot program is given
+            // ([`super::guest_network_paths::network_programs`]).
+            let own = layered(
+                own,
+                super::guest_network_paths::network_programs(&network),
             );
             match supplied {
                 Some(supplied) => layered(own, supplied),

@@ -5,7 +5,10 @@
 //! Implemented: mints `MaxCount` instances in one fresh reservation, stores them in
 //! [`crate::state`], and reports them back. Every instance starts in `pending` with
 //! the `running` transition the clock owes it recorded, so a caller that describes it
-//! immediately still sees `pending`.
+//! immediately still sees `pending`. The accept reports what the launch ESTABLISHED and not
+//! the effects that follow it: an instance's placement into a Capacity Reservation is one of
+//! those, so the launch envelope carries the reservation the request TARGETED and no
+//! `Instance$CapacityReservationId`, which the describes that read the instance back report.
 //!
 //! A launch that names an `IamInstanceProfile` gives every instance it mints that
 //! profile: an association is recorded over each one through the store's single writer
@@ -1268,12 +1271,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )?;
                 let reserved_instance_type = reservation.view.instance_type.clone();
                 let reserved_zone = reservation.view.availability_zone.clone();
+                // A reservation HOLDS the capacity it reserved only while it is active: one
+                // that has released it — cancelled, or expired at its end date — and one that
+                // is not holding it yet have nothing to place an instance in, so a launch that
+                // explicitly targets one has named a reservation that cannot hold it at all
+                // ([`crate::state::CapacityReservationRecord::holds_capacity_at`], the one
+                // reading of that, which the reservation's own counts are reported from). That
+                // is a bad parameter value rather than capacity that ran out, and it is
+                // answered before the attributes are compared: there is nothing to match
+                // against.
+                let now = ::std::time::SystemTime::now();
+                if !reservation.holds_capacity_at(now) {
+                    return Err(crate::state::capacity_reservation_is_not_active(
+                        capacity_reservation_id,
+                        reservation.state_at(now),
+                    ));
+                }
                 // What this launch may take out of the reservation: a reservation that has
                 // released the capacity it reserved — cancelled, or expired at its end date
                 // — has none to give, whatever its stored count says
                 // ([`crate::state::CapacityReservationRecord::launchable_instance_count_at`]).
-                let available = reservation
-                    .launchable_instance_count_at(::std::time::SystemTime::now());
+                let available = reservation.launchable_instance_count_at(now);
                 if reserved_instance_type
                     .as_deref()
                     .is_some_and(|reserved| reserved != instance_type)
@@ -2090,7 +2108,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .whole_reservation_view(&reservation_id)
             .ok_or_else(|| Scaffolded::internal_error("the launched reservation was not stored"));
         drop(store);
-        let answer = answer?;
+        let mut answer = answer?;
+        // The ACCEPT of a launch reports what this call ESTABLISHED — the reservation it
+        // minted and the instances it took, each `pending` — and not the effects that follow
+        // it. Running in a Capacity Reservation is one of those effects: capacity is in use
+        // "by instances that are RUNNING in the Capacity Reservation"
+        // (`CapacityAllocation$AllocationType`), and these instances are not running yet, so
+        // `Instance$CapacityReservationId` is left out of the launch envelope. What the launch
+        // ASKED for stays, being part of the request:
+        // `CapacityReservationSpecification$CapacityReservationTarget` reports the reservation
+        // it targeted. The placement itself is recorded on the instance and published by every
+        // read of it ([`crate::state::ComAmazonawsEc2Amazonec2State::instance_view`]), so
+        // `DescribeInstances` reports the reservation the instance runs in and the
+        // reservation's own counters move with it.
+        for instance in answer.instances.iter_mut().flatten() {
+            instance.capacity_reservation_id = None;
+        }
         for notification in moves {
             notification.publish_when_due(state.clone(), ctx.callback().clone());
         }

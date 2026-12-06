@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeregisterTransitGatewayMulticastGroupMembers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeregisterTransitGatewayMulticastGroupMembers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeregisterTransitGatewayMulticastGroupMembers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: takes each network interface the request names off the MEMBER side of the
+//! multicast group its address names, through the store's one remover of a registration
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::deregister_multicast_group_registrations`]),
+//! and answers the interfaces that were registered and now are not. An interface registered
+//! as a SOURCE of the same group keeps that registration — the two sides are independent —
+//! and one left on neither side is no longer part of the group at all. This is the ONLY file
+//! to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +138,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeregisterTransitGatewayMulticastGroupMembers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeregisterTransitGatewayMulticastGroupMembersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeregisterTransitGatewayMulticastGroupMembers"))
+        // `ctx` carries request metadata only; this operation reads none of it — the domain
+        // and every interface are named by id and the group by its address. The store is
+        // reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // Every member of this request is `clientOptional`, so the handler is what requires
+        // the ones a deregistration cannot be made without: the domain the group belongs to,
+        // at least one interface, and the group's own address — each read the way the register
+        // of the same side reads it, so the two cannot refuse one request differently.
+        let domain_id = input
+            .transit_gateway_multicast_domain_id
+            .clone()
+            .filter(|domain_id| !domain_id.is_empty())
+            .ok_or_else(|| {
+                state::missing_parameter(
+                    "The request must contain the parameter TransitGatewayMulticastDomainId",
+                )
+            })?;
+        let network_interface_ids = input.network_interface_ids.clone().unwrap_or_default();
+        if network_interface_ids.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter NetworkInterfaceIds",
+            ));
+        }
+        if network_interface_ids.len() > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "NetworkInterfaceIds carries {supplied} ids, above the maximum of {maximum}",
+                supplied = network_interface_ids.len(),
+                maximum = state::MAX_RESOURCE_IDS,
+            )));
+        }
+        state::require_well_formed_id(
+            state::TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_PREFIX,
+            &domain_id,
+            state::INVALID_TRANSIT_GATEWAY_MULTICAST_DOMAIN_ID_MALFORMED,
+        )?;
+        if let Some(malformed) = network_interface_ids
+            .iter()
+            .find(|interface_id| !state::network_interface_id_is_well_formed(interface_id))
+        {
+            return Err(state::invalid_network_interface_id_malformed(malformed));
+        }
+        let group_ip_address =
+            state::require_multicast_group_ip_address(input.group_ip_address.as_deref())?;
+
+        // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY
+        // MAKING THE REQUEST, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation. Otherwise, it is
+        // UnauthorizedOperation" (`DryRun`): the flag asks about PERMISSION, not about the
+        // named resources, so it is answered once the request's own form has been checked and
+        // before anything is resolved; every caller of this emulator is permitted.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // An association whose own move has fallen due is already `associated`, so what this
+        // call is asked against is the state the store is ACTUALLY in.
+        store.materialize_due_transitions();
+
+        // The same resolution the register makes, for the same reason: a domain this account
+        // holds none for, an interface it does not hold, and one the domain does not reach are
+        // each refused rather than reported as a deregistration of nothing. The records it
+        // answers are not stored — this call REMOVES registrations — so only the refusals it
+        // raises are read here.
+        store.resolve_multicast_group_registrations(
+            &domain_id,
+            &group_ip_address,
+            &network_interface_ids,
+            state::MulticastGroupRole::Member,
+        )?;
+
+        // "The network interface IDs of the deregistered members"
+        // (`DeregisteredMulticastGroupMembers$DeregisteredNetworkInterfaceIds`): the interfaces
+        // that WERE members of the group and now are not, through the store's one remover of a
+        // registration — so an interface registered as a SOURCE of the same group keeps that
+        // registration.
+        let deregistered = store.deregister_multicast_group_registrations(
+            &domain_id,
+            &group_ip_address,
+            &network_interface_ids,
+            state::MulticastGroupRole::Member,
+        );
+
+        Ok(DeregisterTransitGatewayMulticastGroupMembersOutput {
+            deregistered_multicast_group_members: Some(
+                TransitGatewayMulticastDeregisteredGroupMembers {
+                    transit_gateway_multicast_domain_id: Some(domain_id),
+                    deregistered_network_interface_ids: Some(deregistered),
+                    group_ip_address: Some(group_ip_address),
+                },
+            ),
+        })
     }
 }

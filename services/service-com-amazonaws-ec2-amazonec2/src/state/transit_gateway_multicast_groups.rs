@@ -321,4 +321,67 @@ impl ComAmazonawsEc2Amazonec2State {
         // held.
         self.add_stored_bytes(charged);
     }
+
+    /// Take each interface of `network_interface_ids` off the side `role` names of the group
+    /// `group_ip_address` of the multicast domain `domain_id`, and answer the interfaces that
+    /// WERE on that side and now are not.
+    ///
+    /// The ONE place a group registration is removed, as
+    /// [`Self::register_multicast_group_registrations`] is the one place one is written, so the
+    /// deregister of a group's members and the deregister of its sources cannot take one off
+    /// differently. The two sides are independent registrations of one interface — the model
+    /// reports them as two flags of one entry — so an interface left on the OTHER side keeps
+    /// its entry, and one left on neither side is no longer part of the group at all: its
+    /// entry goes and the bytes it was charged are given back.
+    ///
+    /// An interface the group does not carry on that side is not an error here: it is simply
+    /// not among the interfaces answered, the caller having already resolved every id the
+    /// request named.
+    pub fn deregister_multicast_group_registrations(
+        &mut self,
+        domain_id: &str,
+        group_ip_address: &str,
+        network_interface_ids: &[String],
+        role: MulticastGroupRole,
+    ) -> Vec<String> {
+        let Some(held) = self
+            .transit_gateway_multicast_group_registrations
+            .get_mut(domain_id)
+        else {
+            return Vec::new();
+        };
+        let mut taken: Vec<String> = Vec::new();
+        let mut given_back = 0;
+        let mut emptied: Vec<MulticastGroupKey> = Vec::new();
+        for network_interface_id in network_interface_ids {
+            let key = (
+                group_ip_address.to_string(),
+                network_interface_id.to_string(),
+            );
+            let Some(stored) = held.get_mut(&key) else {
+                continue;
+            };
+            let was_on = match role {
+                MulticastGroupRole::Member => stored.group_member,
+                MulticastGroupRole::Source => stored.group_source,
+            };
+            if !was_on {
+                continue;
+            }
+            match role {
+                MulticastGroupRole::Member => stored.group_member = false,
+                MulticastGroupRole::Source => stored.group_source = false,
+            }
+            taken.push(network_interface_id.clone());
+            if !stored.group_member && !stored.group_source {
+                given_back += stored.stored_bytes();
+                emptied.push(key);
+            }
+        }
+        for key in emptied {
+            held.remove(&key);
+        }
+        self.release_stored_bytes(given_back);
+        taken
+    }
 }

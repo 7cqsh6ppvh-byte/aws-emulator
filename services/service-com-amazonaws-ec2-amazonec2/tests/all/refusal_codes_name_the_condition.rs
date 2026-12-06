@@ -326,14 +326,16 @@ async fn a_launch_into_a_targeted_capacity_reservation_must_match_its_instance_t
             vec![reserved.to_string()],
             "case {case:?}: the matching launch must mint an instance of {reserved}, got {served}"
         );
-        // The instance it minted RUNS IN the reservation it targeted: it reports that
-        // reservation, and the documented filter selects it by it.
+        // The instance it minted RUNS IN the reservation it targeted — an effect observed
+        // AFTER the accept, so the launch envelope carries that reservation only as the TARGET
+        // the request named, and the describe that reads the instance back reports it as the
+        // instance's own member. The documented filter selects it by it either way.
         let instance_id = member(case, &served, "instanceId");
         assert_eq!(
             elements(&served, "capacityReservationId"),
-            vec![capacity_reservation_id.clone(), capacity_reservation_id.clone()],
-            "case {case:?}: expected the instance to report the reservation it targeted, both \
-             as its own member and as the target it named, got {served}"
+            vec![capacity_reservation_id.clone()],
+            "case {case:?}: expected the launch envelope to carry the reservation it targeted \
+             once, as the target it named, got {served}"
         );
         let selected = ok(
             case,
@@ -350,6 +352,12 @@ async fn a_launch_into_a_targeted_capacity_reservation_must_match_its_instance_t
             vec![instance_id.clone()],
             "case {case:?}: expected the filter to select the instance in {capacity_reservation_id}, \
              got {selected}"
+        );
+        assert_eq!(
+            elements(&selected, "capacityReservationId"),
+            vec![capacity_reservation_id.clone(), capacity_reservation_id.clone()],
+            "case {case:?}: expected the described instance to report the reservation it runs \
+             in, both as its own member and as the target it named, got {selected}"
         );
 
         // Running in the reservation TAKES its capacity: the reservation reports one fewer

@@ -41,7 +41,7 @@ use ec2::state::{
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::ec2_query::{call, element, error_code, indexed};
+use super::ec2_query::{call, element, error_code, error_message, indexed};
 use super::wire::{child, child_text, document, set_items};
 
 /// The Region every call here is signed for: a Capacity Reservation reserves capacity in one
@@ -609,8 +609,11 @@ async fn cancelling_a_reservation_releases_every_seat_it_held_and_keeps_the_inst
             still.state
         );
 
-        // And nothing can be launched into it any more: the capacity it reports as remaining
-        // is capacity it no longer holds.
+        // And nothing can be launched into it any more: a reservation that has RELEASED what
+        // it reserved holds no capacity to place an instance in, so a launch that targets it
+        // has named a reservation that cannot hold one at all — a bad parameter value, as
+        // against an ACTIVE reservation with no room left, which is the capacity-exceeded
+        // refusal.
         let params = vec![
             p("ImageId", catalog_image(false)),
             p("MinCount", "1"),
@@ -630,9 +633,13 @@ async fn cancelling_a_reservation_releases_every_seat_it_held_and_keeps_the_inst
         );
         assert_eq!(
             error_code(&refused),
-            RESERVATION_CAPACITY_EXCEEDED,
-            "case {case:?}: the refusal must carry EC2's code for a reservation with no \
-             capacity, got {refused}"
+            ec2::state::INVALID_PARAMETER_VALUE,
+            "case {case:?}: the refusal must carry EC2's code for a reservation that holds no \
+             capacity at all, got {refused}"
+        );
+        assert!(
+            error_message(&refused).contains(&id),
+            "case {case:?}: the refusal must name the reservation, got {refused}"
         );
     }
 }
@@ -724,9 +731,10 @@ async fn an_expired_reservation_reports_the_capacity_it_reserved_as_released() {
             "case {case:?}: the reservation must report {expected:?}, got {actual:?}"
         );
 
-        // A launch is served by the capacity the reservation HOLDS, which an expired one
-        // holds none of — and the one still holding its reserved capacity has none left to
-        // give either, both seats being taken.
+        // A launch is served by the capacity the reservation HOLDS: an expired one holds none
+        // at all, so targeting it is a bad parameter value, while the one still holding its
+        // reserved capacity has none LEFT to give — both seats being taken — which is the
+        // capacity-exceeded refusal.
         let params = vec![
             p("ImageId", catalog_image(false)),
             p("MinCount", "1"),
@@ -743,11 +751,15 @@ async fn an_expired_reservation_reports_the_capacity_it_reserved_as_released() {
             status, 400,
             "case {case:?}: a launch into it must be refused, got {status} with body {refused}"
         );
+        let expected_code = if row.released {
+            ec2::state::INVALID_PARAMETER_VALUE
+        } else {
+            RESERVATION_CAPACITY_EXCEEDED
+        };
         assert_eq!(
             error_code(&refused),
-            RESERVATION_CAPACITY_EXCEEDED,
-            "case {case:?}: the refusal must carry EC2's code for a reservation with no \
-             capacity, got {refused}"
+            expected_code,
+            "case {case:?}: the refusal must carry {expected_code}, got {refused}"
         );
     }
 }

@@ -22,6 +22,10 @@
 //!   out of the shared register of endpoint verdicts
 //!   ([`::service_common::firewall_endpoint_packets`]) — this crate holds no copy of anybody's
 //!   rules;
+//! * the ROUTES the two subnets hold for each other's address: a packet goes only where a route
+//!   of its own subnet sends it, and the answer comes back only where the other side's subnet
+//!   has one too, so a path across a peering nobody has accepted, one missing the return route
+//!   and one whose VPCs' address space overlaps all carry nothing;
 //! * and what is LISTENING at the address: a connection to a port no server of that machine is
 //!   listening on is refused by the machine itself ([`super::guest_services`]), which is a
 //!   different answer from a packet nothing carried.
@@ -60,6 +64,7 @@ use ::service_common::firewall_endpoint_packets::{
 };
 use ::service_common::posix_shell_volume::StreamSink;
 
+use super::guest_services::{GuestHttpResponse, GuestServer, served_by};
 use super::security_group_admission::{group_admits_ingress, group_admits_outbound};
 use super::{ComAmazonawsEc2Amazonec2State, InstanceStateName};
 use crate::ops::types::SecurityGroup;
@@ -123,6 +128,16 @@ struct ReachableHost {
     /// CROSSES: the endpoint the route to each other's address names, where a route table
     /// sends the traffic through one.
     endpoints_on_path: Vec<String>,
+    /// Whether the network between this host and the machine the view belongs to CARRIES the
+    /// packets at all: each side's subnet has to hold a route to the other's address, through a
+    /// target that is available ([`ComAmazonawsEc2Amazonec2State::route_to_address`]).
+    carries_packets: bool,
+    /// The SERVERS its guest is listening with, by port — what answers a request this view's
+    /// machine makes to one of its addresses ([`served_by`]).
+    servers: BTreeMap<i32, GuestServer>,
+    /// The files its own storage holds, which is what those servers serve out of: a document
+    /// one machine fetches from another is the document that machine's own program wrote.
+    files: BTreeMap<String, String>,
 }
 
 /// What the guest of ONE machine can reach over the account's own network, read out of this
@@ -150,9 +165,8 @@ pub struct GuestNetworkView {
 impl GuestNetworkView {
     /// What an attempt to open a connection to `port` at `host` from this machine comes to.
     ///
-    /// The decisions are taken in the order the packet meets them: the groups on the interface
-    /// it leaves, then the firewall endpoints the route sends it through, then the groups on
-    /// the interface it arrives at, and last what is listening there.
+    /// The decisions are taken in the order the packet meets them ([`Self::reaches`]), and a
+    /// connection to one of the machine's own addresses is answered before any of them.
     #[must_use]
     pub fn connect(&self, host: &str, port: u16) -> GuestConnection {
         let host = host.trim();
@@ -164,13 +178,43 @@ impl GuestNetworkView {
         if is_own_address(host) || host == self.source_address {
             return listening_answer(&self.own_listening, true, port);
         }
-        let Some(reached) = self
-            .hosts
-            .iter()
-            .find(|reached| reached.addresses.iter().any(|address| address == host))
-        else {
+        let Some(reached) = self.reached(host) else {
             return GuestConnection::Unreachable;
         };
+        self.reaches(reached, host, port)
+    }
+
+    /// The machine of this view that answers at `host`, or `None` for an address none of them
+    /// has.
+    ///
+    /// The ONE resolution of an address in this view, so a connection and the request made over
+    /// it reach the same machine.
+    fn reached(&self, host: &str) -> Option<&ReachableHost> {
+        self.hosts
+            .iter()
+            .find(|reached| reached.addresses.iter().any(|address| address == host))
+    }
+
+    /// What an attempt to open a connection to `port` at the already-resolved machine `reached`
+    /// comes to.
+    ///
+    /// The decisions are taken in the order the packet meets them: what the network between the
+    /// two carries, then the groups on the interface it leaves, then the firewall endpoints the
+    /// route sends it through, then the groups on the interface it arrives at, and last what is
+    /// listening there.
+    fn reaches(&self, reached: &ReachableHost, host: &str, port: u16) -> GuestConnection {
+        // What the NETWORK between the two does with the packets, before any security group of
+        // either machine is asked: a packet is carried only where each side's subnet holds a
+        // route to the other's address — "when determining how to route traffic, we use the
+        // route with the most specific match" (`CreateRoute`), and a route whose target is not
+        // available carries nothing at all ("the `blackhole` state indicates that the route's
+        // target isn't available", `Route$State`). A connection needs BOTH directions: the
+        // request follows the route out and the answer follows the route back, so a path with a
+        // route on one side only carries nothing either way. Nothing came back, which is a
+        // DROPPED packet rather than a refusal.
+        if !reached.carries_packets {
+            return GuestConnection::Dropped;
+        }
         if !self
             .source_groups
             .iter()
@@ -205,6 +249,70 @@ impl GuestNetworkView {
         }
         listening_answer(&reached.listening, reached.listening_is_known, port)
     }
+
+    /// What ONE HTTP request this machine makes to `port` at `host` comes to.
+    ///
+    /// The same decisions a connection to that address meets ([`Self::connect`]) — the groups on
+    /// the two interfaces, the routes between them, the firewall endpoints on the path and what
+    /// is listening there — and, where they let the packets through, the answer the machine at
+    /// that address SERVES: computed by that machine's own server out of that machine's own
+    /// files, through the one reading of what a guest's static server answers
+    /// ([`served_by`]), so a document fetched from another machine and one fetched from inside
+    /// it cannot be two different documents.
+    ///
+    /// `None` for an address no machine of this account has an answer for in this view — the
+    /// machine the view belongs to included, whose own loopback is a request that never leaves
+    /// it and is answered where that request is read ([`super::guest_http_client`]).
+    #[must_use]
+    pub fn served(&self, host: &str, port: u16, method: &str, path: &str) -> GuestFetch {
+        let host = host.trim();
+        let Some(reached) = self.reached(host) else {
+            // Nothing of this account's own network has that address, so this view carries no
+            // request to it at all.
+            return GuestFetch::NotServed(GuestConnection::Unreachable);
+        };
+        match self.reaches(reached, host, port) {
+            GuestConnection::Opened => match reached.servers.get(&i32::from(port)) {
+                Some(server) => {
+                    GuestFetch::Served(served_by(server, &reached.files, method, path))
+                }
+                // Unreachable in practice: a connection is OPENED only where that port is one
+                // this machine is listening on, and it is listening WITH the server at that
+                // port. A view that somehow held the port without the server carries no answer,
+                // which is a connection nothing accepted rather than an invented document.
+                None => GuestFetch::NotServed(GuestConnection::Refused),
+            },
+            GuestConnection::Refused => GuestFetch::NotServed(GuestConnection::Refused),
+            // Packets nothing carried — and a machine this emulator does not know what is
+            // listening on, which may be listening on that port for all anything here can
+            // tell. Either way NOTHING came back, which is what the client's own timeout
+            // reports.
+            GuestConnection::Dropped | GuestConnection::Unreachable => {
+                GuestFetch::NotServed(GuestConnection::Dropped)
+            }
+        }
+    }
+
+    /// Whether `host` is the address of the machine this view belongs to — its own interface's,
+    /// beside the loopback names every machine resolves to itself.
+    ///
+    /// A request a program makes to its OWN machine never leaves it, so no route and no group
+    /// decides it: it is answered where a request to this machine is answered
+    /// ([`super::guest_http_client`]), over the live tree of the session making it.
+    #[must_use]
+    pub fn is_own_machine(&self, host: &str) -> bool {
+        let host = host.trim();
+        !self.source_address.is_empty() && host == self.source_address
+    }
+}
+
+/// What one HTTP request from inside a guest to ANOTHER machine of the account came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestFetch {
+    /// The machine at that address answered, with this.
+    Served(GuestHttpResponse),
+    /// Nothing was served, for the reason the connection came to.
+    NotServed(GuestConnection),
 }
 
 /// What a machine answers a connection to `port` with, given the ports it is `listening` on.
@@ -254,7 +362,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let Some(source) = self.instances.get(instance_id) else {
             return GuestNetworkView::default();
         };
-        let source_group_ids = interface_group_ids(source);
+        let source_group_ids = self.interface_group_ids(source);
         let source_subnet = source.subnet_id.clone().unwrap_or_default();
         let source_vpc = self.subnet_vpc(&source_subnet).unwrap_or_default();
         let hosts: Vec<ReachableHost> = self
@@ -273,6 +381,17 @@ impl ComAmazonawsEc2Amazonec2State {
                     (&source_subnet, &source_vpc, &source.private_ip),
                     (&subnet, &vpc, &instance.private_ip),
                 );
+                // Whether the network carries packets between the two at all: each side's own
+                // subnet has to hold a route to the other's address, read the one way this
+                // crate resolves a route ([`Self::route_to_address`]) — so a path a describe
+                // reports as a blackhole carries nothing here either, and a peering with a
+                // route on one side only carries nothing in either direction.
+                let carries_packets = self
+                    .route_to_address(&source_subnet, &source_vpc, &instance.private_ip)
+                    .is_some()
+                    && self
+                        .route_to_address(&subnet, &vpc, &source.private_ip)
+                        .is_some();
                 ReachableHost {
                     addresses,
                     listening: self.instance_guest_server_ports(&instance.instance_id),
@@ -280,6 +399,13 @@ impl ComAmazonawsEc2Amazonec2State {
                         .instance_guest_listening_is_known(&instance.instance_id),
                     groups: self.interface_groups(instance),
                     endpoints_on_path,
+                    carries_packets,
+                    // What that machine is listening WITH, and the storage its servers serve
+                    // out of: both read off the machine's own record, so a request one guest
+                    // makes to another is answered by the second machine's own server over the
+                    // second machine's own files.
+                    servers: instance.guest_runtime.listening.clone(),
+                    files: instance.guest_files.clone(),
                 }
             })
             .collect();
@@ -304,9 +430,25 @@ impl ComAmazonawsEc2Amazonec2State {
 
     /// The security groups on the interface of `instance`, as this store holds them.
     fn interface_groups(&self, instance: &super::InstanceRecord) -> Vec<SecurityGroup> {
-        interface_group_ids(instance)
+        self.interface_group_ids(instance)
             .iter()
             .filter_map(|group_id| self.security_groups.get(group_id).cloned())
+            .collect()
+    }
+
+    /// The ids of those groups, which a rule naming another security group as its source
+    /// matches on.
+    ///
+    /// Read through the ONE reading of an instance's groups
+    /// ([`ComAmazonawsEc2Amazonec2State::instance_security_groups`]) — the groups of its
+    /// PRIMARY network interface — so what decides a packet and what `Instance$SecurityGroups`
+    /// reports cannot disagree. That matters for a launch that named no group at all: such an
+    /// instance is given its VPC's DEFAULT group on that interface, and that is the group its
+    /// traffic is judged by.
+    fn interface_group_ids(&self, instance: &super::InstanceRecord) -> Vec<String> {
+        self.instance_security_groups(instance)
+            .into_iter()
+            .filter_map(|group| group.group_id)
             .collect()
     }
 
@@ -376,15 +518,6 @@ pub fn record_endpoint_packet_filters_of<Eng: Send + Sync + 'static>(engine: &En
     ) {
         state.lock().record_endpoint_packet_filters(filters);
     }
-}
-
-/// The ids of the security groups the launch of `instance` named.
-fn interface_group_ids(instance: &super::InstanceRecord) -> Vec<String> {
-    instance
-        .security_groups
-        .iter()
-        .filter_map(|(group_id, _)| group_id.clone())
-        .collect()
 }
 
 /// The programs a guest opens a CONNECTION with, over `view`.

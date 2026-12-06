@@ -24,7 +24,9 @@
 //!   dry run are each refused and write nothing.
 //! * A rejected connection no longer peers its two VPCs: every route whose target it was reads
 //!   back as a blackhole ("the `blackhole` state indicates that the route's target isn't
-//!   available", `Route$State`) and the same pair may be peered again.
+//!   available", `Route$State`) and the same pair may be peered again. A route to a peering
+//!   that is not ACTIVE carries nothing either, that being the one state in which the two VPCs
+//!   are joined.
 //!
 //! Every row is a distinct input along what those rules generalise over: which member of the
 //! state catalog the connection is in when the rejection arrives, where the accepter is and
@@ -781,13 +783,15 @@ struct RouteCase {
     targets_rejected: bool,
 }
 
-/// A route whose target is a rejected peering connection reads back as a blackhole — "the
-/// `blackhole` state indicates that the route's target isn't available" (`Route$State`) — while
-/// a route to a connection that is still waiting, and the table's own local route, are left
-/// active.
+/// A route whose target is a peering connection is ACTIVE only while that peering is — the one
+/// state in which the two VPCs are joined — and reads back as a blackhole otherwise: "the
+/// `blackhole` state indicates that the route's target isn't available" (`Route$State`). So a
+/// route to a request still waiting for its accepter carries nothing before the rejection and
+/// nothing after it, a route to an ACTIVE connection is left active by somebody else's
+/// rejection, and the table's own local route is untouched.
 #[tokio::test]
 async fn a_rejected_connection_blackholes_the_routes_that_targeted_it() {
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, engine) = super::ec2_query::emulator();
     let requester = create_vpc(&router, "10.90.0.0/16").await;
     let accepter = create_vpc(&router, "10.91.0.0/16").await;
     let other = create_vpc(&router, "10.92.0.0/16").await;
@@ -801,6 +805,10 @@ async fn a_rejected_connection_blackholes_the_routes_that_targeted_it() {
         &[param("VpcId", &requester), param("PeerVpcId", &other)],
     )
     .await;
+    // The connection that stays is seeded into the one state a peering carries traffic in,
+    // through the store the acceptance writes into: that is what makes the route to it active,
+    // and it is the state a rejection may not be issued against at all.
+    seed_status(&engine, &kept, status_code("active"));
 
     let body = ok_body(
         "CreateRouteTable",
@@ -850,10 +858,18 @@ async fn a_rejected_connection_blackholes_the_routes_that_targeted_it() {
             case.destination,
         )
         .await;
+        // The route to the request still WAITING carries nothing yet; the one to the active
+        // connection carries its traffic.
+        let expected = if case.targets_rejected {
+            ROUTE_STATE_BLACKHOLE
+        } else {
+            ROUTE_STATE_ACTIVE
+        };
         assert_eq!(
             before.as_deref(),
-            Some(ROUTE_STATE_ACTIVE),
-            "case {name:?}: expected the route active before the rejection, got {before:?}",
+            Some(expected),
+            "case {name:?}: expected the route in {expected:?} before the rejection, got \
+             {before:?}",
             name = case.name
         );
     }

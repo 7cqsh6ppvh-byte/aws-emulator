@@ -87,6 +87,15 @@ pub const METADATA_PREFIX: &str = "/latest/meta-data";
 /// answers: there is nothing listening for it.
 pub const COULD_NOT_CONNECT: i32 = 7;
 
+/// The status it exits with when the transfer ran out of the time it was allowed
+/// (`CURLE_OPERATION_TIMEDOUT`, "28  Operation timeout" in the curl manual's exit codes), which
+/// is what a client answers for packets NOTHING CARRIED: no refusal came back, so the attempt
+/// ends at the deadline the caller gave it (`-m`/`--max-time`) rather than at an answer. It is
+/// the one outcome that tells a dropped packet from a refused connection
+/// ([`COULD_NOT_CONNECT`]), which is the difference a probe of a network path is written to
+/// find.
+pub const OPERATION_TIMED_OUT: i32 = 28;
+
 /// The status it exits with for a response it reports as an error
 /// (`CURLE_HTTP_RETURNED_ERROR`), which the client answers only when it was asked to fail on
 /// one (`-f`): a path the metadata service publishes nothing at, and a request it will not

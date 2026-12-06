@@ -31,7 +31,7 @@
 //!   (`VpcPeeringConnection$AccepterVpcInfo`).
 //! * A request nobody answered by its own `ExpirationTime` is reported `expired`.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ec2::ops::types::{Tag, VpcPeeringConnectionStateReason};
 use ec2::state::{
@@ -272,6 +272,30 @@ fn epoch_seconds(at: SystemTime) -> f64 {
 /// Long enough past [`TRANSITION_DELAY`] that a move the clock owes is due.
 fn past_the_transition() -> Duration {
     TRANSITION_DELAY + Duration::from_millis(250)
+}
+
+/// Look at the connection AGAIN until the describe reports it in `wanted`, or a deadline far
+/// past the service's own transition span passes — the CONDITION is waited for, never a fixed
+/// time, so nothing that uses this depends on how fast the host runs. Answers the connection as
+/// it was last reported.
+async fn poll_until_state(
+    router: &MultiServiceRouter,
+    case: &str,
+    id: &str,
+    wanted: &str,
+) -> Connection {
+    let deadline = Instant::now() + TRANSITION_DELAY * 60;
+    loop {
+        let seen = described(router, case, id).await;
+        if seen.status_code == wanted {
+            return seen;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {id} to reach {wanted:?}, got {seen:?}"
+        );
+        tokio::time::sleep(TRANSITION_DELAY / 10).await;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -663,9 +687,11 @@ struct OverlapCase {
 
 /// "If you create a VPC peering connection request between VPCs with overlapping CIDR
 /// blocks, the VPC peering connection has a status of failed"
-/// (`CreateVpcPeeringConnection`), and a failed request has nothing left to accept: it
-/// carries no expiry and the clock owes it no move. The rows differ in how the two ranges
-/// meet — identically, one inside the other, one VPC with itself — and in not meeting at all.
+/// (`CreateVpcPeeringConnection`): every request is TAKEN as `initiating-request` and that is
+/// the state it REACHES, in place of the `pending-acceptance` a request that can still be
+/// answered reaches — and a request that cannot be set up carries no expiry. The rows differ in
+/// how the two ranges meet — identically, one inside the other, one VPC with itself — and in
+/// not meeting at all.
 #[tokio::test]
 async fn overlapping_cidr_blocks_record_a_failed_request() {
     let (router, _engine) = super::ec2_query::emulator();
@@ -733,27 +759,19 @@ async fn overlapping_cidr_blocks_record_a_failed_request() {
         );
         let answered = one_connection(case.name, &body);
 
-        let expected_code = if case.overlapping {
-            VPC_PEERING_CONNECTION_STATE_FAILED
-        } else {
-            VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST
-        };
+        // EVERY request is TAKEN in the state EC2 takes one in: whether the two ranges meet is
+        // answered by the MOVE the clock owes it, not by the accept of the create.
         assert_eq!(
-            answered.status_code, expected_code,
-            "case {name:?}: expected the status {expected_code}, got {answered:?}",
+            answered.status_code, VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST,
+            "case {name:?}: expected the status {VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST}, \
+             got {answered:?}",
             name = case.name
         );
         if case.overlapping {
             assert_eq!(
-                answered.status_message,
-                Some(VPC_PEERING_CONNECTION_FAILED_MESSAGE.to_string()),
-                "case {name:?}: expected the failure to say why, got {answered:?}",
-                name = case.name
-            );
-            assert_eq!(
                 answered.expiration_time, None,
-                "case {name:?}: a failed request has nothing to accept, so it expires at no \
-                 instant, got {answered:?}",
+                "case {name:?}: a request that cannot be set up has nothing to accept, so it \
+                 expires at no instant, got {answered:?}",
                 name = case.name
             );
         } else {
@@ -765,21 +783,29 @@ async fn overlapping_cidr_blocks_record_a_failed_request() {
             );
         }
 
-        // The clock owes a failed request nothing: past the span a fresh request moves in,
-        // it is still failed.
-        tokio::time::sleep(past_the_transition()).await;
-        let later = described(&router, case.name, &answered.id).await;
+        // The state the request REACHES: `failed` for two ranges that meet — "the VPC peering
+        // connection has a status of failed" — and `pending-acceptance` for a request its
+        // accepter's owner can still answer. The condition is polled for, never waited out.
         let expected_later = if case.overlapping {
             VPC_PEERING_CONNECTION_STATE_FAILED
         } else {
             VPC_PEERING_CONNECTION_STATE_PENDING_ACCEPTANCE
         };
-        assert_eq!(
-            later.status_code, expected_later,
-            "case {name:?}: expected the status {expected_later} once the span had passed, got \
-             {later:?}",
-            name = case.name
-        );
+        let later = poll_until_state(&router, case.name, &answered.id, expected_later).await;
+        if case.overlapping {
+            assert_eq!(
+                later.status_message,
+                Some(VPC_PEERING_CONNECTION_FAILED_MESSAGE.to_string()),
+                "case {name:?}: expected the failure to say why, got {later:?}",
+                name = case.name
+            );
+            assert_eq!(
+                later.expiration_time, None,
+                "case {name:?}: a failed request has nothing left to accept, so it expires at \
+                 no instant, got {later:?}",
+                name = case.name
+            );
+        }
     }
 }
 
@@ -850,7 +876,8 @@ async fn a_second_request_for_a_peered_pair_is_refused() {
 
     // A pair whose request FAILED is not peered, so it may be requested again — the rule is
     // about the connections that still hold the pair, not about every connection there has
-    // ever been.
+    // ever been. A request on its way in HOLDS the pair, so each one is polled to the state it
+    // reaches before the next is made.
     let overlapping_vpc_id = create_vpc(&router, "10.52.0.0/16").await;
     let overlapping_peer_id = create_vpc(&router, "10.52.0.0/16").await;
     let mut failed_ids: Vec<String> = Vec::new();
@@ -869,8 +896,16 @@ async fn a_second_request_for_a_peered_pair_is_refused() {
         );
         let answered = one_connection(case, &body);
         assert_eq!(
-            answered.status_code, VPC_PEERING_CONNECTION_STATE_FAILED,
-            "case {case:?}: expected a failed request, got {answered:?}"
+            answered.status_code, VPC_PEERING_CONNECTION_STATE_INITIATING_REQUEST,
+            "case {case:?}: expected the request to be taken as initiating-request, got \
+             {answered:?}"
+        );
+        let settled =
+            poll_until_state(&router, case, &answered.id, VPC_PEERING_CONNECTION_STATE_FAILED)
+                .await;
+        assert_eq!(
+            settled.status_code, VPC_PEERING_CONNECTION_STATE_FAILED,
+            "case {case:?}: expected a failed request, got {settled:?}"
         );
         failed_ids.push(answered.id);
     }

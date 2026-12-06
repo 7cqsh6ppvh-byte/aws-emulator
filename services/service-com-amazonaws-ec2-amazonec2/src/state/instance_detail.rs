@@ -24,7 +24,7 @@
 //! [`super::InstanceRecord`]) in the catalog form the response reports them in — never as
 //! the request's own text.
 
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::ops::types::{
     AMD_SEV_SNP_SPECIFICATION_VALUES, CAPACITY_RESERVATION_PREFERENCE_VALUES,
@@ -1382,8 +1382,9 @@ impl ComAmazonawsEc2Amazonec2State {
         });
         // "The ID of the Capacity Reservation" (`Instance$CapacityReservationId`): the
         // reservation the instance RUNS IN — the one its launch targeted, or the matching
-        // `open` reservation an untargeted launch was placed in.
-        view.capacity_reservation_id = detail.capacity_reservation_id.clone();
+        // `open` reservation an untargeted launch was placed in — through the one reading of
+        // that fact, which the `capacity-reservation-id` filter reads too.
+        view.capacity_reservation_id = self.instance_capacity_reservation_id(instance);
         // "This setting only applies to supported instances that have a scheduled reboot
         // event" (`InstanceMaintenanceOptions$RebootMigration`), and the setting itself is a
         // property of the instance either way: an instance nothing has disabled migration
@@ -1482,6 +1483,36 @@ impl ComAmazonawsEc2Amazonec2State {
                 })
                 .flatten(),
         );
+    }
+
+    /// The Capacity Reservation the instance `instance` RUNS IN
+    /// (`Instance$CapacityReservationId`), or `None` for one that runs in none.
+    ///
+    /// Reported for an instance whose reservation still HOLDS the capacity it reserved, and for
+    /// no other: a reservation that has released what it reserved holds nothing — "the reserved
+    /// capacity is no longer available for your use" (`CapacityReservation$State` on
+    /// `cancelled`), and the instances that were running in it hold none of its capacity any
+    /// more ([`super::CapacityReservationRecord::holds_capacity_at`] is the one reading of
+    /// that, which the reservation's own counts are reported from) — so an instance whose
+    /// reservation was cancelled or expired under it keeps running and runs in no reservation
+    /// at all.
+    ///
+    /// The ONE reading of that fact, taken by the instance projection and by the
+    /// `capacity-reservation-id` filter ([`ComAmazonawsEc2Amazonec2State::filter_values`]), so
+    /// a report and a filter cannot disagree about which reservation an instance is in. The
+    /// ACCEPT of a launch reports no reservation at all, consumption being an effect observed
+    /// after it rather than part of it; that is the launch's own answer to make
+    /// ([`crate::ops::run_instances`]), this being what every READ of an instance goes through.
+    pub fn instance_capacity_reservation_id(&self, instance: &InstanceRecord) -> Option<String> {
+        instance
+            .detail
+            .capacity_reservation_id
+            .clone()
+            .filter(|capacity_reservation_id| {
+                self.capacity_reservations
+                    .get(capacity_reservation_id)
+                    .is_none_or(|reservation| reservation.holds_capacity_at(SystemTime::now()))
+            })
     }
 
     /// Whether the instance `instance_id` has been ASSIGNED its public DNS hostname yet.

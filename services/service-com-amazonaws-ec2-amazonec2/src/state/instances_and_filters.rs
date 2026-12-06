@@ -3092,12 +3092,16 @@ impl ComAmazonawsEc2Amazonec2State {
             "instance-state-name" => single(Some(instance.state.as_str().to_string())),
             "instance-type" => single(Some(instance.instance_type.clone())),
             // "capacity-reservation-id - The ID of the Capacity Reservation into which the
-            // instance was launched" (`DescribeInstancesRequest$Filters`): read off the same
-            // member the instance report carries (`Instance$CapacityReservationId`), so a
-            // filter and a report cannot disagree about which reservation an instance runs
-            // in. An instance whose launch targeted none holds no value for it, so a filter
-            // naming one selects only instances that do.
-            "capacity-reservation-id" => single(instance.detail.capacity_reservation_id.clone()),
+            // instance was launched" (`DescribeInstancesRequest$Filters`): read through the ONE
+            // reading of that fact ([`Self::instance_capacity_reservation_id`]), which is also
+            // what the instance report carries (`Instance$CapacityReservationId`), so a filter
+            // and a report cannot disagree about which reservation an instance runs in. An
+            // instance that runs in none — one whose launch targeted none, and one whose
+            // reservation no longer holds the capacity it reserved — holds no value for it, so
+            // a filter naming one selects only instances that do.
+            "capacity-reservation-id" => {
+                single(self.instance_capacity_reservation_id(instance))
+            }
             // "instance.group-id - The ID of the security group for the instance" and
             // "instance.group-name - The name of the security group for the instance"
             // (`DescribeInstancesRequest$Filters`): read off the SAME projection the

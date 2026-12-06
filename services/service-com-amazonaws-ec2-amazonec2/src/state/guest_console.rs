@@ -1041,6 +1041,7 @@ fn run_guest_program(
                 booted_at,
                 finished: false,
             },
+            network,
         ),
         // ... and the program it opens a CONNECTION to another address of the account with,
         // asked after them so nothing here can shadow one of them

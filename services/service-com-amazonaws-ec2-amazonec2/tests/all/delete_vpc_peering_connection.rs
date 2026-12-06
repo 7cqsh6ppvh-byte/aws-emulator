@@ -612,18 +612,24 @@ struct RouteCase {
     targets_deleted: bool,
 }
 
-/// A route whose target is a deleted peering connection reads back as a blackhole — "the
-/// `blackhole` state indicates that the route's target isn't available" (`Route$State`) —
-/// while a route to a connection that is still there, and the table's own local route, are
-/// left active.
+/// A route whose target is a peering connection is ACTIVE only while that peering is — the one
+/// state in which the two VPCs are joined — and reads back as a blackhole otherwise: "the
+/// `blackhole` state indicates that the route's target isn't available" (`Route$State`). So the
+/// route to an ACTIVE connection a delete takes becomes a blackhole, the route to the
+/// connection that stays active is left alone, and the table's own local route is untouched.
 #[tokio::test]
 async fn a_deleted_connection_blackholes_the_routes_that_targeted_it() {
-    let (router, _engine) = super::ec2_query::emulator();
+    let (router, engine) = super::ec2_query::emulator();
     let requester = create_vpc(&router, "10.90.0.0/16").await;
     let accepter = create_vpc(&router, "10.91.0.0/16").await;
     let other = create_vpc(&router, "10.92.0.0/16").await;
     let deleted = create_peering(&router, &requester, &accepter).await;
     let kept = create_peering(&router, &requester, &other).await;
+    // Both connections are seeded into the one state a peering carries traffic in, through the
+    // store an acceptance writes into: that is what makes the routes to them active, which is
+    // what the delete below has to take away from one of them.
+    seed_status(&engine, &deleted, status_code("active"));
+    seed_status(&engine, &kept, status_code("active"));
 
     let body = ok_body(
         "CreateRouteTable",

@@ -800,6 +800,30 @@ pub fn capacity_reservation_attributes_do_not_match<E>(
     ))
 }
 
+/// Refuse a request that targets a Capacity Reservation which is not HOLDING the capacity it
+/// reserved: HTTP 400 `InvalidParameterValue`.
+///
+/// A reservation holds capacity while it is `active`; one that has released it — "the Capacity
+/// Reservation was canceled. The reserved capacity is no longer available for your use" and the
+/// same of one that "expired automatically at the date and time specified in your reservation
+/// request" (`CapacityReservation$State`) — and one that is not holding it yet have nothing to
+/// place an instance in, whatever their stored counts say. So a request that explicitly targets
+/// such a reservation has named one that cannot hold the instance at all: a bad parameter value,
+/// not a reservation that does not exist (the id resolved) and not capacity that ran out
+/// ([`reservation_capacity_exceeded`], which is an ACTIVE reservation with no room left).
+///
+/// Only the CODE is recorded for this refusal; the sentence is this crate's, built from the
+/// request and the state the stored reservation is in.
+pub fn capacity_reservation_is_not_active<E>(
+    capacity_reservation_id: &str,
+    state: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The Capacity Reservation '{capacity_reservation_id}' is in the '{state}' state and \
+         holds no capacity for this request"
+    ))
+}
+
 /// The record of the Capacity Reservation a request names IN THE REGION it was signed for,
 /// read by the SHAPE every EC2 resource id takes, or the refusal for an id it cannot resolve.
 ///

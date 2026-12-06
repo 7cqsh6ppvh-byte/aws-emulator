@@ -1091,7 +1091,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// account carries nothing, a NAT instance carries traffic only while it RUNS and an
     /// elastic network interface only while it is ATTACHED to something — the very example
     /// `Route$State` gives — a transit gateway only through an attachment to this VPC, a
-    /// peering connection only while the peering is not finished, and an egress-only internet
+    /// peering connection only while that peering is ACTIVE, and an egress-only internet
     /// gateway only while it attaches this VPC. A target the account no longer holds at all is
     /// available to nobody.
     pub fn route_target_is_available(&self, vpc_id: Option<&str>, target: &RouteTarget) -> bool {
@@ -1133,24 +1133,24 @@ impl ComAmazonawsEc2Amazonec2State {
             RouteTarget::LocalGateway(local_gateway_id) => {
                 self.local_gateways.contains_key(local_gateway_id)
             }
+            // A peering connection carries a VPC's traffic only while it is ACTIVE — the one
+            // state in which the two VPCs are joined, which is also the only state both sides'
+            // address space is reported in ("CIDR block information is only returned when
+            // describing an ACTIVE VPC peering connection",
+            // `VpcPeeringConnection$AccepterVpcInfo`). A request still waiting for its
+            // accepter, one being set up, one nobody answered and one that was refused,
+            // deleted or could not be set up all carry nothing, which is exactly what
+            // `blackhole` reports: "the route's target isn't available" (`Route$State`).
             RouteTarget::VpcPeeringConnection(vpc_peering_connection_id) => self
                 .vpc_peering_connections
                 .get(vpc_peering_connection_id)
                 .is_some_and(|record| {
-                    !matches!(
-                        record
-                            .view
-                            .status
-                            .as_ref()
-                            .and_then(|status| status.code.as_deref()),
-                        Some(
-                            super::VPC_PEERING_CONNECTION_STATE_DELETING
-                                | super::VPC_PEERING_CONNECTION_STATE_DELETED
-                                | super::VPC_PEERING_CONNECTION_STATE_REJECTED
-                                | super::VPC_PEERING_CONNECTION_STATE_FAILED
-                                | super::VPC_PEERING_CONNECTION_STATE_EXPIRED
-                        )
-                    )
+                    record
+                        .view
+                        .status
+                        .as_ref()
+                        .and_then(|status| status.code.as_deref())
+                        == Some(super::VPC_PEERING_CONNECTION_STATE_ACTIVE)
                 }),
             RouteTarget::EgressOnlyInternetGateway(egress_only_internet_gateway_id) => self
                 .egress_only_internet_gateway_attached_vpc(egress_only_internet_gateway_id)

@@ -1,26 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HTTP CLIENT in an instance's guest, reaching a server of the SAME machine through its
-//! LOOPBACK interface.
+//! The HTTP CLIENT in an instance's guest: a request to a server of the SAME machine over its
+//! LOOPBACK interface, and one to a server of ANOTHER machine of the account's own network.
 //!
 //! # Why a guest needs one
 //!
 //! A program that starts a server checks that the server answers before anything else uses it,
 //! and the way it checks is to fetch a document from it over `127.0.0.1` — the one request a
-//! machine can make entirely inside itself. A script delivered to the guest then reports what
-//! came back (`StandardOutputContent` is what its commands wrote), so this leg is what makes
-//! "the server I just started serves my document" observable to a client.
+//! machine can make entirely inside itself. A program that probes a DEPLOYMENT asks the other
+//! question: whether the machine it was given reaches the machine next to it, which is what the
+//! network between them decides. A script delivered to the guest then reports what came back
+//! (`StandardOutputContent` is what its commands wrote), so this leg is what makes both "the
+//! server I just started serves my document" and "I can reach the server over there" observable
+//! to a client.
 //!
 //! # What is real here
 //!
 //! The request never leaves this process and nothing of the host is reached: the address is
-//! only ever compared against the loopback interface of the machine the program is running ON,
-//! and the answer is computed by that machine's OWN server out of that machine's OWN storage —
-//! the one reading of a guest's static server this crate has
-//! ([`super::guest_services::served_from`]), over the LIVE tree of the session the command runs
-//! in, so the document a command of the same script just wrote is the document that comes back.
-//! No socket is opened, no body is invented, and a port no server of this guest is listening on
-//! is a connection that could not be made, reported the way the client reports one.
+//! compared against the loopback interface of the machine the program is running ON and, failing
+//! that, against the addresses of the account's own machines
+//! ([`super::guest_network_paths::GuestNetworkView`]), and the answer is computed by the
+//! addressed machine's OWN server out of that machine's OWN storage — the one reading of a
+//! guest's static server this crate has ([`super::guest_services::served_from`]), over the LIVE
+//! tree of the session the command runs in for a request to this machine, so the document a
+//! command of the same script just wrote is the document that comes back. No socket is opened,
+//! no body is invented, and a port no server is listening on is a connection that could not be
+//! made, reported the way the client reports one.
+//!
+//! What the network does with the packets is NOT this module's: whether they are carried at all
+//! — the routes, the security groups and the firewall endpoints between the two machines — is
+//! decided in the one place this crate decides it, and this module only words what the client
+//! answers for each outcome: a document for a request that was served, a refusal for a port
+//! nothing is listening on, and the client's own TIMEOUT for packets nothing carried, which is
+//! what tells a dropped packet from a refused connection.
 //!
 //! The command line itself is read by the workspace's ONE reading of that client's invocation
 //! ([`::service_common::instance_metadata_service::Invocation`]) — the same one a node's own
@@ -29,23 +41,25 @@
 //! that reading does not perform runs nothing, like every other command a guest's session cannot
 //! perform. What the invocation asks the client to WRITE once the transfer is over is read by
 //! that same shared reading ([`written_out`]), which spells the response code in the three-digit
-//! form the client's own `http_code` documentation states.
+//! form the client's own `http_code` documentation states — `000` for a transfer that was never
+//! answered.
 //!
-//! An address of any other host is not this module's: nothing of this guest can reach it, which
-//! is what the transfer program itself answers for one ([`super::guest_agents::downloaded`]).
-//! Neither is a form this client does not perform — a headers-only request, whose answer beside
-//! the status and the media type is not a fact this emulator holds — which is reported as a
-//! transfer that was not made rather than as a document.
+//! An address of no machine of this account is not this module's either: nothing of this guest
+//! can reach it, which is what the transfer program itself answers for one
+//! ([`super::guest_agents::downloaded`]). Neither is a form this client does not perform — a
+//! headers-only request, whose answer beside the status and the media type is not a fact this
+//! emulator holds — which is reported as a transfer that was not made rather than as a document.
 
 use ::std::collections::BTreeMap;
 
 use ::service_common::instance_metadata_service::{
     lines_of, written_out, Invocation, TransferOutcome, COULD_NOT_CONNECT, FIRST_ERROR_STATUS,
-    HTTP_RETURNED_ERROR, WRITE_ERROR,
+    HTTP_RETURNED_ERROR, OPERATION_TIMED_OUT, WRITE_ERROR,
 };
 use ::service_common::posix_shell_session::{ProgramFiles, ProgramStreams};
 
 use super::guest_agents::{machine_path, TRANSFER_PROGRAM};
+use super::guest_network_paths::{GuestConnection, GuestFetch, GuestNetworkView};
 use super::guest_services::{served_from, GuestHttpResponse, GuestServer};
 
 /// The status the client exits with when it fetched what it was asked for.
@@ -75,20 +89,23 @@ const LOOPBACK_NAMES: &[&str] = &["localhost", "localhost.localdomain", "ip6-loc
 /// machine, which is how a script pipes what it fetched into the command after it.
 const STANDARD_OUTPUT: &str = "-";
 
-/// What the client fetched from a server of its own machine, or `None` when the invocation
-/// addresses no server of it — another host, another scheme, or a form the shared reading does
-/// not perform — which is left to the program's own answer for an address this guest cannot
-/// reach ([`super::guest_agents::downloaded`]).
+/// What the client fetched, or `None` when the invocation addresses no server this emulator
+/// carries a request to — another scheme, a form the shared reading does not perform, or an
+/// address no machine of this account has — which is left to the program's own answer for an
+/// address this guest cannot reach ([`super::guest_agents::downloaded`]).
 ///
-/// `listening` is what the guest is listening with right now, and `files` the tree of the
-/// session the command was written in, which is both where the answer is computed from and
-/// where a saved answer is written.
+/// `listening` is what the machine the program runs ON is listening with right now, `files` the
+/// tree of the session the command was written in — both where a request to this machine's own
+/// loopback is answered from and where a saved answer is written — and `network` what that
+/// machine can reach over the account's own network, which is what a request to ANOTHER
+/// machine's address is answered through.
 #[must_use]
 pub fn fetched(
     program: &str,
     arguments: &[String],
     files: &mut dyn ProgramFiles,
     listening: &BTreeMap<i32, GuestServer>,
+    network: &GuestNetworkView,
 ) -> Option<ProgramStreams> {
     if program != TRANSFER_PROGRAM {
         return None;
@@ -105,6 +122,25 @@ pub fn fetched(
             "this emulator's client does not report a server's own headers",
         ));
     }
+    if !target.own_machine && !network.is_own_machine(&target.host) {
+        // An address of ANOTHER machine: what the network between the two does with the packets
+        // decides it, and the machine at that address serves the answer out of its own files.
+        let port = u16::try_from(target.port).ok()?;
+        return match network.served(&target.host, port, &invocation.method, &target.path) {
+            GuestFetch::Served(answered) => {
+                Some(answer_of(&invocation, &target, &answered, files))
+            }
+            GuestFetch::NotServed(GuestConnection::Refused) => {
+                Some(could_not_connect(&invocation, &target))
+            }
+            GuestFetch::NotServed(GuestConnection::Dropped) => {
+                Some(timed_out(&invocation, &target))
+            }
+            // Nothing of this account's network has that address, so this module carries no
+            // request to it at all.
+            GuestFetch::NotServed(_) => None,
+        };
+    }
     let Some(server) = listening.get(&target.port) else {
         // Nothing of this machine is listening there, so no connection could be made at all.
         return Some(could_not_connect(&invocation, &target));
@@ -113,13 +149,16 @@ pub fn fetched(
     Some(answer_of(&invocation, &target, &answered, files))
 }
 
-/// WHERE one request goes: a port of the machine the program is running on, and the path it
-/// asks that machine's server for.
+/// WHERE one request goes: the machine the address names, the port of it the request is made to,
+/// and the path it asks that machine's server for.
 #[derive(Debug)]
 struct Target {
     /// The host as the invocation wrote it, which is what the client names in its own
     /// diagnostic.
     host: String,
+    /// Whether that host is the machine the program is running ON, reached over its loopback
+    /// interface.
+    own_machine: bool,
     /// The port the request is made to.
     port: i32,
     /// The path it asks for, with the query it carries.
@@ -127,8 +166,8 @@ struct Target {
 }
 
 impl Target {
-    /// The target `url` names, or `None` when it names no server of THIS machine: another
-    /// host, or a scheme this client does not fetch over.
+    /// The target `url` names, or `None` when it names no server this emulator carries a request
+    /// to: a scheme this client does not fetch over, or an address that is no host at all.
     ///
     /// The address is read by the `http` crate's own URI type — the maintained parser this
     /// workspace already reads a node's own metadata address with
@@ -146,11 +185,9 @@ impl Target {
             return None;
         }
         let host = parsed.host()?;
-        if !is_own_machine(host) {
-            return None;
-        }
         Some(Self {
             host: host.to_string(),
+            own_machine: is_own_machine(host),
             port: parsed.port_u16().map_or(DEFAULT_PORT, i32::from),
             path: parsed
                 .path_and_query()
@@ -191,16 +228,43 @@ fn not_performed(invocation: &Invocation, said: &str) -> ProgramStreams {
 /// status it exits with for a connection it could not make, and the diagnostic it writes for one
 /// unless it was asked to say nothing.
 fn could_not_connect(invocation: &Invocation, target: &Target) -> ProgramStreams {
-    ProgramStreams {
-        status: COULD_NOT_CONNECT,
-        output: Vec::new(),
-        errors: diagnostic(
-            invocation,
-            format!(
-                "({COULD_NOT_CONNECT}) Failed to connect to {} port {}: Connection refused",
-                target.host, target.port
-            ),
+    answered_nothing(
+        invocation,
+        COULD_NOT_CONNECT,
+        format!(
+            "({COULD_NOT_CONNECT}) Failed to connect to {} port {}: Connection refused",
+            target.host, target.port
         ),
+    )
+}
+
+/// What it answers for packets NOTHING CARRIED: no refusal came back, so the attempt ends at the
+/// deadline rather than at an answer — the client's own timeout, which is what tells a dropped
+/// packet from a refused connection.
+fn timed_out(invocation: &Invocation, target: &Target) -> ProgramStreams {
+    answered_nothing(
+        invocation,
+        OPERATION_TIMED_OUT,
+        format!(
+            "({OPERATION_TIMED_OUT}) Failed to connect to {} port {}: Connection timed out",
+            target.host, target.port
+        ),
+    )
+}
+
+/// What the client answers for a transfer that was NEVER ANSWERED: the status it exits with, the
+/// diagnostic it writes unless it was asked to say nothing, and — for an invocation that asked
+/// for one — the write-out format over an outcome carrying no status, which is what makes the
+/// `000` of its own `http_code` documentation.
+fn answered_nothing(invocation: &Invocation, status: i32, said: String) -> ProgramStreams {
+    let mut output: Vec<String> = Vec::new();
+    if let Some(format) = &invocation.write_out {
+        output.extend(lines_of(&written_out(format, &TransferOutcome::default())));
+    }
+    ProgramStreams {
+        status,
+        output,
+        errors: diagnostic(invocation, said),
     }
 }
 

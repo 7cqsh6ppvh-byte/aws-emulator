@@ -247,17 +247,25 @@ async fn a_cancelled_reservation_reports_cancelled_in_every_reader() {
             "case {case:?}: expected the billing owner of the unused capacity, got {body}"
         );
 
-        // A second cancel: the capacity is already released, so there is nothing to cancel.
+        // A second cancel: the reservation is already in the state the call writes, its
+        // capacity already released, so the request is ANSWERED rather than refused and the
+        // reservation is left exactly as it was.
         let (status, body) = cancel(&router, &id, false).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: a second cancel: expected HTTP 400, got {status} with \
+            status, 200,
+            "case {case:?}: a second cancel: expected HTTP 200, got {status} with \
              body {body}"
         );
         assert_eq!(
-            error_code(&body),
-            "IncorrectState",
-            "case {case:?}: a second cancel: expected IncorrectState, got {body}"
+            element(&body, "return").as_deref(),
+            Some("true"),
+            "case {case:?}: a second cancel must answer true, got {body}"
+        );
+        let body = described(&router, &case, &id).await;
+        assert_eq!(
+            element(&body, "state").as_deref(),
+            Some(CAPACITY_RESERVATION_STATE_CANCELLED),
+            "case {case:?}: a second cancel must leave the reservation cancelled, got {body}"
         );
     }
 }

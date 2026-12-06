@@ -5,7 +5,9 @@
 //! [`crate::state`] holds moves to `cancelled`, through the `cancelling` the charges of a
 //! cancellation inside a commitment duration are applied in, and the interruptible
 //! allocation it is either side of is released, its capacity going back to the source
-//! reservation. This is the ONLY file to touch for this operation.
+//! reservation. A reservation that is already `cancelled` is already where the call would put
+//! it, so a repeat is answered rather than refused and writes nothing. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -196,7 +198,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `assessing` … `scheduled` … `active` … `delayed`" (this operation's own doc).
         // Every other state is either terminal already or one in which no capacity was
         // reserved, so the refusal is the one this crate words for a request a resource's own
-        // state forbids, naming the state it is in.
+        // state forbids, naming the state it is in — EXCEPT the state the cancel itself
+        // writes: a reservation that is ALREADY `cancelled` is where this call would put it,
+        // its capacity already released, so the request is answered rather than refused and
+        // nothing is written, the way a second request for a state a resource has already
+        // reached is answered.
+        if reservation_state == state::CAPACITY_RESERVATION_STATE_CANCELLED {
+            return Ok(CancelCapacityReservationOutput {
+                r#return: Some(true),
+            });
+        }
         if !CANCELLABLE_STATES.contains(&reservation_state.as_str()) {
             return Err(state::incorrect_state_of(
                 CAPACITY_RESERVATION,
