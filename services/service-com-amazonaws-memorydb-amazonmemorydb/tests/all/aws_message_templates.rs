@@ -28,6 +28,12 @@
 //! * a parameter-group DELETE validates the identifier's SYNTAX before it resolves the
 //!   group, so a malformed name is answered with the identifier rule rather than with
 //!   whatever the store holds under it;
+//! * a snapshot path that cannot resolve what the request named states the service's own
+//!   sentence for that resource — the snapshot reported by its name, the create's source
+//!   cluster reported in the colon form the service reports a resource a request pointed
+//!   at in — while the same call against a resource in state is served;
+//! * a snapshot source the member does not offer is refused in fixed text that carries
+//!   nothing of the request, whichever shape the rejected value takes;
 //! * a default parameter group of a search baseline describes itself as a customized
 //!   default group of its LINE's family with the vector-search setting on;
 //! * the published parameter catalog is service data: every family carrying a setting
@@ -45,7 +51,8 @@ use service_com_amazonaws_memorydb_amazonmemorydb::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, error_code, ok, router};
+use crate::cluster_lifecycle::snapshots::poll_snapshot_status;
+use crate::cluster_lifecycle::{call, error_code, ok, poll_cluster_status, router};
 use crate::parameters::{create_group, field, parameters, update};
 
 /// A node type the service publishes, for the cluster writes below.
@@ -931,6 +938,185 @@ async fn a_token_setting_accepts_exactly_the_tokens_it_publishes() {
             (status, error_code(&answered).as_str()),
             (400, "InvalidParameterValueException"),
             "case {case:?}: a value outside the published set must be refused, got {answered}"
+        );
+    }
+}
+
+/// The sentence a path that resolves a snapshot BY NAME states when the store holds none
+/// under it: the subject is the name, and the sentence carries no full stop.
+fn snapshot_not_found(name: &str) -> String {
+    format!("Snapshot with name {name} not found")
+}
+
+/// The sentence the snapshot CREATE states when the store holds no cluster to copy: the
+/// colon form the service reports a resource a request merely POINTED AT in, as against
+/// the sentences the cluster's own surface states ([`CLUSTER_NOT_FOUND`] on the update).
+fn source_cluster_not_found(name: &str) -> String {
+    format!("Cluster not found: {name}")
+}
+
+/// What the service answers a `DescribeSnapshots$Source` outside the selections that
+/// member offers: fixed text end to end, which interpolates nothing of the request.
+const INVALID_SNAPSHOT_SOURCE: &str =
+    "Invalid snapshot source specified. If specified, should be either 'automated' or 'manual'";
+
+/// Every snapshot path that cannot resolve what the request named states the service's
+/// own sentence for THAT resource — the snapshot reported by its name, the create's source
+/// cluster reported in the colon form — for every shape an unresolved name takes, while
+/// the same calls against resources that ARE in state are served, so each sentence belongs
+/// to the lookup rather than to the operation.
+#[tokio::test]
+async fn the_snapshot_surface_states_an_absent_resource_in_the_services_own_sentence() {
+    let router = router();
+    cluster(&router, "snapshot-source").await;
+    poll_cluster_status(&router, "snapshot-source", "available", "snapshot source").await;
+    ok(
+        &router,
+        "CreateSnapshot",
+        &json!({ "ClusterName": "snapshot-source", "SnapshotName": "kept" }),
+        "a snapshot in state",
+    )
+    .await;
+
+    // The rows differ in the SHAPE of a name that resolves to nothing: a plain one, one
+    // written in mixed case (these names are case-insensitive, so the sentence reports the
+    // name as the store keys it), a one-character one, and one at the length bound the
+    // service publishes for a resource name.
+    let at_bound: String = std::iter::once('a')
+        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN - 1))
+        .collect();
+    let absent = [
+        "no-such-name".to_string(),
+        "No-Such-Name".to_string(),
+        "s".to_string(),
+        at_bound,
+    ];
+    for name in &absent {
+        let folded = name.to_ascii_lowercase();
+        // Both paths that resolve a snapshot by `SnapshotName` state the one sentence.
+        for operation in ["DeleteSnapshot", "DescribeSnapshots"] {
+            let case = format!("{operation} names the snapshot {name:?}");
+            refused(
+                &router,
+                operation,
+                &json!({ "SnapshotName": name }),
+                &case,
+                "SnapshotNotFoundFault",
+                &snapshot_not_found(&folded),
+            )
+            .await;
+        }
+        let case = format!("CreateSnapshot names the cluster {name:?}");
+        refused(
+            &router,
+            "CreateSnapshot",
+            &json!({ "ClusterName": name, "SnapshotName": "orphan" }),
+            &case,
+            "ClusterNotFoundFault",
+            &source_cluster_not_found(&folded),
+        )
+        .await;
+        // Neither sentence ends in a full stop, and each reports the name the request
+        // carried rather than stating the condition alone.
+        for sentence in [snapshot_not_found(&folded), source_cluster_not_found(&folded)] {
+            assert!(
+                !sentence.ends_with('.') && sentence.contains(folded.as_str()),
+                "case {case:?}: expected a sentence naming {folded:?} and no full stop, \
+                 got {sentence:?}"
+            );
+        }
+    }
+
+    // The same three paths, against the resources that ARE in state: the snapshot is
+    // described, another snapshot of the cluster is taken, and the settled snapshot is
+    // deleted — after which a read of it states the very sentence the absent names got.
+    let case = "resources in state";
+    let described = ok(
+        &router,
+        "DescribeSnapshots",
+        &json!({ "SnapshotName": "KEPT" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        described["Snapshots"][0]["Name"],
+        json!("kept"),
+        "case {case:?}: the snapshot in state must be described, got {described}"
+    );
+    ok(
+        &router,
+        "CreateSnapshot",
+        &json!({ "ClusterName": "snapshot-source", "SnapshotName": "second" }),
+        case,
+    )
+    .await;
+    poll_snapshot_status(&router, "kept", "available", case).await;
+    let deleted = ok(
+        &router,
+        "DeleteSnapshot",
+        &json!({ "SnapshotName": "kept" }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        deleted["Snapshot"]["Status"],
+        json!("deleting"),
+        "case {case:?}: the snapshot in state must be deleted, got {deleted}"
+    );
+    refused(
+        &router,
+        "DescribeSnapshots",
+        &json!({ "SnapshotName": "kept" }),
+        "a read of the snapshot that was deleted",
+        "SnapshotNotFoundFault",
+        &snapshot_not_found("kept"),
+    )
+    .await;
+}
+
+/// A `DescribeSnapshots$Source` outside the selections the member offers is refused in the
+/// service's own FIXED sentence — the same text for every rejected value, so nothing of the
+/// request is spliced into it — while each selection the member documents is served.
+#[tokio::test]
+async fn an_unaccepted_snapshot_source_is_refused_in_fixed_text() {
+    let router = router();
+    // The selections the member documents (`DescribeSnapshots$Source`: "If set to system,
+    // the output shows snapshots that were automatically created by MemoryDB. If set to
+    // user the output shows snapshots that were manually created.").
+    for selection in ["system", "user"] {
+        let case = format!("Source {selection:?}");
+        let served = ok(
+            &router,
+            "DescribeSnapshots",
+            &json!({ "Source": selection }),
+            &case,
+        )
+        .await;
+        assert!(
+            served["Snapshots"].is_array(),
+            "case {case:?}: a documented selection must be served, got {served}"
+        );
+    }
+
+    // The rows differ in the shape of a value the member does not offer: a word of its
+    // own, a selection in another letter case, one with surrounding space, an empty
+    // string, and one carrying a selection as a prefix.
+    for source in ["nope", "System", "USER", " user", "", "user-only"] {
+        let case = format!("Source {source:?}");
+        refused(
+            &router,
+            "DescribeSnapshots",
+            &json!({ "Source": source }),
+            &case,
+            "InvalidParameterValueException",
+            INVALID_SNAPSHOT_SOURCE,
+        )
+        .await;
+        let trimmed = source.trim();
+        assert!(
+            trimmed.is_empty() || !INVALID_SNAPSHOT_SOURCE.contains(trimmed),
+            "case {case:?}: the sentence must carry nothing of the request, got \
+             {INVALID_SNAPSHOT_SOURCE:?}"
         );
     }
 }

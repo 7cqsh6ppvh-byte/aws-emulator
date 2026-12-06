@@ -35,8 +35,8 @@ pub use network_types::{group_network_types, reported_network_types, subnet_netw
 pub mod snapshots;
 pub use snapshots::{
     captured_cluster_data, restore_cluster_data, snapshot_arn, snapshot_of_cluster,
-    snapshot_source, snapshot_status, source_selection, vpc_of_cluster, NewSnapshot,
-    StoredClusterConfiguration, StoredShardDetail, StoredSnapshot,
+    snapshot_not_found_message, snapshot_source, snapshot_status, source_selection,
+    vpc_of_cluster, NewSnapshot, StoredClusterConfiguration, StoredShardDetail, StoredSnapshot,
     INVALID_SNAPSHOT_SOURCE_MESSAGE, MAX_SNAPSHOTS,
 };
 
@@ -1040,9 +1040,12 @@ pub fn not_found_message(kind: ResourceKind, name: &str) -> String {
         // group at all.
         ResourceKind::Acl => format!("ACL {name} not found"),
         ResourceKind::ParameterGroup => PARAMETER_GROUP_NOT_FOUND_MESSAGE.to_string(),
+        // The snapshot sentence names the snapshot BY ITS NAME ("with name <name>") and
+        // carries no full stop, so it is held with the snapshots themselves
+        // ([`snapshot_not_found_message`]).
+        ResourceKind::Snapshot => snapshot_not_found_message(name),
         ResourceKind::Cluster
         | ResourceKind::User
-        | ResourceKind::Snapshot
         | ResourceKind::SubnetGroup
         | ResourceKind::MultiRegionCluster
         | ResourceKind::MultiRegionParameterGroup => {
@@ -3384,6 +3387,19 @@ pub const NO_SUCH_CLUSTER_MESSAGE: &str = "Specified cluster does not exist";
 /// [`NO_SUCH_CLUSTER_MESSAGE`] and the describe's names the cluster it was asked about
 /// ([`not_found_message`]) — so each one states the sentence recorded for it.
 pub const CLUSTER_NOT_FOUND_MESSAGE: &str = "Cluster not found.";
+
+/// What a call whose SUBJECT is another resource answers a `ClusterName` this store holds
+/// no cluster for with: the cluster a snapshot create is asked to copy.
+///
+/// The colon form the service reports an unresolved resource a request merely POINTED AT
+/// in, the same one a cluster write states an unresolved parameter group in
+/// ([`parameter_group_not_found_message`]): the kind, then the name the request carried,
+/// and no full stop. The paths whose own subject IS the cluster state their own recorded
+/// sentence instead — the delete's [`NO_SUCH_CLUSTER_MESSAGE`], the update's
+/// [`CLUSTER_NOT_FOUND_MESSAGE`] and the describe's [`not_found_message`].
+pub fn referenced_cluster_not_found_message(name: &str) -> String {
+    format!("Cluster not found: {name}")
+}
 
 /// The fewest shards a MemoryDB cluster can be laid out over, and so the lowest value a
 /// shard count a request carries may take.

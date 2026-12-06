@@ -117,7 +117,10 @@ async fn served_cluster(
 /// The wait is for the CONDITION rather than for a fixed time: the emulator stores the
 /// due instant and never sleeps, so whichever poll first observes it ends the wait, on a
 /// fast host and a loaded one alike.
-async fn poll_snapshot_status(
+///
+/// `pub(crate)` so another suite polling a snapshot drives THIS loop rather than a second
+/// copy of it.
+pub(crate) async fn poll_snapshot_status(
     router: &smithy_server_runtime::MultiServiceRouter,
     name: &str,
     status: &str,
@@ -807,7 +810,7 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "ClusterName": "no-such-cluster", "SnapshotName": "orphan" }),
             FAULT_STATUS,
             "ClusterNotFoundFault",
-            Some("Cluster no-such-cluster not found.".to_string()),
+            Some("Cluster not found: no-such-cluster".to_string()),
         ),
         (
             "a snapshot name already taken",
@@ -880,7 +883,7 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "SnapshotName": "no-such-snapshot" }),
             FAULT_STATUS,
             "SnapshotNotFoundFault",
-            Some("Snapshot no-such-snapshot not found.".to_string()),
+            Some("Snapshot with name no-such-snapshot not found".to_string()),
         ),
         (
             "a source selection the member does not offer",
@@ -888,7 +891,11 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "Source": "nope" }),
             400,
             "InvalidParameterValueException",
-            Some("Invalid snapshot source. Valid sources are system,user".to_string()),
+            Some(
+                "Invalid snapshot source specified. If specified, should be either \
+                 'automated' or 'manual'"
+                    .to_string(),
+            ),
         ),
         (
             "a source selection in another letter case",
@@ -896,7 +903,11 @@ async fn snapshot_calls_are_refused_from_state() {
             json!({ "Source": "User" }),
             400,
             "InvalidParameterValueException",
-            Some("Invalid snapshot source. Valid sources are system,user".to_string()),
+            Some(
+                "Invalid snapshot source specified. If specified, should be either \
+                 'automated' or 'manual'"
+                    .to_string(),
+            ),
         ),
         (
             "a page size one below the window",

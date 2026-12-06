@@ -86,15 +86,29 @@ pub fn source_selection(selection: &str) -> Option<&'static str> {
     }
 }
 
-/// How this service states that a `DescribeSnapshots$Source` is outside the two
-/// selections that member offers.
+/// How this service states that a `DescribeSnapshots$Source` is outside the selections
+/// that member offers.
 ///
-/// The same form the service refuses an out-of-set `DescribeEvents$SourceType` with
-/// ([`super::INVALID_EVENT_SOURCE_TYPE_MESSAGE`]): the verdict, then the whole set of
-/// values the member admits, so a caller learns the set rather than only that its own
-/// value was wrong.
+/// Fixed text end to end — it interpolates nothing of the request — and the service's own
+/// sentence for this refusal, which words the snapshot's provenance in the vocabulary
+/// `Snapshot$Source` REPORTS ([`snapshot_source`]) rather than in the selection tokens
+/// [`source_selection`] names; the member's documentation defines the tokens a selection
+/// is made with, and that is what [`source_selection`] still reads.
 pub const INVALID_SNAPSHOT_SOURCE_MESSAGE: &str =
-    "Invalid snapshot source. Valid sources are system,user";
+    "Invalid snapshot source specified. If specified, should be either 'automated' or \
+     'manual'";
+
+/// How this service states that it holds no snapshot under the `SnapshotName` a request
+/// named one by.
+///
+/// The snapshot's own sentence for the condition, which every name-addressed path that
+/// resolves a snapshot answers with ([`super::not_found_message`] routes the kind here):
+/// the subject is the NAME — "snapshot with name <name>" — and the sentence carries no
+/// full stop. A call that named the snapshot through an ARN states the tagging surface's
+/// own sentence instead ([`super::ResourceKind::absent_in_arn_message`]).
+pub fn snapshot_not_found_message(name: &str) -> String {
+    format!("Snapshot with name {name} not found")
+}
 
 /// The most snapshots this emulator keeps.
 ///

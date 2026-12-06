@@ -40,7 +40,7 @@ use std::time::Duration;
 /// their own parent module"). The `#[path]` is what points it into the directory beside
 /// this file, because this suite is itself loaded through one.
 #[path = "cluster_lifecycle/snapshots.rs"]
-mod snapshots;
+pub(crate) mod snapshots;
 
 /// What a served cluster's RESP wire SAYS — the identity it announces, the identity it
 /// reports a session as, and how it words an ACL refusal. A child module of this suite for

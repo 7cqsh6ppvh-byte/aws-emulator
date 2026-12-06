@@ -245,10 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changes nothing a client of the source cluster sees.
         let data = crate::state::captured_cluster_data(&state, &cluster_name, taken_at);
         let Some(cluster) = state.clusters.get(&cluster_name) else {
+            // The cluster is not what this call is ABOUT — it is the source the snapshot
+            // would be taken of — so the fault reports it in the service's colon form for
+            // a resource a request pointed at, not in the cluster surface's own sentence.
             return Err(CreateSnapshotErrorModeled::ClusterNotFoundFault(
                 ClusterNotFoundFault {
-                    message: Some(crate::state::not_found_message(
-                        crate::state::ResourceKind::Cluster,
+                    message: Some(crate::state::referenced_cluster_not_found_message(
                         &cluster_name,
                     )),
                 },
