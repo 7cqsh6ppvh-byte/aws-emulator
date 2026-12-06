@@ -25,6 +25,8 @@
 //! ([`arn_attach_point_descriptors`]). `ListAttachPoints` reports BOTH, and both writers
 //! of a connection's attach point resolve what they are given from those same two
 //! readers, so what a Connection may be attached to is exactly what the listing offers.
+//! Both readers publish their descriptors by one rule ([`attach_point_descriptor`]), so
+//! neither form is ever offered under an identifier a writer would refuse, or unnamed.
 //!
 //! Server-owned fields (`id`, `arn`, `sharedId`, `activationKey`, `ownerAccount`,
 //! `provider`, `location`, `type`, `billingTier`, `state`) are computed here or in
@@ -942,23 +944,83 @@ pub fn judge_attach_point_value<E: direct_connect::AttachPointRefusal>(
     }
 }
 
-/// The descriptor `ListAttachPoints` publishes for one Connection of this account, which
-/// is the attach point `AttachPoint$arn` names.
+/// Whether `identifier` is a value the `AttachPoint` member that
+/// `AttachPointDescriptor$type` names may CARRY: the modelled `@length`/`@pattern` of the
+/// ARN member for the ARN form ([`is_connection_arn_text`]) and of the gateway member for
+/// the gateway one ([`is_gateway_identifier_text`]).
+///
+/// A type the union has no member for carries nothing, so no value belongs to it: the
+/// listing publishes the two forms `AttachPointDescriptor$type` documents and a writer
+/// has no member to accept a third in.
+pub fn is_attach_point_identifier_text(attach_point_type: &str, identifier: &str) -> bool {
+    match attach_point_type {
+        ATTACH_POINT_TYPE_ARN => is_connection_arn_text(identifier),
+        ATTACH_POINT_TYPE_DIRECT_CONNECT_GATEWAY => is_gateway_identifier_text(identifier),
+        _ => false,
+    }
+}
+
+/// The descriptor `ListAttachPoints` publishes for ONE attach point of
+/// `attach_point_type` — or `None` when the resource is none the listing may offer.
+///
+/// The ONE rule both of this service's descriptor readers mint a descriptor by — the
+/// Connections this service holds itself ([`arn_attach_point_descriptor`]) and the
+/// account's Direct Connect gateways ([`direct_connect`]) — so neither form of attach
+/// point is published on terms the other is not, and the two guarantees below hold for
+/// every descriptor on the page whichever reader produced it.
 ///
 /// `AttachPointDescriptor$type` is "the type of this AttachPoint, which will dictate the
-/// syntax of the identifier", so the ARN form ([`ATTACH_POINT_TYPE_ARN`]) carries the
-/// connection's FULL ARN as its `identifier` — the value the member's own pattern spells
-/// out, so what the listing publishes is exactly what a create may send back. `name` is
-/// "the descriptive name of the identifier attach point", which for a Connection is its
-/// own `description`: a create that carried none leaves the record describing the
-/// connection by its id, so the required member is never empty — the same fallback the
-/// gateway form makes ([`direct_connect`]).
-pub fn arn_attach_point_descriptor(connection: &Connection) -> AttachPointDescriptor {
-    AttachPointDescriptor {
-        r#type: ATTACH_POINT_TYPE_ARN.to_string(),
-        identifier: connection.arn.clone(),
-        name: connection.description.clone(),
+/// syntax of the identifier", so the published `identifier` has to be a value the member
+/// that type names may carry ([`is_attach_point_identifier_text`]): both writers of a
+/// connection's attach point hold the value they are given to that member's own modelled
+/// constraints FIRST and answer a value outside them as invalid input
+/// ([`attach_point_violation`]), so a resource offered under an identifier those
+/// constraints exclude would be refused by the very writers that read this listing — and
+/// refused as a malformed REQUEST, a different class of answer from the "this account
+/// holds no such attach point" an identifier the listing never offered gets. Such a
+/// resource is therefore no attach point this listing can offer at all, exactly as a
+/// gateway that is not ready for use is none.
+///
+/// `name` is "the descriptive name of the identifier attach point" and is `@required`, so
+/// it is never BLANK: a resource that reports no descriptive name of its own — absent,
+/// empty, or nothing but whitespace, each of which describes it equally little — is named
+/// by its own identifier rather than published unnamed.
+pub fn attach_point_descriptor(
+    attach_point_type: &str,
+    identifier: &str,
+    name: Option<&str>,
+) -> Option<AttachPointDescriptor> {
+    if !is_attach_point_identifier_text(attach_point_type, identifier) {
+        return None;
     }
+    Some(AttachPointDescriptor {
+        r#type: attach_point_type.to_string(),
+        identifier: identifier.to_string(),
+        name: match name {
+            Some(name) if !name.trim().is_empty() => name.to_string(),
+            _ => identifier.to_string(),
+        },
+    })
+}
+
+/// The descriptor `ListAttachPoints` publishes for one Connection of this account, which
+/// is the attach point `AttachPoint$arn` names — or `None` when that Connection is none
+/// the listing may offer.
+///
+/// The ARN form ([`ATTACH_POINT_TYPE_ARN`]) carries the connection's FULL ARN as its
+/// `identifier`, the value the member's own pattern spells out, so what the listing
+/// publishes is exactly what a create may send back; its `name` is the connection's own
+/// `description`, and a create that carried none leaves the record describing the
+/// connection by its id. Both are held to the rule every descriptor of this service is
+/// published by ([`attach_point_descriptor`]), which is also where the gateway form is
+/// minted, so neither the identifier nor the name of this form is published on terms the
+/// other's is not.
+pub fn arn_attach_point_descriptor(connection: &Connection) -> Option<AttachPointDescriptor> {
+    attach_point_descriptor(
+        ATTACH_POINT_TYPE_ARN,
+        &connection.arn,
+        Some(&connection.description),
+    )
 }
 
 /// The ARN attach points `region`'s endpoint offers for `environment`: one descriptor per
@@ -978,7 +1040,10 @@ pub fn arn_attach_point_descriptor(connection: &Connection) -> AttachPointDescri
 /// of this one's business, whatever its ARN carries. And the connectivity behind the
 /// handle has to BE there ([`provides_connectivity`]): one still being brought up has
 /// none yet and one a `DeleteConnection` has been made on has none any more, exactly as
-/// only a gateway ready for use is a valid attach point.
+/// only a gateway ready for use is a valid attach point. A record the shared descriptor
+/// rule publishes nothing for ([`arn_attach_point_descriptor`]) is not in the list
+/// either, so the listing never offers an identifier a writer would answer as a
+/// malformed request.
 pub fn arn_attach_point_descriptors(
     store: &ComAmazonawsInterconnectInterconnectState,
     region: &str,
@@ -991,7 +1056,7 @@ pub fn arn_attach_point_descriptors(
         .connections_in(region)
         .map(|(_, stored)| &stored.connection)
         .filter(|connection| provides_connectivity(&connection.state))
-        .map(arn_attach_point_descriptor)
+        .filter_map(arn_attach_point_descriptor)
         .collect()
 }
 

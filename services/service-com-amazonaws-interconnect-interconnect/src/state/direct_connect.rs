@@ -86,6 +86,15 @@ fn direct_connect(
 
 /// One gateway Direct Connect reported, as the descriptor this service publishes for it —
 /// or `None` when it is not a valid attach point.
+///
+/// Readiness is this reader's own rule: only a gateway Direct Connect reports "ready for
+/// use" is one a Connection can be attached to. What is published FOR a ready gateway is
+/// the one rule every descriptor of this service is minted by
+/// ([`crate::state::attach_point_descriptor`]), so a gateway whose id is not a value
+/// `AttachPoint$directConnectGateway` may carry is not offered — both writers answer that
+/// identifier as a malformed request, and the listing offers only what they accept — and
+/// one reporting no descriptive name of its own is named by its identifier rather than
+/// reported unnamed.
 fn descriptor_of(
     gateway: &::aws_sdk_directconnect::types::DirectConnectGateway,
 ) -> Option<AttachPointDescriptor> {
@@ -96,17 +105,11 @@ fn descriptor_of(
     {
         return None;
     }
-    Some(AttachPointDescriptor {
-        r#type: crate::state::ATTACH_POINT_TYPE_DIRECT_CONNECT_GATEWAY.to_string(),
-        // `AttachPointDescriptor$name` is required and is "the descriptive name of the
-        // identifier attach point": a gateway carries its own name, and one that reports
-        // none is named by its identifier rather than reported unnamed.
-        name: gateway
-            .direct_connect_gateway_name()
-            .unwrap_or(identifier)
-            .to_string(),
-        identifier: identifier.to_string(),
-    })
+    crate::state::attach_point_descriptor(
+        crate::state::ATTACH_POINT_TYPE_DIRECT_CONNECT_GATEWAY,
+        identifier,
+        gateway.direct_connect_gateway_name(),
+    )
 }
 
 /// What resolving ONE attach-point identifier against the account's gateways found.
