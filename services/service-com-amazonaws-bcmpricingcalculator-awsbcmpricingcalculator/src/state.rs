@@ -119,8 +119,12 @@ pub const WORKLOAD_ESTIMATE_STATUS_VALID: &str = "VALID";
 /// It is reported rather than `VALID` because `VALID` over a total that silently omits a
 /// line would report a workload as cheaper than the usage it models, and rather than
 /// `INVALID` because the estimate itself is well-formed — what is missing is a published
-/// rate for that line's usage type, which the caller resolves by modelling usage this
-/// service carries rates for. The `failureMessage` beside it names the usage types.
+/// rate for that line's usage type. The `failureMessage` beside it names the usage types.
+///
+/// An estimate reaches it only by holding a line whose price was lost after it was
+/// created: an entry naming usage no rate is published for is refused per entry
+/// ([`UNMATCHED_USAGE_MESSAGE`]) rather than stored, so a caller cannot put an estimate
+/// here by asking for unpriceable usage.
 pub const WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED: &str = "ACTION_NEEDED";
 
 /// What the `resourceType` member of a modelled error names a workload estimate as:
@@ -154,8 +158,12 @@ pub const COST_STATUS_VALID: &str = "VALID";
 /// The `WorkloadEstimateCostStatus` a usage line whose cost could not be established
 /// carries: the cost of that line is not a valid one, because no rate is published for
 /// its usage type at its location (see [`price_usage`]). Reported rather than left unset
-/// so a caller reading a line with no `cost` is told THAT line's cost is the problem,
-/// which is also what the estimate's `ACTION_NEEDED` status reports over the whole.
+/// so a caller reading a line with no `cost` is told THAT line's cost is the problem.
+///
+/// It qualifies a line whose price was LOST after it was created, not an entry that was
+/// never creatable: usage no rate is published for is refused per entry
+/// ([`UNMATCHED_USAGE_MESSAGE`]) rather than stored, so no line is created without a
+/// cost.
 pub const COST_STATUS_INVALID: &str = "INVALID";
 
 /// How many decimal places a cost this service reports is rounded to.
@@ -245,10 +253,10 @@ pub struct PublishedRate {
 /// out here because a price list is DATA the real service reads and nothing in this
 /// emulator can derive it.
 ///
-/// It is deliberately a slice rather than the whole list: a usage type it does not
-/// publish a rate for is answered as a line whose cost could not be established
-/// ([`COST_STATUS_INVALID`]) on an estimate that needs the caller's attention
-/// ([`WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED`]), never with a made-up number.
+/// It is deliberately a slice rather than the whole list: usage it publishes no rate for
+/// is never priced with a made-up number — an operation asked to price such usage reports
+/// it in its per-entry `errors` ([`UNMATCHED_USAGE_MESSAGE`]) instead of answering a
+/// cost.
 pub const RATE_CARD: &[PublishedRate] = &[
     PublishedRate {
         service_code: "AmazonEC2",
@@ -421,6 +429,26 @@ pub struct UsagePricing {
     pub cost: Option<f64>,
 }
 
+/// What one unit of this usage costs at the location its usage type names, or `None`
+/// when this service's price list publishes no rate for it — an unknown usage type, a
+/// usage type under an operation it carries no rate under, or a location it publishes no
+/// rate at (including a usage-type prefix [`REGION_PREFIXES`] names no region for).
+///
+/// It answers, on its own, whether this service can price a usage at all, which is what
+/// an operation deciding whether a usage line can exist needs: the price of one unit does
+/// not depend on how many units are asked for.
+pub fn published_unit_price(service_code: &str, usage_type: &str, operation: &str) -> Option<f64> {
+    let split = split_usage_type(usage_type);
+    published_rate(service_code, split.usage_type, operation)
+        .zip(split.location)
+        .and_then(|(rate, location)| {
+            rate.per_location
+                .iter()
+                .find(|(candidate, _)| *candidate == location)
+                .map(|(_, price)| *price)
+        })
+}
+
 /// Price one usage line: the location its usage type names, the unit that usage type is
 /// measured in, and what `amount` of it costs at the published rate.
 ///
@@ -434,12 +462,7 @@ pub fn price_usage(
 ) -> UsagePricing {
     let split = split_usage_type(usage_type);
     let rate = published_rate(service_code, split.usage_type, operation);
-    let unit_price = rate.zip(split.location).and_then(|(rate, location)| {
-        rate.per_location
-            .iter()
-            .find(|(candidate, _)| *candidate == location)
-            .map(|(_, price)| *price)
-    });
+    let unit_price = published_unit_price(service_code, usage_type, operation);
     UsagePricing {
         location: split.location.map(str::to_string),
         unit: rate.map(|rate| rate.unit.to_string()),
@@ -1769,6 +1792,17 @@ pub fn resource_not_found(resource_type: &str, resource_id: &str) -> ResourceNot
 pub fn duplicate_key_message(key: &str) -> String {
     format!("key {key} appears more than once in this request; each entry's key must be unique")
 }
+
+/// The reason an entry naming usage this service's price list publishes no rate for is
+/// refused with: there is no rate to measure that usage against, so the line the entry
+/// asks for cannot be created.
+///
+/// RECORDED behaviour: the sentence is entirely FIXED — it reads nothing off the request,
+/// not even the three dimensions that were not matched — so it is one constant rather
+/// than a rendering. The entry's own `key` is what the per-entry answer carries it
+/// against.
+pub const UNMATCHED_USAGE_MESSAGE: &str = "No matching usage found for the provided \
+     ServiceCode, UsageType, and Operation. Check your inputs and try again.";
 
 /// [`resource_not_found`] for a workload estimate `identifier` names no live estimate.
 pub fn workload_estimate_not_found(identifier: &str) -> ResourceNotFoundException {

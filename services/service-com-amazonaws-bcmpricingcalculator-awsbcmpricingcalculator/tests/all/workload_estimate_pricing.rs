@@ -558,7 +558,16 @@ fn assert_close(label: &str, got: f64, want: f64) {
 }
 
 /// Fail unless `item`'s price members are the ones `case` states.
+///
+/// Only a row this service publishes a rate for reaches here: an entry naming usage no
+/// rate is published for is refused per entry rather than stored, so no reported line
+/// carries no cost (the refusal half of the rule is
+/// `an_entry_whose_usage_carries_no_published_rate_is_refused_per_entry`).
 fn assert_priced_as(label: &str, item: &Value, case: &PriceCase) {
+    let want = case
+        .cost
+        .unwrap_or_else(|| panic!("{label}: no rate is published for this row, so no line \
+                                   of it can exist to be priced"));
     assert_eq!(
         item["location"].as_str(),
         case.location,
@@ -577,55 +586,33 @@ fn assert_priced_as(label: &str, item: &Value, case: &PriceCase) {
         "{label}: expected quantity.amount {}, got {item}",
         case.amount
     );
-    match case.cost {
-        Some(want) => {
-            let got = item["cost"]
-                .as_f64()
-                .unwrap_or_else(|| panic!("{label}: expected a cost of {want}, got {item}"));
-            assert_close(label, got, want);
-            assert_eq!(
-                item["currency"].as_str(),
-                Some(state::COST_CURRENCY),
-                "{label}: expected the modelled currency beside the cost, got {item}"
-            );
-            assert_eq!(
-                item["status"].as_str(),
-                Some(state::COST_STATUS_VALID),
-                "{label}: expected a priced line's cost status, got {item}"
-            );
-        }
-        None => {
-            assert!(
-                item["cost"].is_null(),
-                "{label}: no rate is published for this usage, so no cost may be \
-                 reported, got {item}"
-            );
-            assert!(
-                item["currency"].is_null(),
-                "{label}: a line with no cost has no currency to report it in, got {item}"
-            );
-            assert_eq!(
-                item["status"].as_str(),
-                Some(state::COST_STATUS_INVALID),
-                "{label}: expected an unpriced line's cost status, got {item}"
-            );
-        }
-    }
+    let got = item["cost"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("{label}: expected a cost of {want}, got {item}"));
+    assert_close(label, got, want);
+    assert_eq!(
+        item["currency"].as_str(),
+        Some(state::COST_CURRENCY),
+        "{label}: expected the modelled currency beside the cost, got {item}"
+    );
+    assert_eq!(
+        item["status"].as_str(),
+        Some(state::COST_STATUS_VALID),
+        "{label}: expected a priced line's cost status, got {item}"
+    );
 }
 
 /// RULE: a usage line is priced from the rate this service publishes for its usage type:
 /// the line reports the location its usage type's region prefix names (the unprefixed
-/// region when it carries none, and nothing at all when the prefix names no region this
-/// service knows), the unit that usage type is measured in, and the published rate at
-/// that location times the amount as its `cost`, with `currency` and the cost `status`
-/// qualifying it — and where no rate is published for that usage at that location, no
-/// cost is reported and the cost status says so.
+/// region when it carries none), the unit that usage type is measured in, and the
+/// published rate at that location times the amount as its `cost`, with `currency` and
+/// the cost `status` qualifying it.
 ///
 /// Every row is asserted through BOTH readers of a line (the batch that creates it and
 /// `ListWorkloadEstimateUsage`), so the two cannot disagree.
 #[tokio::test]
 async fn a_usage_line_is_priced_from_the_published_rate_for_its_usage_type() {
-    for case in PRICE_CASES {
+    for case in PRICE_CASES.iter().filter(|case| case.cost.is_some()) {
         let emulator = Emulator::new();
         let estimate = create_estimate(&emulator, "priced").await;
 
@@ -694,15 +681,10 @@ async fn a_usage_line_is_priced_from_the_published_rate_for_its_usage_type() {
             total,
             case.cost.unwrap_or(0.0),
         );
-        let expected_status = if case.cost.is_some() {
-            state::WORKLOAD_ESTIMATE_STATUS_VALID
-        } else {
-            state::WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED
-        };
         assert_eq!(
             fetched["status"].as_str(),
-            Some(expected_status),
-            "case {}: expected status {expected_status}, got {fetched}",
+            Some(state::WORKLOAD_ESTIMATE_STATUS_VALID),
+            "case {}: every line it holds is priced, so it is valid, got {fetched}",
             case.case
         );
     }
@@ -716,9 +698,13 @@ struct TotalCase {
 }
 
 /// RULE: an estimate's `totalCost` is the sum over the costs of the usage lines it holds,
-/// however many calls added them, and its status is the terminal one exactly while every
-/// line it holds is priced — an unpriced line leaves it needing the caller's attention,
-/// with a `failureMessage` naming the usage type nothing could be priced for.
+/// however many calls added them, and — since an entry naming usage no rate is published
+/// for is refused rather than stored — every line it holds is priced, so it carries the
+/// terminal status with no `failureMessage`.
+///
+/// The rows differ along the number of calls that added usage, the number and the kind of
+/// usage per call, and how many entries of a call name usage this service publishes no
+/// rate for (none, some, all).
 #[tokio::test]
 async fn the_estimate_total_is_the_sum_over_the_lines_it_holds() {
     let cases: &[TotalCase] = &[
@@ -739,12 +725,16 @@ async fn the_estimate_total_is_the_sum_over_the_lines_it_holds() {
             batches: &[&[0, 2, 6]],
         },
         TotalCase {
-            case: "priced and unpriced lines together",
+            case: "a priced call and a call whose entry is refused",
             batches: &[&[0], &[9]],
         },
         TotalCase {
-            case: "only unpriced lines",
+            case: "a call whose every entry is refused",
             batches: &[&[9, 7]],
+        },
+        TotalCase {
+            case: "priced and refused entries in one call",
+            batches: &[&[0, 9, 6]],
         },
     ];
 
@@ -753,7 +743,6 @@ async fn the_estimate_total_is_the_sum_over_the_lines_it_holds() {
         let estimate = create_estimate(&emulator, "rollup").await;
 
         let mut expected_total = 0.0;
-        let mut any_unpriced = false;
         for (batch_index, batch) in case.batches.iter().enumerate() {
             let usage: Vec<Value> = batch
                 .iter()
@@ -771,10 +760,28 @@ async fn the_estimate_total_is_the_sum_over_the_lines_it_holds() {
                 "case {} batch={batch_index}: expected 200, got {status} with {body}",
                 case.case
             );
+            // Only the entries this service can price became lines, so only they are
+            // added to what the estimate costs.
+            let priced = batch
+                .iter()
+                .filter(|row| PRICE_CASES[**row].cost.is_some())
+                .count();
+            assert_eq!(
+                body["items"].as_array().map_or(0, Vec::len),
+                priced,
+                "case {} batch={batch_index}: expected {priced} created item(s), got {body}",
+                case.case
+            );
+            assert_eq!(
+                body["errors"].as_array().map_or(0, Vec::len),
+                batch.len() - priced,
+                "case {} batch={batch_index}: expected one error per unpriceable entry, \
+                 got {body}",
+                case.case
+            );
             for row in batch.iter() {
-                match PRICE_CASES[*row].cost {
-                    Some(cost) => expected_total += cost,
-                    None => any_unpriced = true,
+                if let Some(cost) = PRICE_CASES[*row].cost {
+                    expected_total += cost;
                 }
             }
         }
@@ -801,46 +808,238 @@ async fn the_estimate_total_is_the_sum_over_the_lines_it_holds() {
             "case {}: expected the modelled currency, got {fetched}",
             case.case
         );
+        assert_eq!(
+            fetched["status"].as_str(),
+            Some(state::WORKLOAD_ESTIMATE_STATUS_VALID),
+            "case {}: every line it holds is priced, so the estimate is valid, got {fetched}",
+            case.case
+        );
+        assert_eq!(
+            fetched["failureMessage"],
+            Value::Null,
+            "case {}: expected no failureMessage, got {fetched}",
+            case.case
+        );
+    }
+}
 
-        if any_unpriced {
+/// The `BatchCreateWorkloadEstimateUsageCode` value an entry that cannot be created
+/// because the usage it names is not usage this service prices is reported under, and the
+/// whole sentence it is reported with. Both are stated HERE, as the service answers them,
+/// rather than read from the implementation.
+const UNMATCHED_USAGE_CODE: &str = "BAD_REQUEST";
+const UNMATCHED_USAGE_MESSAGE: &str = "No matching usage found for the provided \
+     ServiceCode, UsageType, and Operation. Check your inputs and try again.";
+
+/// RULE: a usage line models usage at a price, so an entry whose `serviceCode`,
+/// `usageType` and `operation` this service's price list publishes no rate for cannot be
+/// created: it is answered in `errors` against its own `key`, with the `BAD_REQUEST` code
+/// and the fixed reason, nothing is stored for it, and the other entries of the same
+/// request are created as usual — the request itself still succeeds.
+///
+/// The rows span every way the price list can fail to publish a rate (a usage type it
+/// carries nothing for, a usage type it carries only under another operation, a known
+/// usage type at a location it publishes no rate at, and a usage type whose region prefix
+/// names no region), each beside a priced entry and with the refused entry first, last and
+/// between priced ones, plus a request whose every entry is refused.
+#[tokio::test]
+async fn an_entry_whose_usage_carries_no_published_rate_is_refused_per_entry() {
+    let priced: Vec<usize> = (0..PRICE_CASES.len())
+        .filter(|row| PRICE_CASES[*row].cost.is_some())
+        .collect();
+    let unpriced: Vec<usize> = (0..PRICE_CASES.len())
+        .filter(|row| PRICE_CASES[*row].cost.is_none())
+        .collect();
+    assert!(
+        unpriced.len() >= 4 && priced.len() >= 2,
+        "the price table must span both halves of the rule, got {} priced and {} not",
+        priced.len(),
+        unpriced.len()
+    );
+
+    // One row per request: the rows of [`PRICE_CASES`] the request's entries model, in
+    // order. Each unpriceable row is sent in a different position of the request.
+    let mut requests: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, row) in unpriced.iter().enumerate() {
+        let entries = match index % 4 {
+            0 => vec![*row],
+            1 => vec![*row, priced[0]],
+            2 => vec![priced[0], *row],
+            _ => vec![priced[0], *row, priced[1]],
+        };
+        requests.push((
+            format!("{} at position {index}", PRICE_CASES[*row].case),
+            entries,
+        ));
+    }
+    requests.push(("every entry unpriceable".to_string(), unpriced.clone()));
+
+    for (case, rows) in &requests {
+        let emulator = Emulator::new();
+        let estimate = create_estimate(&emulator, "refused").await;
+
+        let keys: Vec<String> = (0..rows.len()).map(|index| format!("k{index}")).collect();
+        let usage: Vec<Value> = rows
+            .iter()
+            .zip(&keys)
+            .map(|(row, key)| entry(key, &PRICE_CASES[*row]))
+            .collect();
+        let (status, body) = emulator
+            .call(
+                "BatchCreateWorkloadEstimateUsage",
+                json!({ "workloadEstimateId": estimate, "usage": usage }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: a per-entry failure is not a request failure; got {status} \
+             with {body}"
+        );
+
+        // `items` holds what was created, in request order: the priced entries only.
+        let want_items: Vec<String> = rows
+            .iter()
+            .zip(&keys)
+            .filter(|(row, _)| PRICE_CASES[**row].cost.is_some())
+            .map(|(_, key)| key.clone())
+            .collect();
+        let got_items: Vec<String> = body["items"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|item| item["key"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            got_items, want_items,
+            "case {case}: expected only the priced entries to be created, got {body}"
+        );
+
+        // `errors` holds what was not, keyed by the entry's own key, under the one code
+        // and the one fixed reason.
+        let want_errors: Vec<String> = rows
+            .iter()
+            .zip(&keys)
+            .filter(|(row, _)| PRICE_CASES[**row].cost.is_none())
+            .map(|(_, key)| key.clone())
+            .collect();
+        let errors = body["errors"].as_array().cloned().unwrap_or_default();
+        let got_errors: Vec<String> = errors
+            .iter()
+            .map(|error| error["key"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            got_errors, want_errors,
+            "case {case}: expected one error per unpriceable entry, got {body}"
+        );
+        for error in &errors {
             assert_eq!(
-                fetched["status"].as_str(),
-                Some(state::WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED),
-                "case {}: an estimate holding an unpriced line needs attention, got {fetched}",
-                case.case
-            );
-            let message = fetched["failureMessage"].as_str().unwrap_or_default();
-            assert!(
-                !message.is_empty(),
-                "case {}: expected a failureMessage naming the unpriced usage, got {fetched}",
-                case.case
-            );
-            for row in case.batches.iter().flat_map(|batch| batch.iter()) {
-                let row = &PRICE_CASES[*row];
-                if row.cost.is_none() {
-                    assert!(
-                        message.contains(row.usage_type),
-                        "case {}: expected the failureMessage to name {}, got {message:?}",
-                        case.case,
-                        row.usage_type
-                    );
-                }
-            }
-        } else {
-            assert_eq!(
-                fetched["status"].as_str(),
-                Some(state::WORKLOAD_ESTIMATE_STATUS_VALID),
-                "case {}: every line is priced, so the estimate is valid, got {fetched}",
-                case.case
+                error["errorCode"].as_str(),
+                Some(UNMATCHED_USAGE_CODE),
+                "case {case}: expected the code of usage nothing is published for, got {error}"
             );
             assert_eq!(
-                fetched["failureMessage"],
-                Value::Null,
-                "case {}: expected no failureMessage, got {fetched}",
-                case.case
+                error["errorMessage"].as_str(),
+                Some(UNMATCHED_USAGE_MESSAGE),
+                "case {case}: expected the fixed reason, got {error}"
             );
         }
+
+        // Nothing was stored for a refused entry: the estimate holds the priced lines
+        // alone, each with a cost, and settles on the terminal status over them.
+        let lines = listed_lines(&emulator, &estimate).await;
+        assert_eq!(
+            lines.len(),
+            want_items.len(),
+            "case {case}: expected only the priced lines to be stored, got {lines:?}"
+        );
+        for line in &lines {
+            assert!(
+                line.2.is_some(),
+                "case {case}: a stored line carries a cost, got {lines:?}"
+            );
+        }
+        let want_total: f64 = rows
+            .iter()
+            .filter_map(|row| PRICE_CASES[*row].cost)
+            .sum();
+        assert_close(
+            &format!("case {case:?} (totalCost)"),
+            total_cost(&emulator, &estimate).await,
+            want_total,
+        );
+        let (status, fetched) = emulator
+            .call("GetWorkloadEstimate", json!({ "identifier": estimate }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected 200 from the reader, got {status} with {fetched}"
+        );
+        assert_eq!(
+            fetched["status"].as_str(),
+            Some(state::WORKLOAD_ESTIMATE_STATUS_VALID),
+            "case {case}: a refused entry leaves the estimate valid, got {fetched}"
+        );
+        assert_eq!(
+            fetched["failureMessage"],
+            Value::Null,
+            "case {case}: a refused entry is reported in errors, not as a failure of the \
+             estimate, got {fetched}"
+        );
     }
+}
+
+/// RULE (the same one, under a replayed `@idempotencyToken`): the answer a token replays
+/// is the one the first call gave — the lines it created and the entries it refused — so
+/// a client retrying a mixed batch reads the same partition both times and the estimate
+/// gains nothing on the retry.
+#[tokio::test]
+async fn a_replayed_token_reports_the_same_refusals() {
+    let priced = PRICE_CASES
+        .iter()
+        .position(|case| case.cost.is_some())
+        .expect("the price table carries a priced row");
+    let unpriced = PRICE_CASES
+        .iter()
+        .position(|case| case.cost.is_none())
+        .expect("the price table carries an unpriceable row");
+
+    let emulator = Emulator::new();
+    let estimate = create_estimate(&emulator, "replayed").await;
+    let request = json!({
+        "workloadEstimateId": estimate,
+        "clientToken": "token-mixed-batch",
+        "usage": [
+            entry("k0", &PRICE_CASES[priced]),
+            entry("k1", &PRICE_CASES[unpriced]),
+        ],
+    });
+
+    let (status, first) = emulator
+        .call("BatchCreateWorkloadEstimateUsage", request.clone())
+        .await;
+    assert_eq!(
+        status, 200,
+        "the first call: expected 200, got {status} with {first}"
+    );
+    let (status, replay) = emulator
+        .call("BatchCreateWorkloadEstimateUsage", request)
+        .await;
+    assert_eq!(
+        status, 200,
+        "the replay: expected 200, got {status} with {replay}"
+    );
+    assert_eq!(
+        replay, first,
+        "a replayed token must answer with the first call's items and errors, got {replay} \
+         after {first}"
+    );
+    let lines = listed_lines(&emulator, &estimate).await;
+    assert_eq!(
+        lines.len(),
+        1,
+        "a replay mints nothing: expected the one priced line, got {lines:?}"
+    );
 }
 
 /// One rename row: what the update sends, and the name the readers must then report.

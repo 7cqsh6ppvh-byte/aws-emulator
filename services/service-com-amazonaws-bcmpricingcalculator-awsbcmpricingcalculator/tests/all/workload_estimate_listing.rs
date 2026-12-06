@@ -29,8 +29,8 @@ const NAMES: [&str; 5] = [
 ];
 
 /// A usage this service publishes no rate for (`state::RATE_CARD` carries no row for
-/// this service code, usage type and operation), so a line modelling it has no cost and
-/// the estimate holding it needs the caller's attention.
+/// this service code, usage type and operation), so an entry modelling it cannot be
+/// created and the estimate it was sent for holds nothing.
 const UNPRICED_SERVICE_CODE: &str = "AWSLambda";
 const UNPRICED_USAGE_TYPE: &str = "Lambda-GB-Second";
 const UNPRICED_OPERATION: &str = "Invoke";
@@ -278,14 +278,23 @@ async fn a_filter_selects_on_the_attribute_it_names() {
             name: "STATUS",
             match_option: Some("EQUALS"),
             values: vec![state::WORKLOAD_ESTIMATE_STATUS_VALID],
-            expected: vec!["alpha", "alpha-one", "alpha-two", "BetaTwo9"],
+            expected: vec![
+                "alpha",
+                "alpha-one",
+                "alpha-two",
+                "BetaTwo9",
+                "gamma-delta-epsilon",
+            ],
         },
         FilterCase {
-            case: "STATUS, the status only the estimate holding an unpriceable line carries",
+            // An entry naming usage no rate is published for is refused against its own
+            // key rather than stored, so no estimate is left needing the caller's
+            // attention and this status selects nothing.
+            case: "STATUS, a status no estimate carries",
             name: "STATUS",
             match_option: Some("EQUALS"),
             values: vec![state::WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED],
-            expected: vec!["gamma-delta-epsilon"],
+            expected: vec![],
         },
         FilterCase {
             case: "STATUS, both values are OR-ed",
@@ -307,10 +316,11 @@ async fn a_filter_selects_on_the_attribute_it_names() {
 
     let emulator = Emulator::new();
     let ids = seed(&emulator, &NAMES).await;
-    // The LAST estimate is given one usage line this service publishes no rate for, so
-    // it is the only one in `ACTION_NEEDED` while the other four stay `VALID`, and the
-    // STATUS rows above are deterministic. Driven over the wire rather than poked into
-    // the store, so the status being filtered on is one the service itself assigned.
+    // The LAST estimate is sent one entry naming usage this service publishes no rate
+    // for. That entry is refused against its own key and stored nowhere, so the estimate
+    // keeps the status every other one carries — which is what the STATUS rows above
+    // assert. Driven over the wire rather than poked into the store, so the status being
+    // filtered on is one the service itself assigned.
     {
         let unpriceable = ids.last().expect("the store was seeded");
         let (status, body) = emulator
@@ -331,7 +341,17 @@ async fn a_filter_selects_on_the_attribute_it_names() {
             .await;
         assert_eq!(
             status, 200,
-            "seeding the unpriceable line: expected 200, got {status} with {body}"
+            "sending the unpriceable entry: expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["items"].as_array().map_or(0, Vec::len),
+            0,
+            "sending the unpriceable entry: nothing may be created for it, got {body}"
+        );
+        assert_eq!(
+            body["errors"].as_array().map_or(0, Vec::len),
+            1,
+            "sending the unpriceable entry: expected it to be reported in errors, got {body}"
         );
     }
 
@@ -365,12 +385,12 @@ async fn a_filter_selects_on_the_attribute_it_names() {
     for (case, status_value, expected) in [
         (
             "NAME and STATUS agreeing",
-            state::WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED,
+            state::WORKLOAD_ESTIMATE_STATUS_VALID,
             vec!["gamma-delta-epsilon"],
         ),
         (
             "NAME and STATUS disagreeing",
-            state::WORKLOAD_ESTIMATE_STATUS_VALID,
+            state::WORKLOAD_ESTIMATE_STATUS_ACTION_NEEDED,
             vec![],
         ),
     ] {

@@ -23,9 +23,11 @@
 //!
 //! A line's `location` is the region its usage type's prefix names, its quantity's
 //! `unit` and its `cost` come from the rate `crate::state::RATE_CARD` publishes for that
-//! usage type at that location, and `currency` and `status` qualify that cost. A usage
-//! type the price list this emulator carries does not publish a rate for is stored and
-//! reported with no cost and the `INVALID` cost status, never with an invented number.
+//! usage type at that location, and `currency` and `status` qualify that cost. An entry
+//! naming usage the price list publishes NO rate for cannot be priced, so there is no
+//! line to create for it: it is reported in `errors` against its own `key` with the
+//! `BAD_REQUEST` code and `crate::state::UNMATCHED_USAGE_MESSAGE`, nothing is stored for
+//! it, and the estimate's recomputed cost covers the priced lines alone.
 //!
 //! ## Shape of an operation
 //!
@@ -239,12 +241,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The per-entry failures this request earns, computed from the request alone:
         // an entry whose `key` repeats an earlier entry's cannot be answered against
-        // that key. Computed BEFORE the replay branch so a replayed token reproduces
+        // that key, and an entry naming usage no rate is published for cannot be
+        // created. Computed BEFORE the replay branch so a replayed token reproduces
         // the first call's `errors`, not an empty list.
         //
-        // INFERRED, not modelled: the model declares no `@uniqueItems`-style constraint
-        // on an entry's `key`; the requirement is read off
-        // `BatchCreateWorkloadEstimateUsageEntry$key`'s documentation ("A unique
+        // The key-uniqueness half is INFERRED, not modelled: the model declares no
+        // `@uniqueItems`-style constraint on an entry's `key`; the requirement is read
+        // off `BatchCreateWorkloadEstimateUsageEntry$key`'s documentation ("A unique
         // identifier for this entry in the batch operation [...] useful to identify
         // errors associated with any usage entry"), which only holds if one key names
         // one entry of a request. It is scoped to the request, as that documentation
@@ -254,9 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Vec::with_capacity(input.usage.len());
         let mut errors = Vec::new();
         for entry in &input.usage {
-            if keys_seen.insert(entry.key.as_str()) {
-                accepted.push(entry);
-            } else {
+            if !keys_seen.insert(entry.key.as_str()) {
                 errors.push(BatchCreateWorkloadEstimateUsageError2 {
                     key: Some(entry.key.clone()),
                     // CHOSEN from the values `BatchCreateWorkloadEstimateUsageCode`
@@ -269,7 +270,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // repeated key with (`crate::state::duplicate_key_message`).
                     error_message: Some(crate::state::duplicate_key_message(&entry.key)),
                 });
+                continue;
             }
+            // A usage line models usage at a price, so an entry whose usage the price
+            // list publishes no rate for is not a line this call can create: `items`
+            // holds what WAS created, so the entry belongs in `errors` against its own
+            // key — and nothing is stored for it, leaving the estimate's cost and its
+            // later reads over the priced lines alone.
+            if crate::state::published_unit_price(
+                &entry.service_code,
+                &entry.usage_type,
+                &entry.operation,
+            )
+            .is_none()
+            {
+                errors.push(BatchCreateWorkloadEstimateUsageError2 {
+                    key: Some(entry.key.clone()),
+                    // The `BatchCreateWorkloadEstimateUsageCode` value for an entry the
+                    // caller must fix before it can be created: the usage it names is
+                    // not usage this service prices.
+                    error_code: Some("BAD_REQUEST".to_string()),
+                    error_message: Some(crate::state::UNMATCHED_USAGE_MESSAGE.to_string()),
+                });
+                continue;
+            }
+            accepted.push(entry);
         }
 
         // A replayed `@idempotencyToken` answers with the usage lines the first call
