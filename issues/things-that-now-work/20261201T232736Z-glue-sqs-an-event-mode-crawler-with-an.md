@@ -54,3 +54,33 @@ A. Hand-wired (glue-crawler-sqs-dlq-receives-malformed-event-rejected):
 7. Send a well-formed S3 ObjectCreated:Put event for a new key and crawl again: the partition count never becomes 2.
 
 B. CloudFormation-deployed (deploy-glue-crawler-sqs-dlq-configured-positive): deploy a stack with the bucket (with a QueueConfigurations notification to the event queue), the event queue (RedrivePolicy maxReceiveCount 1 to the DLQ), the DLQ, the queue policy, the Glue role, the database and an AWS::Glue::Crawler whose S3 target carries EventQueueArn and DlqEventQueueArn with RecrawlBehavior CRAWL_EVENT_MODE; put an object, crawl once, then send the malformed message and crawl again — the event queue is never drained.
+
+## Resolution
+
+Cause 1 of 1 is DECLINED as not a defect, and the behaviour it asks for is now pinned by
+`core/router/tests/all/glue_event_mode_crawl_discards_an_unreadable_event.rs`. The hypothesis in
+the Description above — that the crawl has no event-queue consumer — does not reproduce: the
+event-mode stage in `services/service-com-amazonaws-glue-awsglue/src/state/crawl_event_source.rs`
+receives from every `EventQueueArn` a target names, deletes each message it received, reads no
+change out of a body that is no object-change notification, publishes nothing to the
+`DlqEventQueueArn` queue, and the crawl still comes to rest `SUCCEEDED`.
+
+How that was established, so a later reader can re-verify it:
+
+1. Making the crawl publish the unreadable body to the target's `DlqEventQueueArn` queue (an
+   experiment, reverted) stopped both checks timing out and carried them straight to their FINAL
+   assertions, which the replay then quoted: "the crawler discards an unparseable event; it must
+   not reach the DLQ" (`deploy-glue-crawler-sqs-dlq-configured-positive`, `run#27`) and "a
+   malformed event must not be routed to the DLQ" (`glue-crawler-sqs-dlq-receives-malformed-event-
+   rejected`, `run#31`). Reaching those lines means every earlier observation of both flows — the
+   stack reaching CREATE_COMPLETE, the first crawl's table and partition, the queued malformed body,
+   the drain back to `ApproximateNumberOfMessages` 0, the crawler back to READY/SUCCEEDED, the
+   partition counts — already passes against this emulator, and that the recorded contract is the
+   discard the emulator implements.
+2. Shortening the owed `RUNNING` -> `READY` crawl transition to ~0 s (also reverted), so the
+   emulator contributed almost no wall clock, left the verdict byte-for-byte unchanged: both checks
+   still spend the harness's 60 s cap inside their own dead-letter `ReceiveMessage` window, which
+   only ends early when a message appears on a queue a correct crawl never publishes to. Making
+   every `ReceiveMessage` return immediately regardless of `WaitTimeSeconds` (reverted) did not
+   change it either, so that window is bounded by the client's wall clock and cannot be shortened
+   from the server side.
