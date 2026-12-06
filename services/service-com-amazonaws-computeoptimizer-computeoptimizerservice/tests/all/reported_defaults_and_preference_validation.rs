@@ -18,6 +18,10 @@
 //!    model lists for the `metricName` it is set on: `headroom` publishes a value list per
 //!    metric and `threshold` publishes one metric only, so which values a parameter is
 //!    admitted from depends on the metric it customizes.
+//! 4. The same refusal, for a `ResourceArn` scope whose value names a resource of a resource
+//!    type other than the one the request asks for: a resource-level preference is the
+//!    preference OF the resource its scope value names, so a scope naming some other type's
+//!    resource states a preference nothing can inherit.
 //!
 //! Every call goes through the shared wire harness (`tests/all/harness.rs`), i.e. the same
 //! `MultiServiceRouter::dispatch` the emulator's front door uses, so what is asserted here
@@ -27,6 +31,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::{
     CUSTOMIZABLE_METRIC_HEADROOM_VALUES, CUSTOMIZABLE_METRIC_NAME_VALUES,
     CUSTOMIZABLE_METRIC_THRESHOLD_VALUES,
+};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
+    DEFAULT_LOOK_BACK_PERIOD, RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
@@ -929,5 +936,184 @@ async fn the_metric_parameter_rule_holds_over_every_form_a_request_takes() {
             details.is_empty(),
             "case {case:?}: a refused request must store nothing, got {read}"
         );
+    }
+}
+
+/// `PutRecommendationPreferences` refuses a `ResourceArn` scope whose value names a resource
+/// of a resource type OTHER than the one the request asks for — with HTTP 400 and
+/// `InvalidParameterValueException` — and stores nothing.
+///
+/// A resource-level preference is the preference OF the resource its scope value names: the
+/// model's `Scope` note writes an Auto Scaling group one "by specifying a scope name of
+/// `ResourceArn` and a scope value of the Auto Scaling group Amazon Resource Name (ARN)", and
+/// the sentence after it has a resource-level instance preference naming an instance ("You can
+/// create recommendation preferences at the resource level only for standalone instances"). So
+/// the ARN has to name a resource of the request's `resourceType`, which is also the type the
+/// record is stored and resolved under — otherwise the record is reported back as a preference
+/// that no resource can ever inherit.
+///
+/// The rows pair each ARN form the scope value admits — "Only EC2 instance and Auto Scaling
+/// group ARNs are currently supported" (`Scope$value`) — with a resource type it names and with
+/// resource types it does not, including two that no supported ARN form can name at all.
+/// `lookBackPeriod` is settable for every resource type below ("You can only set this
+/// preference for the Amazon EC2 instance, Auto Scaling group, Amazon EBS volume, Amazon ECS
+/// service on Fargate, Amazon RDS DB instance, and Aurora DB cluster storage resource types",
+/// `PutRecommendationPreferences$lookBackPeriod`), and the rows differ in the period they
+/// write, so no row's verdict can come from the preference it carried.
+#[tokio::test]
+async fn put_refuses_a_resource_level_scope_naming_another_resource_types_resource() {
+    let instance = instance_arn("i-0123456789abcdef0");
+    let group = auto_scaling_group_arn("batch-tier");
+
+    // (case, the requested `ResourceType`, the ARN the scope names, the period written,
+    // whether the pair is accepted)
+    let rows: Vec<(&str, &str, &str, &str, bool)> = vec![
+        (
+            "an Auto Scaling group at its own group's ARN",
+            "AutoScalingGroup",
+            group.as_str(),
+            "DAYS_93",
+            true,
+        ),
+        (
+            "an Auto Scaling group at an instance ARN",
+            "AutoScalingGroup",
+            instance.as_str(),
+            "DAYS_93",
+            false,
+        ),
+        (
+            "an instance at its own instance ARN",
+            "Ec2Instance",
+            instance.as_str(),
+            "DAYS_32",
+            true,
+        ),
+        (
+            "an instance at a group ARN",
+            "Ec2Instance",
+            group.as_str(),
+            "DAYS_32",
+            false,
+        ),
+        (
+            "an EBS volume at an instance ARN",
+            "EbsVolume",
+            instance.as_str(),
+            "DAYS_93",
+            false,
+        ),
+        (
+            "an EBS volume at a group ARN",
+            "EbsVolume",
+            group.as_str(),
+            "DAYS_14",
+            false,
+        ),
+        (
+            "Aurora DB cluster storage at an instance ARN",
+            "AuroraDBClusterStorage",
+            instance.as_str(),
+            "DAYS_32",
+            false,
+        ),
+        (
+            "an ECS service at a group ARN",
+            "EcsService",
+            group.as_str(),
+            "DAYS_93",
+            false,
+        ),
+    ];
+
+    for (case, resource_type, arn, period, accepted) in rows {
+        // A fresh emulator per row: what is asserted is this row's write, not the last.
+        let router = emulator();
+        opt_in(&router).await;
+
+        let scope = json!({"name": "ResourceArn", "value": arn});
+        let (status, body) = call(
+            &router,
+            "PutRecommendationPreferences",
+            json!({
+                "resourceType": resource_type,
+                "scope": scope.clone(),
+                "lookBackPeriod": period,
+            }),
+        )
+        .await;
+
+        let (read_status, read) = call(
+            &router,
+            "GetRecommendationPreferences",
+            json!({"resourceType": resource_type}),
+        )
+        .await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: reading the preferences back: got {read_status}: {read}"
+        );
+        let details = read["recommendationPreferencesDetails"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list of details, got {read}"));
+
+        if accepted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the ARN names a resource of this type, got {status}: {body}"
+            );
+            assert_eq!(
+                details.len(),
+                1,
+                "case {case:?}: expected the written record to be stored, got {read}"
+            );
+            assert_eq!(
+                details[0]["scope"], scope,
+                "case {case:?}: expected the record at the scope it was written at, got {read}"
+            );
+            assert_eq!(
+                details[0]["lookBackPeriod"],
+                json!(period),
+                "case {case:?}: expected the written lookBackPeriod, got {read}"
+            );
+            // And the resource that ARN names really inherits it, which is what makes the
+            // stored record a preference rather than unreachable state.
+            let effective = effective_for(&router, arn).await;
+            assert_eq!(
+                effective["lookBackPeriod"],
+                json!(period),
+                "case {case:?}: expected the stored lookBackPeriod in force, got {effective}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a refusal, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {body}"
+        );
+        assert_eq!(
+            body["message"],
+            json!(RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE),
+            "case {case:?}: expected the service's sentence for the condition, got {body}"
+        );
+        assert!(
+            details.is_empty(),
+            "case {case:?}: a refused request must store nothing, got {read}"
+        );
+        // Nothing was stored for either supported ARN form either, so both keep the
+        // documented default look-back period.
+        for resource_arn in [instance.as_str(), group.as_str()] {
+            let effective = effective_for(&router, resource_arn).await;
+            assert_eq!(
+                effective["lookBackPeriod"],
+                json!(DEFAULT_LOOK_BACK_PERIOD),
+                "case {case:?}: {resource_arn} must keep the documented default, got {effective}"
+            );
+        }
     }
 }

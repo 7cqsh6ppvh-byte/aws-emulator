@@ -9,8 +9,9 @@
 //! with no entries) leaves what is stored for it alone, since only
 //! `DeleteRecommendationPreferences` removes a stored preference — and refuses with `InvalidParameterValueException` a request that breaks a preference
 //! rule this service applies — the resource types each preference member may be set for,
-//! the scope levels a resource type admits, the scope levels the CALLER may create a
-//! preference at, and the well-formedness of the preference values themselves.
+//! the scope levels a resource type admits, the resource a resource-level scope must name,
+//! the scope levels the CALLER may create a preference at, and the well-formedness of the
+//! preference values themselves.
 //!
 //! ## Shape of an operation
 //!
@@ -407,6 +408,35 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
     ] {
         if is_set && !supported.contains(&input.resource_type.as_str()) {
             return Some(unsupported_resource_type(preference, advised));
+        }
+    }
+
+    // The other half of the `scope` sentence above, and of `Scope$value`'s `ResourceArn`
+    // entry: a resource-level preference is the preference OF the resource its scope value
+    // names — an Auto Scaling group preference carries "a scope value of the Auto Scaling
+    // group Amazon Resource Name (ARN)", and an instance preference at this level is for an
+    // instance ("You can create recommendation preferences at the resource level only for
+    // standalone instances"). So the ARN has to name a resource of the `resourceType` the
+    // request names: that type is what the record is stored and resolved under
+    // ([`crate::state::ComAmazonawsComputeoptimizerComputeoptimizerserviceState::records_applying_to_resource`]),
+    // so a scope naming a resource of any other type would store a preference neither the
+    // resource the ARN names nor any resource of the type it was written for can ever
+    // inherit. Refused with the service's own sentence for the condition
+    // ([`crate::state::RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE`]) rather than stored.
+    //
+    // Judged after the table above, which answers a request stating a preference this service
+    // holds for no resource of the requested type at all — that request is refused for the
+    // preference it names whatever scope it carries. The shared scope check at the top already
+    // refused a `ResourceArn` scope this service resolves no resource from, so a scope that
+    // reaches here names exactly one resource type.
+    if scope_name == Some(crate::state::SCOPE_RESOURCE_ARN) {
+        let named = input
+            .scope
+            .as_ref()
+            .and_then(|scope| scope.value.as_deref())
+            .and_then(crate::state::parse_resource_arn);
+        if named.is_some_and(|named| named.resource_type != input.resource_type) {
+            return Some(crate::state::RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE.to_string());
         }
     }
 

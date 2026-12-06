@@ -1019,6 +1019,25 @@ pub const AUTO_SCALING_GROUP_SCOPE_MESSAGE: &str = "You cannot create a recommen
      name. Specify \"ResourceArn\" as the scope name, the Auto Scaling group ARN ID as the \
      scope value, and try again.";
 
+/// What the preference writer answers a `ResourceArn` scope whose value names a resource of
+/// some OTHER `ResourceType` than the one the request asks for.
+///
+/// A resource-level preference is the preference OF the resource its scope value names — the
+/// model says so for an Auto Scaling group in as many words ("by specifying a scope name of
+/// ResourceArn and a scope value of the Auto Scaling group Amazon Resource Name (ARN)",
+/// `Scope`), and for an instance in the sentence that follows it ("You can create
+/// recommendation preferences at the resource level only for standalone instances") — so the
+/// ARN has to name a resource of the `resourceType` the request names, which is also the type
+/// the record is stored and resolved under
+/// ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::records_applying_to_resource`]).
+///
+/// The service's own constant refusal for the condition, worded as the other `Scope$value`
+/// refusals of this crate are ([`scope_rejection`]) and taking neither the rejected ARN nor the
+/// resource type from the request.
+pub const RESOURCE_ARN_SCOPE_RESOURCE_TYPE_MESSAGE: &str = "The value supplied for parameter \
+     scope is not valid: the value of a ResourceArn scope must be the Amazon Resource Name \
+     (ARN) of a resource of the resource type the request names.";
+
 /// What `UpdateEnrollmentStatus` answers a `status` a client cannot set: "The Pending and
 /// Failed options cannot be used to update the enrollment status of an account"
 /// (`UpdateEnrollmentStatus$status`).
