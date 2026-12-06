@@ -2523,7 +2523,7 @@ pub(crate) async fn poll_until(
 /// The ARN a replica of `primary_arn` in `region` carries: "the replica has the same Amazon
 /// Resource Name (ARN) as the primary CA, except for the Region"
 /// (`CreateCertificateAuthorityReplica` docs), restated here rather than read off the answer.
-fn expected_replica_arn(primary_arn: &str, region: &str) -> String {
+pub(crate) fn expected_replica_arn(primary_arn: &str, region: &str) -> String {
     let fields: Vec<&str> = primary_arn.split(':').collect();
     assert_eq!(
         fields.len(),
@@ -2561,7 +2561,7 @@ fn multi_region_type(authority: &Value, case: &str) -> Option<String> {
 
 /// The replicas one `ListCertificateAuthorityReplicas` page reports for `arn`, with whatever
 /// `extra` members the request carries.
-async fn listed_replicas(
+pub(crate) async fn listed_replicas(
     emulator: &Emulator,
     case: &str,
     arn: &str,
@@ -2589,7 +2589,7 @@ async fn listed_replicas(
 }
 
 /// The Regions a listing reports replicas in, in the order it reports them.
-fn replica_regions(replicas: &[Value], case: &str) -> Vec<String> {
+pub(crate) fn replica_regions(replicas: &[Value], case: &str) -> Vec<String> {
     replicas
         .iter()
         .map(|replica| string(replica, "Region", case))

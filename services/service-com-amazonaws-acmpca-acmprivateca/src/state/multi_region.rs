@@ -13,7 +13,10 @@
 //! and every replica is reported from its OWN record ([`replicas_of`]), so a Region whose
 //! replica is no longer registered drops out of the listing rather than being reported from
 //! what the primary remembers: "the response does not include deleted replicas"
-//! (`ListCertificateAuthorityReplicas` docs).
+//! (`ListCertificateAuthorityReplicas` docs). A replica a deletion withdrew is DELETED even
+//! while its record is still there — a deletion only withdraws the CA, and the record it
+//! leaves behind is what a restore puts back — so what makes a replica reportable is the
+//! record not being deleted ([`reported_replica`]) rather than the record existing.
 //!
 //! Both replica operations create one through the ONE path here ([`create_replica`]), and
 //! state what stopped one from the ONE classification below ([`ReplicaFault`]):
@@ -244,7 +247,10 @@ pub fn create_replica(
     }
 
     // @idempotent: a repeat of a request this CA has already answered under this token
-    // answers with the replica that call created rather than creating a second one.
+    // answers with the replica that call created rather than creating a second one — when
+    // that replica is still one to report ([`reported_replica`]). A token whose replica has
+    // since been DELETED replays nothing: there is no replica to answer with, and the
+    // Region's record is still registered under the ARN, which is the conflict below.
     let replayed = match state.certificate_authorities.get_mut(&request.primary_arn) {
         Some(primary) => replay_idempotent(
             &mut primary.replica_idempotency,
@@ -328,12 +334,26 @@ pub fn replica_request_in_progress(
 }
 
 /// The replica of a multi-Region CA that `arn` names, read off its OWN record, or `None` when
-/// no private CA of this service answers to that ARN any more.
+/// that ARN reaches no replica to report: no private CA of this service answers to it any
+/// more, or the one that does has been DELETED.
+///
+/// "The response does not include deleted replicas."
+/// (`ListCertificateAuthorityReplicas` docs.) A deletion withdraws the CA and leaves its
+/// record in place — restorable inside the window the deletion opened, and kept for good when
+/// the status it was deleted from opened none ([`UNRESTORABLE_DELETION_STATUSES`]) — so a
+/// record that is still there says nothing about the replica still being one. Which is also
+/// why no reported replica ever carries `DELETED`: `Replica$Status` declares `CREATING`,
+/// `ACTIVE`, `DISABLED` and `FAILED` and nothing else, and the status of a withdrawn replica
+/// is not among the values the member publishes. A restore puts the record back into the
+/// status it was deleted from, which is a reportable one again.
 pub fn reported_replica(
     state: &ComAmazonawsAcmpcaAcmprivatecaState,
     arn: &str,
 ) -> Option<Replica> {
     let record = state.certificate_authorities.get(arn)?;
+    if record.is_deleted() {
+        return None;
+    }
     let region = parse_certificate_authority_arn(arn)?.region;
     Some(Replica {
         arn: Some(arn.to_string()),
@@ -349,8 +369,8 @@ pub fn reported_replica(
 /// A CA has at most one replica per Region, so the Region is a stable TOTAL order over the
 /// set — which is what makes a cursor cut into the listing exact. Each entry is read off the
 /// replica's own record ([`reported_replica`]), so a Region whose replica is no longer
-/// registered is left out: "the response does not include deleted replicas"
-/// (`ListCertificateAuthorityReplicas` docs).
+/// registered, or whose replica has been deleted, is left out: "the response does not include
+/// deleted replicas" (`ListCertificateAuthorityReplicas` docs).
 pub fn replicas_of(
     state: &ComAmazonawsAcmpcaAcmprivatecaState,
     primary_arn: &str,

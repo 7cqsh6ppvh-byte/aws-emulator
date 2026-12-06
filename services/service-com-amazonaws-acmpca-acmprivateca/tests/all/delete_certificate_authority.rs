@@ -9,7 +9,10 @@
 //! CA remains restorable for 30 days. You can set the parameter from 7 to 30 days"; and
 //! "A private CA deleted in the CREATING or FAILED state has no assigned restoration
 //! period and cannot be restored." A delete of a CA whose deletion is already pending has
-//! nothing left to delete, so it is idempotent rather than refused.
+//! nothing left to delete, so it is idempotent rather than refused. And a deletion of a CA
+//! that is the REPLICA of a multi-Region CA withdraws it from its primary's replica
+//! listing: "the response does not include deleted replicas"
+//! (`ListCertificateAuthorityReplicas` docs).
 //!
 //! The wire harness is the one `private_ca_lifecycle` builds: the same router, the same
 //! awsJson1_1 calls.
@@ -19,11 +22,12 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::CERTIFICATE_AUTHORITY_STATUS_VALUES;
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    ONE_DAY, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED,
-    STATUS_FAILED, STATUS_PENDING_CERTIFICATE,
+    MIN_PERMANENT_DELETION_TIME_IN_DAYS, ONE_DAY, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETED,
+    STATUS_DISABLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_PENDING_CERTIFICATE,
 };
 
 use crate::private_ca_lifecycle::{
+    active_ca, expected_replica_arn, listed_replicas, poll_until, replica_regions,
     root_ca_request, string, wait_for_the_clock, Emulator,
 };
 
@@ -432,4 +436,249 @@ async fn a_deleted_ca_is_gone_once_its_restoration_window_has_closed() {
             .contains_key(&arn),
         "case {case:?}: a permanently deleted CA must be gone from the store"
     );
+}
+
+/// The statuses `Replica$Status` publishes: "The status of the replica. Valid values:
+/// CREATING ... ACTIVE ... DISABLED ... FAILED" (`Replica$Status`, read with
+/// `smithy_query(query="shape",shape="Replica")`). `DELETED` is not one of them.
+const REPLICA_STATUS_VALUES: &[&str] = &[
+    STATUS_CREATING,
+    STATUS_ACTIVE,
+    STATUS_DISABLED,
+    STATUS_FAILED,
+];
+
+/// What one row's replica is put through after it has been created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withdrawal {
+    /// Nothing: the replica stays the replica the clock settled it into.
+    Kept,
+    /// Disabled and then deleted, asking for the `PermanentDeletionTimeInDays` the row
+    /// names — `None` for a request that names none, which takes the documented default.
+    DeletedFromDisabled(Option<i32>),
+    /// Deleted while its creation was still in progress, which assigns no restoration
+    /// period at all, so nothing ever reaps the record the deletion leaves behind.
+    DeletedWhileCreating,
+    /// Disabled, deleted, and then restored inside the window that deletion opened.
+    Restored,
+}
+
+/// "The response does not include deleted replicas."
+/// (`ListCertificateAuthorityReplicas` docs.)
+///
+/// A deletion withdraws the CA and leaves its record in place — restorable inside the
+/// window it opened, and kept for good when the status it was deleted from opened none —
+/// so a replica is reported on it not being deleted, never on its record still being
+/// there. However a replica was withdrawn it drops out of its primary's listing, no
+/// reported replica carries a status [`REPLICA_STATUS_VALUES`] does not publish, and a
+/// replica a restore put back is reported again, in the status it was deleted from.
+#[tokio::test]
+async fn a_deleted_replica_is_not_reported_however_it_was_deleted() {
+    let emulator = Emulator::new();
+    let case = "replica deletions";
+    let (primary_arn, _) = active_ca(&emulator, "replica-deletion-root").await;
+
+    // The rows differ along HOW the replica was withdrawn: a deletion that named its own
+    // restoration period, one that took the default, one from a status that opens no
+    // restoration period at all, a restore that takes the withdrawal back, and the replica
+    // nothing was asked of.
+    let rows: &[(&str, Withdrawal)] = &[
+        ("us-west-2", Withdrawal::DeletedFromDisabled(Some(7))),
+        ("ap-southeast-1", Withdrawal::DeletedFromDisabled(None)),
+        ("eu-central-1", Withdrawal::DeletedWhileCreating),
+        ("us-east-2", Withdrawal::Restored),
+        ("ca-central-1", Withdrawal::Kept),
+    ];
+
+    for (region, withdrawal) in rows {
+        let case = format!("replica in {region}");
+        emulator
+            .ok(
+                &case,
+                "CreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": primary_arn, "ReplicaRegion": region}),
+            )
+            .await;
+        if *withdrawal != Withdrawal::DeletedWhileCreating {
+            continue;
+        }
+        // A new replica is CREATING until the clock settles it, so a deletion asked for
+        // right away is the one that assigns no restoration period.
+        let arn = expected_replica_arn(&primary_arn, region);
+        emulator
+            .ok(
+                &case,
+                "DeleteCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await;
+        let (status, deleted_from, restorable_until) = stored(&emulator, &arn, &case);
+        assert_eq!(
+            status, STATUS_DELETED,
+            "case {case:?}: expected the replica to be left in DELETED, got {status:?}"
+        );
+        assert_eq!(
+            deleted_from.as_deref(),
+            Some(STATUS_CREATING),
+            "case {case:?}: expected the deletion to record CREATING as the pre-deletion \
+             status, got {deleted_from:?}"
+        );
+        assert_eq!(
+            restorable_until, None,
+            "case {case:?}: a deletion from CREATING opens no restoration window, so \
+             nothing reaps the record, got {restorable_until:?}"
+        );
+    }
+
+    // What the clock owes every replica it is still creating is the status of the ACTIVE CA
+    // it copies; the one deleted while CREATING is already out of the listing.
+    let settling: Vec<&str> = rows
+        .iter()
+        .filter(|(_, withdrawal)| *withdrawal != Withdrawal::DeletedWhileCreating)
+        .map(|(region, _)| *region)
+        .collect();
+    let settled = poll_until(
+        &emulator,
+        case,
+        "ListCertificateAuthorityReplicas",
+        &json!({"CertificateAuthorityArn": primary_arn}),
+        |status, body| {
+            status == 200
+                && body
+                    .get("Replicas")
+                    .and_then(Value::as_array)
+                    .is_some_and(|replicas| {
+                        replicas.len() == settling.len()
+                            && replicas.iter().all(|replica| {
+                                replica.get("Status").and_then(Value::as_str)
+                                    == Some(STATUS_ACTIVE)
+                            })
+                    })
+        },
+    )
+    .await;
+    let mut expected_settled: Vec<String> =
+        settling.iter().map(|region| region.to_string()).collect();
+    expected_settled.sort();
+    let settled = settled
+        .get("Replicas")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Replicas list in {settled:?}"))
+        .clone();
+    assert_eq!(
+        replica_regions(&settled, case),
+        expected_settled,
+        "case {case:?}: expected every replica that was not deleted while CREATING, got \
+         {settled:?}"
+    );
+
+    // Then each row's withdrawal, over the replica's own ARN: "To delete a CA in the ACTIVE
+    // state, you must first disable it" (`DeleteCertificateAuthority` docs).
+    for (region, withdrawal) in rows {
+        let case = format!("replica in {region}");
+        let days = match withdrawal {
+            Withdrawal::DeletedFromDisabled(days) => *days,
+            Withdrawal::Restored => Some(MIN_PERMANENT_DELETION_TIME_IN_DAYS),
+            Withdrawal::DeletedWhileCreating | Withdrawal::Kept => continue,
+        };
+        let arn = expected_replica_arn(&primary_arn, region);
+        emulator
+            .ok(
+                &case,
+                "UpdateCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn, "Status": STATUS_DISABLED}),
+            )
+            .await;
+        let mut body = json!({"CertificateAuthorityArn": arn});
+        if let Some(days) = days {
+            body["PermanentDeletionTimeInDays"] = json!(days);
+        }
+        emulator
+            .ok(&case, "DeleteCertificateAuthority", &body)
+            .await;
+        if *withdrawal == Withdrawal::Restored {
+            emulator
+                .ok(
+                    &case,
+                    "RestoreCertificateAuthority",
+                    &json!({"CertificateAuthorityArn": arn}),
+                )
+                .await;
+        }
+    }
+
+    // The listing reports the replicas that are replicas still, and nothing else.
+    let (replicas, next) = listed_replicas(&emulator, case, &primary_arn, json!({})).await;
+    assert_eq!(
+        next, None,
+        "case {case:?}: a listing that reported every replica issues no cursor, got \
+         {next:?}"
+    );
+    let mut expected: Vec<String> = rows
+        .iter()
+        .filter(|(_, withdrawal)| {
+            matches!(withdrawal, Withdrawal::Kept | Withdrawal::Restored)
+        })
+        .map(|(region, _)| region.to_string())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        replica_regions(&replicas, case),
+        expected,
+        "case {case:?}: expected only the replicas that were not deleted, got {replicas:?}"
+    );
+
+    for (region, withdrawal) in rows {
+        let case = format!("replica in {region}");
+        let reported = replicas
+            .iter()
+            .find(|replica| string(replica, "Region", &case) == *region)
+            .cloned();
+        let expected_status = match withdrawal {
+            Withdrawal::Kept => Some(STATUS_ACTIVE),
+            // A restore "puts the CA back into the state it was in before the deletion",
+            // which is the status this row disabled it into.
+            Withdrawal::Restored => Some(STATUS_DISABLED),
+            Withdrawal::DeletedFromDisabled(_) | Withdrawal::DeletedWhileCreating => None,
+        };
+        match expected_status {
+            Some(expected_status) => {
+                let reported = reported.unwrap_or_else(|| {
+                    panic!("case {case:?}: the listing must report this replica, got {replicas:?}")
+                });
+                assert_eq!(
+                    string(&reported, "Status", &case),
+                    expected_status,
+                    "case {case:?}: expected a reported status of {expected_status}, got \
+                     {reported:?}"
+                );
+            }
+            None => {
+                assert!(
+                    reported.is_none(),
+                    "case {case:?}: a deleted replica must not be reported, got {reported:?}"
+                );
+                // And it is the DELETION that withdrew it, not the record going away: the
+                // record is still there, and still answers as DELETED.
+                let arn = expected_replica_arn(&primary_arn, region);
+                let described = describe(&emulator, &arn, &case).await;
+                assert_eq!(
+                    string(&described, "Status", &case),
+                    STATUS_DELETED,
+                    "case {case:?}: the deleted replica's own record must still answer as \
+                     DELETED, got {described:?}"
+                );
+            }
+        }
+    }
+
+    // So no reported replica ever carries a status `Replica$Status` does not publish.
+    for replica in &replicas {
+        let status = string(replica, "Status", case);
+        assert!(
+            REPLICA_STATUS_VALUES.contains(&status.as_str()),
+            "case {case:?}: a reported replica carries one of {REPLICA_STATUS_VALUES:?}, \
+             got {status:?} in {replica:?}"
+        );
+    }
 }
