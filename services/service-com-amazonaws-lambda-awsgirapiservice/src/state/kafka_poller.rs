@@ -263,18 +263,17 @@ impl ::std::fmt::Debug for PollSession {
     }
 }
 
-/// What one partition's pass came to.
+/// What one partition's pass came to, up to the function call.
 #[derive(Debug)]
 enum PartitionPass {
     /// Nothing was handed over: the partition held no record past the mapping's position, or
     /// the batch it holds is still gathering.
     Idle,
-    /// Records were HANDLED — delivered to the function, or rejected by the mapping's criteria
-    /// — and the mapping's position moved past them.
+    /// Records were HANDLED with no invocation to make — every one of them rejected by the
+    /// mapping's criteria — and the mapping's position moved past them.
     Handled(EventCounts),
-    /// The pass could not act: the partition could not be read, or the function did not
-    /// process the batch it was handed, so the position did not move and the records are read
-    /// again.
+    /// The pass could not act: the partition could not be read, so the position did not move
+    /// and the records are read again.
     Failed {
         /// What went wrong, for the one log line a failing mapping writes.
         detail: String,
@@ -286,6 +285,9 @@ enum PartitionPass {
         /// different processing results.
         undelivered: bool,
     },
+    /// A batch gathered and filtered, to be handed to the function with the batches of the
+    /// pass's other partitions ([`PartitionBatch`]).
+    Prepared(PartitionBatch),
 }
 
 /// Start the in-process poller of every Amazon MSK mapping of this engine's store that wants
@@ -479,12 +481,14 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
     // the partitions it reads: the group is joined on the first pass and its session renewed on
     // every one after it ([`joined`]).
     joined(session, &clusters, &target, &plane, now);
+    // PREPARED first, partition by partition: the read, the gather and the filter take the
+    // stores' locks and make no function call, so every partition's batch is decided before any
+    // of them is handed over.
+    let mut batches: Vec<PartitionBatch> = Vec::new();
     for (topic, partition) in &plane.partitions {
-        let pass = poll_partition(
-            callback, session, &state, &clusters, &target, &plane, topic, *partition, now,
-        )
-        .await;
-        match pass {
+        match prepare_partition(
+            session, &state, &clusters, &target, &plane, topic, *partition, now,
+        ) {
             PartitionPass::Idle => {}
             PartitionPass::Handled(read) => {
                 handled = true;
@@ -500,6 +504,75 @@ async fn poll_pass<Eng: Send + Sync + 'static>(
                     failure = Some((detail, undelivered));
                 }
             }
+            PartitionPass::Prepared(batch) => batches.push(batch),
+        }
+    }
+    // CONCURRENTLY, across the partitions this pass gathered a batch for: a topic's records are
+    // divided over its PARTITIONS, each read from a position of its own, so each partition's
+    // batch is handed to the function while every other partition's is — what the function takes
+    // to answer for one partition is no part of what another partition's records wait for. It is
+    // what the reader of a queue source does with the batches of one pass
+    // ([`super::sqs_poller`]), and it leaves the ORDER this reader guarantees exactly where
+    // Apache Kafka puts it: inside ONE partition, whose records one poller hands over in the
+    // order the log holds them and whose position moves only across the batch it handled.
+    let client = session.clients.lambda(callback, &target.region).clone();
+    // No more batches are in flight at once than this process can RUN at once
+    // ([`super::execution::MAX_CONCURRENT_RUNS`]), so a topic with more partitions than that
+    // hands the rest over on the passes that follow: the gathering costs no record and no
+    // position — the log keeps its records and a position moves only across a batch that was
+    // handled — so a batch left for the next pass is read again with whatever arrived meanwhile.
+    let in_flight = usize::try_from(super::execution::MAX_CONCURRENT_RUNS)
+        .unwrap_or(1)
+        .max(1);
+    let mut attempted: Vec<Attempt> = Vec::with_capacity(batches.len());
+    for group in batches.chunks(in_flight) {
+        attempted.extend(
+            ::futures_util::future::join_all(group.iter().map(|batch| {
+                hand_over(&client, &target, &batch.payload, &batch.identifiers)
+            }))
+            .await,
+        );
+    }
+    // What each attempt came to, accounted for one at a time: the positions this pass moves and
+    // the counts it meters belong to the PASS and not to one attempt.
+    let member = session.member.clone();
+    for (batch, attempt) in batches.iter().zip(attempted) {
+        let mut processed: BTreeSet<i64> = batch.rejected.clone();
+        processed.extend(attempt.processed.iter().copied());
+        let through = batch
+            .records
+            .iter()
+            .map(|record| record.offset)
+            .take_while(|offset| processed.contains(offset))
+            .last();
+        if let Some(offset) = through {
+            checkpoint(
+                &state,
+                &clusters,
+                &target,
+                &member,
+                &batch.topic,
+                batch.partition,
+                &batch.key,
+                offset,
+            );
+        }
+        counts = merged(
+            counts,
+            EventCounts {
+                polled: batch.polled,
+                filtered_out: batch.filtered_out,
+                invoked: count_of(attempt.processed.len()),
+                deleted: None,
+            },
+        );
+        match attempt.failure {
+            Some(detail) => {
+                if failure.is_none() {
+                    failure = Some((detail, true));
+                }
+            }
+            None => handled = true,
         }
     }
     meter(metrics, session, &target, &counts, now);
@@ -557,11 +630,14 @@ fn joined(
     session.member = member.unwrap_or_default();
 }
 
-/// ONE pass over one partition: read it from the mapping's position, hand over what is due,
-/// and move the position past what the pass handled.
+/// ONE pass over one partition up to the function CALL: read it from the mapping's position,
+/// gather and filter what is due, and answer the batch to hand over — or what the pass came to
+/// where there is nothing to hand over.
+///
+/// Every step here takes a store's lock and makes no function call, so the batches of a pass are
+/// all decided before any of them reaches the function ([`poll_pass`]).
 #[allow(clippy::too_many_arguments)]
-async fn poll_partition(
-    callback: &smithy_server_runtime::EmbeddedEmulator,
+fn prepare_partition(
     session: &mut PollSession,
     mappings: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
     clusters: &::engine::ServiceState<kafka::ComAmazonawsKafkaKafkaState>,
@@ -649,35 +725,46 @@ async fn poll_partition(
         .map(|record| record.offset.to_string())
         .collect();
     let payload = kafka_event(target, plane, topic, partition, &invoking);
-    let client = session.clients.lambda(callback, &target.region);
-    let attempt = hand_over(client, target, &payload, &identifiers).await;
-    let mut handled: BTreeSet<i64> = rejected;
-    handled.extend(attempt.processed.iter().copied());
-    let through = read
-        .records
-        .iter()
-        .map(|record| record.offset)
-        .take_while(|offset| handled.contains(offset))
-        .last();
-    if let Some(offset) = through {
-        checkpoint(
-            mappings, clusters, target, &member, topic, partition, &key, offset,
-        );
-    }
-    let counts = EventCounts {
+    PartitionPass::Prepared(PartitionBatch {
+        topic: topic.to_string(),
+        partition,
+        key,
+        records: read.records,
+        rejected,
+        identifiers,
+        payload,
         polled,
         filtered_out,
-        invoked: count_of(attempt.processed.len()),
-        deleted: None,
-    };
-    match attempt.failure {
-        Some(detail) => PartitionPass::Failed {
-            detail,
-            counts,
-            undelivered: true,
-        },
-        None => PartitionPass::Handled(counts),
-    }
+    })
+}
+
+/// One partition's batch, gathered and filtered, as the pass hands it to the function and then
+/// accounts for it.
+#[derive(Debug)]
+struct PartitionBatch {
+    /// The topic and the partition the batch came from, and the key the mapping's position for
+    /// that partition is held under.
+    topic: String,
+    /// See [`Self::topic`].
+    partition: i32,
+    /// See [`Self::topic`].
+    key: String,
+    /// The whole batch the pass read, in the order the log holds it: the position moves across
+    /// those records in that order, so a record the attempt did not process keeps the ones
+    /// behind it.
+    records: Vec<StoredRecord>,
+    /// The offsets of the records the criteria rejected, which the pass handles by excluding.
+    rejected: BTreeSet<i64>,
+    /// The offsets of the records handed over, which is how a record is named in the report of
+    /// the ones the function did not process ([`super::batch_item_failures`]).
+    identifiers: Vec<String>,
+    /// The event the batch is handed over as ([`kafka_event`]).
+    payload: Value,
+    /// How many records the pass read for this partition, and how many of them the criteria
+    /// rejected — the two counts the pass meters that the attempt cannot change.
+    polled: u32,
+    /// See [`Self::polled`].
+    filtered_out: u32,
 }
 
 /// What one partition's read came to: the records to hand over, and the position the mapping's
@@ -1135,6 +1222,13 @@ fn bytes_of(bytes: Option<&[u8]>) -> Value {
 /// One record's headers as the event reports them: one entry per header, in the order the
 /// producer wrote them, each naming the header and carrying its value's own BYTES — and no
 /// value at all for a header written without one, which is a header a Kafka record may carry.
+///
+/// A header's value is a byte array, and the event renders each of its bytes as the SIGNED
+/// value that byte is: the range a byte travels in is -128..=127, so a byte with its high bit
+/// set is a NEGATIVE number in the event rather than one above 127. That is the rendering the
+/// recorded batches of an Amazon MSK mapping carry, and the one a handler reading a header's
+/// bytes back out of the event is written against: a client that reassembles the header value
+/// from the numbers it was handed gets the bytes the producer wrote only under this reading.
 fn headers_of(headers: &RecordHeaders) -> Value {
     let entries: Vec<Value> = headers
         .iter()
@@ -1143,7 +1237,12 @@ fn headers_of(headers: &RecordHeaders) -> Value {
             entry.insert(
                 name.clone(),
                 match value {
-                    Some(bytes) => Value::Array(bytes.iter().map(|byte| json!(byte)).collect()),
+                    Some(bytes) => Value::Array(
+                        bytes
+                            .iter()
+                            .map(|byte| json!(i64::from(*byte as i8)))
+                            .collect(),
+                    ),
                     None => Value::Null,
                 },
             );
