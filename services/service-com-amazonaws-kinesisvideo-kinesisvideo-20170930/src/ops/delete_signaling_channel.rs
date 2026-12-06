@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteSignalingChannel
-//! Removes the stored signaling channel the `ChannelARN` names, with the same
-//! optimistic-concurrency guard `DeleteStream` carries: a `CurrentVersion` that is not
-//! the stored one is the modeled `VersionMismatchException` and the channel is left
-//! intact, while a call that names none deletes the most recent version, as the
-//! operation's docs state.
+//! Marks the stored signaling channel the `ChannelARN` names for deletion: the operation
+//! is asynchronous, so the record is left in the non-terminal `DELETING` status and the
+//! clock owes its removal, with the same optimistic-concurrency guard `DeleteStream`
+//! carries — a `CurrentVersion` that is not the stored one is the modeled
+//! `VersionMismatchException` and the channel is left intact, while a call that names none
+//! deletes the most recent version, as the operation's docs state.
 //!
 //! ## Shape of an operation
 //!
@@ -185,13 +186,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
+        // Everything the gates below read, taken off the resolved record in one place, as
+        // the sibling delete on the stream surface does it.
+        let channel_name = channel.channel_name.clone();
+        let stored_version = channel.version.clone();
+        let media_storage_enabled =
+            channel.media_storage_status == crate::state::MEDIA_STORAGE_ENABLED;
+        let deletion_under_way = channel.status == crate::state::STATUS_DELETING;
+
+        // The state gate, ahead of every other: the ONE state that blocks marking a
+        // channel for deletion is a deletion already under way, and that is the condition
+        // `ResourceInUseException` names ("if the provided input StreamARN or ChannelARN
+        // is not in Active status … The DescribeSignalingChannel API to determine the
+        // status of the resource") — a status the caller cannot act its way out of, since
+        // the record is on its way out of the store. A retried delete is therefore
+        // answered as the deletion it already started rather than as a missing resource;
+        // 404 stays reserved for the ARN that resolved to nothing. A channel whose create
+        // has been acknowledged is deletable from that moment, whether or not the clock
+        // has settled its move to `ACTIVE` yet, exactly as the stream surface serves it.
+        if deletion_under_way {
+            return Err(DeleteSignalingChannelErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::CHANNEL_NOT_ACTIVE_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         // A channel still linked to a stream is ingesting into it, so the delete is
         // refused while its media-storage configuration is ENABLED — the interlock an
         // operator or IaC flow relies on, and one of the cases
         // `ResourceInUseException` is modeled for ("the input StreamARN or ChannelARN
         // in CLOUD_STORAGE_MODE is already mapped to a different Kinesis Video Stream
         // resource"). The caller disables the configuration and deletes it then.
-        if channel.media_storage_status == crate::state::MEDIA_STORAGE_ENABLED {
+        if media_storage_enabled {
             return Err(DeleteSignalingChannelErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     message: Some(
@@ -207,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If you don't specify the channel's current version, the most recent version is
         // deleted", so an absent `CurrentVersion` is not a mismatch.
         if let Some(current_version) = input.current_version.as_deref() {
-            if current_version != channel.version {
+            if current_version != stored_version {
                 return Err(DeleteSignalingChannelErrorModeled::VersionMismatchException(
                     VersionMismatchException {
                         message: Some(
@@ -219,13 +247,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let channel_name = channel.channel_name.clone();
-        store.signaling_channels.remove(&channel_name);
-        store.channel_arn_index.remove(&input.channel_arn);
-        // The channel's DATA plane keeps the registry its two routes resolve a
-        // `ChannelARN` against, so a deleted channel has to go from there too — otherwise
-        // `GetIceServerConfig` goes on serving a channel the control plane says is gone.
-        // Every peer attached to its WebSocket data plane goes with the record.
+        // "`DeleteSignalingChannel` is an asynchronous operation": the record stays, in
+        // the non-terminal `DELETING` status, and the clock owes its removal, so the
+        // client that polls `DescribeSignalingChannel` — the documented way to watch an
+        // asynchronous operation finish — observes the state the delete put the channel
+        // in. The `Version` is left as it was, so that poll reads the channel it deleted
+        // rather than a re-identified one. Any activation the clock still owed is dropped
+        // with the same write: `DELETING` is where this record goes next, so a pending
+        // promotion to `ACTIVE` must not undo the mark.
+        let Some(marked) = store.signaling_channels.get_mut(&channel_name) else {
+            return Err(
+                DeleteSignalingChannelErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::CHANNEL_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        marked.status = crate::state::STATUS_DELETING.to_string();
+        marked.activates_at = None;
+        marked.deletes_at =
+            Some(::std::time::Instant::now() + crate::state::CHANNEL_DELETION_SPAN);
+
+        // The channel's DATA plane stops serving as this call accepts the delete, rather
+        // than when the clock finishes removing the record: the registry its two routes
+        // resolve a `ChannelARN` against holds the channels this emulator SIGNALS over,
+        // and a channel being deleted is not one of them — otherwise `GetIceServerConfig`
+        // goes on serving a channel the control plane has accepted the delete of. Every
+        // peer attached to its WebSocket data plane goes with the registry entry.
         //
         // LOCK ORDER: this store's guard is dropped FIRST and the signaling store taken
         // second, as in `CreateSignalingChannel`.

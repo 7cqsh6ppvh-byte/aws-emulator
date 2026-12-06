@@ -215,12 +215,26 @@ pub const MAX_STREAMS: usize = 2_500;
 /// describes the channel immediately still observes the transient status.
 pub const CHANNEL_ACTIVATION_SPAN: Duration = Duration::from_millis(500);
 
+/// How long a signaling channel whose deletion was accepted stays readable, reporting
+/// `DELETING`, before the clock owes its removal from the store.
+///
+/// "`DeleteSignalingChannel` is an asynchronous operation", the same phrase
+/// [`CHANNEL_ACTIVATION_SPAN`] reads off the other two channel transitions, so the record
+/// moves to the non-terminal [`STATUS_DELETING`] and its disappearance is owed by the
+/// clock rather than performed by whoever reads it next. AWS publishes no duration for
+/// it, so this span is CHOSEN — deliberately non-zero, so a caller that polls straight
+/// after the delete still observes `DELETING` and the refusals that status carries. It is
+/// the span this service already gives its other clock-owed REMOVALS,
+/// [`STREAM_DELETION_SPAN`] and [`EDGE_DELETION_SPAN`].
+pub const CHANNEL_DELETION_SPAN: Duration = Duration::from_secs(3);
+
 /// The most signaling channels this emulator holds at once, per account and region.
 ///
 /// The same bound, and for the same reason, as [`MAX_STREAMS`]: `signaling_channels`
-/// grows by one record per `CreateSignalingChannel` and shrinks only on an explicit
-/// `DeleteSignalingChannel`, so without a ceiling the per-request work every channel
-/// operation does under the lock is set by how many requests one caller makes. AWS
+/// grows by one record per `CreateSignalingChannel` and shrinks only on the removal an
+/// explicit `DeleteSignalingChannel` puts the clock in debt for, so without a ceiling the
+/// per-request work every channel operation does under the lock is set by how many
+/// requests one caller makes. AWS
 /// bounds the same thing with an adjustable per-account channel quota that is not in
 /// the model, so this number is the EMULATOR's own bound, while the refusal it
 /// produces is the error the model declares for exactly this case:
@@ -716,6 +730,11 @@ pub struct SignalingChannel {
     /// When the clock owes this channel the move out of `CREATING`; `None` once the
     /// status is terminal.
     pub activates_at: Option<Instant>,
+    /// When the clock owes this channel its removal from the store, set by the delete
+    /// that marked it for deletion; `None` while the channel is not being deleted. The
+    /// companion of [`Stream::deletes_at`], because the channel's delete is asynchronous
+    /// in the same way the stream's is.
+    pub deletes_at: Option<Instant>,
 }
 
 impl SignalingChannel {
@@ -723,7 +742,8 @@ impl SignalingChannel {
     /// acted on: [`STATUS_ACTIVE`].
     ///
     /// Every other status a channel record carries is transient — the asynchronous
-    /// create's `CREATING`, the asynchronous update's `UPDATING` — and a channel in one
+    /// create's `CREATING`, the asynchronous update's `UPDATING`, the asynchronous
+    /// delete's `DELETING` — and a channel in one
     /// of them is the condition `ResourceInUseException` is modeled for ("if the provided
     /// input StreamARN or ChannelARN is not in Active status … The DescribeSignalingChannel
     /// API to determine the status of the resource"), reported with
@@ -814,10 +834,10 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
     /// Materialise every status transition, and every removal, the clock already owes.
     ///
     /// Called at the top of each stream and signaling-channel operation, including
-    /// the reporting ones: the move out of `CREATING`, and the removal of a stream
-    /// marked for deletion, were each due at a fixed instant whether or not anybody
-    /// called, so applying them here changes nothing a later caller would not have
-    /// seen anyway.
+    /// the reporting ones: the move out of `CREATING`, and the removal of a stream or a
+    /// signaling channel marked for deletion, were each due at a fixed instant whether or
+    /// not anybody called, so applying them here changes nothing a later caller would not
+    /// have seen anyway.
     pub fn settle_clock(&mut self) {
         let now = Instant::now();
 
@@ -865,6 +885,22 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
                 }
             }
         }
+        // A channel whose deletion has fallen due is gone, for the same reason the stream
+        // record above is: the delete that marked it `DELETING` fixed the instant, so
+        // removing it here is what a caller reading at that instant would have seen
+        // anyway. The removal is walked before the activation below, because a record on
+        // its way out of the store is not one owed a status.
+        let mut channels_due: Vec<(String, String)> = Vec::new();
+        for channel in self.signaling_channels.values() {
+            if channel.deletes_at.is_some_and(|instant| now >= instant) {
+                channels_due.push((channel.channel_name.clone(), channel.channel_arn.clone()));
+            }
+        }
+        for (channel_name, channel_arn) in channels_due {
+            self.signaling_channels.remove(&channel_name);
+            self.channel_arn_index.remove(&channel_arn);
+        }
+
         for channel in self.signaling_channels.values_mut() {
             if channel.activates_at.is_some_and(|due| now >= due) {
                 channel.activates_at = None;

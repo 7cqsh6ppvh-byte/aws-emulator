@@ -19,9 +19,10 @@
 //! Neither create leaves the resource usable: a created stream and a created channel are both
 //! `CREATING`, and a client can neither write media to a stream nor signal over a channel until
 //! that service reports it `ACTIVE` — so each resource's creation is held open on that service's
-//! own read of it ([`kinesis_video_readiness`]). A stream's teardown is asynchronous the same
-//! way ("this method marks the stream for deletion"), so its deletion is finished once that
-//! service no longer holds the stream ([`kinesis_video_removal`]).
+//! own read of it ([`kinesis_video_readiness`]). Either teardown is asynchronous the same way
+//! ("this method marks the stream for deletion", "`DeleteSignalingChannel` is an asynchronous
+//! operation"), so a deletion is finished once that service no longer holds the resource
+//! ([`kinesis_video_removal`]).
 
 use super::*;
 
@@ -61,9 +62,10 @@ const KINESISVIDEO_ACTIVE: &str = "ACTIVE";
 /// it is one nothing is going to bring up.
 const KINESISVIDEO_SETTLING: &[&str] = &["CREATING", "UPDATING"];
 
-/// The `Status` a stream is reported in once it has been MARKED for deletion — "this method
-/// marks the stream for deletion" — which is the state a teardown already under way is waited
-/// out in ([`kinesis_video_removal`]).
+/// The `Status` a stream or a channel is reported in once it has been MARKED for deletion —
+/// "this method marks the stream for deletion", and the channel's own delete is asynchronous in
+/// the same way — which is the state a teardown already under way is waited out in
+/// ([`kinesis_video_removal`]).
 const KINESISVIDEO_DELETING: &str = "DELETING";
 
 /// The attribute either type publishes: the ARN that service minted for the resource.
@@ -356,9 +358,10 @@ pub(super) async fn kinesis_video_readiness(
 
 /// Whether that service has finished removing the resource a stack deleted.
 ///
-/// `DeleteStream` "marks the stream for deletion" and leaves it `DELETING`, so the stream is
-/// still there when the delete answers and the deletion is finished once that service no longer
-/// holds it. A channel is gone as its own delete answers, which this reports the same way.
+/// `DeleteStream` "marks the stream for deletion" and leaves it `DELETING`, and
+/// `DeleteSignalingChannel` "is an asynchronous operation" that leaves the channel the same way,
+/// so either resource is still there when its delete answers and the deletion is finished once
+/// that service no longer holds it.
 pub(super) async fn kinesis_video_removal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -609,10 +612,10 @@ pub(super) async fn retag_kinesis_video_resource(
 /// for it — the one identifier either delete takes, which is read off its own report of the
 /// resource rather than rebuilt here.
 ///
-/// A resource that service no longer holds is already in the state the delete asks for, and a
-/// stream it has already MARKED for deletion is on its way out of the store: that mark is what
-/// its `ResourceInUseException` names, so a resource reported `DELETING` is left to finish
-/// rather than refused a second time ([`kinesis_video_removal`] is what waits for it).
+/// A resource that service no longer holds is already in the state the delete asks for, and one
+/// it has already MARKED for deletion is on its way out of the store: that mark is what its
+/// `ResourceInUseException` names, so a resource reported `DELETING` is left to finish rather
+/// than refused a second time ([`kinesis_video_removal`] is what waits for it).
 pub(super) async fn delete_kinesis_video_resource(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

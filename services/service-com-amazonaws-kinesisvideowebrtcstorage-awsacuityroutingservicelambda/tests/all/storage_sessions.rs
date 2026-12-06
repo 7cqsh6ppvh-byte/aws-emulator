@@ -863,6 +863,8 @@ fn link_media_storage(emulator: &Emulator, channel_arn: &str) {
             media_storage_status: kvs::state::MEDIA_STORAGE_ENABLED.to_string(),
             media_storage_stream_arn: Some(stream_arn),
             activates_at: None,
+            // Nothing has deleted this channel, so the clock owes it no removal.
+            deletes_at: None,
         },
     );
 }

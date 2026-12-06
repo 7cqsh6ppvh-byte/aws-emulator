@@ -476,6 +476,31 @@ async fn poll_until_channel_active(router: &MultiServiceRouter, name: &str) {
     }
 }
 
+/// Look at `DescribeSignalingChannel` until the store no longer holds `name`, i.e. until
+/// the read is the missing-resource refusal: the channel's delete is asynchronous, so the
+/// record it marked `DELETING` disappears when the clock owes it. The channel-shaped
+/// companion of [`poll_until_removed`], under the same rule as
+/// [`poll_until_channel_active`].
+async fn poll_until_channel_removed(router: &MultiServiceRouter, name: &str) {
+    let deadline = Instant::now() + CHANNEL_ACTIVATION_DEADLINE;
+    loop {
+        let (status, body) = call(
+            router,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        if (status, error_code(&body).as_str()) == (404, "ResourceNotFoundException") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "channel {name:?} was never removed: the last read answered {status} with {body:?}"
+        );
+        tokio::time::sleep(CHANNEL_POLL_INTERVAL).await;
+    }
+}
+
 /// Write `configuration` as the channel's media-storage configuration.
 async fn put_media_storage(
     router: &MultiServiceRouter,
@@ -806,6 +831,9 @@ async fn a_stream_is_deletable_once_no_channel_maps_it() {
             "case {case:?}: the channel must delete once it maps nothing, got {status} with \
              {body:?}"
         );
+        // The channel's delete is asynchronous too, so its removal is the clock's and the
+        // record is read until that falls due.
+        poll_until_channel_removed(&router, channel_name).await;
         let (status, body) = call(
             &router,
             "/describeSignalingChannel",
@@ -815,7 +843,7 @@ async fn a_stream_is_deletable_once_no_channel_maps_it() {
         assert_eq!(
             (status, error_code(&body).as_str()),
             (404, "ResourceNotFoundException"),
-            "case {case:?}: a deleted channel must not describe, got {status} with {body:?}"
+            "case {case:?}: a removed channel must not describe, got {status} with {body:?}"
         );
     }
 }

@@ -273,6 +273,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             activates_at: Some(
                 ::std::time::Instant::now() + crate::state::CHANNEL_ACTIVATION_SPAN,
             ),
+            // A create marks nothing for deletion, so no removal is owed on this record.
+            deletes_at: None,
         };
 
         store

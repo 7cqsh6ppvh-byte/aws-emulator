@@ -276,6 +276,29 @@ async fn wait_until_stream_active(router: &MultiServiceRouter, name: &str) {
     panic!("case {name:?}: the stream must reach ACTIVE within {ACTIVE_POLL_ATTEMPTS} looks");
 }
 
+/// Poll `DescribeSignalingChannel` until the store no longer holds `name`, i.e. until the
+/// read is the missing-resource refusal, as a client watching the asynchronous delete
+/// finish does. The removal's own span is not what a case asserts, only that the removal
+/// falls due at all, so this waits for the CONDITION under the same bounded budget
+/// [`wait_until_active`] uses.
+async fn wait_until_channel_gone(router: &MultiServiceRouter, name: &str) {
+    for _ in 0..ACTIVE_POLL_ATTEMPTS {
+        let answer = call(
+            router,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        if (answer.status, answer.error_code().as_str()) == (404, "ResourceNotFoundException") {
+            return;
+        }
+        tokio::time::sleep(ACTIVE_POLL_INTERVAL).await;
+    }
+    panic!(
+        "case {name:?}: the deleted channel must be removed within {ACTIVE_POLL_ATTEMPTS} looks"
+    );
+}
+
 /// RULE: a created signaling channel is persisted, and every reader reports the record
 /// that was stored — the whole client script of the issue over one store: create, read
 /// back, list, resolve endpoints, read the media-storage configuration and the tags,
@@ -412,7 +435,8 @@ async fn a_signaling_channel_is_created_read_listed_endpointed_and_deleted() {
         answer.body
     );
 
-    // Deleting with the version just read removes the record, and every reader then
+    // The delete is asynchronous, so the accepted call leaves the record in the
+    // non-terminal status and the clock owes its removal; once it falls due every reader
     // states its absence.
     let answer = call(
         &router,
@@ -426,6 +450,14 @@ async fn a_signaling_channel_is_created_read_listed_endpointed_and_deleted() {
         answer.body
     );
 
+    let info = describe_channel(&router, "demo-channel").await;
+    assert_eq!(
+        info["ChannelStatus"], "DELETING",
+        "a channel read immediately after its delete must still report DELETING: {info:?}"
+    );
+
+    wait_until_channel_gone(&router, "demo-channel").await;
+
     let answer = call(
         &router,
         "/describeSignalingChannel",
@@ -435,7 +467,7 @@ async fn a_signaling_channel_is_created_read_listed_endpointed_and_deleted() {
     assert_eq!(
         (answer.status, answer.error_code().as_str()),
         (404, "ResourceNotFoundException"),
-        "DescribeSignalingChannel after delete: got {} {:?}",
+        "DescribeSignalingChannel after the removal falls due: got {} {:?}",
         answer.status,
         answer.body
     );
@@ -2051,9 +2083,9 @@ async fn an_update_of_a_channel_that_is_not_active_is_refused_as_in_use() {
     }
 }
 
-/// RULE: a delete guarded by `CurrentVersion` removes the channel only when the version
-/// it names is the stored one; a stale version leaves the record intact, and an absent
-/// one deletes the most recent version.
+/// RULE: a delete guarded by `CurrentVersion` marks the channel for deletion only when
+/// the version it names is the stored one; a stale version leaves the record intact, and
+/// an absent one deletes the most recent version.
 #[tokio::test]
 async fn a_delete_honours_the_version_guard() {
     let router = harness();
@@ -2085,11 +2117,11 @@ async fn a_delete_honours_the_version_guard() {
         "a refused delete must leave the record, and its version, intact"
     );
 
-    // The stored version deletes it, and a second delete of the same ARN is a missing
-    // resource rather than a second success.
+    // The stored version marks it for deletion, and a repeat of the same delete is the
+    // deletion already under way rather than a missing resource or a second success.
     for (case, expected_status, expected_code) in [
         ("the first delete", 200, ""),
-        ("the second delete of the same ARN", 404, "ResourceNotFoundException"),
+        ("the second delete of the same ARN", 400, "ResourceInUseException"),
     ] {
         let answer = call(
             &router,
@@ -2106,7 +2138,8 @@ async fn a_delete_honours_the_version_guard() {
         );
     }
 
-    // A delete naming no version deletes the most recent one.
+    // A delete naming no version deletes the most recent one, and the record is gone once
+    // the clock owes its removal.
     let unguarded = create_channel(&router, "unguarded").await;
     let answer = call(
         &router,
@@ -2119,6 +2152,7 @@ async fn a_delete_honours_the_version_guard() {
         "a delete naming no CurrentVersion deletes the most recent version, got {} with {:?}",
         answer.status, answer.body
     );
+    wait_until_channel_gone(&router, "unguarded").await;
     let answer = call(
         &router,
         "/describeSignalingChannel",
@@ -2127,7 +2161,7 @@ async fn a_delete_honours_the_version_guard() {
     .await;
     assert_eq!(
         answer.status, 404,
-        "a deleted channel must not read back, got {} with {:?}",
+        "a removed channel must not read back, got {} with {:?}",
         answer.status, answer.body
     );
 }
@@ -3657,4 +3691,232 @@ async fn an_unbounded_stream_listing_pages_at_its_own_documented_default() {
         "case \"an explicit MaxResults\": a truncated page must carry a NextToken, got {:?}",
         bounded.body
     );
+}
+
+/// What a row of [`an_accepted_channel_delete_is_owed_by_the_clock`] drives the one rule
+/// with: the channel it addresses and what the accepted delete said about its version.
+struct DeleteCase {
+    /// What an assertion names this row by.
+    case: &'static str,
+    /// The channel the row creates and deletes.
+    name: &'static str,
+    /// Whether the row waits for the asynchronous create to settle before deleting, so the
+    /// rule is read both from the terminal status and from the create's transient one.
+    settle_create_first: bool,
+    /// Whether the accepted delete quotes the stored `CurrentVersion` or names none ("if
+    /// you don't specify the channel's current version, the most recent version is
+    /// deleted").
+    quote_version: bool,
+}
+
+/// RULE: `DeleteSignalingChannel` is an asynchronous operation, so an accepted delete
+/// MARKS the channel — the record stays, in the non-terminal `DELETING` status the modeled
+/// `Status` enum carries, with its `Version` as it was — and its removal from the store is
+/// owed by the clock rather than performed inside the call. A caller that polls the read
+/// while the removal is owed therefore sees the deleting state, a repeated delete of a
+/// channel already being deleted is the modeled `ResourceInUseException` (HTTP 400) for a
+/// resource that is "not in Active status" rather than a missing resource, the name and the
+/// ARN stay taken until the removal falls due, and only then does every reader state the
+/// channel's absence.
+///
+/// The rows differ along what the rule generalises over: whether the delete arrives on a
+/// settled channel or on one whose asynchronous create the clock still owes, and whether it
+/// quotes the stored version or names none. Every row is driven to the mark first and
+/// polled for its removal afterwards, so each row waits on its own CONDITION rather than on
+/// a stretch of the clock.
+#[tokio::test]
+async fn an_accepted_channel_delete_is_owed_by_the_clock() {
+    let router = harness();
+
+    let rows = [
+        DeleteCase {
+            case: "a settled channel deleted with the stored version",
+            name: "owed-settled-guarded",
+            settle_create_first: true,
+            quote_version: true,
+        },
+        DeleteCase {
+            case: "a settled channel deleted with no version named",
+            name: "owed-settled-unguarded",
+            settle_create_first: true,
+            quote_version: false,
+        },
+        DeleteCase {
+            case: "a channel deleted while its create is still owed",
+            name: "owed-creating-guarded",
+            settle_create_first: false,
+            quote_version: true,
+        },
+        DeleteCase {
+            case: "a channel deleted with no version while its create is still owed",
+            name: "owed-creating-unguarded",
+            settle_create_first: false,
+            quote_version: false,
+        },
+    ];
+
+    // The ARN each row's channel was created under, so the row can prove the ARN index
+    // outlives the mark and is given up with the record.
+    let mut addressed: Vec<String> = Vec::new();
+
+    for row in &rows {
+        let DeleteCase {
+            case,
+            name,
+            settle_create_first,
+            quote_version,
+        } = row;
+        let arn = create_channel(&router, name).await;
+        if *settle_create_first {
+            wait_until_active(&router, name).await;
+        }
+        let before = describe_channel(&router, name).await;
+        let version = before["Version"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: ChannelInfo carries a Version: {before:?}"))
+            .to_string();
+
+        let mut request = serde_json::json!({ "ChannelARN": arn.clone() });
+        if *quote_version {
+            request["CurrentVersion"] = serde_json::json!(version.clone());
+        }
+        let answer = call(&router, "/deleteSignalingChannel", request.clone()).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: the delete must be accepted, got {} with {:?}",
+            answer.status, answer.body
+        );
+
+        // The record is still there, in the status the asynchronous delete leaves it in,
+        // and it is the channel that was deleted rather than a re-identified one.
+        let marked = describe_channel(&router, name).await;
+        assert_eq!(
+            marked["ChannelStatus"],
+            serde_json::json!("DELETING"),
+            "case {case:?}: a channel read straight after its delete is DELETING, got \
+             {marked:?}"
+        );
+        assert_eq!(
+            (marked["Version"].clone(), marked["ChannelARN"].clone()),
+            (
+                serde_json::json!(version.clone()),
+                serde_json::json!(arn.clone())
+            ),
+            "case {case:?}: the mark must leave the Version and the ARN as they were, got \
+             {marked:?}"
+        );
+
+        // The listing reports the marked record too, so the two readers agree on what the
+        // store holds while the removal is owed.
+        let listing = call(&router, "/listSignalingChannels", serde_json::json!({})).await;
+        let listed = listed_channel_names(&listing);
+        assert!(
+            listed.contains(&(*name).to_string()),
+            "case {case:?}: a channel whose removal is owed is still listed, got {listed:?}"
+        );
+
+        // The repeat a client sends when it lost the first answer is the deletion already
+        // under way — the status the modeled error names — and not a missing resource.
+        let repeated = call(&router, "/deleteSignalingChannel", request).await;
+        assert_eq!(
+            (repeated.status, repeated.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: a repeated delete is the deletion under way, got {} {:?}",
+            repeated.status,
+            repeated.body
+        );
+        let message = repeated.message();
+        assert_eq!(
+            message,
+            kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE,
+            "case {case:?}: expected Message {:?}, got {message:?}",
+            kvs::state::CHANNEL_NOT_ACTIVE_MESSAGE
+        );
+
+        // The status the mark put the record in carries the refusals every other status
+        // but `ACTIVE` does, read here through the endpoint announcement.
+        let endpoint = endpoint_request(&router, &arn, &["HTTPS"], "MASTER").await;
+        assert_eq!(
+            (endpoint.status, endpoint.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: no endpoint is announced for a channel being deleted, got {} {:?}",
+            endpoint.status,
+            endpoint.body
+        );
+
+        // The name is this account and region's identifier for the record, which is still
+        // held, so a create under it is the conflict a create under a stored name is.
+        let duplicate = call(
+            &router,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        assert_eq!(
+            (duplicate.status, duplicate.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: the name stays taken until the removal falls due, got {} {:?}",
+            duplicate.status,
+            duplicate.body
+        );
+
+        addressed.push(arn);
+    }
+
+    // Every row's removal was owed from its own accepted delete, so each is polled for its
+    // own condition — the read stating the channel's absence.
+    for (row, arn) in rows.iter().zip(&addressed) {
+        let DeleteCase { case, name, .. } = row;
+        wait_until_channel_gone(&router, name).await;
+
+        let gone = call(
+            &router,
+            "/describeSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        assert_eq!(
+            (gone.status, gone.error_code().as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: a removed channel reads back as absent, got {} {:?}",
+            gone.status,
+            gone.body
+        );
+
+        let listing = call(&router, "/listSignalingChannels", serde_json::json!({})).await;
+        let listed = listed_channel_names(&listing);
+        assert!(
+            !listed.contains(&(*name).to_string()),
+            "case {case:?}: a removed channel is no longer listed, got {listed:?}"
+        );
+
+        // The ARN went with the record: the delete that resolved through it before now
+        // resolves to nothing, which is the one case 404 is reserved for.
+        let absent = call(
+            &router,
+            "/deleteSignalingChannel",
+            serde_json::json!({ "ChannelARN": arn }),
+        )
+        .await;
+        assert_eq!(
+            (absent.status, absent.error_code().as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: the removed channel's ARN resolves to nothing, got {} {:?}",
+            absent.status,
+            absent.body
+        );
+
+        // And the name it held is free again.
+        let recreated = call(
+            &router,
+            "/createSignalingChannel",
+            serde_json::json!({ "ChannelName": name }),
+        )
+        .await;
+        assert_eq!(
+            recreated.status, 200,
+            "case {case:?}: the name is free once the removal falls due, got {} with {:?}",
+            recreated.status, recreated.body
+        );
+    }
 }
