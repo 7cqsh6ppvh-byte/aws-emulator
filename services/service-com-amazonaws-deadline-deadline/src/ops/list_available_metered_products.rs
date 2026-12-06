@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAvailableMeteredProducts
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAvailableMeteredProducts`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAvailableMeteredProducts::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -74,6 +65,9 @@
 //! * `InternalServerErrorException` (HTTP 500) — Deadline Cloud can't process your request
 //!   right now. Try again later.
 //! * `ThrottlingException` (HTTP 429) — Your request exceeded a request rate quota.
+//! * `ValidationException` (HTTP 400) — widened in through `extra_errors` (see below): the
+//!   refusal of a `nextToken` that isn't valid, which `nextToken`'s own documentation above
+//!   states this operation answers while its `errors` list omits the shape.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -89,11 +83,21 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json"
 // here — hence the `ListAvailableMeteredProductsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.deadline#ListAvailableMeteredProducts")]
+//
+// `ValidationException` is widened in through `extra_errors`: a `nextToken` that is not one
+// of this operation's own is a malformed request (400), which this SERVICE models — and the
+// sibling listings declare — while this operation's `errors` list omits it. The member's
+// documentation states the refusal: "If you provide a token that isn't valid, then you
+// receive an HTTP 400 ValidationException error."
+#[smithy_macros::operation_error(
+    "com.amazonaws.deadline#ListAvailableMeteredProducts",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListAvailableMeteredProductsErrorModeled {
     InternalServerErrorException(InternalServerErrorException),
     ThrottlingException(ThrottlingException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -147,18 +151,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAvailableMeteredProducts` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAvailableMeteredProductsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAvailableMeteredProducts"))
+        // What a license endpoint CAN meter is this service's own published catalog — the
+        // same rows for every caller, in every region, and changed by no call — so neither
+        // the store on the engine nor the request's signing scope selects what this reports.
+        // A read in any case: nothing here writes, so a later caller sees exactly what it
+        // would have seen had this call never happened.
+        let _ = (ctx, &self.engine);
+
+        // One page of the published rows, and the token the next page starts at. A token
+        // that names no row of the catalog is a malformed request rather than an empty
+        // page, worded the way every listing of this service words it.
+        let published = crate::state::available_metered_product_ids();
+        let (page, next_token) = crate::state::page_keys(
+            &published,
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(|message| {
+            ListAvailableMeteredProductsError::from(
+                ListAvailableMeteredProductsErrorModeled::ValidationException(
+                    crate::state::field_validation_failed("nextToken", &message),
+                ),
+            )
+        })?;
+
+        let metered_products = page
+            .iter()
+            .filter_map(|product_id| crate::state::available_metered_product(product_id))
+            .map(crate::state::AvailableMeteredProduct::summary)
+            .collect();
+
+        Ok(ListAvailableMeteredProductsOutput {
+            metered_products,
+            next_token,
+        })
     }
 }

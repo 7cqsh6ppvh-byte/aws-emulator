@@ -61,6 +61,10 @@ pub use job_entities::*;
 mod tags;
 pub use tags::*;
 
+/// The products this service offers for metering, and the summary each one reports.
+mod metered_products;
+pub use metered_products::*;
+
 /// What a queue-role credential is, and who may hold one.
 mod queue_role;
 pub use queue_role::*;
