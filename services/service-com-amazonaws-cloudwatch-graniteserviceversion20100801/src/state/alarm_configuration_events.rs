@@ -16,6 +16,12 @@
 //! which is how alarm governance (an alarm being weakened, retargeted or removed) is noticed
 //! without the client polling for it.
 //!
+//! The question "did this write change the alarm at all?" is asked HERE
+//! ([`metric_write_operation`] and its two siblings) for every account a write leaves of itself:
+//! the event, and the `ConfigurationUpdate` item the alarm's own history records. A write records
+//! and publishes an account of a CHANGE, so one that made none leaves neither, and the two
+//! surfaces cannot disagree about whether a write changed anything.
+//!
 //! What publishes nothing is a call that changed no configuration: a write that re-states the
 //! configuration the alarm already carries replaces it with itself — "the update completely
 //! overwrites the previous configuration of the alarm" (`PutMetricAlarm`), and overwriting a
@@ -111,7 +117,7 @@ impl AlarmConfigurationChange {
         // normalised on the documents the event RENDERS, afterwards.
         let before = previous.map(super::alarm_configuration_document);
         let after = super::alarm_configuration_document(stored);
-        let operation = write_operation(before.as_ref(), &after)?;
+        let operation = metric_write_operation(previous, stored)?;
         Some(Self {
             alarm_name: stored.alarm_name.clone()?,
             alarm_arn: stored.alarm_arn.clone(),
@@ -153,7 +159,7 @@ impl AlarmConfigurationChange {
     ) -> Option<Self> {
         let before = previous.map(super::composite_alarm_configuration_document);
         let after = super::composite_alarm_configuration_document(stored);
-        let operation = write_operation(before.as_ref(), &after)?;
+        let operation = composite_write_operation(previous, stored)?;
         Some(Self {
             alarm_name: stored.alarm_name.clone()?,
             alarm_arn: stored.alarm_arn.clone(),
@@ -189,7 +195,7 @@ impl AlarmConfigurationChange {
     ) -> Option<Self> {
         let before = previous.map(super::log_alarm_configuration_document);
         let after = super::log_alarm_configuration_document(stored);
-        let operation = write_operation(before.as_ref(), &after)?;
+        let operation = log_write_operation(previous, stored)?;
         Some(Self {
             alarm_name: stored.alarm_name.clone()?,
             alarm_arn: stored.alarm_arn.clone(),
@@ -265,6 +271,50 @@ fn with_metric_selection(mut document: Value, alarm: &MetricAlarm) -> Value {
         }
     }
     document
+}
+
+/// Which operation a write of the METRIC alarm `stored` PERFORMED, where `previous` is the alarm
+/// it replaced — and `None` for a write that performed none ([`write_operation`]).
+///
+/// Asked by the write itself as well as by the event it publishes: what a write RECORDS of
+/// itself — the event onto the account's bus and the alarm's own `ConfigurationUpdate` history
+/// item — is an account of a change, so a write that made none records neither, and both
+/// surfaces ask the one question here rather than each deciding for itself.
+#[must_use]
+pub fn metric_write_operation(
+    previous: Option<&MetricAlarm>,
+    stored: &MetricAlarm,
+) -> Option<&'static str> {
+    let before = previous.map(super::alarm_configuration_document);
+    write_operation(before.as_ref(), &super::alarm_configuration_document(stored))
+}
+
+/// Which operation a write of the COMPOSITE alarm `stored` performed. Same rule as
+/// [`metric_write_operation`], over that kind's own configuration record.
+#[must_use]
+pub fn composite_write_operation(
+    previous: Option<&CompositeAlarm>,
+    stored: &CompositeAlarm,
+) -> Option<&'static str> {
+    let before = previous.map(super::composite_alarm_configuration_document);
+    write_operation(
+        before.as_ref(),
+        &super::composite_alarm_configuration_document(stored),
+    )
+}
+
+/// Which operation a write of the LOG alarm `stored` performed. Same rule as
+/// [`metric_write_operation`], over that kind's own configuration record.
+#[must_use]
+pub fn log_write_operation(
+    previous: Option<&LogAlarm>,
+    stored: &LogAlarm,
+) -> Option<&'static str> {
+    let before = previous.map(super::log_alarm_configuration_document);
+    write_operation(
+        before.as_ref(),
+        &super::log_alarm_configuration_document(stored),
+    )
 }
 
 /// Which operation a write PERFORMED on an alarm's configuration, and `None` when it performed

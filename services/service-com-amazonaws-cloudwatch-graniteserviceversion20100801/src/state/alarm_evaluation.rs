@@ -2397,6 +2397,7 @@ impl State {
             ),
             reason_data: state_reason_data(
                 graded.statistic.as_ref(),
+                alarm.unit.as_deref(),
                 GradedWindows {
                     grid,
                     period,
@@ -3156,18 +3157,29 @@ fn document_seconds(secs: f64) -> Value {
 /// query array computed — which no single statistic describes — contributes no statistic
 /// member at all.
 ///
+/// The UNIT the graded series was read under is part of the record too — "The unit of the metric
+/// associated with the alarm." (`MetricAlarm$Unit`) is what selects which datapoints of the
+/// series the alarm grades at all ([`alarm_grades_unit`]), so a reader cannot tell which
+/// measurements the state was decided over without it. It is stated for EVERY evaluated alarm,
+/// as the NULL it is for an alarm that selects by no unit and so grades the series whatever unit
+/// its datapoints were published under: a reader keys on the member to learn how the series was
+/// selected, and is answered there either way rather than having to tell an absent member from a
+/// record that does not report the selection at all.
+///
 /// Every instant it names is the start of the period it belongs to on the grid the evaluation
 /// graded ([`EvaluationGrid::window_start`]), so an alarm with an aligned window reports the
 /// clock boundaries its range was aligned to, while an alarm with a rolling one opens its span
 /// wherever that range has rolled to ([`GradedWindows::span_start`]).
 ///
 /// The members are stated in the order a decision record of this service states them — the
-/// version, the query the evaluation made, the statistic, the width of a period, the window of
+/// version, the query the evaluation made, the unit it selected the series by, the statistic,
+/// the width of a period, the window of
 /// values, the threshold, and last the datapoints the verdict rests on — because a document is
 /// read as the text it is: a consumer that diffs two records, or a schema that round-trips one,
 /// sees the order the members were written in.
 fn state_reason_data(
     statistic: Option<&AlarmStatistic<'_>>,
+    unit: Option<&str>,
     windows: GradedWindows,
     threshold: Option<f64>,
     now_secs: f64,
@@ -3190,6 +3202,17 @@ fn state_reason_data(
     if let Some(at) = super::document_instant(windows.span_start(now_secs, evaluated)) {
         document.insert("startDate".to_string(), Value::from(at));
     }
+    // WHICH datapoints of the series the evaluation read at all: "If you specify a unit, the
+    // operation returns only data that was collected with that unit specified", so the unit the
+    // alarm selects its datapoints by belongs to the record of what it graded, stated between
+    // the span it read and the statistic it folded that span by. Stated for EVERY evaluated
+    // alarm, as the NULL it is for an alarm that selects by no unit at all and so grades the
+    // series whatever unit its datapoints carry: a reader keys on the member to learn which
+    // measurements the state was decided over, and finds the answer there either way.
+    document.insert(
+        "unit".to_string(),
+        unit.map_or(Value::Null, Value::from),
+    );
     // ONE member carries the statistic however the alarm spelled it: the name the windows were
     // folded by, whether that is one of the basic five (`MetricAlarm$Statistic`) or the
     // percentile `MetricAlarm$ExtendedStatistic` names, so a reader recovers the statistic from
@@ -3236,6 +3259,9 @@ fn state_reason_data(
             {
                 entry.insert("timestamp".to_string(), Value::from(at));
             }
+            // What was MEASURED over that period, for a period that held a datapoint: nothing
+            // was measured over a period the treatment substituted a datapoint for, so its
+            // entry names the period and reports no measurement of it.
             // What was MEASURED over that period, for a period that held a datapoint: nothing
             // was measured over a period the treatment substituted a datapoint for, so its
             // entry names the period and reports no measurement of it.

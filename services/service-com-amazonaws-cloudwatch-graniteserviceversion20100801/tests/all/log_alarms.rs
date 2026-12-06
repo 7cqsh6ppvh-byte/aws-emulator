@@ -556,7 +556,12 @@ async fn a_second_call_replaces_the_configuration_and_leaves_the_state() {
 async fn each_write_is_recorded_in_the_alarms_history() {
     let router = build_router();
     ok(&router, "PutLogAlarm", &minimal("historied")).await;
-    ok(&router, "PutLogAlarm", &minimal("historied")).await;
+    // The second write CHANGES the stored configuration, which is what a configuration item
+    // records: a write that re-states the configuration the alarm already carries changes
+    // nothing and records nothing (`alarm_configuration_history_gating`).
+    let mut changed = minimal("historied");
+    changed["Threshold"] = json!(42.0);
+    ok(&router, "PutLogAlarm", &changed).await;
 
     let history = ok(
         &router,

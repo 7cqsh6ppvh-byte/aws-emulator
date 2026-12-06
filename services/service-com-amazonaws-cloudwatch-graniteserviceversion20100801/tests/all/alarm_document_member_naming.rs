@@ -139,6 +139,7 @@ fn record_member_order() -> Vec<&'static str> {
         "version",
         "queryDate",
         "startDate",
+        "unit",
         REASON_STATISTIC_MEMBER,
         "period",
         "recentDatapoints",
@@ -428,6 +429,9 @@ struct Update {
     /// The document members whose original value the delta must state, beside the instant the
     /// configuration was updated at, which every write moves on.
     changed: &'static [&'static str],
+    /// Whether that write CHANGED the stored configuration, and so whether it records an item
+    /// at all (`alarm_configuration_history_gating`).
+    records: bool,
 }
 
 #[tokio::test]
@@ -443,36 +447,43 @@ async fn an_update_item_names_one_statistic_member_and_only_the_values_it_replac
             case: "a changed comparison",
             patch: json!({"ComparisonOperator": "LessThanThreshold"}),
             changed: &["comparisonOperator"],
+            records: true,
         },
         Update {
             case: "a changed threshold and period",
             patch: json!({"Threshold": 42.5, "Period": 300}),
             changed: &["threshold", "period"],
+            records: true,
         },
         Update {
             case: "a description added, which the alarm had none of",
             patch: json!({"AlarmDescription": "watches the queue"}),
             changed: &[],
+            records: true,
         },
         Update {
             case: "actions added, which the alarm had none of",
             patch: json!({"AlarmActions": ["arn:aws:sns:us-east-1:000000000000:page"]}),
             changed: &[],
+            records: true,
         },
         Update {
             case: "the treatment of missing data removed",
             patch: json!({"TreatMissingData": null}),
             changed: &["treatMissingData"],
+            records: true,
         },
         Update {
             case: "the statistic replaced by a percentile",
             patch: json!({"Statistic": null, "ExtendedStatistic": "p90"}),
             changed: &[HISTORY_STATISTIC_MEMBER],
+            records: true,
         },
         Update {
             case: "the same configuration written again",
             patch: json!({}),
             changed: &[],
+            records: false,
         },
     ];
 
@@ -502,6 +513,23 @@ async fn an_update_item_names_one_statistic_member_and_only_the_values_it_replac
             }
         }
         ok(&router, "PutMetricAlarm", &second).await;
+        if !row.records {
+            // A write that re-states the configuration the alarm already carries changes
+            // nothing, so it records no item and leaves no delta: the creation stays the only
+            // configuration item (`alarm_configuration_history_gating`).
+            let items = ok(
+                &router,
+                "DescribeAlarmHistory",
+                &json!({"AlarmName": name, "HistoryItemType": "ConfigurationUpdate"}),
+            )
+            .await;
+            assert_eq!(
+                items["AlarmHistoryItems"].as_array().map(Vec::len),
+                Some(1),
+                "case {case:?}: a write that changed nothing records nothing, got {items}"
+            );
+            continue;
+        }
         let item = configuration_item(&router, case, &name, 1).await;
         let document = history_document(case, &item);
         let delta = document

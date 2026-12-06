@@ -88,12 +88,16 @@ async fn a_configuration_write_records_what_it_did_to_the_alarm_it_names() {
             created(name)
         );
 
-        kind.create(&router, name, None).await;
+        // A write that really CHANGES the stored configuration — here the setting that decides
+        // whether the alarm's actions run — is the one that records an update; a write that
+        // re-states the configuration the alarm already has changes nothing and records nothing
+        // (`alarm_configuration_history_gating`).
+        kind.create(&router, name, Some(false)).await;
         let after_update = summaries(&router, kind, name).await;
         assert_eq!(
             after_update,
             vec![created(name), updated(name)],
-            "case {case:?}: the re-put must add {:?}, got {after_update:?}",
+            "case {case:?}: the write that changed the alarm must add {:?}, got {after_update:?}",
             updated(name)
         );
     }

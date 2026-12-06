@@ -504,6 +504,12 @@ fn write_alarm(
         .map(|stored| stored.query_executions.clone())
         .unwrap_or_default();
 
+    // WHAT this write did to the alarm's CONFIGURATION, which gates both accounts it leaves of
+    // itself: the event below and the `ConfigurationUpdate` history item
+    // ([`crate::state::alarm_configuration_events::log_write_operation`]).
+    let operation =
+        crate::state::alarm_configuration_events::log_write_operation(previous.as_ref(), &alarm);
+
     // The CONFIGURATION CHANGE this write publishes onto the account's default event bus: a
     // create for a name the store held no alarm of, an update for one whose configuration this
     // write really changed, and nothing at all for a write that re-stated the configuration the
@@ -530,23 +536,28 @@ fn write_alarm(
             query_results: Vec::new(),
         },
     );
-    store.record_history(
-        &input.alarm_name,
-        now,
-        AlarmHistoryItem {
-            alarm_name: Some(input.alarm_name.clone()),
-            alarm_contributor_id: None,
-            alarm_type: Some(crate::state::ALARM_TYPE_LOG.to_string()),
-            timestamp: Some(crate::state::to_timestamp(now)),
-            history_item_type: Some("ConfigurationUpdate".to_string()),
-            history_summary: Some(crate::state::configuration_update_history_summary(
-                &input.alarm_name,
-                is_update,
-            )),
-            history_data: Some(history_data),
-            alarm_contributor_attributes: None,
-        },
-    );
+    // The alarm's own account of this write, for a write that CHANGED the alarm: a write that
+    // re-stated the configuration the alarm already carried records no item, exactly as it
+    // publishes no event.
+    if operation.is_some() {
+        store.record_history(
+            &input.alarm_name,
+            now,
+            AlarmHistoryItem {
+                alarm_name: Some(input.alarm_name.clone()),
+                alarm_contributor_id: None,
+                alarm_type: Some(crate::state::ALARM_TYPE_LOG.to_string()),
+                timestamp: Some(crate::state::to_timestamp(now)),
+                history_item_type: Some("ConfigurationUpdate".to_string()),
+                history_summary: Some(crate::state::configuration_update_history_summary(
+                    &input.alarm_name,
+                    is_update,
+                )),
+                history_data: Some(history_data),
+                alarm_contributor_attributes: None,
+            },
+        );
+    }
     if let Some(change) = configuration_change {
         store.enqueue_configuration_change(change);
     }

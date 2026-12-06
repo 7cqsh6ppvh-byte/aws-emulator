@@ -185,10 +185,19 @@ async fn an_in_place_update_regrades_the_series_already_published() {
             &json!({"AlarmName": name, "HistoryItemType": "ConfigurationUpdate"}),
         )
         .await;
+        // A write that really changed the configuration is recorded beside the creation; one
+        // that re-stated the configuration the alarm already carried changed nothing, so the
+        // creation stays the only configuration item
+        // (`alarm_configuration_history_gating`).
+        let changed = !row
+            .patch
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty);
+        let expected = 1 + usize::from(changed);
         assert_eq!(
             history["AlarmHistoryItems"].as_array().map(Vec::len),
-            Some(2),
-            "case {case:?}: the creation and the update are two configuration items, got \
+            Some(expected),
+            "case {case:?}: expected {expected} configuration item(s) after the write, got \
              {history}"
         );
     }

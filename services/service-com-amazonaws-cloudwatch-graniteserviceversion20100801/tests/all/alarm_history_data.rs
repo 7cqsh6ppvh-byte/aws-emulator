@@ -579,8 +579,12 @@ async fn a_configuration_larger_than_the_modelled_bound_stays_valid_json() {
             "Metrics": metric_queries(count, width),
         });
         ok(&router, "PutMetricAlarm", &request).await;
-        // Overwrite it, so the document would have to carry TWO such configurations.
-        ok(&router, "PutMetricAlarm", &request).await;
+        // Overwrite it with a configuration that really DIFFERS, so the document would have to
+        // carry two such configurations — a write that re-states the stored configuration
+        // changes nothing and records nothing (`alarm_configuration_history_gating`).
+        let mut changed = request.clone();
+        changed["Threshold"] = json!(2.0);
+        ok(&router, "PutMetricAlarm", &changed).await;
 
         let items = history(&router, &name).await;
         assert_eq!(

@@ -242,6 +242,9 @@ struct Change {
     patch: Value,
     /// The document members whose original value the item must report.
     changed: &'static [&'static str],
+    /// Whether that write CHANGED the stored configuration, and so whether it records an item
+    /// at all (`alarm_configuration_history_gating`).
+    records: bool,
 }
 
 #[tokio::test]
@@ -258,36 +261,43 @@ async fn an_update_item_states_the_original_values_of_the_members_it_changed() {
             case: "a changed threshold",
             patch: json!({"Threshold": 42.5}),
             changed: &["threshold"],
+            records: true,
         },
         Change {
             case: "a changed comparison",
             patch: json!({"ComparisonOperator": "LessThanThreshold"}),
             changed: &["comparisonOperator"],
+            records: true,
         },
         Change {
             case: "a statistic replaced by a percentile",
             patch: json!({"Statistic": null, "ExtendedStatistic": "p90"}),
             changed: &["extendedStatistic"],
+            records: true,
         },
         Change {
             case: "a changed period and evaluation count",
             patch: json!({"Period": 300, "EvaluationPeriods": 3}),
             changed: &["period", "evaluationPeriods"],
+            records: true,
         },
         Change {
             case: "an alarm action added, which the alarm had none of",
             patch: json!({"AlarmActions": ["arn:aws:sns:us-east-1:000000000000:page"]}),
             changed: &[],
+            records: true,
         },
         Change {
             case: "a dimension set added, which the alarm had none of",
             patch: json!({"Dimensions": [{"Name": "Stage", "Value": "prod"}]}),
             changed: &[],
+            records: true,
         },
         Change {
             case: "the same configuration written again",
             patch: json!({}),
             changed: &[],
+            records: false,
         },
     ];
     for (index, row) in rows.iter().enumerate() {
@@ -303,6 +313,17 @@ async fn an_update_item_states_the_original_values_of_the_members_it_changed() {
 
         ok(&router, "PutMetricAlarm", &merged(first, &row.patch)).await;
         let items = configuration_items(&router, &name).await;
+        if !row.records {
+            // A write that re-states the configuration the alarm already carries changes
+            // nothing, so it records no item and leaves no delta to read: the creation stays
+            // the only configuration item (`alarm_configuration_history_gating`).
+            assert_eq!(
+                items.len(),
+                1,
+                "case {case:?}: a write that changed nothing records nothing, got {items:?}"
+            );
+            continue;
+        }
         assert_eq!(
             items.len(),
             2,
