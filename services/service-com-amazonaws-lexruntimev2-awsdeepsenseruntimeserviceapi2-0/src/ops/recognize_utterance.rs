@@ -173,10 +173,13 @@ use crate::state::headers::{
     encode_text, member_schema, HeaderRejected,
 };
 use crate::state::sentiment::SentimentUnavailable;
+use crate::state::speech::recognition::{request_audio, AudioUnreadable, RequestAudio};
+use crate::state::speech::{
+    spoken_reply, synthesized, SpeechUnavailable, SpeechWithoutVoice, INPUT_MODE_SPEECH,
+};
 use crate::state::{
     declares_one_of, resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused,
-    SessionKey, SessionStoreFull, TurnRefused, AUDIO_REQUEST_PREFIXES, MAX_UTTERANCE_CHARS,
-    TEXT_MEDIA_TYPE,
+    SessionKey, SessionStoreFull, TurnRefused, MAX_UTTERANCE_CHARS, TEXT_MEDIA_TYPE,
 };
 use std::time::SystemTime;
 
@@ -191,18 +194,27 @@ const TEXT_REQUEST_PREFIX: &str = TEXT_MEDIA_TYPE;
 
 /// `Text`, the `inputMode` of a turn whose input was text — the member
 /// "indicates whether the input mode to the operation was text, speech, or from
-/// a touch-tone keypad" (`RecognizeUtteranceResponse$inputMode`), and this
-/// operation serves only the text one.
+/// a touch-tone keypad" (`RecognizeUtteranceResponse$inputMode`). A turn whose
+/// input was audio ran in [`INPUT_MODE_SPEECH`] instead, which is decided by the
+/// `requestContentType` the request declared and by nothing else.
 const INPUT_MODE_TEXT: &str = "Text";
+
+/// The confidence a TYPED turn's transcription carries: the stream is the text
+/// itself, so nothing was inferred from a signal and nothing could have been
+/// misheard. The modelled confidence ranges "between 0.00 and 1.00"
+/// (`ConfidenceScore$score`), and a spoken turn carries the confidence of the
+/// reading the recogniser made instead.
+const TYPED_CONFIDENCE: f64 = 1.0;
 
 /// How the bytes of `inputStream` are to be read, per `requestContentType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputFormat {
     /// The stream is the user's utterance as text.
     Text,
-    /// The stream is encoded speech, which has to be transcribed before any
-    /// intent can be recognized from it.
-    Speech,
+    /// The stream is the user's utterance as speech, in the audio encoding the
+    /// content type declares — what is heard in it is
+    /// [`crate::state::speech::recognition`]'s answer.
+    Speech(RequestAudio),
 }
 
 /// Which format `content_type` declares, or `None` for a value that is none of
@@ -211,18 +223,16 @@ enum InputFormat {
 /// "The header must start with one of the following prefixes"
 /// (`RecognizeUtteranceRequest$requestContentType`), so the value is matched by
 /// prefix, case-insensitively as a media type is compared — and that list is
-/// EXHAUSTIVE: the audio prefixes are the four
-/// [`AUDIO_REQUEST_PREFIXES`] the member enumerates, not every `audio/…` value.
-/// The looser `audio/` prefix is the RESPONSE side's rule, and a request
-/// declaring a format the member does not list declares no format at all.
+/// EXHAUSTIVE: the audio prefixes are the four the member enumerates, which
+/// [`request_audio`] reads together with the layout their parameters declare,
+/// not every `audio/…` value. The looser `audio/` prefix is the RESPONSE side's
+/// rule, and a request declaring a format the member does not list declares no
+/// format at all.
 fn input_format(content_type: &str) -> Option<InputFormat> {
     if declares_one_of(content_type, &[TEXT_REQUEST_PREFIX]) {
-        Some(InputFormat::Text)
-    } else if declares_one_of(content_type, &AUDIO_REQUEST_PREFIXES) {
-        Some(InputFormat::Speech)
-    } else {
-        None
+        return Some(InputFormat::Text);
     }
+    request_audio(content_type).map(InputFormat::Speech)
 }
 
 /// The message Amazon Lex V2 refuses a `requestContentType` it does not read with:
@@ -317,31 +327,42 @@ fn turn_refused(error: TurnRefused) -> RecognizeUtteranceError {
     }
 }
 
-/// Speech this emulator cannot produce or cannot read, reported as the modelled
-/// dependency failure.
-///
-/// Amazon Lex V2 reaches other services for speech — Amazon Polly to synthesize
-/// it, and its own speech recognition to transcribe it. Neither is available
-/// here, and an invented transcript or an empty audio stream would be a worse
-/// answer than saying so: nothing recognized the audio, so no `inputTranscript`,
-/// intent or interpretation of it can be reported. The same refusal the sibling
-/// `PutSession` gives an audio `responseContentType`.
-fn speech_unavailable(message: String) -> RecognizeUtteranceError {
+/// The speech of an audio response could not be synthesized by Amazon Polly:
+/// the modelled dependency failure, since the caller asked for an answer in
+/// speech and the service that speaks it did not produce one.
+fn speech_unavailable(error: SpeechUnavailable) -> RecognizeUtteranceError {
     RecognizeUtteranceErrorModeled::DependencyFailedException(DependencyFailedException {
-        message,
+        message: error.message(),
     })
     .into()
 }
 
-/// A `responseContentType` this operation does not answer with, lifted into the
-/// modelled variant its class calls for — the only part of the rule that is this
-/// operation's own, since the error enums are per-operation.
+/// The audio the request declared is in a form this process reads no samples out
+/// of, so nothing could be heard in it: the modelled dependency failure, since
+/// the recognition Amazon Lex V2 runs over such a stream is not available here —
+/// and NOT the answer a signal that was read and carried no speech gets, which
+/// is a turn with nothing said in it.
+fn audio_unreadable(error: AudioUnreadable) -> RecognizeUtteranceError {
+    RecognizeUtteranceErrorModeled::DependencyFailedException(DependencyFailedException {
+        message: error.message(),
+    })
+    .into()
+}
+
+/// A spoken answer asked of a bot locale that was built with no voice to speak
+/// in: the caller's to fix, worded by [`SpeechWithoutVoice`] — the same refusal
+/// the sibling operations that take a `responseContentType` give, since the
+/// reason belongs to the locale and not to the door the value came through.
+fn speech_without_voice(error: SpeechWithoutVoice) -> RecognizeUtteranceError {
+    invalid(error.message())
+}
+
+/// A `responseContentType` this operation does not answer with: a value none of
+/// the ones the member accepts, lifted into this operation's own
+/// `ValidationException` — the only part of the rule that is this operation's
+/// own, since the error enums are per-operation.
 fn content_type_refused(refused: ResponseContentTypeRefused) -> RecognizeUtteranceError {
-    let message = refused.message();
-    match refused {
-        ResponseContentTypeRefused::SpeechUnavailable(_) => speech_unavailable(message),
-        ResponseContentTypeRefused::NotAccepted(_) => invalid(message),
-    }
+    invalid(refused.message())
 }
 
 /// The Lambda code hook this turn had to run answered nothing this service can
@@ -456,30 +477,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // --- what the request carries, and whether this emulator can read it ---
+        // --- what the request carries, and how its stream is to be read ---
 
-        // The format of the input stream decides what can be recognized from
-        // it. A value outside the prefixes the model lists is the caller's to
-        // fix, and audio is input nothing here can transcribe.
-        match input_format(&input.request_content_type) {
-            Some(InputFormat::Text) => {}
-            Some(InputFormat::Speech) => {
-                return Err(speech_unavailable(format!(
-                    "requestContentType {} declares audio input, which this emulator cannot \
-                     transcribe; send the utterance as {TEXT_REQUEST_PREFIX}; charset=utf-8",
-                    input.request_content_type
-                )));
-            }
-            None => {
-                // The sentence Amazon Lex V2 answers a request stream it does not read
-                // with: the media type the request declared, in the fixed wording of
-                // this refusal class, and nothing else — the accepted prefixes are the
-                // member's documentation, not part of the message.
-                return Err(invalid(unsupported_content_type(
-                    &input.request_content_type,
-                )));
-            }
-        }
+        // The format of the input stream decides what is recognized from it: the
+        // text of a text stream, and what is HEARD in an audio one. A value
+        // outside the prefixes the model lists is the caller's to fix.
+        let format = input_format(&input.request_content_type).ok_or_else(|| {
+            // The sentence Amazon Lex V2 answers a request stream it does not read
+            // with: the media type the request declared, in the fixed wording of
+            // this refusal class, and nothing else — the accepted prefixes are the
+            // member's documentation, not part of the message.
+            invalid(unsupported_content_type(&input.request_content_type))
+        })?;
 
         // "The message that Amazon Lex V2 returns in the response can be either
         // text or speech based on the responseContentType value", and the
@@ -491,32 +500,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let content_type = resolve_response_content_type(input.response_content_type)
             .map_err(content_type_refused)?;
 
-        // The utterance itself: `inputStream` holds "user input in … text format
-        // as described in the requestContentType parameter", so with a text
-        // content type the stream is the text that is processed.
-        let transcript = String::from_utf8(input.input_stream).map_err(|e| {
-            invalid(format!(
-                "inputStream must be UTF-8 text when requestContentType is \
-                 {TEXT_REQUEST_PREFIX}: {e}"
-            ))
-        })?;
-        if transcript.is_empty() {
-            return Err(invalid(
-                "inputStream must carry the user's utterance; it is empty".to_string(),
-            ));
-        }
         // One turn is one turn whichever encoding carries it: the sibling
         // operation's `text` is bounded by the model at `len 1..1024`, and this
         // one carries the same utterance as a payload the model cannot bound, so
-        // the bound is applied here — BEFORE the utterance is split into words
-        // or matched against anything.
-        let length = transcript.chars().count();
-        if length > MAX_UTTERANCE_CHARS {
-            return Err(invalid(format!(
-                "inputStream must carry at most {MAX_UTTERANCE_CHARS} characters of text, the \
-                 most Amazon Lex V2 interprets in one turn; it carries {length}"
-            )));
-        }
+        // a text stream is bounded by the same number — BEFORE the utterance is
+        // split into words or matched against anything. The bound an AUDIO stream
+        // is read under is the recogniser's own, since bytes of audio are not
+        // characters of text.
+        let payload = input.input_stream;
+        let text_input = match format {
+            InputFormat::Speech(_) => None,
+            InputFormat::Text => {
+                // `inputStream` holds "user input in … text format as described
+                // in the requestContentType parameter", so with a text content
+                // type the stream IS the text that is processed.
+                let text = std::str::from_utf8(&payload).map_err(|e| {
+                    invalid(format!(
+                        "inputStream must be UTF-8 text when requestContentType is \
+                         {TEXT_REQUEST_PREFIX}: {e}"
+                    ))
+                })?;
+                if text.is_empty() {
+                    return Err(invalid(
+                        "inputStream must carry the user's utterance; it is empty".to_string(),
+                    ));
+                }
+                let length = text.chars().count();
+                if length > MAX_UTTERANCE_CHARS {
+                    return Err(invalid(format!(
+                        "inputStream must carry at most {MAX_UTTERANCE_CHARS} characters of \
+                         text, the most Amazon Lex V2 interprets in one turn; it carries \
+                         {length}"
+                    )));
+                }
+                Some(text.to_string())
+            }
+        };
 
         // The two members carried as gzipped, base64-encoded headers rather than
         // in a body. Both are optional, and both are decoded BEFORE the session
@@ -560,6 +579,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.locale_id,
         )
         .map_err(|error| locale_unavailable(error, &input.bot_id, &input.bot_alias_id))?;
+
+        // Whether the answer is to be SPOKEN, and in which voice: the locale's
+        // own `voiceSettings`, which a spoken answer needs and a text one does
+        // not. Answered BEFORE the turn is taken, so a request that cannot be
+        // answered at all invokes no code hook and changes no session.
+        let spoken = spoken_reply(&content_type, model.voice.as_ref())
+            .map_err(speech_without_voice)?;
+
+        // What was SAID: the text of a text stream, and what the recogniser
+        // hears in an audio one, against the vocabulary the addressed locale was
+        // built with ([`crate::state::speech::recognition`]). Audio carrying no
+        // speech is heard as nothing, and the turn then has no transcript to
+        // interpret — the same turn an unmatched utterance takes; audio in a form
+        // no samples can be read out of is a request this emulator cannot serve.
+        //
+        // Hearing a signal is bounded but CPU-bound work, so it runs on the
+        // blocking pool rather than on the worker serving this request: a turn
+        // can then be cancelled or timed out, and no other caller's request
+        // waits behind it.
+        let (input_mode, transcript, confidence) = match format {
+            InputFormat::Text => (
+                INPUT_MODE_TEXT,
+                text_input.unwrap_or_default(),
+                TYPED_CONFIDENCE,
+            ),
+            InputFormat::Speech(audio) => {
+                let heard_model = model.clone();
+                let heard = ::tokio::task::spawn_blocking(move || {
+                    crate::state::speech::recognition::heard(&payload, audio, &heard_model)
+                })
+                .await
+                .map_err(|error| {
+                    internal(format!("the audio of the turn could not be read: {error}"))
+                })?
+                .map_err(audio_unreadable)?;
+                let confidence = heard.as_ref().map_or(0.0, |heard| heard.confidence);
+                (
+                    INPUT_MODE_SPEECH,
+                    heard.map(|heard| heard.transcript).unwrap_or_default(),
+                    confidence,
+                )
+            }
+        };
 
         let now = SystemTime::now();
         let key = SessionKey::new(
@@ -624,7 +686,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &key,
             now,
             &model,
-            &transcript,
+            crate::state::code_hook::TurnInput {
+                mode: input_mode,
+                transcript: &transcript,
+                confidence,
+            },
             &content_type,
             request_attributes.as_ref(),
             turn,
@@ -646,6 +712,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &turn,
         )
         .await;
+
+        // --- the speech of the answer, where the caller asked for one ---
+
+        // "If the value begins with audio/, Amazon Lex V2 returns speech in the
+        // response. Amazon Lex V2 uses Amazon Polly to generate the speech": the
+        // messages the turn ENDED with are what is spoken, so the synthesis
+        // happens after the code hook has had its say about them.
+        let audio_stream = match spoken.as_ref() {
+            Some(reply) => synthesized(ctx, reply, &turn.messages)
+                .await
+                .map_err(speech_unavailable)?,
+            None => Vec::new(),
+        };
 
         // --- the response, encoded as the model documents ---
 
@@ -678,27 +757,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(RecognizeUtteranceOutput {
-            // The input was text, so that is the mode this turn ran in.
-            input_mode: Some(INPUT_MODE_TEXT.to_string()),
+            // Which mode the turn ran in follows the stream the request carried:
+            // text for a text one, speech for an audio one.
+            input_mode: Some(input_mode.to_string()),
             content_type: Some(content_type),
             messages,
             interpretations,
             session_state: Some(session_state),
             request_attributes,
             session_id: Some(turn.session_id),
-            // "The text used to process the request" — for a text stream, the
-            // stream itself, carried under the same gzip-then-base64 encoding as
-            // every other payload header.
-            input_transcript: Some(encode_text(&transcript).map_err(internal)?),
+            // "The text used to process the request" — the text of a text
+            // stream, and what was heard in an audio one, carried under the same
+            // gzip-then-base64 encoding as every other payload header. The
+            // header is a `NonEmptyString`, so a turn whose audio was heard as
+            // nothing reports none rather than an encoded empty string.
+            input_transcript: match transcript.is_empty() {
+                true => None,
+                false => Some(encode_text(&transcript).map_err(internal)?),
+            },
             // `audioStream` is "the prompt or statement to send to the user" as
             // SYNTHESIZED SPEECH: it carries a payload only when
             // `responseContentType` asked for speech ("if the value begins with
-            // audio/, Amazon Lex V2 returns speech in the response"), which is
-            // refused above because no voice here can produce it. A text
+            // audio/, Amazon Lex V2 returns speech in the response"). A text
             // response synthesizes nothing, so the body is empty and the bot's
             // messages travel only in the `x-amz-lex-messages` header — the same
             // answer the sibling `PutSession` gives a text session.
-            audio_stream: Vec::new(),
+            audio_stream,
             // A bot member is recognized only for a bot in a network of bots,
             // which this runtime holds no definition of.
             recognized_bot_member: None,

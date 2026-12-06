@@ -2316,6 +2316,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-polly"
+version = "1.131.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01bb51bd0d33b526e9dc9f5aa774621774cf2d4ddf3604e5cf9df08cc1c696d5"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-sigv4",
+ "aws-smithy-async",
+ "aws-smithy-eventstream 0.61.6",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.1",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.2.0",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "http-body",
+ "http-body-util",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-rds"
 version = "1.167.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18715,6 +18744,7 @@ dependencies = [
  "aws-emulator-smithy-server-runtime",
  "aws-sdk-comprehend",
  "aws-sdk-lambda",
+ "aws-sdk-polly",
  "aws-smithy-eventstream 0.60.21",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
@@ -18725,6 +18755,7 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2",
+ "service-com-amazonaws-polly-parrot-v1",
  "service-common",
  "sha2 0.10.9",
  "tokio",

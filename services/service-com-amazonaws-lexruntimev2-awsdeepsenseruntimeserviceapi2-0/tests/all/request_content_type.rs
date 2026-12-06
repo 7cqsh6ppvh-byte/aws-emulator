@@ -9,14 +9,21 @@
 //! request — the modelled `ValidationException` (400) — rather than a report
 //! that something this emulator depends on is missing. RECORDED: that refusal is
 //! worded `Unsupported content type <value>`, whose only variable part is the
-//! media type the request declared.
+//! media type the request declared. A LISTED prefix takes the turn: the text one
+//! from the text of the stream, each audio one from what is heard in its samples
+//! ("you can send text or speech"), which is what the input mode of the turn
+//! reports.
 //!
 //! `RecognizeUtteranceRequest$requestContentType` is that enumeration for a
 //! turn: "the header must start with one of the following prefixes" followed by
 //! the three PCM spellings, the Opus one and the text one
 //! (`smithy_query(query="doc", shape="RecognizeUtteranceRequest",
 //! member="requestContentType")`) — the catalog this suite's own table spans,
-//! row by row, rather than quoting it back out of a message. The RESPONSE side is
+//! row by row, rather than quoting it back out of a message. Of the LISTED
+//! prefixes, the text one and the three PCM ones take the turn, while the Opus
+//! one carries a codec this emulator reads no samples out of and is answered as
+//! audio it does not serve — never as a turn that heard silence. The RESPONSE
+//! side is
 //! a different member with a different documented rule — "if the value begins
 //! with `audio/`, Amazon Lex V2 returns speech in the response", whose accepted
 //! values include `audio/*` — so the loose prefix holds there and is pinned here
@@ -31,11 +38,17 @@ use crate::harness::Emulator;
 /// What the service owes a request that declares a given `requestContentType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owed {
-    /// The input is text this runtime interprets: the turn is taken.
+    /// The input is text this runtime interprets: the turn is taken, in the
+    /// `Text` input mode.
     Turn,
-    /// The input is one of the audio formats the member lists, and no
-    /// recogniser here can transcribe it: the modelled dependency failure.
-    Transcription,
+    /// The input is one of the LINEAR PCM encodings the member lists: the turn
+    /// is taken from what is heard in the samples, in the `Speech` input mode.
+    SpokenTurn,
+    /// The input is the OPUS encoding the member lists, whose frames are a
+    /// codec's and not a layout's: this emulator reads no samples out of it, so
+    /// the request is answered as one it does not serve rather than as a turn
+    /// that heard silence.
+    Unreadable,
     /// The value is none of the prefixes the member lists, so it names no
     /// format this service ever accepted: the caller's to fix.
     Refusal,
@@ -90,34 +103,34 @@ fn rows() -> Vec<(&'static str, &'static str, Owed)> {
         (
             "PCM, as the member spells it",
             "audio/l16; rate=16000; channels=1",
-            Owed::Transcription,
+            Owed::SpokenTurn,
         ),
         (
             "the x-l16 spelling of PCM",
             "audio/x-l16; sample-rate=16000; channel-count=1",
-            Owed::Transcription,
+            Owed::SpokenTurn,
         ),
         (
             "the lpcm spelling of PCM",
             "audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1; \
              is-big-endian=false",
-            Owed::Transcription,
+            Owed::SpokenTurn,
         ),
         (
             "the Opus prefix",
             "audio/x-cbr-opus-with-preamble;preamble-size=0;bit-rate=256000;\
              frame-size-milliseconds=4",
-            Owed::Transcription,
+            Owed::Unreadable,
         ),
         (
             "a listed audio prefix with none of its parameters",
             "audio/lpcm",
-            Owed::Transcription,
+            Owed::SpokenTurn,
         ),
         (
             "a listed audio prefix in upper case",
             "AUDIO/L16; RATE=16000; CHANNELS=1",
-            Owed::Transcription,
+            Owed::SpokenTurn,
         ),
         // --- values the member lists nowhere ---------------------------------
         (
@@ -193,8 +206,8 @@ async fn a_request_content_type_the_model_does_not_list_is_a_validation_failure(
             .await;
 
         let (status, shape) = match owed {
-            Owed::Turn => (200, None),
-            Owed::Transcription => (424, Some("DependencyFailedException")),
+            Owed::Turn | Owed::SpokenTurn => (200, None),
+            Owed::Unreadable => (424, Some("DependencyFailedException")),
             Owed::Refusal => (400, Some("ValidationException")),
         };
         assert_eq!(
@@ -210,6 +223,23 @@ async fn a_request_content_type_the_model_does_not_list_is_a_validation_failure(
                 "case {case:?} ({content_type:?}): expected the modelled {shape}, got {reported:?}"
             );
         }
+        // Which mode the turn ran in follows the format the request declared,
+        // and nothing else: "indicates whether the input mode to the operation
+        // was text, speech, or from a touch-tone keypad".
+        let expected_mode = match owed {
+            Owed::Turn => Some("Text"),
+            Owed::SpokenTurn => Some("Speech"),
+            Owed::Unreadable | Owed::Refusal => None,
+        };
+        if let Some(expected_mode) = expected_mode {
+            let reported = reply.header("x-amz-lex-input-mode");
+            assert_eq!(
+                reported.as_deref(),
+                Some(expected_mode),
+                "case {case:?} ({content_type:?}): expected the input mode {expected_mode:?}, \
+                 got {reported:?}"
+            );
+        }
 
         if owed == Owed::Refusal {
             // The refusal is the fixed sentence Amazon Lex V2 words this class
@@ -222,11 +252,25 @@ async fn a_request_content_type_the_model_does_not_list_is_a_validation_failure(
                 "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
+        if owed == Owed::Unreadable {
+            // The refusal says which encodings ARE read, so the caller can send
+            // the utterance in one of them — it is not the sentence an unlisted
+            // content type gets.
+            let message = reply.error_message();
+            assert!(
+                message.contains("audio/lpcm"),
+                "case {case:?}: expected the refusal to name the encodings that are read, \
+                 got {message:?}"
+            );
+        }
 
-        // Only the turn that was TAKEN leaves a session behind: a refused or
-        // unservable request changes nothing, whichever error it answered with.
+        // Only a turn that was TAKEN leaves a session behind: a refused request
+        // changes nothing, whichever error it answered with.
         let after = emulator.send("GET", &path, None).await;
-        let expected_after = if owed == Owed::Turn { 200 } else { 404 };
+        let expected_after = match owed {
+            Owed::Turn | Owed::SpokenTurn => 200,
+            Owed::Unreadable | Owed::Refusal => 404,
+        };
         assert_eq!(
             after.status, expected_after,
             "case {case:?}: expected the session read to answer {expected_after}, got {} {:?}",
@@ -294,21 +338,23 @@ async fn a_listed_text_content_type_takes_the_turn_the_session_then_reports() {
 /// The RESPONSE side keeps its own, looser rule, which the request-side list
 /// does not narrow: "if the value begins with `audio/`, Amazon Lex V2 returns
 /// speech in the response", and the accepted values include `audio/*`, so every
-/// `audio/…` value asks for speech — which nothing here synthesizes.
+/// `audio/…` value asks for speech. The locale here was built with no
+/// `voiceSettings`, so there is no voice to speak it in and each of those values
+/// is refused for that reason, while the text value is served.
 #[tokio::test]
 async fn any_audio_response_content_type_asks_for_speech() {
     // (case, responseContentType, the status owed) — the model's own accepted
     // values for the member, plus one the loose prefix covers but the list does
     // not spell out, and the text value.
     let rows: [(&str, &str, u16); 6] = [
-        ("the mpeg value the member lists", "audio/mpeg", 424),
-        ("the ogg value", "audio/ogg", 424),
-        ("the pcm value", "audio/pcm", 424),
-        ("the wildcard, which defaults to mpeg", "audio/*", 424),
+        ("the mpeg value the member lists", "audio/mpeg", 400),
+        ("the ogg value", "audio/ogg", 400),
+        ("the pcm value", "audio/pcm", 400),
+        ("the wildcard, which defaults to mpeg", "audio/*", 400),
         (
             "an audio type the prefix covers without the list naming it",
             "audio/flac",
-            424,
+            400,
         ),
         ("the text value", "text/plain;charset=utf-8", 200),
     ];
@@ -333,11 +379,11 @@ async fn any_audio_response_content_type_asks_for_speech() {
             String::from_utf8_lossy(&reply.body)
         );
         if status != 200 {
-            let reported = reply.error_type();
-            assert!(
-                reported.ends_with("DependencyFailedException"),
-                "case {case:?}: speech this emulator cannot synthesize is the modelled \
-                 dependency failure, got {reported:?}"
+            let message = reply.error_message();
+            let expected = "Invalid Request: Speech output is not supported without voice settings";
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

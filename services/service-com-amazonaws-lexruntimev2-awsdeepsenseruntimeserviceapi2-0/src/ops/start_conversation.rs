@@ -113,9 +113,9 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel};
 use crate::state::{
-    check_attribute_bytes, check_request_attributes, declares_one_of,
-    resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused, SessionKey,
-    SessionStoreFull, Turn, TurnRefused, AUDIO_CHUNK_PREFIX, MAX_UTTERANCE_CHARS,
+    check_attribute_bytes, check_request_attributes, declares_one_of, response_format,
+    resolve_response_content_type, AttributesRefused, ResponseFormat, SessionKey, SessionStoreFull,
+    Turn, TurnRefused, AUDIO_CHUNK_PREFIX, MAX_UTTERANCE_CHARS, TEXT_CONTENT_TYPE,
 };
 use crate::ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as SessionStore;
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -567,24 +567,27 @@ impl Conversation<'_> {
     ) -> Result<Option<Ended>, StartConversationErrorModeled> {
         // "The following are the accepted values" the member lists, so a value
         // outside them asks for an answer this conversation does not serve and
-        // is the caller's to fix. Of the ones it accepts, "if the value begins
-        // with audio/, Amazon Lex V2 returns speech in the response", which it
-        // synthesizes with Amazon Polly — a dependency this emulator does not
-        // have, and an empty or invented audio stream would be a worse answer
-        // than the modelled dependency failure. The rule and both sentences are
-        // `crate::state`'s, so this conversation answers a value exactly as the
-        // siblings that take the same member answer it; only the channel each
-        // refusal travels is this operation's own, and here it is in band.
-        if let Err(refused) =
+        // is the caller's to fix; the rule and its sentence are
+        // `crate::state`'s, so this conversation answers such a value exactly as
+        // the siblings that take the same member answer it.
+        let content_type =
             resolve_response_content_type(Some(configuration.response_content_type))
-        {
-            let message = refused.message();
-            return match refused {
-                ResponseContentTypeRefused::SpeechUnavailable(_) => {
-                    self.dependency_failed(message)
-                }
-                ResponseContentTypeRefused::NotAccepted(_) => Err(invalid(message)),
-            };
+                .map_err(|refused| invalid(refused.message()))?;
+        // Of the values it accepts, "if the value begins with audio/, Amazon Lex
+        // V2 returns speech in the response", which travels in this stream as an
+        // `AudioResponseEvent` frame. This conversation frames none — the one
+        // response event it carries is the text one — so a conversation
+        // configured to be answered in speech is ended in band rather than held
+        // and answered in a form the client did not ask for. The sibling
+        // `RecognizeUtterance` and `PutSession` answer a spoken request in the
+        // locale's own voice ([`crate::state::speech`]); the spoken leg of this
+        // event stream is its own.
+        if response_format(&content_type) == Some(ResponseFormat::Speech) {
+            return self.dependency_failed(format!(
+                "a {MEMBER_CONFIGURATION_EVENT} asking to be answered with {content_type} \
+                 asks for the audio response event of the stream, which this conversation \
+                 does not frame; configure it with {TEXT_CONTENT_TYPE}"
+            ));
         }
 
         let welcome = configuration.welcome_messages.unwrap_or_default();

@@ -394,7 +394,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &key,
             now,
             &model,
-            &input.text,
+            // This operation takes the utterance as TEXT, so what the turn was
+            // understood as is exactly what the request carried.
+            crate::state::code_hook::TurnInput::typed(&input.text),
             // "If the value is `text/plain;charset=utf-8`, Amazon Lex V2 returns
             // text in the response": this operation answers with text alone, so
             // that is the format the event reports the turn will be answered in.

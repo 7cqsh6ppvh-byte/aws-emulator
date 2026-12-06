@@ -108,6 +108,7 @@ use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, LocaleUnavailable};
 use crate::state::headers::{encode_list_member, encode_map_member, encode_struct_member};
+use crate::state::speech::{spoken_reply, synthesized, SpeechUnavailable, SpeechWithoutVoice};
 // `resolve_response_content_type` is `crate::state`'s, because the operations
 // that take a `responseContentType` must answer the same way for the same
 // value: it defaults an absent value, reports the content type to answer with,
@@ -151,18 +152,29 @@ fn invalid(message: impl Into<String>) -> PutSessionError {
     .into()
 }
 
-/// A `responseContentType` this operation does not answer with, lifted into the
-/// modelled variant its class calls for — the only part of the rule that is this
-/// operation's own, since the error enums are per-operation.
+/// A `responseContentType` this operation does not answer with: a value none of
+/// the ones the member accepts, lifted into this operation's own
+/// `ValidationException` — the only part of the rule that is this operation's
+/// own, since the error enums are per-operation.
 fn content_type_refused(refused: ResponseContentTypeRefused) -> PutSessionError {
-    let message = refused.message();
-    match refused {
-        ResponseContentTypeRefused::SpeechUnavailable(_) => {
-            PutSessionErrorModeled::DependencyFailedException(DependencyFailedException { message })
-                .into()
-        }
-        ResponseContentTypeRefused::NotAccepted(_) => invalid(message),
-    }
+    invalid(refused.message())
+}
+
+/// A spoken answer asked of a bot locale that was built with no voice to speak
+/// in: the caller's to fix, worded by [`SpeechWithoutVoice`] — the same refusal
+/// the sibling operations that take a `responseContentType` give.
+fn speech_without_voice(error: SpeechWithoutVoice) -> PutSessionError {
+    invalid(error.message())
+}
+
+/// The speech of the answer could not be synthesized by Amazon Polly: the
+/// modelled dependency failure, since the caller asked to be answered in speech
+/// and the service that speaks it did not produce one.
+fn speech_unavailable(error: SpeechUnavailable) -> PutSessionError {
+    PutSessionErrorModeled::DependencyFailedException(DependencyFailedException {
+        message: error.message(),
+    })
+    .into()
 }
 
 /// The bot alias and locale this session is addressed to hold no model this
@@ -285,8 +297,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         // The content type the response is reported with: "the same as the type
         // specified in the responseContentType field in the request" — so it
         // has to be one of the values that member accepts, and a value outside
@@ -313,6 +323,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         locale
             .check_session_state(&input.session_state)
             .map_err(seed_refused)?;
+
+        // Whether the answer is to be SPOKEN, and in which voice: the locale's
+        // own `voiceSettings`, which a spoken answer needs and a text one does
+        // not. Answered before the session is written, so a request that cannot
+        // be answered at all creates nothing.
+        let spoken = spoken_reply(&content_type, locale.voice.as_ref())
+            .map_err(speech_without_voice)?;
 
         // Refuse an attribute map this operation may not take before a session
         // is created for it: the session attributes it stores are bounded, and
@@ -376,6 +393,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // "If the requested content type was audio, … the audio version of the
+        // message to convey to the user": the messages the session was left
+        // with, spoken by Amazon Polly in the locale's own voice.
+        let audio_stream = match spoken.as_ref() {
+            Some(reply) => synthesized(ctx, reply, &stored_messages)
+                .await
+                .map_err(speech_unavailable)?,
+            None => Vec::new(),
+        };
+
         // The header payloads are the input's own `sessionState`, `messages` and
         // `requestAttributes` shapes, so each is written from that member of the
         // generated input schema, under the one encoding
@@ -403,10 +430,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session_state: Some(session_state),
             request_attributes,
             session_id: Some(stored_session_id),
-            // Audio is returned only "if the requested content type was audio",
-            // and an audio request is refused above, so a text session carries
-            // no audio stream.
-            audio_stream: Vec::new(),
+            // Audio is returned "if the requested content type was audio": the
+            // messages the session was left with, spoken in the locale's own
+            // voice by Amazon Polly ([`crate::state::speech`]). A text session
+            // synthesizes nothing, so its body is empty and the messages travel
+            // only in the `x-amz-lex-messages` header.
+            audio_stream,
         })
     }
 }

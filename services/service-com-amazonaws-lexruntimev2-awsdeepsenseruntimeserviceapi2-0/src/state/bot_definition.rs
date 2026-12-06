@@ -356,6 +356,8 @@ mod tests {
     fn locale() -> BotLocaleModel {
         BotLocaleModel {
             nlu_intent_confidence_threshold: 0.4,
+            // Nothing here is spoken, so the locale needs no voice.
+            voice: None,
             intents: vec![ModelIntent {
                 name: "OrderShake".to_string(),
                 // An intent authored from scratch, so it is based on no built-in

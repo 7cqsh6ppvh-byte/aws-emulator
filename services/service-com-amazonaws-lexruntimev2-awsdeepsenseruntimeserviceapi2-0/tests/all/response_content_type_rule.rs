@@ -10,8 +10,13 @@
 //! response"): the operations that take a `responseContentType` resolve it the
 //! same way for the same value — an absent value is the text value, an accepted
 //! text value is served and reported back as the response's `contentType`, an
-//! accepted audio value asks for synthesized speech this emulator has no
-//! dependency to produce, and any other value is none of the accepted ones.
+//! accepted audio value asks for synthesized speech, and any other value is none
+//! of the accepted ones.
+//!
+//! The locale this suite addresses was built with NO `voiceSettings`, so it has
+//! no voice to speak in and every accepted audio value is refused for that one
+//! reason, identically through both operations. A locale that HAS a voice serves
+//! those same values, which the crate's `speech_turn` suite drives end to end.
 //!
 //! What the suites beside this one assert is what each operation answers; what
 //! this one asserts is that they AGREE — the defaulting, the status, the modelled
@@ -38,14 +43,11 @@ const TEXT_REQUEST_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// `responseContentType` resolves to.
 const TEXT_CONTENT_TYPE: &str = "text/plain;charset=utf-8";
 
-/// How the refusal of a value that asks for speech is worded: the member, the
-/// value that arrived, and the value to ask for instead.
-fn response_content_type_is_speech(value: &str) -> String {
-    format!(
-        "responseContentType {value} requests synthesized speech, which this emulator cannot \
-         produce; ask for {TEXT_CONTENT_TYPE}"
-    )
-}
+/// How Amazon Lex V2 refuses a spoken answer from a locale with no voice to
+/// speak in: the whole sentence is fixed text, naming neither the locale nor the
+/// content type asked for.
+const SPEECH_WITHOUT_VOICE: &str =
+    "Invalid Request: Speech output is not supported without voice settings";
 
 /// What one `responseContentType` value is answered with, in the form both
 /// operations can be compared in.
@@ -67,13 +69,14 @@ fn reported(content_type: &str) -> Answer {
     Answer::Reported(content_type.to_string())
 }
 
-/// An accepted value that asks for speech: the modelled dependency failure at
-/// HTTP 424, since nothing here synthesizes it.
-fn speech(value: &str) -> Answer {
+/// An accepted value that asks for speech, from a locale built with no voice to
+/// speak in: the caller's to fix, so the modelled `ValidationException` at HTTP
+/// 400, with the one fixed sentence whatever audio value was asked for.
+fn speech(_value: &str) -> Answer {
     Answer::Refused {
-        status: 424,
-        shape: "DependencyFailedException".to_string(),
-        message: response_content_type_is_speech(value),
+        status: 400,
+        shape: "ValidationException".to_string(),
+        message: SPEECH_WITHOUT_VOICE.to_string(),
     }
 }
 

@@ -73,16 +73,21 @@ pub const INVOCATION_SOURCE_DIALOG_CODE_HOOK: &str = "DialogCodeHook";
 /// the fulfilment itself.
 pub const INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK: &str = "FulfillmentCodeHook";
 
-/// `inputMode` for a turn whose input is TEXT, which is every turn this emulator
-/// interprets: `RecognizeText` carries the utterance as text, and the sibling
-/// `RecognizeUtterance` serves only a text `requestContentType`.
+/// `inputMode` for a turn whose input is TEXT: `RecognizeText` carries the
+/// utterance as text, and so does the sibling `RecognizeUtterance` under a text
+/// `requestContentType`. A turn whose input was AUDIO reports
+/// [`crate::state::speech::INPUT_MODE_SPEECH`], and the operation that took the
+/// turn says which it was — "indicates whether the input mode to the operation
+/// was text, speech, or from a touch-tone keypad".
 pub const INPUT_MODE_TEXT: &str = "Text";
 
-/// The confidence a turn's one transcription carries: the input was TEXT, so
-/// what was heard is exactly what the caller typed and nothing was inferred from
-/// an acoustic signal. The modelled confidence of this service ranges "between
-/// 0.00 and 1.00" (`ConfidenceScore$score`), and a reading nothing could have
-/// misheard is at the top of it.
+/// The confidence a transcription of a TYPED turn carries: the input was text,
+/// so what was heard is exactly what the caller typed and nothing was inferred
+/// from an acoustic signal. The modelled confidence of this service ranges
+/// "between 0.00 and 1.00" (`ConfidenceScore$score`), and a reading nothing
+/// could have misheard is at the top of it. A SPOKEN turn carries the confidence
+/// of the reading the recogniser made instead
+/// ([`crate::state::speech::recognition::Heard`]).
 const FULL_CONFIDENCE: f64 = 1.0;
 
 /// `Delegate`: "the next action is determined by Amazon Lex V2"
@@ -299,6 +304,44 @@ impl CodeHookFailed {
     }
 }
 
+/// WHAT the input of a turn was, as the code-hook event reports it: the mode it
+/// arrived in, the words it was understood as and how certain that reading is.
+///
+/// Carried as one value rather than as three parameters, because the three are
+/// one answer: a typed turn is the text itself, certainly
+/// ([`Self::typed`]), and a spoken one is what the recogniser heard with the
+/// confidence of that reading ([`Self::heard`]).
+#[derive(Debug, Clone, Copy)]
+pub struct TurnInput<'a> {
+    /// `inputMode`: [`INPUT_MODE_TEXT`] or
+    /// [`crate::state::speech::INPUT_MODE_SPEECH`].
+    pub mode: &'a str,
+    /// `inputTranscript`: "the text used to process the request".
+    pub transcript: &'a str,
+    /// `transcriptions[].transcriptionConfidence`.
+    pub confidence: f64,
+}
+
+impl<'a> TurnInput<'a> {
+    /// A turn the caller TYPED: what was heard is exactly what was sent.
+    pub fn typed(text: &'a str) -> Self {
+        Self {
+            mode: INPUT_MODE_TEXT,
+            transcript: text,
+            confidence: FULL_CONFIDENCE,
+        }
+    }
+
+    /// A turn the caller SPOKE, as the recogniser heard it.
+    pub fn heard(transcript: &'a str, confidence: f64) -> Self {
+        Self {
+            mode: crate::state::speech::INPUT_MODE_SPEECH,
+            transcript,
+            confidence,
+        }
+    }
+}
+
 /// Run the code hooks the addressed alias and the matched intent ask for, and
 /// answer the turn as they left it.
 ///
@@ -319,7 +362,7 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
     key: &SessionKey,
     now: SystemTime,
     model: &BotLocaleModel,
-    transcript: &str,
+    input: TurnInput<'_>,
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
     turn: Turn,
@@ -331,7 +374,7 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         key,
         now,
         model,
-        transcript,
+        input,
         response_content_type,
         request_attributes,
         turn,
@@ -366,7 +409,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     key: &SessionKey,
     now: SystemTime,
     model: &BotLocaleModel,
-    transcript: &str,
+    input: TurnInput<'_>,
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
     turn: Turn,
@@ -417,7 +460,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             INVOCATION_SOURCE_DIALOG_CODE_HOOK,
             step_label,
             &turn,
-            transcript,
+            input,
             response_content_type,
             request_attributes,
         )
@@ -455,7 +498,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             // dialog: it is the fulfilment itself, so it carries no label.
             None,
             &turn,
-            transcript,
+            input,
             response_content_type,
             request_attributes,
         )
@@ -800,7 +843,7 @@ async fn invoke_code_hook(
     invocation_source: &str,
     invocation_label: Option<&str>,
     turn: &Turn,
-    transcript: &str,
+    input: TurnInput<'_>,
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
 ) -> Result<CodeHookReply, CodeHookFailed> {
@@ -809,7 +852,7 @@ async fn invoke_code_hook(
         invocation_source,
         invocation_label,
         turn,
-        transcript,
+        input,
         response_content_type,
         request_attributes,
     )?;
@@ -875,7 +918,7 @@ fn code_hook_event(
     invocation_source: &str,
     invocation_label: Option<&str>,
     turn: &Turn,
-    transcript: &str,
+    input: TurnInput<'_>,
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
 ) -> Result<Value, CodeHookFailed> {
@@ -883,14 +926,18 @@ fn code_hook_event(
     let mut event = json!({
         "messageVersion": MESSAGE_VERSION,
         "invocationSource": invocation_source,
-        "inputMode": INPUT_MODE_TEXT,
+        // "Indicates whether the input mode to the operation was text, speech,
+        // or from a touch-tone keypad": the mode the turn's own input arrived
+        // in, which is a property of the request and not of the answer asked
+        // for — a spoken turn answered in text is still `Speech`.
+        "inputMode": input.mode,
         // The content type the turn will be answered in, in the canonical
         // media-type spelling ([`super::canonical_media_type`]): a function
         // comparing it to the published literal reads that literal, whichever
         // spelling of the same value the request happened to ask for.
         "responseContentType": super::canonical_media_type(response_content_type),
         "sessionId": turn.session_id,
-        "inputTranscript": transcript,
+        "inputTranscript": input.transcript,
         // The bot object: the alias the turn was ADDRESSED to and the version
         // that alias points at, which is how a function tells which deployment
         // of the bot it is serving.
@@ -907,13 +954,14 @@ fn code_hook_event(
         "requestAttributes": request_attributes.cloned().unwrap_or_default(),
         // What the input was HEARD as, which a function ranks or audits: a turn
         // whose input is text was heard as exactly what was typed, so there is
-        // one transcription, it is certain, and the slots it was interpreted as
-        // are the ones the turn resolved from it. A turn of this emulator has
-        // only that one reading of its input — nothing here transcribes speech —
-        // so the list never holds an alternative.
+        // one transcription and it is certain, and a turn whose input was speech
+        // carries the reading the recogniser made with the confidence of that
+        // reading. The slots of a transcription are the ones the turn resolved
+        // from it, and one reading of one input is one transcription, so the
+        // list holds no alternative.
         "transcriptions": [{
-            "transcription": transcript,
-            "transcriptionConfidence": FULL_CONFIDENCE,
+            "transcription": input.transcript,
+            "transcriptionConfidence": input.confidence,
             "resolvedSlots": resolved_slots(&session_state),
         }],
     });
@@ -1374,6 +1422,9 @@ mod tests {
         for (case, authored, taken, expected_pass, expected_label) in rows {
             let model = BotLocaleModel {
                 nlu_intent_confidence_threshold: 0.4,
+                // The step a pass is taken at is no business of the locale's
+                // voice, so the fixture needs none.
+                voice: None,
                 intents: vec![authored.clone()],
             };
             let step = dialog_step(&model, &authored, &taken);

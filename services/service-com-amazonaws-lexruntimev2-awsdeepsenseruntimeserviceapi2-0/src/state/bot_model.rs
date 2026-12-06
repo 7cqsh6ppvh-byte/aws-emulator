@@ -104,8 +104,29 @@ pub struct BotLocaleModel {
     /// confidence threshold for inserting the `AMAZON.FallbackIntent`", so an
     /// utterance whose best-matching intent scores below it is the fallback.
     pub nlu_intent_confidence_threshold: f64,
+    /// The locale's own `voiceSettings`: "the Amazon Polly voice Amazon Lex uses
+    /// for voice interaction with the user" (`DescribeBotLocale$voiceSettings`),
+    /// or `None` for a locale that was built with none — a locale that speaks to
+    /// nobody, since there is no voice to speak in
+    /// ([`crate::state::speech`]).
+    pub voice: Option<LocaleVoice>,
     /// The intents the locale declares, in the order it acquired them.
     pub intents: Vec<ModelIntent>,
+}
+
+/// The Amazon Polly voice one built locale speaks in: the `voiceSettings` the
+/// control plane holds for it, as the synthesis asks Amazon Polly for it.
+#[derive(Debug, Clone)]
+pub struct LocaleVoice {
+    /// `voiceSettings.voiceId`, "the identifier of the Amazon Polly voice to
+    /// use" — required of the shape, so a locale that has voice settings names
+    /// one.
+    pub voice_id: String,
+    /// `voiceSettings.engine`, "the type of Amazon Polly voice that Amazon Lex
+    /// should use", or `None` where the locale names none: "if you do not
+    /// specify a value, the default is `standard`", which is Amazon Polly's own
+    /// default for the member, so the synthesis names none either.
+    pub engine: Option<String>,
 }
 
 impl BotLocaleModel {
@@ -788,10 +809,21 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
     let mut control_plane = control_plane.lock();
 
     let bot_version = servable_version(&mut control_plane, bot_id, bot_alias_id, locale_id)?;
-    let nlu_intent_confidence_threshold = control_plane
-        .settled_bot_locale(bot_id, &bot_version, locale_id)
-        .ok_or(LocaleUnavailable::LocaleNotServable)?
-        .nlu_intent_confidence_threshold;
+    // What the locale itself was built with: its confidence threshold, and the
+    // voice it speaks in — a locale with no `voiceSettings` has no voice, which
+    // is what a request for a spoken answer is answered against
+    // ([`crate::state::speech`]). Both are copied out before anything else is
+    // read, so the settling read's borrow ends here.
+    let (nlu_intent_confidence_threshold, voice) = {
+        let built = control_plane
+            .settled_bot_locale(bot_id, &bot_version, locale_id)
+            .ok_or(LocaleUnavailable::LocaleNotServable)?;
+        let voice = built.voice_settings.as_ref().map(|settings| LocaleVoice {
+            voice_id: settings.voice_id.clone(),
+            engine: settings.engine.clone(),
+        });
+        (built.nlu_intent_confidence_threshold, voice)
+    };
 
     // The locale's intents, in the order it acquired them, so what a turn
     // reports does not depend on how the store happens to hold its records.
@@ -938,6 +970,7 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
 
     Ok(BotLocaleModel {
         nlu_intent_confidence_threshold,
+        voice,
         intents,
     })
 }

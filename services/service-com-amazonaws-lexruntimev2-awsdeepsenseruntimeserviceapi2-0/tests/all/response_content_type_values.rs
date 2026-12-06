@@ -12,6 +12,11 @@
 //! modelled `ValidationException` (HTTP 400) rather than served as text and
 //! echoed back as the response's `contentType`.
 //!
+//! The locale these rows address was built with no `voiceSettings`, so it has no
+//! voice to speak in and an accepted AUDIO value is refused for that reason, with
+//! the sentence Amazon Lex V2 words it with; a locale that has a voice serves
+//! those same values, which the crate's `speech_turn` suite drives end to end.
+//!
 //! The table below spans that class — the listed text spellings, every listed
 //! audio format, media types of other types and subtypes, the listed media type
 //! with a charset it does not list, a value that is no media type at all — and
@@ -39,28 +44,31 @@ enum Owed {
     /// the response's `contentType` ("the same as the type specified in the
     /// responseContentType field in the request").
     Text,
-    /// One of the accepted audio values: a value the operation takes, answered
-    /// with the modelled dependency failure because nothing here synthesizes
-    /// speech.
+    /// One of the accepted audio values: a value the operation takes, asked of a
+    /// locale with no voice to speak in, so it is refused with the sentence
+    /// Amazon Lex V2 words that misconfiguration with.
     Speech,
     /// None of the accepted values: the modelled `ValidationException`.
     Unaccepted,
 }
 
+/// How Amazon Lex V2 refuses a spoken answer from a locale with no voice to
+/// speak in: the whole sentence is fixed text.
+const SPEECH_WITHOUT_VOICE: &str =
+    "Invalid Request: Speech output is not supported without voice settings";
+
 impl Owed {
     fn status(self) -> u16 {
         match self {
             Owed::Text => 200,
-            Owed::Speech => 424,
-            Owed::Unaccepted => 400,
+            Owed::Speech | Owed::Unaccepted => 400,
         }
     }
 
     fn error_shape(self) -> Option<&'static str> {
         match self {
             Owed::Text => None,
-            Owed::Speech => Some("DependencyFailedException"),
-            Owed::Unaccepted => Some("ValidationException"),
+            Owed::Speech | Owed::Unaccepted => Some("ValidationException"),
         }
     }
 }
@@ -204,14 +212,16 @@ fn check(case: &str, value: &str, owed: Owed, reply: &crate::harness::Reply) {
                 "case {case:?} ({value:?}): expected the modelled {shape}, got {:?}",
                 reply.json()
             );
-            if owed == Owed::Unaccepted {
-                assert_eq!(
-                    reply.error_message(),
-                    response_content_type_not_accepted(value),
-                    "case {case:?}: the refusal names the member, the values it accepts and \
-                     the one that arrived"
-                );
-            }
+            let sentence = match owed {
+                Owed::Speech => SPEECH_WITHOUT_VOICE.to_string(),
+                _ => response_content_type_not_accepted(value),
+            };
+            assert_eq!(
+                reply.error_message(),
+                sentence,
+                "case {case:?}: expected the sentence {sentence:?}, got {:?}",
+                reply.error_message()
+            );
         }
     }
 }

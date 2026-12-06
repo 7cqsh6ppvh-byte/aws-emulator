@@ -879,9 +879,9 @@ async fn the_text_of_a_turn_is_bounded_by_the_model() {
     assert_eq!(reply.error_type(), "ValidationException");
 }
 
-/// A `responseContentType` asking for speech is answered with the modelled
-/// dependency failure: this emulator has no speech synthesis, and an invented
-/// audio stream would be worse than saying so. Every text form is served.
+/// A `responseContentType` asking for speech from a locale built with no
+/// `voiceSettings` is refused with the modelled `ValidationException`: there is
+/// no voice to speak the answer in. Every text form is served.
 #[tokio::test]
 async fn an_audio_response_content_type_is_refused() {
     let emulator = Emulator::new();
@@ -894,10 +894,10 @@ async fn an_audio_response_content_type_is_refused() {
         ("no content type asked for", None, 200),
         ("text", Some("text/plain;charset=utf-8"), 200),
         ("text, spelled with a space", Some("text/plain; charset=utf-8"), 200),
-        ("mpeg audio", Some("audio/mpeg"), 424),
-        ("ogg audio", Some("audio/ogg"), 424),
-        ("pcm audio", Some("audio/pcm"), 424),
-        ("audio, upper case", Some("AUDIO/PCM"), 424),
+        ("mpeg audio", Some("audio/mpeg"), 400),
+        ("ogg audio", Some("audio/ogg"), 400),
+        ("pcm audio", Some("audio/pcm"), 400),
+        ("audio, upper case", Some("AUDIO/PCM"), 400),
     ];
 
     for (name, content_type, expected) in rows {
@@ -923,9 +923,9 @@ async fn an_audio_response_content_type_is_refused() {
                 "case {name:?}: the response reports the content type asked for",
             ),
             _ => assert_eq!(
-                reply.error_type(),
-                "DependencyFailedException",
-                "case {name:?}: speech synthesis is the missing dependency",
+                reply.error_message(),
+                "Invalid Request: Speech output is not supported without voice settings",
+                "case {name:?}: a locale with no voice cannot speak the answer",
             ),
         }
     }

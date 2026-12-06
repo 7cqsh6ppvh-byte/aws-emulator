@@ -26,6 +26,18 @@ aws-sdk-lambda = { version = "1", default-features = false }
 # reading a turn reports rather than inventing one. Only the generated client is
 # needed — the emulator supplies the transport.
 aws-sdk-comprehend = { version = "1", default-features = false }
+# The AWS SDK for Amazon Polly, driven over the same in-process callback: "Amazon
+# Lex V2 uses Amazon Polly to generate the speech using the configuration that you
+# specified in the responseContentType parameter"
+# (`RecognizeUtteranceRequest$responseContentType`), so `state::speech` asks that
+# service for the audio an audio response carries rather than inventing it. Only the
+# generated client is needed — the emulator supplies the transport.
+aws-sdk-polly = { version = "1", default-features = false }
+# Amazon Polly's own source-filter acoustic model (its `synthesize_speech` renderer),
+# which `state::speech::recognition` speaks the readings a built bot locale can hear
+# through to compare them with the audio of a request: one description of how a
+# phoneme sounds serves both ends of a spoken turn rather than a second copy here.
+service-com-amazonaws-polly-parrot-v1 = { path = "../service-com-amazonaws-polly-parrot-v1" }
 # chrono: the normalized form a built-in slot type resolves what the user said
 # into — `AMAZON.Time` "converts words that represent times into time values", so
 # `state::built_in_slot_types` reads a time with this crate's own parser rather

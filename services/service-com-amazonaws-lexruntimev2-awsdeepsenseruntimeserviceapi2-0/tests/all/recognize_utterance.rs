@@ -24,9 +24,10 @@
 //!    both directions.
 //! 3. What the turn persisted is what `GetSession` reports afterwards.
 //! 4. Input this emulator cannot process is answered with the modelled error and
-//!    changes nothing: speech with `DependencyFailedException` (424, no
-//!    transcription or synthesis here), and a malformed request with
-//!    `ValidationException` (400).
+//!    changes nothing: a malformed request, and a spoken answer asked of a
+//!    locale with no voice, with `ValidationException` (400). The audio input
+//!    the member lists takes a turn of its own, in the crate's `speech_turn`
+//!    suite.
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -581,13 +582,14 @@ async fn input_that_cannot_be_processed_is_refused_and_changes_nothing() {
     // (case, requestContentType, Response-Content-Type, body, extra headers,
     //  expected status, expected error shape)
     //
-    // The rows span the classes `requestContentType` divides input into (every
-    // audio prefix the model lists, the text one, and a value outside all of
-    // them), the speech values of `responseContentType`, an input stream that is
-    // not the text it claims to be, one a character past the longest utterance a
-    // turn interprets, and each structured header carrying something that is not
-    // the documented encoding.
-    let rows: [Refusal; 12] = [
+    // The rows span a `requestContentType` outside every prefix the member
+    // lists, a spoken answer asked of a locale with no voice to speak it in, an
+    // input stream that is not the text it claims to be, one a character past
+    // the longest utterance a turn interprets, and each structured header
+    // carrying something that is not the documented encoding. The audio
+    // `requestContentType`s the member DOES list take a turn of their own, which
+    // the crate's `speech_turn` and `request_content_type` suites drive.
+    let rows: [Refusal; 8] = [
         (
             "an input stream one character past the longest utterance",
             TEXT_REQUEST_CONTENT_TYPE,
@@ -598,60 +600,22 @@ async fn input_that_cannot_be_processed_is_refused_and_changes_nothing() {
             "ValidationException",
         ),
         (
-            "PCM audio input",
-            "audio/l16; rate=16000; channels=1",
-            None,
-            b"\x00\x01\x02\x03",
-            vec![],
-            424,
-            "DependencyFailedException",
-        ),
-        (
-            "the x-l16 spelling of PCM",
-            "audio/x-l16; sample-rate=16000; channel-count=1",
-            None,
-            b"\x00\x01",
-            vec![],
-            424,
-            "DependencyFailedException",
-        ),
-        (
-            "lpcm audio input",
-            "audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1; \
-             is-big-endian=false",
-            None,
-            b"\x00\x01",
-            vec![],
-            424,
-            "DependencyFailedException",
-        ),
-        (
-            "Opus audio input",
-            "audio/x-cbr-opus-with-preamble;preamble-size=0;bit-rate=256000;\
-             frame-size-milliseconds=4",
-            None,
-            b"\x00\x01",
-            vec![],
-            424,
-            "DependencyFailedException",
-        ),
-        (
-            "a text turn asking for a spoken answer",
+            "a text turn asking for a spoken answer from a locale with no voice",
             TEXT_REQUEST_CONTENT_TYPE,
             Some("audio/mpeg"),
             b"hello",
             vec![],
-            424,
-            "DependencyFailedException",
+            400,
+            "ValidationException",
         ),
         (
-            "a text turn asking for pcm speech",
+            "the same, asking for pcm speech",
             TEXT_REQUEST_CONTENT_TYPE,
             Some("audio/pcm"),
             b"hello",
             vec![],
-            424,
-            "DependencyFailedException",
+            400,
+            "ValidationException",
         ),
         (
             "a content type no prefix of the model matches",

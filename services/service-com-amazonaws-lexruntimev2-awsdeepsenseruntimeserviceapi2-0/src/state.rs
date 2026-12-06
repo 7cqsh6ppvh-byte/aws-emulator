@@ -16,7 +16,9 @@
 //! [`bot_definition`], what that bot says about a dialog state a caller seeds,
 //! [`code_hook`], the Lambda function the addressed alias runs for a turn,
 //! [`sentiment`], the reading Amazon Comprehend makes of an utterance when that
-//! alias asks for one, [`built_in_utterances`], the utterances Amazon Lex itself
+//! alias asks for one, [`speech`], the two ends of a SPOKEN turn — what the audio
+//! of a request is heard as, and the speech an audio `responseContentType` is
+//! answered with — [`built_in_utterances`], the utterances Amazon Lex itself
 //! supplies for an intent built on one of its built-in intents, and [`nlu`], the
 //! interpretation and dialog of one turn.
 
@@ -29,6 +31,7 @@ pub mod conversation_log;
 pub mod headers;
 pub mod nlu;
 pub mod sentiment;
+pub mod speech;
 
 use crate::ops::types::{
     ActiveContext, Intent, Interpretation, Message, SentimentResponse, SessionState,
@@ -63,26 +66,9 @@ pub const TEXT_CONTENT_TYPE: &str = "text/plain;charset=utf-8";
 /// value begins with `audio/`, Amazon Lex V2 returns speech in the response".
 ///
 /// It is NOT the request-side rule: what a request may declare is the closed
-/// list in [`AUDIO_REQUEST_PREFIXES`].
+/// list [`speech::recognition::audio_request_prefixes`] reads off the one
+/// enumeration of it.
 pub const AUDIO_PREFIX: &str = "audio/";
-
-/// The audio encodings a REQUEST may declare, as the prefixes a value is
-/// matched by.
-///
-/// `RecognizeUtteranceRequest$requestContentType` enumerates what the service
-/// accepts — "the header must start with one of the following prefixes" — and
-/// the audio entries are the three PCM spellings (`audio/l16; rate=16000;
-/// channels=1`, `audio/x-l16; sample-rate=16000; channel-count=1`,
-/// `audio/lpcm; sample-rate=8000; sample-size-bits=16; channel-count=1;
-/// is-big-endian=false`) and the Opus one
-/// (`audio/x-cbr-opus-with-preamble;preamble-size=0;bit-rate=256000;frame-size-milliseconds=4`).
-/// A request declaring anything else declares no format this service reads.
-pub const AUDIO_REQUEST_PREFIXES: [&str; 4] = [
-    "audio/l16",
-    "audio/x-l16",
-    "audio/lpcm",
-    "audio/x-cbr-opus-with-preamble",
-];
 
 /// The one audio encoding a streamed audio chunk may declare: "the encoding
 /// used for the audio chunk … the value of the field should be: `audio/lpcm;
@@ -207,38 +193,23 @@ fn unaccepted_response_content_type(response_content_type: &str) -> String {
     )
 }
 
-/// Why a `responseContentType` is refused instead of reported back, and the one
-/// sentence that refusal is worded with.
+/// A `responseContentType` that is none of the values the member accepts, so it
+/// asks for an answer the operation does not serve: the caller's to fix.
 ///
 /// The refusal is carried as data rather than as an error, because the error
 /// enums are per-operation: the value arrives through more than one operation,
-/// each of which lifts the sentence into its own modelled variant — the
-/// dependency failure for speech, the validation failure for a value the member
-/// does not take.
+/// each of which lifts the sentence into its own modelled `ValidationException`.
 #[derive(Debug, Clone)]
-pub enum ResponseContentTypeRefused {
-    /// The value asks for synthesized speech, which Amazon Lex V2 reaches Amazon
-    /// Polly for — a dependency this emulator does not have, and an empty or
-    /// invented audio stream would be a worse answer than saying so.
-    SpeechUnavailable(String),
-    /// The value is none of the ones the member accepts, so it asks for an
-    /// answer the operation does not serve: the caller's to fix.
-    NotAccepted(String),
+pub struct ResponseContentTypeRefused {
+    /// The value that arrived, the sentence's only variable part.
+    response_content_type: String,
 }
 
 impl ResponseContentTypeRefused {
-    /// What to tell the caller: the member, the value that arrived and what to
-    /// ask for instead.
+    /// What to tell the caller: the member, the values it takes and the one that
+    /// arrived.
     pub fn message(&self) -> String {
-        match self {
-            Self::SpeechUnavailable(response_content_type) => format!(
-                "responseContentType {response_content_type} requests synthesized speech, which \
-                 this emulator cannot produce; ask for {TEXT_CONTENT_TYPE}"
-            ),
-            Self::NotAccepted(response_content_type) => {
-                unaccepted_response_content_type(response_content_type)
-            }
-        }
+        unaccepted_response_content_type(&self.response_content_type)
     }
 }
 
@@ -251,8 +222,11 @@ impl ResponseContentTypeRefused {
 /// absent value is the one accepted value that is not speech
 /// ([`TEXT_CONTENT_TYPE`], since "if the value is `text/plain;charset=utf-8`,
 /// Amazon Lex V2 returns text in the response"); and a value the member does not
-/// accept, or one that asks for speech, is refused with the sentence
-/// [`ResponseContentTypeRefused`] words.
+/// accept is refused with the sentence [`ResponseContentTypeRefused`] words.
+///
+/// What the value asks the response to CARRY — text, or the speech
+/// [`speech`] synthesizes — is [`response_format`]'s answer, read off the same
+/// value by the operation that serves it.
 ///
 /// Held here rather than in any one operation, for the same reason
 /// [`response_format`] is: the operations that take a `responseContentType` must
@@ -264,11 +238,10 @@ pub fn resolve_response_content_type(
 ) -> Result<String, ResponseContentTypeRefused> {
     let content_type = response_content_type.unwrap_or_else(|| TEXT_CONTENT_TYPE.to_string());
     match response_format(&content_type) {
-        Some(ResponseFormat::Text) => Ok(content_type),
-        Some(ResponseFormat::Speech) => {
-            Err(ResponseContentTypeRefused::SpeechUnavailable(content_type))
-        }
-        None => Err(ResponseContentTypeRefused::NotAccepted(content_type)),
+        Some(_) => Ok(content_type),
+        None => Err(ResponseContentTypeRefused {
+            response_content_type: content_type,
+        }),
     }
 }
 

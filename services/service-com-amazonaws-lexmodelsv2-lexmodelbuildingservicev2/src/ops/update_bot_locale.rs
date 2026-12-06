@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateBotLocale
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateBotLocale`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateBotLocale::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -144,7 +135,6 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -218,18 +208,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateBotLocale` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateBotLocaleErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateBotLocale"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateBotLocaleErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+        // The instant the update is stamped with, which is the locale's new
+        // `lastUpdatedDateTime`.
+        let now = ::std::time::SystemTime::now();
+
+        // A locale is updated where it is defined: the triple in the URI has to
+        // name one. This operation models no not-found error, so a parent that
+        // does not resolve is the modelled precondition failure — the same answer
+        // the sibling updates of this service give.
+        let Some(locale) =
+            store.settled_bot_locale_mut(&input.bot_id, &input.bot_version, &input.locale_id)
+        else {
+            return Err(UpdateBotLocaleErrorModeled::PreconditionFailedException(
+                PreconditionFailedException {
+                    // The sentence this service states when a parent the request
+                    // names does not resolve, whatever the parent and whatever
+                    // identified it.
+                    message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // Every member of the request is the NEW value of that member, so the
+        // stored settings are REPLACED rather than patched: a setting the request
+        // leaves out the updated locale no longer carries — which is what the one
+        // member the model gives an omission rule of its own
+        // (`speakerDiarizationSettings`: "if you omit this field, Amazon Lex keeps
+        // the setting currently stored on the bot locale") would not need saying
+        // otherwise. The identity of the locale — the triple it lives in, its name
+        // and when it was created — is not the request's to change, and neither is
+        // what its last BUILD left: "the current status of the locale" is a
+        // property of its builds, and nothing of an update asks for one.
+        locale.description = input.description;
+        locale.nlu_intent_confidence_threshold = input.nlu_intent_confidence_threshold;
+        locale.voice_settings = input.voice_settings;
+        locale.unified_speech_settings = input.unified_speech_settings;
+        locale.audio_filler_settings = input.audio_filler_settings;
+        locale.speech_recognition_settings = input.speech_recognition_settings;
+        locale.generative_ai_settings = input.generative_ai_settings;
+        // The sensitivity a request names none for is the documented standard
+        // level, the same one a create settles on, so a read of the locale reports
+        // a level either way.
+        locale.speech_detection_sensitivity = Some(
+            input
+                .speech_detection_sensitivity
+                .unwrap_or_else(|| crate::state::DEFAULT_SPEECH_DETECTION_SENSITIVITY.to_string()),
+        );
+        // The one member whose omission the model gives a rule of its own: "if you
+        // omit this field, Amazon Lex keeps the setting currently stored on the bot
+        // locale. To turn speaker diarization off, set enabled to false
+        // explicitly."
+        if let Some(speaker_diarization_settings) = input.speaker_diarization_settings {
+            locale.speaker_diarization_settings = Some(speaker_diarization_settings);
+        }
+        locale.last_updated_date_time = now;
+
+        // The response is read back off the record that was just written, so what
+        // this call reports is what a later `DescribeBotLocale` reports.
+        Ok(UpdateBotLocaleOutput {
+            bot_id: Some(locale.bot_id.clone()),
+            bot_version: Some(locale.bot_version.clone()),
+            locale_id: Some(locale.locale_id.clone()),
+            locale_name: Some(locale.locale_name.clone()),
+            description: locale.description.clone(),
+            nlu_intent_confidence_threshold: Some(locale.nlu_intent_confidence_threshold),
+            voice_settings: locale.voice_settings.clone(),
+            unified_speech_settings: locale.unified_speech_settings.clone(),
+            audio_filler_settings: locale.audio_filler_settings.clone(),
+            speech_recognition_settings: locale.speech_recognition_settings.clone(),
+            bot_locale_status: Some(locale.bot_locale_status.clone()),
+            // "If the botLocaleStatus is Failed, the failureReasons field lists
+            // the errors that occurred while building the bot": the reasons the
+            // locale's last settled build recorded, and none for one whose build
+            // succeeded.
+            failure_reasons: locale.wire_failure_reasons(),
+            // Recommended actions resolve an error in `failureReasons`; this
+            // service recommends none for the build failures it records.
+            recommended_actions: None,
+            creation_date_time: Some(crate::state::to_date_time(locale.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                locale.last_updated_date_time,
+            )),
+            generative_ai_settings: locale.generative_ai_settings.clone(),
+            speech_detection_sensitivity: locale.speech_detection_sensitivity.clone(),
+            speaker_diarization_settings: locale.speaker_diarization_settings.clone(),
+        })
     }
 }
