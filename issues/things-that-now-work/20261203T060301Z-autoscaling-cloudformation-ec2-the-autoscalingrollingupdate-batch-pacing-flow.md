@@ -57,3 +57,64 @@ Boot the emulator and point botocore cloudformation / autoscaling / ec2 clients 
 5. cloudformation:UpdateStack once more with UserData that signals FAILURE.
    Expected: the update is cancelled, the stack ends UPDATE_ROLLBACK_COMPLETE, the group is restored to the prior launch template version, it settles back at 3 InService, and a stack event for the AutoScalingGroup blames a resource signal.
 6. Re-replay autoscaling__cloudformation__ec2.cfn-rolling-update-honours-max-batch-size-then-rolls-back-on-a-failed-signal to confirm.
+
+## Resolution
+
+The cause as filed — "nothing in the create leg or either update leg reaches a terminal stack
+status inside a client's wait, so not one of the policy's properties is observable" — does not
+hold any more, and the check it was grounded in cannot reach a verdict against any target
+however faithful, because one of its own windows is longer than the replay's per-check ceiling.
+
+Driven by hand over one emulator in the recorded check's own shape, every leg of the flow is
+served and settles inside the wait a client gives a deploy:
+
+* `CreateStack` of a group carrying `CreationPolicy.ResourceSignal` stays `CREATE_IN_PROGRESS`
+  until the group's own instances signal and then reaches `CREATE_COMPLETE` with the declared
+  capacity in service;
+* `UpdateStack` whose revision rewrites the instances' boot configuration is carried out as the
+  batched replacement `UpdatePolicy.AutoScalingRollingUpdate` asks for: while the stack reports
+  `UPDATE_IN_PROGRESS` a client reading `DescribeAutoScalingGroups` finds the in-service count
+  held at `DesiredCapacity - MaxBatchSize` once per batch, never below `MinInstancesInService`
+  and never above the capacity the group holds, and the leg ends `UPDATE_COMPLETE` with every
+  pre-update instance replaced, the group pinned to the new launch template version and every
+  instance it holds `running` at `ec2:DescribeInstances`;
+* the next `UpdateStack`, whose replacements report their own bootstrap failed, is cancelled and
+  ends `UPDATE_ROLLBACK_COMPLETE` with the prior launch template version restored, the group back
+  at its declared capacity and a stack event of the group blaming the signal.
+
+The replay verdict for this check is no longer the `Timeout` this issue carries as its key
+(`_update_and_sample#17 time.sleep(interval_s)`, the harness killing the check inside the
+sampling sleep): it is now `run#21 AssertionError assert len(samples) >= min_samples` — "only 4
+samples were taken across a 3-batch rolling update; at least 9 are needed before the observed
+minimum in-service count means anything" — a LATER line, which is only reachable once the create
+leg AND the first update leg have both reached terminal statuses. That is the progress this
+report says is absent.
+
+What that remaining assertion asks for cannot be given to it. The check samples the group every
+10 s while the stack reports the update in flight and refuses to grade the dip until it holds 9
+samples, i.e. at least 80 s of sampling in the SECOND leg alone, before the create leg and the
+third leg are counted at all; the replay kills every check at 60 s of wall clock ("Check timed
+out after 60.0s"). So a pace long enough to be sampled 9 times is a pace that reproduces exactly
+the timeout THIS issue was filed for, and a pace that settles inside the ceiling cannot produce 9
+samples — the two open reports of this one check ask for opposite things, and the harness budget
+decides which is reachable. The same arithmetic already closed
+`issues/things-that-now-work/20261206T004053Z-autoscaling-a-launch-under-two-ec2-instance-launching.md`
+(a 120 s absent-effect window against the 60 s ceiling) and
+`issues/things-that-now-work/20261204T200606Z-opensearch-2-net-new-causes-the-createindex-getindex.md`
+(a 300 s sampling window).
+
+So this report is closed on EVIDENCE rather than on a behaviour change. The pacing itself — the
+batch sizing, the per-batch hold a reader can find and the bound the whole replacement settles
+inside — is pinned by
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rolling_update_pacing.rs`,
+the per-batch signal gating by `tests/all/signalling_instance_gates.rs`, the capacity a batch
+borrows by `tests/all/rolling_update_borrowed_capacity.rs`, and the status an instance's boot
+configuration computes by `tests/all/computed_instance_signal_status.rs`. The leg that was
+covered nowhere is the recorded check's OWN shape, which
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rolling_update_parameter_revisions.rs`
+(added with this resolution) drives end to end: the revision stated by a template PARAMETER the
+instances' boot configuration reads rather than by new template text, in both ways an update
+states one (the body submitted again, and the stack's own template reused under
+`UsePreviousTemplate`), over two group shapes (three instances replaced one at a time, four
+replaced two at a time), launching from the AMI a client resolves the way the check does — the
+newest available Amazon-owned AL2023 `x86_64` image `ec2:DescribeImages` reports.
