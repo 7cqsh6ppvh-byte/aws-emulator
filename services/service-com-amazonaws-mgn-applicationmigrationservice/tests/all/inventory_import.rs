@@ -21,6 +21,10 @@
 //! deserialize → handle → serialize path a client drives, and the object store is MOUNTED
 //! beside this service on one engine — what the assembled emulator does — so what an import
 //! places is grounded in what Amazon S3 served rather than in anything this suite seeded.
+//!
+//! The `Imports` harness this suite defines is the ONE harness of this target that mounts the
+//! object store beside this service; `import_runs_without_onboarding.rs` drives the same flow
+//! through it on a store nothing has onboarded.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,7 +42,7 @@ use crate::application_lifecycle::{error_code, withdraw_initialization, EMULATOR
 const REGION: &str = "us-west-2";
 
 /// The bucket the inventory sheets are staged in.
-const BUCKET: &str = "migration-inventory";
+pub(crate) const BUCKET: &str = "migration-inventory";
 
 /// The key the one-sheet cases stage their sheet under. `.csv`, as the modelled `S3Key`
 /// pattern (`^[^\x00]{1,1020}\.csv$`) requires of an import source.
@@ -53,10 +57,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The `ImportStatus` values of an import that has not settled yet, from the model's
 /// `ImportStatus` (`PENDING`, `STARTED`, `FAILED`, `SUCCEEDED`).
-const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
+pub(crate) const RUNNING_STATUSES: &[&str] = &["PENDING", "STARTED"];
 
 /// One emulator with this service AND the object store mounted on one engine.
-struct Imports {
+pub(crate) struct Imports {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
@@ -76,7 +80,7 @@ impl Imports {
     /// A FRESHLY started emulator whose object store holds [`BUCKET`] and on which nothing
     /// has been called: no `InitializeService`, so what it answers is what a client's first
     /// call to it is answered with.
-    async fn fresh() -> Self {
+    pub(crate) async fn fresh() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -97,7 +101,7 @@ impl Imports {
     }
 
     /// `POST /<operation>` against this service, answering the status and parsed body.
-    async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
         let host = format!("mgn.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method("POST")
@@ -148,7 +152,7 @@ impl Imports {
     }
 
     /// `PutObject` of an inventory sheet, through the object store's own front door.
-    async fn stage(&self, key: &str, sheet: &str) {
+    pub(crate) async fn stage(&self, key: &str, sheet: &str) {
         let status = self
             .s3("PUT", &format!("/{BUCKET}/{key}"), sheet.as_bytes())
             .await;
@@ -159,7 +163,7 @@ impl Imports {
     }
 
     /// `StartImport` of the object at `key`, with `extra` merged into the request.
-    async fn start(&self, key: &str, extra: Value) -> (u16, Value) {
+    pub(crate) async fn start(&self, key: &str, extra: Value) -> (u16, Value) {
         let mut body = json!({"s3BucketSource": {"s3Bucket": BUCKET, "s3Key": key}});
         if let Some(members) = extra.as_object() {
             for (name, value) in members {
@@ -170,7 +174,7 @@ impl Imports {
     }
 
     /// `StartImport`, asserting the modelled success status and answering the task.
-    async fn started(&self, case: &str, key: &str, extra: Value) -> Value {
+    pub(crate) async fn started(&self, case: &str, key: &str, extra: Value) -> Value {
         let (status, body) = self.start(key, extra).await;
         assert_eq!(
             status, 202,
@@ -180,7 +184,7 @@ impl Imports {
     }
 
     /// `ListImports` with `request`, asserting 200.
-    async fn list_imports(&self, request: &Value) -> Value {
+    pub(crate) async fn list_imports(&self, request: &Value) -> Value {
         let (status, body) = self.call("ListImports", request).await;
         assert_eq!(
             status, 200,
@@ -190,7 +194,7 @@ impl Imports {
     }
 
     /// `ListImportErrors` for `import_id`, asserting 200.
-    async fn list_import_errors(&self, import_id: &str) -> Value {
+    pub(crate) async fn list_import_errors(&self, import_id: &str) -> Value {
         let (status, body) = self
             .call("ListImportErrors", &json!({"importID": import_id}))
             .await;
@@ -219,7 +223,7 @@ impl Imports {
 
     /// The import `import_id` names once it has SETTLED: looked at again until its status is
     /// no longer a running one, or a generous deadline passes.
-    async fn settled(&self, case: &str, import_id: &str) -> Value {
+    pub(crate) async fn settled(&self, case: &str, import_id: &str) -> Value {
         let deadline = Instant::now() + SETTLE_DEADLINE;
         loop {
             let task = self.import(import_id).await;
@@ -236,7 +240,7 @@ impl Imports {
     }
 
     /// Every wave of the account, as `ListWaves` reports them.
-    async fn waves(&self) -> Vec<Value> {
+    pub(crate) async fn waves(&self) -> Vec<Value> {
         let (status, body) = self.call("ListWaves", &json!({})).await;
         assert_eq!(
             status, 200,
@@ -246,7 +250,7 @@ impl Imports {
     }
 
     /// Every application of the account, as `ListApplications` reports them.
-    async fn applications(&self) -> Vec<Value> {
+    pub(crate) async fn applications(&self) -> Vec<Value> {
         let (status, body) = self.call("ListApplications", &json!({})).await;
         assert_eq!(
             status, 200,
@@ -275,7 +279,7 @@ impl Imports {
     /// Take the account this emulator serves out of the accounts this service is initialized
     /// for, so the account gate refuses it — through the ONE seam every suite of this target
     /// withdraws an initialization with.
-    fn withdraw_initialization(&self) {
+    pub(crate) fn withdraw_initialization(&self) {
         let store: engine::ServiceState<MgnState> =
             service_state(&*self.engine).expect("this service has a store in this engine");
         withdraw_initialization(&store);
@@ -283,7 +287,7 @@ impl Imports {
 }
 
 /// The `createdCount`/`modifiedCount` pair one part of a task's summary reports.
-fn counts(summary: &Value, part: &str) -> (i64, i64) {
+pub(crate) fn counts(summary: &Value, part: &str) -> (i64, i64) {
     let part = &summary[part];
     (
         part["createdCount"].as_i64().unwrap_or(-1),
@@ -292,14 +296,14 @@ fn counts(summary: &Value, part: &str) -> (i64, i64) {
 }
 
 /// The wave of `waves` whose name is `name`, or `None`.
-fn by_name<'a>(records: &'a [Value], name: &str) -> Option<&'a Value> {
+pub(crate) fn by_name<'a>(records: &'a [Value], name: &str) -> Option<&'a Value> {
     records
         .iter()
         .find(|record| record["name"].as_str() == Some(name))
 }
 
 /// `^import-[0-9a-zA-Z]{17}$` — the model's `ImportID` pattern (length 24..24).
-fn is_import_id(value: &str) -> bool {
+pub(crate) fn is_import_id(value: &str) -> bool {
     value.len() == 24
         && value.starts_with("import-")
         && value[7..].chars().all(|c| c.is_ascii_alphanumeric())
