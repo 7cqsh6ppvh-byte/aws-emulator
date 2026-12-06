@@ -36,3 +36,29 @@ Actual: no assertion is ever reached. The replay reports only `Error: Check time
 3. codebuild.create_project with source type NO_SOURCE, privilegedMode true, and a buildspec that docker-logins to $REPO_URI via `aws ecr get-login-password`, builds a tiny image and pushes :base.
 4. start_build once per repository with environmentVariablesOverride REPO_URI, then poll batch_get_builds until buildStatus != IN_PROGRESS — observe it never becomes terminal within the budget.
 5. Intended continuation: ecr.set_repository_policy on the denied repository with {Effect: Deny, Principal: {AWS: <role arn>}, Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer]}, start the pull-and-verify build against each repository, and compare outcomes; then delete_repository_policy and re-run the denied pull.
+
+## Resolution
+
+The behaviour this reports as unreachable is served, and it is now pinned END TO END on the
+emulator as the binary assembles it (`aws_emulator_router::build_router`) by
+core/router/tests/all/codebuild_ecr_repository_policy_deny_blocks_a_builds_pull.rs: every
+build the suite starts reaches a terminal `buildStatus` within a provisioning span of the
+start, the seeded `base` image is in the registry afterwards, a repository policy's explicit
+`Deny` of `ecr:BatchGetImage`/`ecr:GetDownloadUrlForLayer` for the build role overrides that
+role's identity-policy `Allow` so the pull build ends non-`SUCCEEDED` and the `pull-verified`
+tag is refused `ImageNotFoundException` with the sentence AWS words for that class, an
+explicit `Allow` and no policy at all both let the identical pull succeed and leave the tag,
+and deleting the `Deny` restores it. The whole suite — four repositories, eight builds, both
+directions of the differential — runs in about 7 s.
+
+NOT reachable from this emulator's behaviour: the recorded check's own 60 s budget. It drives
+five builds one after another and sleeps 15 s between the reads of each (`_wait_for_build`),
+so it spends about 75 s of CLIENT sleep whatever the emulator answers. A build settles here a
+provisioning span after the start (`state::BUILD_SETTLE_MILLIS`, 750 ms), which is three
+orders of magnitude faster than AWS, but it cannot settle before the caller's FIRST read and
+it must not: `codebuild.retry-build-account-limit-exceeded-blocked` (resolved,
+issues/things-that-now-work/20261129T185908Z-codebuild-a-retried-build-is-already-succeeded-on.md)
+and the crate's own suite tests/all/minted_build_is_in_flight.rs both require the independent
+read issued immediately after a start to report `IN_PROGRESS`, as AWS does because
+provisioning alone outlasts a call. Removing one of the client's five sleeps is therefore not
+something any emulator-side change can do.
