@@ -48,12 +48,12 @@ const STAGE: &str = "prod";
 
 /// The statuses the cases read: a completed upgrade (RFC 6455 §4.1), and the ones the
 /// `$connect` function answers a refused connection request with, under [`ROWS`].
-const SWITCHING_PROTOCOLS: u16 = 101;
+pub(crate) const SWITCHING_PROTOCOLS: u16 = 101;
 
 /// The query-string parameters the `$connect` handler reads its answer off: the status it
 /// refuses the connection request with, and the body it refuses it with.
-const REFUSE_PARAMETER: &str = "refuse";
-const BODY_PARAMETER: &str = "body";
+pub(crate) const REFUSE_PARAMETER: &str = "refuse";
+pub(crate) const BODY_PARAMETER: &str = "body";
 
 /// One row: the refusal the `$connect` integration answers the connection request with.
 struct Row {
@@ -87,14 +87,14 @@ const ROWS: &[Row] = &[
 /// Waits for a CONDITION — a function's first answer, a frame, the end of a connection — each
 /// given generous room so a loaded host still reaches it. Nothing here reads the clock or
 /// asserts on elapsed time.
-const WARM_UP_BUDGET: Duration = Duration::from_secs(120);
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
+pub(crate) const WARM_UP_BUDGET: Duration = Duration::from_secs(120);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(100);
 const REPLY_DEADLINE: Duration = Duration::from_secs(120);
-const CLOSE_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const CLOSE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The `$connect` handler: it refuses the connection request with the status and the body the
 /// handshake's own query string asks it to, and admits it otherwise.
-const DENIES_WHEN_ASKED: &str = r#"
+pub(crate) const DENIES_WHEN_ASKED: &str = r#"
 def lambda_handler(event, context):
     asked = event.get("queryStringParameters") or {}
     refused = asked.get("refuse")
@@ -105,7 +105,7 @@ def lambda_handler(event, context):
 
 /// The `$default` handler: it pushes its answer BACK to the connection through the
 /// `@connections` endpoint its own event names, the way a WebSocket backend replies.
-const PUSHES_BACK: &str = r#"
+pub(crate) const PUSHES_BACK: &str = r#"
 import json
 import boto3
 
@@ -123,7 +123,7 @@ def lambda_handler(event, context):
 
 /// This service, AWS Lambda and the `@connections` endpoint a backend pushes through, on ONE
 /// engine: the reply this suite reads crosses all three.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -157,7 +157,11 @@ async fn created(emulator: &MultiServiceRouter, what: &str, uri: &str, body: Val
 }
 
 /// The `host:port` the api's data plane is reached at, read off the `ApiEndpoint` it announced.
-async fn given_api(emulator: &MultiServiceRouter, connect: &str, default: &str) -> String {
+pub(crate) async fn given_api(
+    emulator: &MultiServiceRouter,
+    connect: &str,
+    default: &str,
+) -> String {
     let api = created(
         emulator,
         "CreateApi",
@@ -243,7 +247,7 @@ async fn dial_tls(case: &str, authority: &str) -> ClientStream {
 
 /// Offer one opening handshake at `query` over a fresh TLS connection and read the answer off
 /// the wire, keeping the connection so later bytes can be written to it.
-async fn offered(case: &str, authority: &str, query: &str) -> (Answered, ClientStream) {
+pub(crate) async fn offered(case: &str, authority: &str, query: &str) -> (Answered, ClientStream) {
     offered_with_trailing(case, authority, query, &[]).await
 }
 
@@ -275,7 +279,7 @@ async fn offered_with_trailing(
 /// One masked RFC 6455 TEXT frame carrying `payload`: a client frame "MUST" be masked
 /// (RFC 6455 §5.3), and the mask here is a fixed one because nothing in these cases is about
 /// which mask was chosen.
-fn client_text_frame(payload: &str) -> Vec<u8> {
+pub(crate) fn client_text_frame(payload: &str) -> Vec<u8> {
     const MASK: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
     let bytes = payload.as_bytes();
     assert!(
@@ -352,7 +356,7 @@ async fn read_server_frame(case: &str, stream: &mut ClientStream) -> String {
 
 /// Everything `stream` carries from here until the peer has finished with it, having checked
 /// the peer ENDED the stream rather than resetting it.
-async fn read_to_end(case: &str, stream: &mut ClientStream) -> Vec<u8> {
+pub(crate) async fn read_to_end(case: &str, stream: &mut ClientStream) -> Vec<u8> {
     let mut rest = Vec::new();
     match tokio::time::timeout(CLOSE_DEADLINE, stream.read_to_end(&mut rest)).await {
         Ok(Ok(_)) => rest,

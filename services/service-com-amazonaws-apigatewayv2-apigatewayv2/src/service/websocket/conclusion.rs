@@ -18,10 +18,26 @@
 //!   wrote one more byte before reading loses an answer that was already on the wire.
 //!
 //! What this module does instead, for every connection this plane ends: write the answer, flush
-//! it, STATE the close (the TLS close-notify where the connection is encrypted, and the write
-//! half of the socket, so the peer reads an end of stream), and only then consume what the peer
-//! still has to say — bounded by [`MAX_DISCARDED_BYTES`] and [`DISCARD_BUDGET`], since a peer
-//! that keeps writing may not stop — so the socket is finally closed with nothing unread in it.
+//! it, STATE the close ([`stated`]: the TLS close-notify where the connection is encrypted, and
+//! the write half of the socket, so the peer reads an end of stream), and then go on consuming
+//! what the peer still has to say UNTIL THE PEER CLOSES ITS OWN HALF ([`drained`]) — so the
+//! socket is finally closed with nothing unread in it.
+//!
+//! Consuming until the PEER is done is the whole of it, and an interval that gives up first
+//! undoes it. Once a client has read its answer it is free to take its time and then write
+//! again — the frame it had queued, the bytes it writes into the socket it was just refused on,
+//! its own close — and whatever it writes to a socket this end has stopped reading is what
+//! resets the connection. The reset reaches that client as a transport error on its very next
+//! read (a broken pipe, a connection reset) in place of the end of stream behind its answer, so
+//! the answer is destroyed by the bound rather than by anything the client did. The only bound
+//! left here is therefore the TRANSPORT's own ([`DISCARD_BUDGET`]), which is never the thing
+//! that stops first: the core severs a connection nothing has moved on, and closes every
+//! connection when the api's socket closes.
+//!
+//! The two halves are stated separately because a connection's own calls sit between them: the
+//! close is stated as soon as there is nothing more to write, while the record of the call and
+//! the `$disconnect` route's integration are not left waiting on a client that keeps its half of
+//! the socket open (`super::transport`).
 //!
 //! The answer itself is written here as the ordinary HTTP response it is: a connection that is
 //! being refused switches no protocol, so there is nothing of RFC 6455 in it — only the status
@@ -32,16 +48,17 @@ use std::time::Duration;
 use ::emulator_server::ListenerConn;
 use ::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// How many bytes of a peer's remaining traffic are consumed before a closing connection gives
-/// up on draining it. One message of this plane's own ceiling: enough for the frames a client
-/// had already written when the answer reached it, and bounded so a peer that keeps writing
-/// cannot hold the connection open.
-const MAX_DISCARDED_BYTES: usize = 131_072;
-
-/// How long that draining may take in total. The close has already been stated when it starts,
-/// so a peer reading its answer is not waiting on it; this bounds only how long a peer that
-/// writes without reading keeps the connection's slot.
-const DISCARD_BUDGET: Duration = Duration::from_secs(5);
+/// The longest a connection this plane has ended goes on consuming what its peer still writes:
+/// the longest the TRANSPORT keeps a connection at all, which is the bound this service is
+/// already held to rather than one chosen here.
+///
+/// The core severs a connection that has made no progress for that long and closes every
+/// connection when the api's listener is dropped, so a peer that keeps writing cannot hold a
+/// connection past what the socket it was handed lives for — and nothing shorter is applied
+/// here, because a bound that stops reading a socket this end has not yet closed is what resets
+/// the connection (see the module docs).
+const DISCARD_BUDGET: Duration =
+    Duration::from_secs(::emulator_server::listener_caps::IDLE_TIMEOUT_SECS);
 
 /// How many bytes are read at a time while draining.
 const DISCARD_CHUNK: usize = 4096;
@@ -53,18 +70,28 @@ const DISCARD_CHUNK: usize = 4096;
 const CONNECTION_FIELD: &str = "connection";
 const CLOSE_OPTION: &str = "close";
 
-/// Write `response` on `conn` as an ordinary HTTP response and end the connection orderly.
+/// Write `response` on `conn` as an ordinary HTTP response and STATE the close behind it,
+/// answering the connection so the caller can consume what the peer still writes
+/// ([`drained`]) once it has nothing left to do about the call.
 ///
 /// The one answer a connection of this plane gets when it is not going on: see the module docs.
-pub(crate) async fn answered(mut conn: ListenerConn, response: ::http::Response<Option<String>>) {
+/// The draining is left to the caller because it ends only when the PEER closes its own half,
+/// and the record a stage keeps of the call that was refused must not wait on that.
+pub(crate) async fn answered(
+    mut conn: ListenerConn,
+    response: ::http::Response<Option<String>>,
+) -> ListenerConn {
     let bytes = written(&response);
     if let Err(error) = conn.write_all(&bytes).await {
         ::tracing::debug!(%error, "a connection ended before its answer could be written");
     }
-    ended(&mut conn).await;
+    stated(&mut conn).await;
+    conn
 }
 
-/// [`answered`] with an answer of this module's own: a status and a sentence, as plain text.
+/// [`answered`] with an answer of this module's own: a status and a sentence, as plain text,
+/// and the whole close — nothing follows such an answer, so the peer's remaining bytes are
+/// consumed here.
 ///
 /// Plain text rather than a service envelope, for the reason the HTTP half of this same socket
 /// answers such a request in plain text ([`super::endpoint_http`]): which protocol an answer
@@ -78,36 +105,53 @@ pub(crate) async fn answered_plain(mut conn: ListenerConn, status: u16, message:
         .header(::http::header::CONTENT_LENGTH, body.len())
         .body(Some(body));
     match built {
-        Ok(response) => answered(conn, response).await,
+        Ok(response) => {
+            let mut conn = answered(conn, response).await;
+            drained(&mut conn).await;
+        }
         // Every argument is this function's own, so the builder cannot fail; end the
         // connection orderly rather than panicking if it ever does.
-        Err(_) => ended(&mut conn).await,
+        Err(_) => {
+            stated(&mut conn).await;
+            drained(&mut conn).await;
+        }
     }
 }
 
-/// End `stream` orderly, with nothing more to write on it: flush, state the close, then consume
-/// what the peer still sends. See the module docs.
+/// STATE the close on `stream`, with nothing more to write on it: flush what was written, then
+/// say the connection is ending — the TLS close-notify for an encrypted connection, and the
+/// write half of the socket, which is the end of stream the peer reads.
 ///
 /// Takes the stream by reference because the socket a session's frames were carried over is
 /// owned by the WebSocket implementation rather than by the caller.
-pub(crate) async fn ended<S>(stream: &mut S)
+pub(crate) async fn stated<S>(stream: &mut S)
 where
     S: AsyncRead + AsyncWrite + Unpin + ?Sized,
 {
     let _ = stream.flush().await;
-    // The close STATED: for an encrypted connection this is the TLS close-notify, and for every
-    // connection it is the write half of the socket, which is the end of stream the peer reads.
     let _ = stream.shutdown().await;
-    // And then nothing is left unread, so the socket is not reset on its way out. The peer has
-    // already read the end of stream, so it closes its own half and this returns at once; the
-    // bounds are for a peer that does not.
+}
+
+/// Consume what the peer still writes on `stream`, discarding it, until the peer closes its own
+/// half — so the socket is finally closed with nothing unread in it and is not reset on its way
+/// out.
+///
+/// Called once the close has been stated ([`stated`]) and there is nothing left to do about the
+/// connection. The peer has already read the end of stream, so a peer that is done closes its
+/// own half and this returns at once; what it waits for is a peer that is not done, and the only
+/// bound on that wait is the transport's own ([`DISCARD_BUDGET`]).
+pub(crate) async fn drained<S>(stream: &mut S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + ?Sized,
+{
     let mut discarded = [0u8; DISCARD_CHUNK];
-    let mut left = MAX_DISCARDED_BYTES;
     let deadline = ::tokio::time::Instant::now() + DISCARD_BUDGET;
-    while left > 0 {
+    loop {
         match ::tokio::time::timeout_at(deadline, stream.read(&mut discarded)).await {
+            // The peer closed its own half, the connection failed, or the transport's own bound
+            // passed: there is nothing more to read on it either way.
             Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
-            Ok(Ok(read)) => left = left.saturating_sub(read),
+            Ok(Ok(_)) => {}
         }
     }
 }

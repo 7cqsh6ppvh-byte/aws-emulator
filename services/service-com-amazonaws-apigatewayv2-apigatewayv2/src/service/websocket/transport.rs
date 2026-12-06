@@ -366,15 +366,25 @@ async fn serve_connection(
     let negotiated = admitted
         .as_ref()
         .and_then(|admitted| admitted.subprotocol.clone());
+    // The connection a REFUSED handshake was answered on, kept until this call's own record
+    // has been written: what the client still writes on it is consumed last
+    // ([`super::conclusion::drained`]), because that ends only when the client closes its own
+    // half and nothing of the call may wait on a client that does not.
+    let mut refused_on: Option<ListenerConn> = None;
     let completed = match refusal {
         // A REFUSED connection request switches no protocol, so what the client is answered
         // is the ordinary HTTP response that refusal is — written here, on the connection it
-        // arrived on, which is then ENDED ORDERLY rather than dropped
+        // arrived on, whose close is then STATED rather than the connection dropped
         // ([`super::conclusion`]): the answer has to still be there to read when the client
         // reads it.
         Some(refusal) => {
-            super::conclusion::answered(conn, refusal.rendered(&connection_id, &request_id))
-                .await;
+            refused_on = Some(
+                super::conclusion::answered(
+                    conn,
+                    refusal.rendered(&connection_id, &request_id),
+                )
+                .await,
+            );
             None
         }
         // An ADMITTED one is completed by the WebSocket implementation, which derives
@@ -437,6 +447,11 @@ async fn serve_connection(
         .await;
     }
     let (Some(socket), Some(accepted)) = (completed, admitted) else {
+        // A refused connection request is over: what its client still has to say is consumed
+        // now, so the socket is closed with nothing unread in it.
+        if let Some(mut conn) = refused_on {
+            super::conclusion::drained(&mut conn).await;
+        }
         return;
     };
     carry_frames(state, registry, callback, accepted, socket).await;
@@ -1529,18 +1544,28 @@ async fn carry_frames<S>(
             }
         }
     }
-    // The SOCKET is ended orderly, with whatever the loop last wrote flushed and the close
-    // stated on the transport ([`super::conclusion`]): a client reading its last answer reads
-    // it, and then the end of stream, rather than a reset that discards it.
-    match incoming.reunite(outgoing) {
-        Ok(mut socket) => super::conclusion::ended(socket.get_mut()).await,
-        Err(error) => tracing::debug!(
-            %api_id,
-            %connection_id,
-            %error,
-            "a WebSocket connection's halves could not be rejoined, so its close was not stated"
-        ),
-    }
+    // The SOCKET's close is STATED here, with whatever the loop last wrote flushed
+    // ([`super::conclusion`]): a client reading its last answer reads it, and then the end of
+    // stream, rather than a reset that discards it. What that client still has to say is
+    // consumed at the very end, once this connection's own calls have been made, because
+    // consuming ends only when the client closes its own half and the `$disconnect` route is
+    // not left waiting on a client that keeps the socket open.
+    let mut socket = match incoming.reunite(outgoing) {
+        Ok(mut socket) => {
+            super::conclusion::stated(socket.get_mut()).await;
+            Some(socket)
+        }
+        Err(error) => {
+            tracing::debug!(
+                %api_id,
+                %connection_id,
+                %error,
+                "a WebSocket connection's halves could not be rejoined, so its close was not \
+                 stated"
+            );
+            None
+        }
+    };
     // The CLOSE is a call of this connection too: the `$disconnect` route's own integration
     // is invoked with it, before the connection's record goes, so a handler that reads the
     // registry still sees the connection it is being told about.
@@ -1564,6 +1589,12 @@ async fn carry_frames<S>(
     // operations. The id stays ISSUED, so it is never refused as one that never existed.
     connections::close_connection(&registry, &connection_id);
     tracing::info!(%api_id, %connection_id, "a WebSocket connection is closed");
+    // And then nothing the client wrote is left unread on the socket, so it is not reset on its
+    // way out: a client that comes back to the connection and only then writes — the frame it
+    // had queued, its own close — is still being read when it does.
+    if let Some(socket) = socket.as_mut() {
+        super::conclusion::drained(socket.get_mut()).await;
+    }
 }
 
 /// Invoke the `$disconnect` route's integration for a connection that has ended, if the
