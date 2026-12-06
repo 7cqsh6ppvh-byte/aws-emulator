@@ -79,9 +79,13 @@
 //! output of the whole compound command redirected where it carries such a redirection. Each
 //! of those runs the same catalog this module performs and needs no primitive beyond it, each
 //! command inside spends the same budget ([`Bounds::commands`]), and that budget is what ends
-//! a loop with no end of its own. A function definition and a compound command redirecting
-//! another descriptor are forms no session performs, and a command a session did not run says
-//! why ([`ShellSession::not_performed`]).
+//! a loop with no end of its own. It performs the grammar's FUNCTION DEFINITION over the same
+//! catalog ([`ShellSession::define_function`]): a program that writes `name() { … }` and then
+//! names it is one whose body runs in the session that defined it, with that invocation's words
+//! as its positional parameters and `return` to end it, which is how a script that reads one
+//! value several times is written. A compound command redirecting another descriptor is a form
+//! no session performs, and a command a session did not run says why
+//! ([`ShellSession::not_performed`]).
 //!
 //! Such a session also performs the redirections that name a FILE of that tree: standard
 //! ERROR to one (`2> path`, `2>> path`) and standard INPUT from one (`< path`), beside the
@@ -311,6 +315,7 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
     SET_COMMAND,
     BREAK_COMMAND,
     CONTINUE_COMMAND,
+    RETURN_COMMAND,
     SEQUENCE_COMMAND,
     EXPRESSION_COMMAND,
 ];
@@ -323,6 +328,16 @@ pub const BUILT_IN_COMMANDS: &[&str] = &[
 /// command answering out of it.
 const BREAK_COMMAND: &str = "break";
 const CONTINUE_COMMAND: &str = "continue";
+
+/// The built-in that leaves the enclosing FUNCTION: `return` — "exit the function … with the
+/// exit status n" — which is how a function written as "answer this, or stop here" ends. Like
+/// the two above it is not a command of its own: what it does is change which command runs next
+/// ([`ShellSession::run_return`]).
+const RETURN_COMMAND: &str = "return";
+
+/// What a shell says about a `return` performed where no function is running, which is the one
+/// thing that built-in cannot do: there is no function for it to return from.
+const RETURN_OUTSIDE_A_FUNCTION: &str = "can only `return' from a function or sourced script";
 
 /// The utility that writes a SEQUENCE of numbers — "print numbers from FIRST to LAST, in steps
 /// of INCREMENT" — which is what a program written as "try this a few times" iterates over
@@ -1850,6 +1865,19 @@ pub struct ShellSession {
     /// ([`ShellSession::allowing_time`]) — `None` for a caller that allows it whatever time
     /// its own words state.
     allowed_time: Option<::std::time::Duration>,
+    /// The FUNCTIONS the program itself defined, by the name each is called by: "the function
+    /// shall be defined within the current shell execution environment", so a definition this
+    /// program performed is a command every later command of it can name
+    /// ([`Self::run_function`]). Held as the body the grammar read, shared rather than copied
+    /// per call.
+    functions: BTreeMap<String, ::std::sync::Arc<::brush_parser::ast::FunctionBody>>,
+    /// Set when a `return` ended the function being performed, which is what tells the
+    /// function's own invocation apart from an `exit` that ends the whole program
+    /// ([`Self::run_function`]).
+    returned: bool,
+    /// How many FUNCTIONS are being performed inside one another right now, which is what
+    /// bounds a function that calls itself ([`Self::run_function`]).
+    function_depth: usize,
 }
 
 /// What a `break` or a `continue` asked for: which of the two it was, and how many enclosing
@@ -2055,6 +2083,9 @@ impl ShellSession {
             memory_killed: false,
             ended_for_time: false,
             allowed_time: None,
+            functions: BTreeMap::new(),
+            returned: false,
+            function_depth: 0,
             config,
         };
         for (name, value) in variables {
@@ -2612,11 +2643,12 @@ impl ShellSession {
     /// same catalog by a session that works over a tree ([`Self::run_compound`]), because
     /// they need no primitive beyond the commands inside them, and so is the output
     /// REDIRECTION of a whole compound command ([`Self::run_redirected_compound`]), which
-    /// is how a script writes one file from several commands. Every other form a shell
-    /// grammar admits — a function definition, an extended test, a compound command
-    /// redirecting another descriptor — is one this session does not perform, and a
-    /// command that did not run answers as one that could not be run rather than as one
-    /// that succeeded.
+    /// is how a script writes one file from several commands. A FUNCTION DEFINITION is
+    /// performed by such a session too ([`Self::define_function`]): its body is a compound
+    /// command of that same catalog, and defining one runs nothing of it. Every other form a
+    /// shell grammar admits — an extended test, a compound command redirecting another
+    /// descriptor — is one this session does not perform, and a command that did not run
+    /// answers as one that could not be run rather than as one that succeeded.
     ///
     /// EVERY command spends one of [`Bounds::commands`] here, whatever form it takes and
     /// whether or not this session performs it: that budget is latched, so it is what ends
@@ -2637,8 +2669,101 @@ impl ShellSession {
                     Some(list) => self.run_redirected_compound(compound, &list.0),
                 }
             }
+            ::brush_parser::ast::Command::Function(definition) if self.works_over_a_tree() => {
+                self.define_function(definition)
+            }
             _ => self.not_performed(COMMAND_FORM_NOT_PERFORMED, &Redirections::default()),
         }
+    }
+
+    /// DEFINE the function `definition` names, which is the whole of what performing a function
+    /// definition does: "the function shall be defined within the current shell execution
+    /// environment" and "the function definition command shall … execute no commands", so the
+    /// body is kept for the invocations that come after it and the definition itself answers
+    /// success.
+    ///
+    /// A definition REPLACES the one the program made before it under the same name, the way a
+    /// shell's does. A body carrying a REDIRECTION of its own is a form this session performs
+    /// nothing of, so it defines nothing either: nothing is kept that an invocation would then
+    /// perform differently from what the program wrote.
+    ///
+    /// How many functions a program may define is bounded like everything else a session holds
+    /// ([`Bounds::session_variables`]): a definition past that is one this session does not
+    /// perform, and what the bodies themselves come to is the program's own text, which is
+    /// bounded before any of it is read ([`Bounds::command_bytes`]).
+    fn define_function(&mut self, definition: &::brush_parser::ast::FunctionDefinition) -> i32 {
+        if definition.body.1.is_some() {
+            return self.not_performed(COMMAND_FORM_NOT_PERFORMED, &Redirections::default());
+        }
+        if !self.functions.contains_key(&definition.fname.value)
+            && self.functions.len() >= self.config.bounds.session_variables
+        {
+            return self.not_performed(COMMAND_FORM_NOT_PERFORMED, &Redirections::default());
+        }
+        self.functions.insert(
+            definition.fname.value.clone(),
+            ::std::sync::Arc::new(definition.body.clone()),
+        );
+        self.config.statuses.success
+    }
+
+    /// Perform the FUNCTION `name` names, with `arguments` as the positional parameters its
+    /// body reads.
+    ///
+    /// "The function shall be executed in the current shell execution environment": the
+    /// variables it sets, the directory it changes to and the files it writes are the program's
+    /// own, which is what a function that collects a value into a variable is written for. What
+    /// it does NOT share is the positional parameters — "the operands to the function shall be
+    /// the positional parameters for the duration of the function's execution" — so `$1` and
+    /// the ones after it are the words this invocation carried, `$0` stays the name the program
+    /// itself was invoked under, and the program's own operands are back in place once the
+    /// function has answered, whatever it answered.
+    ///
+    /// A `return` ends the body with the status it names ([`RETURN_COMMAND`]), which is what the
+    /// invocation then answers; an `exit` inside the body ends the whole program, as it does
+    /// anywhere else. A function that answers neither answers "the exit status of the last
+    /// command executed in the body".
+    ///
+    /// How deeply functions may call one another is bounded ([`Bounds::nesting`], the bound the
+    /// control flow inside them is read under): a function that calls itself without end spends
+    /// that depth and then the command budget, so it ends rather than spending the stack of the
+    /// thread performing it.
+    ///
+    /// The invocation's own STANDARD OUTPUT is redirected the way any command's is: what the
+    /// whole invocation wrote is collected and written to the file when it has finished
+    /// ([`Self::run_simple_command`] opens that redirection before the command is resolved at
+    /// all), so `collect > PATH` leaves the body's output in that file. An invocation redirecting
+    /// any OTHER descriptor — its diagnostics, its standard input, a duplication between the two
+    /// — is a form this session performs nothing of: the commands inside the body each write and
+    /// read through their own redirections, so nothing of such an invocation is performed and it
+    /// SAYS so, rather than answering success for a file nothing wrote or a body that read
+    /// nothing.
+    fn run_function(
+        &mut self,
+        body: &::brush_parser::ast::FunctionBody,
+        arguments: &[String],
+        redirections: &Redirections,
+    ) -> i32 {
+        if !redirects_nothing(redirections) {
+            return self.not_performed(REDIRECTION_NOT_PERFORMED, redirections);
+        }
+        if self.function_depth >= self.config.bounds.nesting {
+            return self.not_performed(PAST_PARSE_BOUNDS, redirections);
+        }
+        let mut positional = vec![self.positional.first().cloned().unwrap_or_default()];
+        positional.extend(arguments.iter().cloned());
+        let held = ::std::mem::replace(&mut self.positional, positional);
+        let held_exit = self.exit_status;
+        self.function_depth = self.function_depth.saturating_add(1);
+        let status = self.run_compound(&body.0);
+        self.function_depth = self.function_depth.saturating_sub(1);
+        self.positional = held;
+        // A `return` ends the FUNCTION and not the program around it, so what ended the body is
+        // put back where it was and the status that `return` named is this invocation's.
+        if ::std::mem::take(&mut self.returned) {
+            self.exit_status = held_exit;
+        }
+        status
     }
 
     /// Perform a compound command whose STANDARD OUTPUT is redirected: `{ …; } > PATH`,
@@ -2992,6 +3117,40 @@ impl ShellSession {
             levels: levels.min(self.loop_depth),
         });
         self.config.statuses.success
+    }
+
+    /// Perform `return`: leave the enclosing FUNCTION with the status the argument names — the
+    /// status of the last command of the body by default — so what runs next is the command
+    /// after the invocation.
+    ///
+    /// "Return from a function" is what it is for, so one performed where NO function is
+    /// running returns from nothing: the shell SAYS so, in its own words for that usage failure
+    /// ([`RETURN_OUTSIDE_A_FUNCTION`]), and the program goes on. The body is ended the way `exit`
+    /// ends a program — every enclosing list of it stops where it stands — and the function's own
+    /// invocation is what puts that back ([`Self::run_function`]), which is what makes this
+    /// `return` and not `exit`.
+    ///
+    /// A status that is not a number a shell can read is its own usage failure, and the
+    /// function still ends, exactly as `exit` answers one.
+    fn run_return(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
+        if self.function_depth == 0 {
+            let _ = self.write_stderr(
+                &format!("{SHELL_NAME}: {RETURN_COMMAND}: {RETURN_OUTSIDE_A_FUNCTION}\n"),
+                redirections,
+            );
+            return self.config.statuses.failure;
+        }
+        let status = match arguments.first() {
+            Some(argument) => match argument.parse::<i64>() {
+                Ok(status) => i32::try_from(status.rem_euclid(256))
+                    .unwrap_or(self.config.statuses.failure),
+                Err(_) => self.config.statuses.failure,
+            },
+            None => self.last_status,
+        };
+        self.returned = true;
+        self.exit_status = Some(status);
+        status
     }
 
     /// `for NAME in WORD…; do LIST; done`: the body once per FIELD its words come to, with the
@@ -3582,312 +3741,6 @@ impl ShellSession {
         true
     }
 
-    /// `path` as the tree this session works over keys it: a path a program named WITHOUT a
-    /// directory is resolved against this session's working directory, which is what `cd`
-    /// changes ([`Self::run_change_directory`]), and `./name` and `name` are the same file.
-    ///
-    /// A session whose tree is its OWN keys a file by the path the program named and has no
-    /// working directory to resolve one against, so the path is left exactly as written.
-    fn at(&self, path: &str) -> String {
-        if self.volume.is_none() {
-            return path.to_string();
-        }
-        let named = path.trim();
-        let folded = named.strip_prefix("./").unwrap_or(named);
-        if folded.starts_with('/') {
-            return folded.to_string();
-        }
-        if folded.is_empty() || folded == "." {
-            return self.working_directory.clone();
-        }
-        format!(
-            "{}/{folded}",
-            self.working_directory
-                .trim_end_matches('/')
-        )
-    }
-
-    /// What reading `path` answers in the tree this session reads: a machine's tree where it
-    /// was given one, and its own otherwise.
-    fn read_path(&self, path: &str) -> Option<String> {
-        match &self.volume {
-            Some(volume) => volume.read(&self.at(path)),
-            None => self.files.get(&file_path(path)?).cloned(),
-        }
-    }
-
-    /// [`Self::read_path`] as the BYTES that file holds, for a program of the environment whose
-    /// files are not text ([`ProgramFiles::read_bytes`]).
-    ///
-    /// A machine's tree holds bytes, so its answer is the file itself; a session whose tree is
-    /// its own holds text, so its answer is that text's bytes.
-    fn read_path_bytes(&self, path: &str) -> Option<Vec<u8>> {
-        match &self.volume {
-            Some(volume) => volume.read_bytes(&self.at(path)),
-            None => Some(self.files.get(&file_path(path)?)?.clone().into_bytes()),
-        }
-    }
-
-    /// What the command being performed reads from STANDARD INPUT, and `None` when there is
-    /// none to read.
-    ///
-    /// The file an input redirection names, when the command carries one (a session given a
-    /// MACHINE's tree is the one that performs that form), and otherwise what the stage before
-    /// it in a pipeline wrote. It is TAKEN: a stream is consumed by whoever reads it, so the
-    /// command after it in the same pipeline reads nothing rather than the same bytes twice.
-    /// There is no terminal behind this: a command with neither reads nothing at all.
-    fn standard_input(&mut self, redirections: &Redirections) -> Option<String> {
-        // The text a here-document or here-string carries IS the input, and it is the
-        // command's own: nothing of the tree is read for it.
-        if let Some(text) = redirections.input_text.clone() {
-            return Some(text);
-        }
-        if let Some(path) = redirections.input.clone() {
-            return self.read_path(&path);
-        }
-        self.piped_input.take()
-    }
-
-    /// [`Self::standard_input`] for the utilities that READ it, with the status to answer when
-    /// there is nothing to read: the utility's own failure for a file standard input was
-    /// redirected from that the tree holds nothing at — reported on standard error in the
-    /// utility's own wording, as a named file is — and a command that could not run when there
-    /// was no input at all, since there is no terminal behind it here.
-    fn read_standard_input(
-        &mut self,
-        name: &str,
-        redirections: &Redirections,
-    ) -> Result<String, i32> {
-        let redirected = redirections.input.clone();
-        match self.standard_input(redirections) {
-            Some(input) => Ok(input),
-            None => match redirected {
-                Some(path) => {
-                    let _ = self.write_stderr(
-                        &format!("{name}: {path}: No such file or directory\n"),
-                        redirections,
-                    );
-                    Err(self.config.statuses.failure)
-                }
-                None => Err(self.config.statuses.could_not_run),
-            },
-        }
-    }
-
-    /// Write `text` at `path` in the tree this session writes, replacing what is there or
-    /// ADDING to it.
-    ///
-    /// `false` is a write that did not happen — a path the tree does not accept, an entry it
-    /// will not let a program write, or a write past one of its bounds — which the command
-    /// performing it reports.
-    fn write_path(&mut self, path: &str, text: &str, append: bool) -> bool {
-        let resolved = self.at(path);
-        if let Some(volume) = self.volume.as_mut() {
-            return volume.write(&resolved, text, append);
-        }
-        let Some(path) = file_path(path) else {
-            return false;
-        };
-        let mut whole = if append {
-            self.files.get(&path).cloned().unwrap_or_default()
-        } else {
-            String::new()
-        };
-        whole.push_str(text);
-        if whole.len() > self.config.bounds.file_bytes {
-            return false;
-        }
-        let displaced = self
-            .files
-            .get(&path)
-            .map(|held| path.len().saturating_add(held.len()));
-        if displaced.is_none() && self.files.len() >= self.config.bounds.files {
-            return false;
-        }
-        let would_hold = self
-            .tree_bytes
-            .saturating_sub(displaced.unwrap_or(0))
-            .saturating_add(path.len())
-            .saturating_add(whole.len());
-        if would_hold > self.config.bounds.tree_bytes {
-            return false;
-        }
-        self.tree_bytes = would_hold;
-        self.files.insert(path, whole);
-        true
-    }
-
-    /// [`Self::write_path`] of BYTES, for a program of the environment whose files are not text
-    /// ([`ProgramFiles::write_bytes`]).
-    ///
-    /// A machine's tree holds bytes, so the bytes are written as they are; a session whose tree
-    /// is its own holds text, so bytes that are no text at all are a write it cannot take.
-    fn write_path_bytes(&mut self, path: &str, bytes: &[u8], append: bool) -> bool {
-        let resolved = self.at(path);
-        if let Some(volume) = self.volume.as_mut() {
-            return volume.write_bytes(&resolved, bytes, append);
-        }
-        match ::std::str::from_utf8(bytes) {
-            Ok(text) => self.write_path(path, text, append),
-            Err(_) => false,
-        }
-    }
-
-    /// Whether `path` is one the tree this session works over will let a program READ but not
-    /// WRITE: a sealed file or a path under a read-only filesystem
-    /// ([`super::posix_shell_volume::ShellVolume::is_read_only`]).
-    ///
-    /// What the utility performing a write reports the refusal as, so a write under a
-    /// read-only mount is reported as the filesystem it is rather than as a path that is not
-    /// there. A session whose tree is its own has no read-only path: a path is a key of it.
-    fn tree_is_read_only(&self, path: &str) -> bool {
-        let resolved = self.at(path);
-        self.volume
-            .as_ref()
-            .is_some_and(|volume| volume.is_read_only(&resolved))
-    }
-
-    /// Whether the tree this session works over holds anything at `path` — a file, a
-    /// directory, or (in a machine's tree) a device.
-    fn tree_holds(&self, path: &str) -> bool {
-        match &self.volume {
-            Some(volume) => volume.exists(&self.at(path)),
-            None => self.tree_holds_file(path) || self.tree_holds_directory(path),
-        }
-    }
-
-    /// Whether `path` is a FILE of the tree this session works over.
-    fn tree_holds_file(&self, path: &str) -> bool {
-        match &self.volume {
-            Some(volume) => volume.is_file(&self.at(path)),
-            None => file_path(path).is_some_and(|path| self.files.contains_key(&path)),
-        }
-    }
-
-    /// Whether `path` is a DIRECTORY of the tree this session works over.
-    ///
-    /// A session's own tree keys a file by its whole path and holds no directory entry, so a
-    /// directory of it is a path some file lies under — which is also as long as it exists
-    /// for: removing the last file under it leaves no directory behind.
-    fn tree_holds_directory(&self, path: &str) -> bool {
-        match &self.volume {
-            Some(volume) => volume.is_directory(&self.at(path)),
-            None => file_path(path).is_some_and(|path| {
-                let under = format!("{path}/");
-                !self.files.contains_key(&path)
-                    && self.files.keys().any(|held| held.starts_with(&under))
-            }),
-        }
-    }
-
-    /// Make `path` a directory of the tree this session works over, with every directory
-    /// above it, answering whether the tree now has it.
-    ///
-    /// In a session's own tree there is nothing to make: a path is a key, so a file may be
-    /// written under `path` whether or not anything made it first, and the only answer that
-    /// is not success is a FILE already holding that path.
-    fn tree_make_directories(&mut self, path: &str) -> bool {
-        let resolved = self.at(path);
-        match self.volume.as_mut() {
-            Some(volume) => volume.make_directories(&resolved),
-            None => !self.tree_holds_file(path),
-        }
-    }
-
-    /// Mount the filesystem `tree` at `path` in the tree this session works over, so every
-    /// path under it is a path of that filesystem from now on.
-    ///
-    /// Only a session given a MACHINE's tree takes one: a session's own tree keys a file by
-    /// the path a program named and has no directory to mount a filesystem over.
-    fn tree_mount(&mut self, path: &str, tree: ShellMountedTree) -> bool {
-        let resolved = self.at(path);
-        self.volume
-            .as_mut()
-            .is_some_and(|volume| volume.mount(&resolved, tree))
-    }
-
-    /// Take the filesystem mounted at `path` away again, answering whether one was mounted
-    /// there.
-    fn tree_unmount(&mut self, path: &str) -> bool {
-        let resolved = self.at(path);
-        self.volume
-            .as_mut()
-            .is_some_and(|volume| volume.unmount(&resolved))
-    }
-
-    /// What is mounted AT `path` exactly in that tree, and `None` for a path that is not a
-    /// mount point of it.
-    fn tree_mounted_at(&self, path: &str) -> Option<ShellMountFacts> {
-        let resolved = self.at(path);
-        self.volume.as_ref()?.mount_facts(&resolved).cloned()
-    }
-
-    /// What filesystem `path` lies ON in that tree, and `None` for a path on the machine's
-    /// own storage.
-    fn tree_file_system_at(&self, path: &str) -> Option<ShellMountFacts> {
-        let resolved = self.at(path);
-        self.volume.as_ref()?.file_system_facts(&resolved).cloned()
-    }
-
-    /// Remove the file at `path` from the tree this session works over, answering whether
-    /// there was one to remove.
-    fn tree_remove_file(&mut self, path: &str) -> bool {
-        let resolved = self.at(path);
-        if let Some(volume) = self.volume.as_mut() {
-            return volume.remove_file(&resolved);
-        }
-        let Some(path) = file_path(path) else {
-            return false;
-        };
-        match self.files.remove(&path) {
-            Some(contents) => {
-                self.tree_bytes = self
-                    .tree_bytes
-                    .saturating_sub(contents.len().saturating_add(path.len()));
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// The names directly under the DIRECTORY `directory` of the tree this session works
-    /// over (its root for the empty path), each once and in path order.
-    ///
-    /// A MACHINE's tree answers its own entry names
-    /// ([`super::posix_shell_volume::ShellVolume::entry_names`]): it keeps a directory entry of
-    /// its own, it holds devices, and a FILE of it is BYTES — so a file whose bytes are no text
-    /// at all is an entry of that directory exactly as any other is, which is what a script that
-    /// lists what it wrote and works over the names it gets back depends on.
-    ///
-    /// A session whose tree is its OWN keys a file by its whole path and holds no entry of its
-    /// own for a directory, so a name there is either a file directly under that path or the
-    /// first segment of a deeper file's path, which is what makes it a directory.
-    fn tree_entry_names(&self, directory: &str) -> Vec<String> {
-        if let Some(volume) = self.volume.as_ref() {
-            return volume.entry_names(&self.at(directory));
-        }
-        let resolved = self.at(directory);
-        let held = resolved.trim();
-        let held = held.strip_prefix("./").unwrap_or(held);
-        let prefix = match held {
-            "" | "." | "/" => String::new(),
-            named => format!("{}/", named.trim_end_matches('/')),
-        };
-        let mut names: Vec<String> = Vec::new();
-        for (path, _) in self.tree_files() {
-            let Some(relative) = path.strip_prefix(prefix.as_str()) else {
-                continue;
-            };
-            let relative = relative.strip_prefix('/').unwrap_or(relative);
-            let name = relative.split('/').next().unwrap_or(relative).to_string();
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
-            }
-        }
-        names.sort();
-        names
-    }
-
     /// Perform the program the ENVIRONMENT this session runs in provides for `name`, when it
     /// provides one ([`EnvironmentPrograms`]).
     ///
@@ -4406,6 +4259,12 @@ impl ShellSession {
         arguments: &[String],
         redirections: &Redirections,
     ) -> i32 {
+        // A FUNCTION the program itself defined is what its name resolves to, ahead of every
+        // utility of the catalogs: a definition makes that name a command of this program
+        // ([`Self::define_function`]), which is the whole point of writing one.
+        if let Some(body) = self.functions.get(name).cloned() {
+            return self.run_function(&body, arguments, redirections);
+        }
         // The catalogs are what this session provides: a command outside them needs a
         // program, which is the environment's to provide and not the shell's.
         if !BUILT_IN_COMMANDS.contains(&name) {
@@ -4513,6 +4372,7 @@ impl ShellSession {
             }
             SET_COMMAND => self.run_set(arguments, redirections),
             BREAK_COMMAND | CONTINUE_COMMAND => self.run_loop_control(name, arguments),
+            RETURN_COMMAND => self.run_return(arguments, redirections),
             SEQUENCE_COMMAND => self.run_sequence(arguments, redirections),
             EXPRESSION_COMMAND => self.run_expression(arguments, redirections),
             _ => self.config.statuses.could_not_run,
@@ -4785,9 +4645,11 @@ impl ShellSession {
     /// here for it is the same joining, which is what a context that takes no field reads.
     /// `$?` is resolved beside them — "the
     /// decimal exit status of the most recent pipeline", which is how a script reads whether
-    /// the command before it succeeded. Every other form — a substring, a replacement, a
-    /// length, an indirection, another special parameter — is one this session does not
-    /// resolve.
+    /// the command before it succeeded. The forms that COMPUTE from the value a variable holds —
+    /// its length, and the value with a prefix or a suffix matching a pattern removed — are this
+    /// workspace's one reading of them ([`crate::posix_shell_parameter_expansion`]); every other
+    /// form — a substring, a replacement, an indirection, another special parameter — is one
+    /// this session does not resolve.
     ///
     /// While [`ShellOption::NoUnset`] is on, the plain form of a variable this session holds
     /// NONE of is an error instead: "the shell shall write a message to standard error …
@@ -4834,7 +4696,12 @@ impl ShellSession {
                     Some(held.to_string())
                 }
             }
-            _ => None,
+            // The forms that compute from the value a variable holds, read by this workspace's
+            // one reading of them — so a program's own arithmetic over its text is performed
+            // here the same way the other session of this workspace performs it.
+            other => crate::posix_shell_parameter_expansion::computed(other, |name| {
+                self.variable(name).map(str::to_string)
+            }),
         }
     }
 
@@ -4998,3 +4865,7 @@ mod tests;
 /// this file so each one stays inside this project's own length limit; the commands themselves
 /// are unchanged, and [`ShellSession::run_built_in`] is still what dispatches to them.
 mod utilities;
+/// The ONE TREE this session works over, as the session reaches it: resolving a path a program
+/// named, reading and writing a file of it, and the questions about what it holds — moved out
+/// of this file for the reason above; the paths, the bounds and the failures are unchanged.
+mod tree;

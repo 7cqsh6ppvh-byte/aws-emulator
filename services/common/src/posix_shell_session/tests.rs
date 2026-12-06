@@ -365,8 +365,8 @@ fn only_the_catalog_is_performed() {
     }
     assert_eq!(
         BUILT_IN_COMMANDS.len(),
-        13,
-        "case the catalog: expected the thirteen session-local utilities, got \
+        14,
+        "case the catalog: expected the fourteen session-local utilities, got \
          {BUILT_IN_COMMANDS:?}"
     );
 }

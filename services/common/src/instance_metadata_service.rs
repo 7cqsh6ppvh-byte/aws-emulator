@@ -405,7 +405,7 @@ fn reported(
     // transfer": the variables that format names are what this request came to
     // ([`written_out`]), which is where a script reads the response code the service answered.
     if let Some(format) = &invocation.write_out {
-        output.extend(lines_of(&written_out(
+        let mut written = lines_of(&written_out(
             format,
             &TransferOutcome {
                 status: answered.status,
@@ -415,7 +415,20 @@ fn reported(
                     .filter(|status| *status == SERVED)
                     .map(|_| SERVED_MEDIA_TYPE.to_string()),
             },
-        )));
+        ))
+        .into_iter();
+        // AFTER the transfer, which for a client writing both to its own output means on the
+        // line the served bytes ENDED on: this metadata service terminates a value with no line
+        // break of its own, so a script that asked for the response code beside the value reads
+        // the two out of one line, as it does on an instance. A client that wrote the document
+        // somewhere else (`-o`) has written nothing to its output yet, so the format starts it.
+        if let Some(first) = written.next() {
+            match output.last_mut() {
+                Some(last) => last.push_str(&first),
+                None => output.push(first),
+            }
+        }
+        output.extend(written);
     }
     ProgramOutcome { status, output }
 }

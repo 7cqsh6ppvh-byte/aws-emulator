@@ -89,6 +89,18 @@ const IAM_INFO_SUCCESS: &str = "Success";
 /// the `404` such an instance's metadata service answers.
 pub const USER_DATA_PATH: &str = "/latest/user-data";
 
+/// The path the placement group the instance is in is published at ("the name of the placement
+/// group in which the instance is placed", Amazon EC2 User Guide, "Instance metadata
+/// categories"), which is what a program inside the guest reads its own failure domain from.
+pub const PLACEMENT_GROUP_NAME_PATH: &str = "/latest/meta-data/placement/group-name";
+
+/// The path the partition of that group the instance was placed in is published at: "the number
+/// of the partition that the instance is in", which is "valid only if the placement group
+/// strategy is set to `partition`" (`Placement$PartitionNumber`) — so only an instance that
+/// really is in a partition publishes one.
+pub const PLACEMENT_PARTITION_NUMBER_PATH: &str =
+    "/latest/meta-data/placement/partition-number";
+
 /// The path the signed identity document of the instance is published at
 /// (`RegisterContainerInstanceRequest$instanceIdentityDocument`).
 pub const IDENTITY_DOCUMENT_PATH: &str = "/latest/dynamic/instance-identity/document";
@@ -206,6 +218,18 @@ impl PublishedInstanceMetadata for GuestPrograms {
             "/latest/meta-data/placement/region" => {
                 one(region_of_zone_name(&machine.availability_zone).to_string())
             }
+            // WHERE the launch placed the machine, which is what a client spreading instances
+            // over failure domains confirms inside the guest rather than only in the instance
+            // record. An instance in no placement group is in no partition either, so neither
+            // path publishes anything for one — the `404` of a category this machine has no
+            // value for, as every other category here answers.
+            PLACEMENT_GROUP_NAME_PATH => machine
+                .placement_group_name
+                .clone()
+                .map(|group_name| vec![group_name]),
+            PLACEMENT_PARTITION_NUMBER_PATH => machine
+                .placement_partition_number
+                .map(|partition_number| vec![partition_number.to_string()]),
             // The profile the machine runs as, and the role it carries: an instance that runs
             // as no profile publishes neither, which is what the metadata service of such an
             // instance answers (the category is simply not there).
@@ -337,6 +361,8 @@ const METADATA_CATEGORIES: &[&str] = &[
     "mac",
     "managed-ssh-keys",
     "placement/availability-zone",
+    "placement/group-name",
+    "placement/partition-number",
     "placement/region",
     "public-ipv4",
 ];

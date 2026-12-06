@@ -36,18 +36,19 @@ fn command_failure(command: &str, status: i32) -> Value {
 /// that name one of them — a command's diagnostics into a file, a file onto a command's
 /// standard input — are reads and writes of that tree, which `buildspec_file_tree.rs` covers.
 ///
-/// One row per containment the shell states: a function definition, a tilde prefix and an
-/// appending assignment. (A command
+/// One row per containment the shell states: a tilde prefix and an appending assignment. (A
+/// command
 /// SUBSTITUTION is performed — in this session, over the same catalog — and what it answers is
 /// `command_substitution.rs`'s subject; so is a SUBSHELL, which runs its list in an
 /// environment of its own; the control flow a buildspec's commands are written with, and the
-/// arithmetic they compute with, are `buildspec_control_flow.rs`'s.)
+/// arithmetic they compute with, are `buildspec_control_flow.rs`'s; and a FUNCTION the
+/// buildspec defines is performed in that same session, which is
+/// [`a_function_the_buildspec_defines_runs_in_the_build`]'s.)
 #[tokio::test]
 async fn a_command_form_this_environment_does_not_perform_is_refused() {
     let router = emulator();
     // (case, the command line the build phase runs)
     let rows = [
-        ("a function definition", "run() { echo hi; }"),
         ("a tilde prefix", "echo ~/build"),
         ("an appending assignment", "PATH+=/opt/bin"),
     ];
@@ -85,6 +86,82 @@ async fn a_command_form_this_environment_does_not_perform_is_refused() {
             "case {case:?}: expected the status a shell answers for a command it cannot \
              run, got {build_phase}"
         );
+    }
+}
+
+/// RULE: a FUNCTION a buildspec defines is a command of that buildspec — the definition is
+/// performed in the build's own session and a later command naming it runs its body there, with
+/// the status that body answers deciding the phase. A buildspec is a list of commands, which is
+/// exactly how a client factors a step it repeats.
+///
+/// The rows differ along what the body answers: one that succeeds, and one whose own `return`
+/// fails the phase — so neither row could pass against an environment that performed the
+/// definition but not the call, or the call but not its status.
+#[tokio::test]
+async fn a_function_the_buildspec_defines_runs_in_the_build() {
+    let router = emulator();
+    // (case, the commands the build phase runs, the command that decides the phase, its status)
+    let rows: [(&str, [&str; 2], &str, i32); 2] = [
+        (
+            "a function the buildspec defines and then calls",
+            ["greet() { echo hi; }", "greet"],
+            "greet",
+            0,
+        ),
+        (
+            "a function whose own return decides the phase",
+            ["stop() { return 5; }", "stop"],
+            "stop",
+            5,
+        ),
+    ];
+
+    for (index, (case, commands, deciding, status)) in rows.iter().enumerate() {
+        let project = format!("function-proj-{index}");
+        let written: String = commands
+            .iter()
+            .map(|command| format!("      - '{command}'\n"))
+            .collect();
+        let buildspec = format!("version: 0.2\nphases:\n  build:\n    commands:\n{written}");
+        create_project(
+            &router,
+            &project,
+            json!({"source": {"type": "NO_SOURCE", "buildspec": buildspec}}),
+        )
+        .await;
+        let build = start_build(&router, json!({"projectName": project})).await;
+        let id = build["id"].as_str().expect("a build id").to_string();
+        tokio::time::sleep(PAST_THE_SETTLE_SPAN).await;
+        let (_, read) = call(&router, "BatchGetBuilds", json!({"ids": [id]})).await;
+        let settled = read["builds"][0].clone();
+        let expected = if *status == 0 { "SUCCEEDED" } else { "FAILED" };
+        assert_eq!(
+            settled["buildStatus"],
+            json!(expected),
+            "case {case:?}: expected buildStatus {expected}, got {settled}"
+        );
+        let build_phase = settled["phases"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|phase| phase["phaseType"] == json!("BUILD"))
+            .unwrap_or_else(|| panic!("case {case:?}: a BUILD phase, got {settled}"));
+        if *status == 0 {
+            assert_eq!(
+                build_phase["phaseStatus"],
+                json!("SUCCEEDED"),
+                "case {case:?}: the phase whose commands all succeeded succeeds, got \
+                 {build_phase}"
+            );
+        } else {
+            assert_eq!(
+                build_phase["contexts"][0]["message"],
+                command_failure(deciding, *status),
+                "case {case:?}: expected the call and the status its body answered, got \
+                 {build_phase}"
+            );
+        }
     }
 }
 

@@ -4267,9 +4267,12 @@ impl ContainerShell {
     /// SPECIAL parameters a session answers about itself are resolved too: `$?`, "the decimal
     /// exit status of the most recent pipeline", `$0`, "the name of the shell or shell script",
     /// `$#`, "the number of positional parameters", and `$@`/`$*`, those parameters — joined by
-    /// one space, since field splitting is a form this session does not perform. Every other
-    /// form — a substring, a replacement, an indirection or another special parameter — is one
-    /// this container does not resolve.
+    /// one space, since field splitting is a form this session does not perform. The length form
+    /// and the two that remove a prefix or a suffix matching a pattern are this workspace's one
+    /// reading of them ([`::service_common::posix_shell_parameter_expansion`]), which the other
+    /// session of this workspace resolves through as well; every other form — a substring, a
+    /// replacement, an indirection or another special parameter — is one this container does not
+    /// resolve.
     fn expand_parameter(
         &mut self,
         parameter: &::brush_parser::word::ParameterExpr,
@@ -4377,21 +4380,12 @@ impl ContainerShell {
                     Some(held.unwrap_or_default().to_string())
                 }
             }
-            ::brush_parser::word::ParameterExpr::ParameterLength {
-                parameter: ::brush_parser::word::Parameter::Named(name),
-                indirect: false,
-            } => {
-                // "${#parameter}: String Length. The length in characters of the value of
-                // parameter shall be substituted." A parameter this session holds nothing
-                // for has no value, so its length is zero.
-                let held = self
-                    .variables
-                    .get(name)
-                    .map(String::as_str)
-                    .unwrap_or_default();
-                Some(held.chars().count().to_string())
-            }
-            _ => None,
+            // The forms that compute from the value a variable holds — its length, and the
+            // value with a prefix or a suffix matching a pattern removed — read by the ONE
+            // reading of them this workspace has.
+            other => ::service_common::posix_shell_parameter_expansion::computed(other, |name| {
+                self.variables.get(name).cloned()
+            }),
         }
     }
 }

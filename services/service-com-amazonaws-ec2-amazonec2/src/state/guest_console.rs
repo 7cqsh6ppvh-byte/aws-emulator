@@ -253,6 +253,17 @@ pub struct GuestMachine {
     /// which is how a program inside the guest reads back what the launch carried. `None` for an
     /// instance launched with none, and for a payload that is no text.
     pub user_data: Option<String>,
+    /// The NAME of the placement group the instance is in (`Placement$GroupName`), or `None`
+    /// for an instance in none.
+    ///
+    /// Published to the guest by its metadata service under the `placement` category, which is
+    /// how a program inside the machine confirms the placement its launch asked for reached the
+    /// machine rather than only the instance record.
+    pub placement_group_name: Option<String>,
+    /// "The number of the partition that the instance is in" (`Placement$PartitionNumber`),
+    /// which is "valid only if the placement group strategy is set to `partition`", or `None`
+    /// for an instance in no partition — published beside the group's name.
+    pub placement_partition_number: Option<i32>,
 }
 
 /// The IAM instance profile one machine runs as, as its guest's metadata service publishes
@@ -369,6 +380,12 @@ impl ComAmazonawsEc2Amazonec2State {
             // the encoding the API carries it in, read the way the machine's own program is read
             // off it ([`super::guest_user_data::delivered_user_data`]).
             user_data: super::guest_user_data::delivered_user_data(instance.user_data.as_deref()),
+            // WHERE the launch placed the instance, which its guest reads through the metadata
+            // service: the group the instance is in and the partition of that group it was
+            // placed in, read off the one record `DescribeInstances` reports them from, so the
+            // guest and the control plane cannot disagree about one instance's placement.
+            placement_group_name: instance.detail.placement_group_name.clone(),
+            placement_partition_number: instance.detail.partition_number,
             // The profile the instance runs as is this store's own record of it; the role it
             // carries is IAM's, and the credentials of that role are the token service's —
             // both filled in by the caller that has those stores in reach.
@@ -1335,6 +1352,9 @@ mod tests {
             managed_ssh_keys: Vec::new(),
             // A machine launched with no user data, which is what the rows below report on.
             user_data: None,
+            // A machine the launch put in no placement group, and so in no partition.
+            placement_group_name: None,
+            placement_partition_number: None,
         }
     }
 

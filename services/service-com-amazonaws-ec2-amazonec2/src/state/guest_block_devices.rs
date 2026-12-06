@@ -947,6 +947,8 @@ mod tests {
             block_devices,
             managed_ssh_keys: Vec::new(),
             user_data: None,
+            placement_group_name: None,
+            placement_partition_number: None,
         }
     }
 }

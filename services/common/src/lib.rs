@@ -802,6 +802,11 @@ pub mod posix_shell_session;
 /// The value of one ARITHMETIC expansion of that session (`$((…))`), evaluated over the
 /// session's own variables and nothing else.
 pub mod posix_shell_arithmetic;
+/// The PARAMETER EXPANSIONS of that session which compute a value from a variable it holds —
+/// the length of that value, and the value with a prefix or a suffix matching a shell pattern
+/// removed — so a program that reads a value out of what its own commands wrote reads the same
+/// text whichever session performs it.
+pub mod posix_shell_parameter_expansion;
 /// The ONE reading of a `printf` FORMAT that session writes a value through — the conversions,
 /// the flags, the field widths and the precisions of them — so a program that renders a value
 /// in the form its own format states writes the same text whichever session performs it.
