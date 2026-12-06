@@ -5,7 +5,9 @@
 //!
 //! 1. A minted policy-store-alias ARN names the region the request was signed
 //!    for in `ResourceArn`'s third colon-separated field, and the ARN a create
-//!    PERSISTED is what every later read serves.
+//!    PERSISTED is what every later read serves. The region it names is a region
+//!    LABEL and nothing else, so the ARN stays inside `ResourceArn`'s own
+//!    `@length` whatever text the credential scope carried.
 //! 2. `ResourceNotFoundException` reports, in `resourceType`, the KIND of
 //!    resource the unresolved reference named, and in `resourceId` that
 //!    resource's own id — the reference with its `<resource-path>/` prefix
@@ -21,6 +23,8 @@
 //! really reached state.
 
 use serde_json::{json, Value};
+
+use service_com_amazonaws_verifiedpermissions_verifiedpermissions::state::is_region_shaped;
 
 // The wire harness is shared with every other suite in this crate, including the
 // region-varying caller one of this suite's rules needs.
@@ -169,6 +173,178 @@ async fn an_alias_arn_names_the_region_the_request_was_signed_for() {
             status, 404,
             "case {case:?} read in {foreign_region:?}: an alias of another region must not \
              resolve, got {status} {body}"
+        );
+    }
+}
+
+/// `ResourceArn`'s `@length` maximum, the bound every alias-ARN member of this
+/// service carries (`CreatePolicyStoreAliasOutput$aliasArn`,
+/// `GetPolicyStoreAliasOutput$aliasArn`, `PolicyStoreAliasItem$aliasArn`), from
+/// `smithy_query(query="shape", shape="ResourceArn")`.
+const RESOURCE_ARN_MAX_LENGTH: usize = 2500;
+
+/// `Alias`'s `@length` maximum, the longest alias name a create may carry, from
+/// `smithy_query(query="operation", operation="CreatePolicyStoreAlias")`.
+const ALIAS_MAX_LENGTH: usize = 150;
+
+/// A value of exactly `length` characters carrying an AWS region code's form: two
+/// lowercase word groups closed by the region's number. Used for the rows that sit
+/// on the region-label length bound, one character past it, and far past it.
+fn region_shaped_value_of_length(length: usize) -> String {
+    let filler = length - "us-".len() - "-1".len();
+    format!("us-{}-1", "a".repeat(filler))
+}
+
+/// An alias name of exactly `ALIAS_MAX_LENGTH` characters, carrying the documented
+/// prefix: the longest resource segment a minted alias ARN can carry, which is the
+/// worst case for that ARN's own length.
+fn longest_alias_name() -> String {
+    let name = format!(
+        "{ALIAS_PREFIX}{}",
+        "a".repeat(ALIAS_MAX_LENGTH - ALIAS_PREFIX.len())
+    );
+    assert_eq!(
+        name.len(),
+        ALIAS_MAX_LENGTH,
+        "the longest alias name must be Alias's own maximum, got {}",
+        name.len()
+    );
+    name
+}
+
+/// A minted alias ARN names a REGION — the one the request was signed for when the
+/// credential scope carries a region's label, and `DEFAULT_REGION` otherwise — so it
+/// stays inside `ResourceArn`'s `@length`, whatever text the scope carried.
+///
+/// The rows differ along the FORM of the signed region (word groups, case, where a
+/// digit sits, whether a number closes it) and along its LENGTH: on the label bound
+/// the service holds a region to, one character past it, and far past it — the class
+/// a credential scope of a few thousand shape-conforming characters belongs to. Each
+/// row is driven with the longest alias name the model admits, which is the worst
+/// case for the ARN's own length.
+///
+/// Whether a row's region is honoured is COMPUTED from the service's own predicate
+/// rather than written per row, so retuning what counts as a region retunes the
+/// table instead of leaving it asserting a stale split.
+#[tokio::test]
+async fn a_minted_alias_arn_is_bounded_whatever_region_the_request_was_signed_for() {
+    // (case, the region in the credential scope)
+    let signed: Vec<(&str, String)> = vec![
+        ("a commercial region", "us-west-2".to_string()),
+        ("a three-word region", "ap-southeast-3".to_string()),
+        ("a govcloud region", "us-gov-west-1".to_string()),
+        (
+            "a region exactly on the label length bound",
+            region_shaped_value_of_length(service_common::arn::MAX_REGION_LENGTH),
+        ),
+        (
+            "one character past the label length bound",
+            region_shaped_value_of_length(service_common::arn::MAX_REGION_LENGTH + 1),
+        ),
+        (
+            "a region-shaped value longer than ResourceArn's own maximum",
+            region_shaped_value_of_length(RESOURCE_ARN_MAX_LENGTH + 100),
+        ),
+        ("upper case", "US-WEST-2".to_string()),
+        ("no closing number", "us-west-two".to_string()),
+        ("a digit inside a word group", "us-we5t-2".to_string()),
+    ];
+
+    let rows: Vec<(String, String, String)> = signed
+        .into_iter()
+        .map(|(case, signed_for)| {
+            let minted_in = if is_region_shaped(&signed_for) {
+                signed_for.clone()
+            } else {
+                DEFAULT_REGION.to_string()
+            };
+            (format!("signed for {case}"), signed_for, minted_in)
+        })
+        .collect();
+
+    // The table must really span both sides of the rule, so it cannot drift into
+    // testing only the scopes that pass straight through.
+    let honoured = rows
+        .iter()
+        .filter(|(_, signed_for, minted_in)| signed_for == minted_in)
+        .count();
+    assert!(
+        honoured >= 3 && rows.len() - honoured >= 3,
+        "the table must span both regions a minted ARN may name and values that are \
+         none, got {honoured} of {} rows",
+        rows.len()
+    );
+
+    let alias_name = longest_alias_name();
+    for (case, signed_for, expected_region) in &rows {
+        let router = router();
+        let store_id = store_with_validation_off_in(&router, signed_for).await;
+        let expected_arn =
+            format!("arn:aws:verifiedpermissions:{expected_region}:{ACCOUNT_ID}:{alias_name}");
+
+        let created = ok_in(
+            &router,
+            signed_for,
+            "CreatePolicyStoreAlias",
+            &json!({ "aliasName": alias_name, "policyStoreId": store_id }),
+        )
+        .await;
+        let arn = created["aliasArn"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            arn, expected_arn,
+            "case {case:?}: expected the alias ARN to name {expected_region:?}, got {created}"
+        );
+
+        // Every ARN this service serves an alias under is a `ResourceArn`: six
+        // colon-separated fields, whose third after `arn` is a region, and at most
+        // `ResourceArn`'s own maximum in length.
+        let fields: Vec<&str> = arn.splitn(6, ':').collect();
+        assert_eq!(
+            fields.len(),
+            6,
+            "case {case:?}: the ARN must have the six fields ResourceArn models, got {arn:?}"
+        );
+        assert!(
+            is_region_shaped(fields[3]),
+            "case {case:?}: ResourceArn field 3 must be a region, got {:?}",
+            fields[3]
+        );
+        assert!(
+            (1..=RESOURCE_ARN_MAX_LENGTH).contains(&arn.len()),
+            "case {case:?}: the ARN must fit ResourceArn's length of 1..={RESOURCE_ARN_MAX_LENGTH}, \
+             got {} characters",
+            arn.len()
+        );
+
+        // The ARN the create PERSISTED is what every later read serves, so the bound
+        // is not confined to the create's own response.
+        let read = ok_in(
+            &router,
+            signed_for,
+            "GetPolicyStoreAlias",
+            &json!({ "aliasName": alias_name }),
+        )
+        .await;
+        assert_eq!(
+            read["aliasArn"].as_str().unwrap_or_default(),
+            expected_arn,
+            "case {case:?}: the stored ARN must be served by the read, got {read}"
+        );
+
+        let listed = ok_in(&router, signed_for, "ListPolicyStoreAliases", &json!({})).await;
+        let listed_arns: Vec<&str> = listed["policyStoreAliases"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item["aliasArn"].as_str().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            listed_arns,
+            vec![expected_arn.as_str()],
+            "case {case:?}: the listing must report the stored ARN, got {listed}"
         );
     }
 }

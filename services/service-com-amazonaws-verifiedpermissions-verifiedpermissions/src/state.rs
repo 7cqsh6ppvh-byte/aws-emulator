@@ -889,7 +889,8 @@ fn holds_user_pool<Eng: Send + Sync + 'static>(engine: &Eng, user_pool_id: &str)
 ///
 /// The scope's region is honoured only when it has an AWS region's SHAPE
 /// ([`is_region_shaped`]): it is interpolated into an ARN, so an arbitrary
-/// header value must not be able to shape one. The scope itself is parsed by
+/// header value must not be able to shape one — in its characters OR in its
+/// length. The scope itself is parsed by
 /// `emulator_server::sigv4_credential_scope`, the framework's single source of
 /// truth for it.
 pub fn request_region(parts: &::http::request::Parts) -> String {
@@ -901,9 +902,25 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 
 /// True when `value` has an AWS region code's shape:
 /// `<partition>-<area>[-<area>]-<number>` (`us-east-1`, `ap-southeast-3`,
-/// `us-gov-west-1`) — at least TWO lowercase alphabetic segments joined by `-`,
-/// plus a trailing all-digit segment.
-fn is_region_shaped(value: &str) -> bool {
+/// `us-gov-west-1`) — a well-formed region LABEL
+/// ([`::service_common::arn::region_label`]: `[a-z0-9-]`, at most
+/// [`::service_common::arn::MAX_REGION_LENGTH`] characters, the field every
+/// model's ARN pattern bounds) that is at least TWO lowercase alphabetic
+/// segments joined by `-` plus a trailing all-digit segment.
+///
+/// The LABEL part is what keeps a caller's credential scope out of the size of
+/// an ARN this service mints: the scope is header text of any length, and the
+/// region is a field of [`alias_arn`], whose result is served through
+/// `ResourceArn` (`@length` max 2500). No region any AWS endpoint has is longer
+/// than the label bound, so a value past it names no region and the request
+/// falls back to [`DEFAULT_REGION`].
+///
+/// Public so a suite asserting which scopes an ARN may be minted in reads the
+/// rule from the service rather than restating it.
+pub fn is_region_shaped(value: &str) -> bool {
+    if ::service_common::arn::region_label(value).is_none() {
+        return false;
+    }
     let mut segments = value.split('-').rev();
     let Some(number) = segments.next() else {
         return false;
@@ -1723,6 +1740,11 @@ pub fn decode_page_token(scope: &str, token: &str) -> Option<String> {
 /// segment shifts nothing on the wire but makes the ARN match no ARN pattern or
 /// resource-based policy written for the real service.
 ///
+/// That region is a region LABEL and nothing else ([`is_region_shaped`]), which
+/// is also what keeps this ARN inside `ResourceArn`'s `@length` of 2500: the
+/// other fields are fixed text, the account id and the alias name
+/// (`@length` max 150), so every field is bounded.
+///
 /// The policy-store ARN `CreatePolicyStore` mints is deliberately NOT built this
 /// way: AWS publishes policy-store ARNs without a region
 /// (`arn:aws:verifiedpermissions::<account>:policy-store/<id>`), which is also
@@ -1731,6 +1753,10 @@ pub fn alias_arn(region: &str, alias_name: &str) -> String {
     debug_assert!(
         alias_name.starts_with(ALIAS_PREFIX),
         "an alias name reaching alias_arn carries {ALIAS_PREFIX}, got {alias_name}"
+    );
+    debug_assert!(
+        is_region_shaped(region),
+        "the region of a minted alias ARN is one [`request_region`] reports, got {region}"
     );
     ::engine::emulator_arn(ARN_SERVICE, region, alias_name)
 }
