@@ -58,6 +58,18 @@ const PHONE_AREA_CODES: &[&str] = &["206", "212", "312", "415", "512"];
 /// (`0001..`) and the breadth rows (`0101..`).
 const SEQUENCE_BLOCK: usize = 201;
 
+/// How often a row of this tier is a listing its review source HOLDS REVIEWS OF: one row in
+/// every `REVIEWED_EVERY` carries a review record ([`BREADTH_REVIEWS`]) and the rest are
+/// listings nobody has reviewed yet ([`UNREVIEWED`]).
+///
+/// Customer reviews are the exception in a catalog this wide rather than the rule — most of a
+/// marketplace's records carry none — and this is the tier the catalog's bulk lives in, so most
+/// of its rows announce no reviews page at all while the records the tiers above state row by
+/// row keep theirs. A client reading a page of results therefore meets both kinds: a summary
+/// announcing where its reviews are read, and summaries announcing nothing, which is what tells
+/// it to render no "read the reviews" link.
+const REVIEWED_EVERY: usize = 4;
+
 /// What kind of product each row is, cycled over the rows.
 ///
 /// Marketplace listings are not all one kind of thing, and the word is part of what a
@@ -472,7 +484,13 @@ impl BuiltRow {
             // of where it happens to sit in this tier.
             pricing_model: self.pricing.0,
             pricing_unit: self.pricing.1,
-            reviews: BREADTH_REVIEWS[(index + 2) % BREADTH_REVIEWS.len()],
+            // What the catalog's review sources hold for the row's listing: a review record
+            // for one row in every [`REVIEWED_EVERY`], and no reviews at all for the rest,
+            // whose marketplace entry then announces no reviews page ([`UNREVIEWED`]).
+            reviews: match index % REVIEWED_EVERY {
+                0 => BREADTH_REVIEWS[(index + 2) % BREADTH_REVIEWS.len()],
+                _ => UNREVIEWED,
+            },
             support_phone: &self.support_phone,
             // Every sixth row's offer belongs to an offer set, so this tier reaches
             // `OFFERSET` purchase options across the catalog as well.

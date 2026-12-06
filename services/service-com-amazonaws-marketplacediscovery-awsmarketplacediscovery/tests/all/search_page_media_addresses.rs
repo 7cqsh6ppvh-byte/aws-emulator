@@ -294,9 +294,10 @@ async fn catalog_addresses(
     }
 
     assert!(
-        !reviews.is_empty() && withheld == 0,
-        "case {base:?}: every listing of this catalog is one its review source holds reviews \
-         of, so every summary announces where they are read, got {} announced and {withheld} \
+        !reviews.is_empty() && withheld > 0,
+        "case {base:?}: the catalog holds listings its review source holds reviews of and \
+         listings nobody has reviewed yet, so a walk must meet a summary that announces where \
+         its reviews are read and one that announces none, got {} announced and {withheld} \
          withheld",
         reviews.len()
     );
@@ -537,11 +538,15 @@ async fn every_page_of_a_token_walk_announces_addresses_this_emulator_serves() {
         }
 
         assert!(
-            continuation_pages > 1 && announced_pages == continuation_pages,
-            "case {base:?}: the walk must cross page boundaries and every row of it must \
-             announce a reviews page its source holds reviews for, got \
-             {continuation_pages} pages, {announced_pages} announcing and {withheld_pages} \
-             withholding"
+            continuation_pages > 1
+                && announced_pages > 0
+                && withheld_pages > 0
+                && announced_pages + withheld_pages == continuation_pages,
+            "case {base:?}: the walk must cross page boundaries and every row of it must either \
+             announce the reviews page its source keeps — the catalog holding reviewed listings \
+             and listings nobody has reviewed yet — or have nothing served where it announces \
+             none, got {continuation_pages} pages, {announced_pages} announcing and \
+             {withheld_pages} withholding"
         );
     }
 }

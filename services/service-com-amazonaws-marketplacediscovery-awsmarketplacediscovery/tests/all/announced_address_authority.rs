@@ -349,11 +349,21 @@ async fn a_search_page_publishes_its_addresses_on_the_authority_the_request_arri
         );
         let mut fetched = 0_usize;
         let mut fetched_pages = 0_usize;
+        let mut fetched_without_pages = 0_usize;
 
         for summary in &summaries {
             let listing_id = text(summary, "listingId");
             let case = format!("dialled {:?} {listing_id}", dialled.case);
-            let fetch_documents = fetched < FETCHED_PER_ROW;
+            // The documents are fetched for a bounded number of summaries of EACH kind the
+            // catalog holds — one whose review source keeps a reviews page and one whose
+            // source keeps none — because the rows a page opens with need be of neither.
+            let announces = review_source(summary)
+                .and_then(|(_source, url)| url)
+                .is_some();
+            let fetch_documents = match announces {
+                true => fetched_pages < FETCHED_PER_ROW,
+                false => fetched_without_pages < FETCHED_PER_ROW,
+            };
             let announced_reviews = assert_summary_addresses(
                 &router,
                 &case,
@@ -367,13 +377,16 @@ async fn a_search_page_publishes_its_addresses_on_the_authority_the_request_arri
                 fetched += 1;
                 if announced_reviews {
                     fetched_pages += 1;
+                } else {
+                    fetched_without_pages += 1;
                 }
             }
         }
         assert!(
-            fetched > 0 && fetched_pages > 0,
-            "case dialled {:?}: the row must have fetched a logo and a reviews page, got \
-             {fetched} logos and {fetched_pages} pages",
+            fetched > 0 && fetched_pages > 0 && fetched_without_pages > 0,
+            "case dialled {:?}: the row must have fetched a logo, a reviews page its source \
+             keeps, and the logo of a listing whose source keeps none, got {fetched} logos, \
+             {fetched_pages} pages and {fetched_without_pages} summaries without one",
             dialled.case
         );
     }

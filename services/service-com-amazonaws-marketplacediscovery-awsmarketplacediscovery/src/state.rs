@@ -4408,6 +4408,21 @@ pub(crate) struct ReviewSeed {
     pub also_reported_by: &'static [(&'static str, i64)],
 }
 
+/// What the review sources hold for a listing NOBODY HAS REVIEWED YET: the marketplace's own
+/// source reports zero reviews of it, and no outside source reports about it at all.
+///
+/// A catalog holds such listings — a record published too recently for a buyer to have
+/// reviewed it — and the source this emulator answers for then keeps no page of that listing's
+/// reviews, so its entry announces no `sourceUrl` ([`ReviewRecord::of_listing`]): the ABSENT
+/// member is what tells a client to render no "read the reviews" link. Without a row of this
+/// kind every entry the marketplace's own source answers would announce a page, and the absent
+/// member would be unreachable through the API however the rule reads.
+pub(crate) const UNREVIEWED: ReviewSeed = ReviewSeed {
+    average_rating: "0.0",
+    total_reviews: 0,
+    also_reported_by: &[],
+};
+
 /// The review summaries the derived rows carry, taken in turn. They span the whole 0.0–5.0
 /// rating range the `MIN`/`MAX_AVERAGE_CUSTOMER_RATING` filters bound, so a rating filter and
 /// the `AVERAGE_CUSTOMER_RATING` facet select some listings and not others, and they span the

@@ -486,10 +486,11 @@ async fn a_reviews_page_is_announced_wherever_the_source_holds_reviews() {
         }
 
         assert!(
-            !announced.is_empty() && withheld == 0,
-            "case {base:?}: every listing of this catalog is one its review source holds reviews \
-             of, so every summary announces where they are read, got {} announced and {withheld} \
-             withheld",
+            !announced.is_empty() && withheld > 0,
+            "case {base:?}: the catalog holds listings its review source holds reviews of and \
+             listings nobody has reviewed yet, so a page must answer a summary that announces \
+             where its reviews are read and one that announces none, got {} announced and \
+             {withheld} withheld",
             announced.len()
         );
     }
@@ -502,11 +503,21 @@ async fn get_listing_and_search_listings_report_one_reviews_record() {
     let base = ENDPOINT_BASES[1];
     let router = router_served_at(base);
     let page = catalog_page(&router).await;
-    let sampled: Vec<Value> = page
-        .iter()
-        .step_by((page.len() / SAMPLED_LISTINGS).max(1))
-        .cloned()
-        .collect();
+    // A sample of each kind the catalog holds — a listing its review source holds reviews of and
+    // one nobody has reviewed yet — so the two reads are compared on a record that announces a
+    // reviews page and on one that announces none.
+    let mut sampled: Vec<Value> = Vec::new();
+    for announcing in [true, false] {
+        sampled.extend(
+            page.iter()
+                .filter(|summary| {
+                    review_source(summary)
+                        .is_some_and(|(_source, source_url)| source_url.is_some() == announcing)
+                })
+                .take(SAMPLED_LISTINGS)
+                .cloned(),
+        );
+    }
 
     let mut with_page = 0_usize;
     let mut without_page = 0_usize;
@@ -538,10 +549,10 @@ async fn get_listing_and_search_listings_report_one_reviews_record() {
         }
     }
     assert!(
-        with_page > 0 && without_page == 0,
-        "case the sampled listings: every listing whose source holds reviews must announce the \
-         page they are read at through both operations, got {with_page} with and \
-         {without_page} without"
+        with_page > 0 && without_page > 0,
+        "case the sampled listings: the two operations must be compared on a listing that \
+         announces the page its reviews are read at and on one that announces none, got \
+         {with_page} with and {without_page} without"
     );
 }
 

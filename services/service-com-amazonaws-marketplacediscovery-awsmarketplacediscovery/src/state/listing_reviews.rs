@@ -4,8 +4,8 @@
 //! page it keeps for that listing (when it keeps one), and the address this emulator serves
 //! that page at.
 //!
-//! `ReviewSourceSummary$sourceUrl` is "The URL where the reviews can be accessed at the
-//! source" and is OPTIONAL, while `sourceName`, `sourceId`, `averageRating` and
+//! `ReviewSourceSummary$sourceUrl` is "The URL where you can read the reviews at their source"
+//! and is OPTIONAL, while `sourceName`, `sourceId`, `averageRating` and
 //! `totalReviews` are required (`smithy_query(query="shape",shape="ReviewSourceSummary")`).
 //! Two things follow, and both are properties of the stored record rather than of the
 //! projection:
@@ -45,7 +45,9 @@
 //! announces an address is each entry's own question, answered by the two rules above. A
 //! catalog whose every listing reported one source, that source always holding reviews, would
 //! answer every entry of every response with the member present and leave the absent one
-//! unreachable, which is what tells a client to render no link.
+//! unreachable, which is what tells a client to render no link — so the catalog holds
+//! listings nobody has reviewed yet too (`super::UNREVIEWED`), whose marketplace entry
+//! reports no reviews and therefore announces no page.
 
 use std::collections::BTreeSet;
 

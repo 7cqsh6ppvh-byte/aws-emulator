@@ -7,7 +7,7 @@
 //! emulator serves the page they are read at
 //! (`/_aws/marketplace-discovery-listing-reviews/...`, `crate::listing_media_addresses`), so
 //! * a source holding reviews of the listing announces, in the OPTIONAL
-//!   `ReviewSourceSummary$sourceUrl` ("The URL where the reviews can be accessed at the
+//!   `ReviewSourceSummary$sourceUrl` ("The URL where you can read the reviews at their
 //!   source"), that listing's own page on the address this process answers requests at, and a
 //!   fetch of it is answered HERE with those reviews; and
 //! * a source holding none of them has no page of reviews to be read at, so the member is
@@ -15,8 +15,10 @@
 //!   is served at the address it would have had.
 //!
 //! A summary that reports reviews and says nowhere they can be read leaves a client holding a
-//! count it cannot act on, which is the defect this suite pins: every row of every page of
-//! every query below reports reviews, so every one of them announces the page.
+//! count it cannot act on, and one that announces a page for a source holding none of that
+//! listing's reviews gives a client a link to nothing: both are what this suite pins. The
+//! catalog holds listings nobody has reviewed yet as well as reviewed ones, so a walk over it
+//! meets both kinds and neither side of the rule is unreachable.
 //!
 //! [`crate::listing_media_addresses`] and [`crate::search_page_media_addresses`] pin the
 //! ADDRESS itself — which record it belongs to, which authority it is announced on, and that a
@@ -216,6 +218,7 @@ async fn assert_announces_where_its_reviews_are_read(
 async fn every_search_row_announces_where_its_reviews_are_read() {
     let router = router_served_at(SERVED_BASE);
     let mut announced = 0_usize;
+    let mut withheld = 0_usize;
     let mut continuation_rows = 0_usize;
     for read in reads() {
         let rows = walked(&router, &read).await;
@@ -231,15 +234,11 @@ async fn every_search_row_announces_where_its_reviews_are_read() {
                 read.case, read.max_results
             );
             assert_announces_where_its_reviews_are_read(&router, &case, summary).await;
-            let (total, url) = reported(summary);
-            assert!(
-                total > 0,
-                "case {case}: every listing of this catalog is one its review source holds \
-                 reviews of, got {total} for {}",
-                text(summary, "listingId")
-            );
+            let (_total, url) = reported(summary);
             if url.is_some() {
                 announced += 1;
+            } else {
+                withheld += 1;
             }
             if *page_number > 1 {
                 continuation_rows += 1;
@@ -247,9 +246,10 @@ async fn every_search_row_announces_where_its_reviews_are_read() {
         }
     }
     assert!(
-        announced > 0 && continuation_rows > 0,
-        "case the table: the walks must cover rows on continuation pages as well as first ones, \
-         got {announced} announced over {continuation_rows} continuation rows"
+        announced > 0 && withheld > 0 && continuation_rows > 0,
+        "case the table: the walks must cover a row announcing where its reviews are read and a \
+         row announcing none, on continuation pages as well as first ones, got {announced} \
+         announced and {withheld} withheld over {continuation_rows} continuation rows"
     );
 }
 
@@ -332,11 +332,15 @@ async fn an_address_naming_no_held_reviews_page_is_served_nothing() {
     }
 
     // And the address the record DID announce is still read here, so the answers above are the
-    // address naming nothing rather than the route being unreachable.
-    let (_total, announced) = reported(&summary);
-    let announced = announced.unwrap_or_else(|| {
-        panic!("case setup: a listing whose source reports reviews announces where they are read")
-    });
+    // address naming nothing rather than the route being unreachable. The catalog holds
+    // listings nobody has reviewed yet, whose summary announces no address at all, so the row
+    // this is read off is the first summary of the page that announces one.
+    let announced = array(&page, "listingSummaries")
+        .iter()
+        .find_map(|summary| reported(summary).1)
+        .unwrap_or_else(|| {
+            panic!("case setup: a listing whose source reports reviews announces where they are read")
+        });
     let page = fetch(&router, "GET", &announced).await;
     assert_eq!(
         page.status, 200,
