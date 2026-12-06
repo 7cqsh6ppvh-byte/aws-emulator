@@ -460,10 +460,13 @@ fn identifier_refusal() -> String {
     )
 }
 
-/// The ARN a recommendation in `agent_space_id` reports its space by.
+/// The ARN a recommendation in `agent_space_id` reports its space by: the resource
+/// type the model's `AgentSpaceArn` states (its pattern ends
+/// `:agentspace/[a-z0-9-]+$`, from `smithy_query(query="shape",
+/// shape="AgentSpaceArn")`).
 fn agent_space_arn(agent_space_id: &str) -> String {
     format!(
-        "arn:aws:aidevops:{REGION}:{}:agent-space/{agent_space_id}",
+        "arn:aws:aidevops:{REGION}:{}:agentspace/{agent_space_id}",
         engine::emulator_account_id()
     )
 }

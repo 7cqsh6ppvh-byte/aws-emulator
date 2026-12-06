@@ -36,10 +36,15 @@ mod builtin_assets;
 /// created with.
 mod goals;
 
+/// The tag plane: which resource an ARN names, where its tags live, and the keys
+/// a caller may not set.
+mod tags;
+
 pub use bundle::*;
 pub use builtin_assets::*;
 pub use goals::*;
 pub use journal::*;
+pub use tags::*;
 
 /// The most AgentSpaces this emulator stores for the account before
 /// `CreateAgentSpace` answers its modelled `ServiceQuotaExceededException`.
@@ -612,12 +617,17 @@ pub fn recommendation_version_not_found_message(recommendation_id: &str, version
 /// The ARN of one AgentSpace, in the partition and region the request was signed
 /// for and the account the request is served in.
 ///
-/// This service's ARN namespace is [`ARN_NAMESPACE`] and an AgentSpace is reached
-/// under `agent-space/<agentSpaceId>`, which is the resource path its own
-/// operations address it by.
+/// This service's ARN namespace is [`ARN_NAMESPACE`] and the resource type an
+/// AgentSpace is named by is [`AGENT_SPACE_ARN_RESOURCE_TYPE`] — the one spelling
+/// the model states (`AgentSpaceArn`'s own pattern ends
+/// `:agentspace/[a-z0-9-]+$`), read from the same constant the tag plane resolves a
+/// `resourceArn` against, so an ARN this service REPORTS is an ARN it accepts back
+/// as input.
 pub fn agent_space_arn(region: &str, agent_space_id: &str) -> String {
     let account_id = caller_account_id();
-    format!("arn:{ARN_PARTITION}:{ARN_NAMESPACE}:{region}:{account_id}:agent-space/{agent_space_id}")
+    format!(
+        "arn:{ARN_PARTITION}:{ARN_NAMESPACE}:{region}:{account_id}:{AGENT_SPACE_ARN_RESOURCE_TYPE}/{agent_space_id}"
+    )
 }
 
 /// The partition every ARN this emulator mints names: this emulator presents one

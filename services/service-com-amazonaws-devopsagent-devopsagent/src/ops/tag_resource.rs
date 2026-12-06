@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation does
+//!
+//! "Adds or overwrites tags for the specified AWS DevOps Agent resource": the
+//! `resourceArn` names the resource ([`crate::state::parse_tagged_resource_arn`]) and
+//! every entry of `tags` is written into that resource's stored tag set, replacing the
+//! value of a key it already carries and adding the rest. A later read of the
+//! resource — `ListTagsForResource`, or `GetAgentSpace`'s own `tags` — reports exactly
+//! what was stored.
+//!
+//! Two rules the model does not express are enforced here, in this order, so neither
+//! leaves a partly-applied write behind:
+//!
+//! * a key in the namespace AWS reserves for its own system tags
+//!   ([`crate::state::is_reserved_tag_key`]) is refused before the ARN is resolved and
+//!   before anything is written, because the refusal is about the request rather than
+//!   about the resource;
+//! * a write that would take the resource past
+//!   [`crate::state::MAX_TAGS_PER_RESOURCE`] is refused with the modelled quota error.
 //!
 //! ## Shape of an operation
 //!
@@ -80,12 +90,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-devopsagent-devopsagent
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.devopsagent#TagResource")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.devopsagent#TagResource",
+    extra_errors = ["ServiceQuotaExceededException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
+    // Widened in through `extra_errors`: the SERVICE declares this shape as a common
+    // error (HTTP 402), and it is what a write that would take a resource past the
+    // tags one resource carries answers with.
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
 }
 
@@ -140,18 +157,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            TagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The reserved namespace is refused FIRST: it is a statement about the keys the
+        // request carries, which holds whether or not the ARN resolves, and nothing of
+        // the request is applied when it does.
+        if crate::state::touches_reserved_tag_keys(input.tags.keys().map(String::as_str)) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(
+                crate::state::RESERVED_TAG_KEY_MESSAGE,
+            ));
+        }
+
+        let resource = crate::state::parse_tagged_resource_arn(&input.resource_arn);
+        let mut store = state.lock();
+        let tags = resource
+            .as_ref()
+            .and_then(|resource| store.tags_of_mut(resource))
+            .ok_or_else(|| {
+                crate::scaffolded::Scaffolded::not_found(
+                    crate::state::TAG_RESOURCE_NOT_FOUND_MESSAGE,
+                )
+            })?;
+
+        // What the resource would carry once the request is applied: a key it already
+        // holds is overwritten rather than added, so only the keys that are new count
+        // towards the quota.
+        let added = input
+            .tags
+            .keys()
+            .filter(|key| !tags.contains_key(*key))
+            .count();
+        if tags.len() + added > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: crate::state::tag_quota_message(),
+                },
+            )
+            .into());
+        }
+
+        for (key, value) in input.tags {
+            tags.insert(key, value);
+        }
+
+        // Tags are not properties of the resource they are attached to — the model
+        // marks every `tags` member `notProperty` — so tagging one does not move the
+        // `updatedAt` its own reads report.
+        Ok(TagResourceOutput {})
     }
 }

@@ -53,6 +53,10 @@ automod = { workspace = true }
 # (`tests/all/asset_identifier_form.rs`) draws its creates from, replayed from a fixed
 # set of seeds. Test-only: nothing in `src/` draws random values.
 rand = "0.9"
+# `percent-encoding`: a resource ARN travels as a URI label and a tag key as a query
+# value on the tag plane's routes, so the suite that drives them encodes both with the
+# shared encoder rather than by hand. Test-only: nothing in `src/` builds a URI.
+percent-encoding = "2.3"
 
 [lints]
 workspace = true

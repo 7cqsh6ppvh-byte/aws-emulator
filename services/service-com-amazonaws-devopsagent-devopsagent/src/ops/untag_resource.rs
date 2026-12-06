@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UntagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UntagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UntagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation does
+//!
+//! "Removes tags from the specified AWS DevOps Agent resource": the `resourceArn`
+//! names the resource ([`crate::state::parse_tagged_resource_arn`]) and every key in
+//! `tagKeys` is dropped from that resource's stored tag set. The operation is
+//! `@idempotent`, so a key the resource does not carry removes nothing and the call
+//! still succeeds — what the caller asked for is already true.
+//!
+//! A key in the namespace AWS reserves for its own system tags
+//! ([`crate::state::is_reserved_tag_key`]) is refused before the ARN is resolved and
+//! before anything is removed, in the code and the words the tag plane states that
+//! class in ([`crate::state::RESERVED_TAG_KEY_MESSAGE`]) — a requester cannot write
+//! those keys, which includes deleting one.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +145,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UntagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UntagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UntagResource"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UntagResourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The reserved namespace is refused FIRST, for the reason `TagResource` states:
+        // it is about the keys the request carries, and nothing of the request is
+        // applied when one of them is reserved.
+        if crate::state::touches_reserved_tag_keys(input.tag_keys.iter().map(String::as_str)) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(
+                crate::state::RESERVED_TAG_KEY_MESSAGE,
+            ));
+        }
+
+        let resource = crate::state::parse_tagged_resource_arn(&input.resource_arn);
+        let mut store = state.lock();
+        let tags = resource
+            .as_ref()
+            .and_then(|resource| store.tags_of_mut(resource))
+            .ok_or_else(|| {
+                crate::scaffolded::Scaffolded::not_found(
+                    crate::state::TAG_RESOURCE_NOT_FOUND_MESSAGE,
+                )
+            })?;
+
+        // `@idempotent`: a key the resource does not carry leaves the stored set as it
+        // is, so repeating the call answers the same way as the first one.
+        for key in &input.tag_keys {
+            tags.remove(key);
+        }
+
+        Ok(UntagResourceOutput {})
     }
 }

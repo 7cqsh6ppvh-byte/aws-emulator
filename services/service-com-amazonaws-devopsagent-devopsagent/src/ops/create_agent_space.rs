@@ -191,6 +191,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The tags a create carries are caller-supplied, so the same two rules the
+        // tagging surface holds a write to apply here: a key in the namespace AWS
+        // reserves for its own system tags is refused, and so is a set larger than the
+        // tags one resource carries. Refused before anything is minted, so a refused
+        // create leaves no space behind.
+        let tags = input.tags.unwrap_or_default();
+        if crate::state::touches_reserved_tag_keys(tags.keys().map(String::as_str)) {
+            return Err(crate::scaffolded::Scaffolded::bad_request(
+                crate::state::RESERVED_TAG_KEY_MESSAGE,
+            ));
+        }
+        if tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(CreateAgentSpaceErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: crate::state::tag_quota_message(),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
 
@@ -259,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             locale: input.locale,
             kms_key_arn: input.kms_key_arn,
             preferences,
-            tags: input.tags.unwrap_or_default(),
+            tags,
             created_at: now,
             updated_at: now,
             tasks: ::std::collections::HashMap::new(),
