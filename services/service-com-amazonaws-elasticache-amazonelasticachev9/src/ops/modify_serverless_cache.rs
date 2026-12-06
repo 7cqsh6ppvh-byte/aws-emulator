@@ -462,14 +462,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if engine_changed {
             // Each endpoint of a serverless cache publishes the port the engine
             // behind it listens on for that role
-            // (`crate::state::serverless_endpoint_ports`), so a cache moved onto
-            // another engine publishes that engine's ports — whether or not this
-            // emulator serves its wire, since the figure is the ENGINE's and not
-            // a socket's. A served cache has the same pair written onto it again
-            // once `serve_serverless_cache` has its sockets open, under the
-            // address each role is reached at. The endpoint ADDRESS of an
-            // unserved cache is minted once and stays, so a client keeps
-            // resolving the same name.
+            // (`crate::state::serverless_endpoint_ports`) for as long as this
+            // emulator serves that cache no wire, so a cache moved onto another
+            // unserved engine publishes that engine's port beside its DNS name.
+            // A cache moved onto a served engine has the pair each of its new
+            // sockets answers at written on instead, once
+            // `serve_serverless_cache` has them open, because a published
+            // endpoint is a pair a connection to the cache is accepted at. The
+            // endpoint ADDRESS of an unserved cache is minted once and stays, so
+            // a client keeps resolving the same name.
             let (writer, reader) = crate::state::serverless_endpoint_ports(&cache.engine);
             cache.endpoint_port = writer;
             cache.reader_endpoint_port = reader;

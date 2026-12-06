@@ -25,16 +25,14 @@
 //!   replica may read and not write (the engine's own `-READONLY`);
 //! * a SERVERLESS CACHE gets TWO, always TLS, because that is the only way ElastiCache
 //!   serves one: one per published endpoint, the writer's and the reader's, over the one
-//!   keyspace. Each endpoint publishes the port the cache's ENGINE listens on for that role
-//!   ([`super::serverless_endpoint_ports`]) — a property of the engine rather than of this
-//!   process, so the pair a client captured on one boot is the pair it reads on the next — at an
-//!   address of that endpoint's own in the loopback block its socket is dialable on, which is
-//!   what keeps the endpoints of one cache and of two caches of the account distinct. A
-//!   connection to such a pair is accepted because the plane is recorded as answering there too
-//!   ([`::service_common::dialable_data_planes`]), which is how the code this emulator runs
-//!   inside the cache's VPC — the vantage point a serverless cache endpoint is reached from —
-//!   opens one. The same engine port is what a client's security group rule names, and is read
-//!   as such ([`node_admission`]).
+//!   keyspace. Each endpoint publishes the pair ITS OWN socket answers at, exactly as the other
+//!   kinds of cache do, so the two roles of one cache and the caches of one account are told
+//!   apart by their own pairs and a client dialling either reaches the role it was published for.
+//!   The port the cache's ENGINE listens on ([`super::serverless_endpoint_ports`]) is not a port
+//!   this process can bind — the core owns the port range — so it is never published beside an
+//!   address a connection would then be refused at; where that figure is read is the port a
+//!   client's security group rule guarding the role names ([`node_admission`]) and the port
+//!   beside the DNS name of a cache this emulator serves no wire for.
 //!
 //! A Memcached cache gets none: its clients speak the Memcached text protocol, not RESP, so
 //! this emulator has nothing to answer them with and keeps the name ElastiCache's own zone
@@ -43,14 +41,13 @@
 //! The socket's life is the cache's: the handle lives on the store under the cache's own
 //! key, and dropping it (the delete) closes the port and severs every connection on it.
 //!
-//! WHICH ADDRESS of that socket is published is always one a connection to the endpoint is
-//! ACCEPTED at, never a second address of the interface it was not bound on, which a client
-//! dialling exactly what it was told is refused at. So a CACHE CLUSTER's and a replication group
-//! member's endpoint carries the PORT of its own socket and is published at the address that
-//! socket answers on: a cache of N nodes publishes N endpoints, each one a client really reaches
-//! that node's own backend at, instead of one endpoint wearing every shard's name. A SERVERLESS
-//! cache's endpoints carry the engine's own ports instead, and are reached at an address of their
-//! own through the register of the planes this emulator serves (above).
+//! WHICH ADDRESS and WHICH PORT of that socket are published is always a pair a connection to the
+//! endpoint is ACCEPTED at, never a second address of the interface it was not bound on and never
+//! a port nothing listens on, both of which a client dialling exactly what it was told is refused
+//! at. So every endpoint — a CACHE CLUSTER's, a replication group member's and each of a
+//! SERVERLESS cache's two — carries the PORT of its own socket and the address that socket answers
+//! on: a cache of N nodes publishes N endpoints, each one a client really reaches that node's own
+//! backend at, instead of one endpoint wearing every shard's name.
 //!
 //! A node of a cache placed in a cache subnet group runs in the account's VPC, where each node
 //! is reached at an ADDRESS of its own, so it is published at one as well — its own address in
@@ -930,15 +927,10 @@ fn group_member<'store>(
 /// cache in no VPC of the account — what is published is the address the socket itself answers
 /// on, which is the address a client of this machine dials.
 ///
-/// `published_port` is the port the control plane publishes BESIDE that host — the port the
-/// cache's ENGINE listens on for this endpoint's role, for a resource whose published `Port` is
-/// the engine's own rather than one a client chose ([`super::serverless_endpoint_ports`]). Such
-/// an endpoint is published at an address of its OWN in the loopback block the socket is
-/// dialable on ([`own_node_address`]), so the pair stays unique per endpoint and per cache while
-/// the port is the engine's, and BOTH pairs — the socket's own and the published one — are
-/// recorded as addresses this one server answers at, which is what makes the published pair one
-/// a connection is accepted at. `None` publishes the port the core assigned this socket, which
-/// is the pair of a cache whose `Port` is the one its create named.
+/// The PORT published is this socket's own either way — the port the core assigned it — because
+/// a connection is accepted on the port the socket really listens on and on no other: the core
+/// owns the port range, so no endpoint of this emulator can be served on a port of its own
+/// choosing, and a published pair a client dials has to be one this process answers at.
 pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     engine: &Eng,
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
@@ -946,7 +938,6 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     tls: bool,
     keyspace: Option<SharedKeyspace>,
     in_vpc: bool,
-    published_port: Option<i32>,
 ) -> Option<CacheDataPlane> {
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
@@ -1010,40 +1001,25 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
     let host = ::service_common::data_plane_addressing::host_only(&authority).to_string();
     let port = ::service_common::data_plane_addressing::addressed_port(Some(&authority))
         .unwrap_or_else(|| i32::from(listener.port()));
-    // WHAT the control plane publishes, and WHERE this cache then answers: either the pair this
-    // socket answers on — the port the core assigned it, at the host above or at this node's own
-    // spelling of that interface, for a node of a cache placed in a VPC of the account where such
-    // an address accepts a connection ([`publishes_an_address_of_its_own`]) — or, for an endpoint
-    // whose `Port` is the port the cache's ENGINE listens on for its role (`published_port`), that
-    // engine port at this endpoint's own address in the loopback block the socket is dialable on.
+    // WHAT the control plane publishes, and WHERE this cache then answers: the pair THIS SOCKET
+    // answers on — the port the core assigned it, at the host above, or at this endpoint's own
+    // spelling of that interface for an endpoint of a cache placed in a VPC of the account where
+    // such an address accepts a connection ([`publishes_an_address_of_its_own`]).
     //
     // Both the socket's own pair and the published one are recorded below as addresses this one
     // server answers at, so a client reaching either is reaching this cache and the pair it was
-    // handed is never a third address no connection would be accepted at: the client of an
-    // endpoint reachable only from inside the cache's VPC is the code this emulator runs there,
-    // which opens its connections through that register, and a socket of the host reaches the
-    // published pair as well wherever the core's bind takes every local address of the interface.
-    // An endpoint this emulator has no own address of that family for — a routable or IPv6 bind —
-    // keeps the pair its own socket answers on.
-    let endpoint = match published_port {
-        Some(engine_port) => match own_node_address(&host, port) {
-            Some(address) => ServedEndpoint {
-                host: address,
-                port: engine_port,
-            },
-            None => ServedEndpoint {
-                host: host.clone(),
-                port,
-            },
-        },
-        None => ServedEndpoint {
-            host: (in_vpc && publishes_an_address_of_its_own(listener.addr().ip()))
-                .then(|| own_node_address(&host, port))
-                .flatten()
-                .filter(|address| *address != host)
-                .unwrap_or_else(|| host.clone()),
-            port,
-        },
+    // handed is never a third address no connection would be accepted at: a socket of the host
+    // reaches the published pair wherever the core's bind takes every local address of the
+    // interface, and the code this emulator runs inside the cache's VPC reaches it through that
+    // register. An endpoint this emulator has no own address of that family for — a routable or
+    // IPv6 bind — keeps the pair its own socket answers on.
+    let endpoint = ServedEndpoint {
+        host: (in_vpc && publishes_an_address_of_its_own(listener.addr().ip()))
+            .then(|| own_node_address(&host, port))
+            .flatten()
+            .filter(|address| *address != host)
+            .unwrap_or_else(|| host.clone()),
+        port,
     };
     // The published pair is now recorded as one this emulator SERVES, so an in-process client
     // dialling it reaches this cache's own RESP server instead of being answered as a client of an
@@ -1109,38 +1085,34 @@ fn in_vpc_authorities(
     )
 }
 
-/// The address ONE endpoint of a cache is published at where the pair it carries is not the one
-/// its own socket answers on: that endpoint's own address in the IPv4 loopback block the core
-/// bound its socket on, which is unique to it because it is derived from the port the core
-/// assigned that socket.
+/// The address ONE endpoint of a cache placed in a VPC of the account is published at where a
+/// connection to such an address is accepted: that endpoint's own address in the IPv4 loopback
+/// block the core bound its socket on, which is unique to it because it is derived from the port
+/// the core assigned that socket.
 ///
-/// Two kinds of endpoint are published at such an address. Each NODE of a cache placed in a VPC
-/// of the account is reached at an endpoint of its own — on AWS the address of the interface that
-/// node holds in the VPC, so the N nodes of a cache resolve to N different backends. And each
-/// endpoint whose published `Port` is the port the cache's ENGINE listens on for its role (a
-/// serverless cache's writer and reader endpoints) needs an address of its own to stay distinct
-/// from its siblings and from the endpoints of every other cache of the account, because the
-/// port no longer tells them apart.
+/// Each NODE of such a cache is reached at an endpoint of its own — on AWS the address of the
+/// interface that node holds in the VPC, so the N nodes of a cache resolve to N different
+/// backends — and this is the address this emulator has to give one.
 ///
 /// This emulator's listeners are all bound on the one interface the operator chose, so an
 /// endpoint cannot be given a socket of its own on an address of its own; what it can be given is
 /// its own address out of the `127.0.0.0/8` block RFC 1122 reserves for host loopback, derived
 /// from its own port so that it is unique per endpoint and the same on every read.
 ///
-/// That address is one a connection to THIS endpoint is accepted at, because this endpoint's own
-/// plane is recorded as answering there ([`open_cache_data_plane`] records the RESP server under
-/// the pair the control plane publishes as well as under the socket's own), and the client of an
-/// endpoint reachable only from inside the cache's VPC is code this emulator itself runs there,
-/// which opens its connections through that register. A socket of the host reaches it as well
-/// wherever the core's bind takes every local address of the interface.
+/// That address is one a connection to THIS endpoint is accepted at: it is published only where
+/// the core's bind took every local address of the interface
+/// ([`publishes_an_address_of_its_own`]), so a socket of the host reaches it, and this endpoint's
+/// own plane is recorded as answering there too ([`open_cache_data_plane`] records the RESP server
+/// under the pair the control plane publishes as well as under the socket's own), which is how the
+/// code this emulator runs inside the cache's VPC opens a connection to it.
 ///
 /// `host` is the address that socket is dialable at: `None` for one outside the IPv4 loopback
 /// block — a routable bind, or an IPv6 one — where this emulator has no second address of that
 /// same interface and family to give an endpoint.
 ///
-/// WHETHER an endpoint carrying its SOCKET's port is published at such an address is
-/// [`publishes_an_address_of_its_own`]'s question, because it is an address only some of them are
-/// reached at.
+/// WHETHER an endpoint is published at such an address at all is
+/// [`publishes_an_address_of_its_own`]'s question, because it is an address only some binds accept
+/// a connection at.
 fn own_node_address(host: &str, port: i32) -> Option<String> {
     let dialable: ::std::net::IpAddr = host.trim_matches(['[', ']']).parse().ok()?;
     if !matches!(dialable, ::std::net::IpAddr::V4(address) if address.is_loopback()) {
@@ -1231,7 +1203,7 @@ pub async fn serve_cache_cluster_holding<Eng: Send + Sync + 'static>(
         )
     };
     let Some(plane) =
-        open_cache_data_plane(engine, state, identity.clone(), tls, keyspace, in_vpc, None).await
+        open_cache_data_plane(engine, state, identity.clone(), tls, keyspace, in_vpc).await
     else {
         return;
     };
@@ -1354,8 +1326,7 @@ pub async fn serve_replication_group_holding<Eng: Send + Sync + 'static>(
         };
         let member_id = cache_cluster_id.clone();
         let Some(plane) =
-            open_cache_data_plane(engine, state, identity.clone(), tls, keyspace, in_vpc, None)
-                .await
+            open_cache_data_plane(engine, state, identity.clone(), tls, keyspace, in_vpc).await
         else {
             return;
         };
@@ -1376,17 +1347,18 @@ pub async fn serve_replication_group_holding<Eng: Send + Sync + 'static>(
 /// `-READONLY`), which is what makes the reader endpoint the read role's own endpoint
 /// rather than a second name for the writer's.
 ///
-/// WHAT each endpoint publishes is the port the cache's ENGINE listens on for that role
-/// ([`super::serverless_endpoint_ports`]) — a property of the engine, not of the account, the
-/// cache's name or the process serving it, so a client that captured the pair on one boot reads
-/// the same port on the next — at an address of that endpoint's OWN in the loopback block its
-/// socket is dialable on ([`own_node_address`]). So two caches of the account never share an
-/// endpoint, each role is reached at the endpoint published for it, and every published pair is
-/// one a connection is ACCEPTED at: the planes are recorded under the published pairs as well as
-/// under their sockets' own ([`open_cache_data_plane`]), and the client of an endpoint a
-/// serverless cache is reached at — one in a VPC endpoint in the account's own subnets — is the
-/// code this emulator runs inside that VPC. The same engine port is what a client's SECURITY
-/// GROUP rule guarding the role names, and is read as such ([`node_admission`]).
+/// WHAT each endpoint publishes is the pair the socket serving that role ANSWERS at
+/// ([`open_cache_data_plane`]): a published endpoint is an address a connection to the cache is
+/// accepted at, dialled exactly as it was published, so it carries the host the core says that
+/// socket is dialable at and the port the core assigned it. The core owns the port range, so no
+/// socket of this emulator listens on the port an ElastiCache serverless cache's engine answers
+/// on, and a pair naming that port would be a pair nothing accepts a connection at — the one
+/// thing a published endpoint must never be. That engine port stays what it is a property of the
+/// ENGINE for: the port a client's SECURITY GROUP rule guarding the role names, read as such on
+/// every connection ([`node_admission`]), and the port published beside the name ElastiCache's
+/// own DNS zone would give a cache this emulator serves no wire for
+/// ([`super::serverless_endpoint_ports`]). Two sockets mean two pairs, so the two roles of one
+/// cache and the caches of one account are each reached at an endpoint of their own.
 ///
 /// Both are always served TLS, because that is the only way ElastiCache serves a
 /// serverless cache. The core owns the socket, the bind interface, the port range, the
@@ -1418,14 +1390,13 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
     // What the two sockets serve, read under one guard taken and dropped before the awaits
     // below: the keyspace the cache ALREADY holds when one of its sockets is open, so a
     // second call neither moves a client's data nor opens a second keyspace beside it.
-    let (serves_resp, ports, held) = {
+    let (serves_resp, held) = {
         let store = state.lock();
         let Some(cache) = store.serverless_caches.get(name) else {
             return;
         };
         (
             engine_speaks_resp(&cache.engine),
-            super::serverless_endpoint_ports(&cache.engine),
             store
                 .cache_data_planes
                 .get(&writer)
@@ -1435,24 +1406,13 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
     if !serves_resp {
         return;
     }
-    // The port each role's endpoint publishes: the one the engine behind this cache listens on
-    // for it.
-    let (writer_port, reader_port) = ports;
     // The WRITER's socket first: its keyspace is the one the reader's socket shares, which
     // is what makes a read on the reader endpoint answer what was written on the writer's.
     let keyspace = match held {
         Some(keyspace) => keyspace,
         None => {
-            let Some(plane) = open_cache_data_plane(
-                engine,
-                state,
-                writer.clone(),
-                true,
-                restored,
-                true,
-                Some(writer_port),
-            )
-            .await
+            let Some(plane) =
+                open_cache_data_plane(engine, state, writer.clone(), true, restored, true).await
             else {
                 return;
             };
@@ -1462,16 +1422,8 @@ pub async fn serve_serverless_cache<Eng: Send + Sync + 'static>(
         }
     };
     if state.lock().cache_data_planes.get(&reader).is_none() {
-        let Some(plane) = open_cache_data_plane(
-            engine,
-            state,
-            reader.clone(),
-            true,
-            Some(keyspace),
-            true,
-            Some(reader_port),
-        )
-        .await
+        let Some(plane) =
+            open_cache_data_plane(engine, state, reader.clone(), true, Some(keyspace), true).await
         else {
             return;
         };

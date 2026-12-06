@@ -68,16 +68,16 @@ pub const SERVERLESS_READER_PORT_OFFSET: i32 = 1;
 /// * it is the port a client's SECURITY GROUP rule guarding that role names, which is what the
 ///   rules on a cache's groups are read against on every connection
 ///   ([`cache_data_plane::node_admission`]);
-/// * it is the `Port` BOTH endpoints of such a cache publish — the one beside the name
-///   ElastiCache's own DNS zone would give a cache this emulator serves no wire for, and the one
-///   beside the address of a cache it does serve, where the endpoint's own address in the
-///   loopback block tells the two roles and the caches of the account apart and the register of
-///   the planes this emulator serves is what a connection to that pair is accepted through
-///   ([`cache_data_plane::serve_serverless_cache`]).
+/// * it is the `Port` published beside the name ElastiCache's own DNS zone would give a cache
+///   this emulator serves no wire for, which no client of this machine opens a connection to
+///   either way.
 ///
-/// What it is NOT is a port this process ever binds: the core owns the port range its listeners
-/// are bound in, and the port the core assigned a socket is this run's, while what a client is
-/// told the cache engine is listening on is the engine's and the same on every boot.
+/// What it is NOT is a port this process ever binds, so it is NOT the `Port` an endpoint this
+/// emulator SERVES publishes: the core owns the port range its listeners are bound in, a socket
+/// accepts a connection on the port it really listens on and on no other, and a published
+/// endpoint is an address a connection to the cache is accepted at
+/// ([`cache_data_plane::serve_serverless_cache`], which publishes the pair each role's own socket
+/// answers at).
 #[must_use]
 pub fn serverless_endpoint_ports(engine: &str) -> (i32, i32) {
     let engine = engine.to_ascii_lowercase();
@@ -721,9 +721,12 @@ pub struct ServerlessCacheRecord {
     pub connection_type: String,
     pub endpoint_address: String,
     pub reader_endpoint_address: String,
-    /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the port
-    /// the engine behind a serverless cache listens on for writes
-    /// ([`serverless_endpoint_ports`]), whether or not this emulator serves the cache's wire.
+    /// The port the cache's WRITER endpoint (`ServerlessCache$Endpoint`) answers on: the port of
+    /// the socket this emulator serves that role on, written here once the cache's sockets are
+    /// open (`cache_data_plane::serve_serverless_cache`), because a published endpoint is a pair a
+    /// connection to the cache is accepted at. For a cache this emulator serves no wire for it
+    /// stays the port the engine behind a serverless cache listens on for writes
+    /// ([`serverless_endpoint_ports`]), beside the name ElastiCache's own DNS zone would give it.
     pub endpoint_port: i32,
     /// The port the cache's READER endpoint answers on, read the same way as
     /// [`endpoint_port`](Self::endpoint_port) for the read role.
@@ -812,13 +815,12 @@ impl ServerlessCacheRecord {
     /// reader endpoint is the same name with the `-ro` (read-only) suffix.
     ///
     /// Only a cache this emulator opens no sockets for keeps these names: one it
-    /// serves is published at an address of its own in the loopback block those
-    /// sockets are dialable on
+    /// serves is published at the pair each role's own socket ANSWERS at
     /// ([`cache_data_plane::serve_serverless_cache`]), because an address a
-    /// client is handed has to be one the cache answers at. Either way the two
-    /// endpoints of one cache, and the endpoints of two caches of the account,
-    /// stay distinct, which is what the per-cache token above and the `-ro`
-    /// suffix provide here.
+    /// client is handed has to be one the cache accepts a connection at. Either
+    /// way the two endpoints of one cache, and the endpoints of two caches of the
+    /// account, stay distinct, which is what the per-cache token above and the
+    /// `-ro` suffix provide here.
     pub(super) fn endpoint_addresses(name: &str, dns_token: &str, region: &str) -> (String, String) {
         (
             format!("{name}-{dns_token}.serverless.{region}.cache.amazonaws.com"),

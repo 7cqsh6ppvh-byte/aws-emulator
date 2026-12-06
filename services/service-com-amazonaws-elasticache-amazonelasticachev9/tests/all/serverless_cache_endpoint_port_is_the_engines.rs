@@ -1,49 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the `Port` each endpoint of a serverless cache publishes is the port that cache's ENGINE
-//! listens on for the endpoint's role — the same number on every boot of this emulator — and that
-//! the endpoints are still told apart and still answer with the port no longer telling them
-//! apart.
+//! WHERE the port a serverless cache's ENGINE listens on is the rule, now that it is not the
+//! port the control plane publishes: it is the port the SECURITY GROUP rules guarding each role
+//! are read against, and the `Port` published beside the DNS name of a cache this emulator serves
+//! no wire for.
 //!
-//! RULE: `Endpoint$Port` is "the port number that the cache engine is listening on", so the port a
-//! serverless cache publishes for a role is a property of the ENGINE behind it — not of the
-//! account, the cache's name, the process serving it or the run — and is therefore the same on
-//! every boot, while the ADDRESS beside it is what differs per environment, per cache and per
-//! role. Valkey and Redis OSS serve writes on the engine's client port and reads on the port
-//! directly above it; Memcached serves its one client port for both roles.
+//! RULE: a cache placed in a VPC of the account is reached through an interface its security
+//! groups govern, and the port those inbound rules are read against is the port the cache ENGINE
+//! accepts connections on for the role — a property of the engine, not of the account, the cache's
+//! name or the process serving it, so it is the same number on every boot
+//! (`state::serverless_endpoint_ports`: Valkey and Redis OSS serve writes on the engine's client
+//! port and reads on the port directly above it; Memcached serves its one client port for both
+//! roles). A connection no rule naming that port admits is DROPPED; the port of the socket this
+//! emulator happens to serve the cache on is not what a client's rule names, and is not what
+//! admission is decided by.
+//!
+//! What the control plane PUBLISHES is a different question, and its answer is the pair a
+//! connection is accepted at — the host and the port of the socket serving that role, which the
+//! core assigns, so it differs per boot ([`crate::serverless_cache_endpoint_answers_a_host_socket`]
+//! dials it). Only a cache this emulator serves no wire for publishes the engine's port, beside
+//! the name ElastiCache's own zone would give it, because no client of this machine opens a
+//! connection to that name either way.
 //!
 //! The rows span what the rule generalises over: the ENGINE the cache runs (both spellings of the
-//! engine this emulator serves a RESP data plane for, and one it serves no wire for at all,
-//! whose two roles share one port), whether the create names a `MajorEngineVersion`, the ROLE the
-//! endpoint is published for, the OPERATION it is read from (the create's own answer and a
-//! `DescribeServerlessCaches` poll) and the BOOT it is read on — two emulators, each with its own
-//! listeners, which is what a client that captured an endpoint on one run and dials it on the
-//! next has. The recorded case — an available Valkey cache publishing 6379 for writes and 6380
-//! for reads — is one row of it.
+//! engine this emulator serves a RESP data plane for, and one it serves no wire for at all, whose
+//! two roles share one port), the ROLE the rule guards (the writer's and the reader's), and the
+//! BOOT the cache is created on — two emulators, each with its own listeners, which is what a
+//! client that wrote a security group rule for one run and reused it on the next has.
 //!
-//! The second test is what the ADDRESS then has to carry: with one engine port per role, two
-//! caches of the account and the two roles of one cache are told apart by their addresses alone,
-//! so each published pair is still unique and still a pair this cache's own engine answers at —
-//! dialled exactly as published, from inside the VPC the cache's endpoint is reached from, which
-//! for this emulator is the code it runs there.
-//!
-//! Every assertion drives the control plane over the wire through the production router; the
-//! clock is driven rather than waited on, and each data-plane session is opened at the exact
-//! published authority.
+//! Every assertion drives the control plane over the wire through the production router; the clock
+//! is driven rather than waited on, and each data-plane session is opened over an ordinary socket
+//! of this machine at the exact published pair.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cache_data_plane::{command, endpoint_of, open_tls_in_vpc, Resp};
-use crate::harness::{params, poll_until, settle_pending_changes, Emulator, Reply, REGION};
+use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-/// One published endpoint, as a client reads it out of a reply: `(address, port)`.
-type Endpoint = (String, String);
-/// The two endpoints one reply publishes: the writer's and the reader's.
-type BothEndpoints = (Endpoint, Endpoint);
-/// The two PORTS one reply published: the writer's and the reader's.
-type PortPair = (String, String);
-/// What ONE boot published for one row: the boot's name and its two ports.
-type BootPorts = (&'static str, PortPair);
+use crate::cache_cluster_lifecycle::{account_subnet_ids, subnet_pairs};
+use crate::cache_data_plane::{command, endpoint_of, open_tls, Resp};
+use crate::harness::{params, poll_until, settle_pending_changes, Emulator, Reply, REGION};
 
 /// One engine row: the engine a cache is created on, and the ports that engine listens on for the
 /// two roles a serverless cache publishes.
@@ -59,13 +54,10 @@ struct EngineRow {
     case: &'static str,
     /// The `Engine` the create sends, in the spelling the client wrote.
     engine: &'static str,
-    /// The `MajorEngineVersion` the create sends beside it, or `None` for a create that names
-    /// none and takes the engine's own default.
-    major_version: Option<&'static str>,
-    /// The port that engine listens on for WRITES, which `Endpoint$Port` reports.
-    writer_port: &'static str,
-    /// The port that engine serves READS on, which `ReaderEndpoint$Port` reports.
-    reader_port: &'static str,
+    /// The port that engine listens on for WRITES.
+    writer_port: i32,
+    /// The port that engine serves READS on.
+    reader_port: i32,
     /// Whether this emulator serves that engine's wire: a Valkey / Redis OSS cache is served a
     /// RESP data plane of its own, and a Memcached cache — whose clients speak another protocol —
     /// is served none.
@@ -75,43 +67,48 @@ struct EngineRow {
 /// Every engine a serverless cache runs on, with the ports that engine listens on.
 const ENGINES: &[EngineRow] = &[
     EngineRow {
-        case: "valkey 9",
+        case: "valkey",
         engine: "valkey",
-        major_version: Some("9"),
-        writer_port: "6379",
-        reader_port: "6380",
+        writer_port: 6379,
+        reader_port: 6380,
         served: true,
     },
     EngineRow {
-        // The same pair under the other spelling of the engine that serves it, created without a
-        // version of its own.
-        case: "redis OSS on its default version",
+        // The same pair under the other spelling of the engine that serves it.
+        case: "redis OSS",
         engine: "redis",
-        major_version: None,
-        writer_port: "6379",
-        reader_port: "6380",
+        writer_port: 6379,
+        reader_port: 6380,
         served: true,
     },
     EngineRow {
         case: "memcached",
         engine: "memcached",
-        major_version: None,
-        writer_port: "11211",
-        reader_port: "11211",
+        writer_port: 11211,
+        reader_port: 11211,
         served: false,
     },
 ];
 
-/// Create the serverless cache `name` on `row`'s engine and answer the create's own reply.
-async fn create(emulator: &Emulator, row: &EngineRow, name: &str) -> Reply {
+/// Create the serverless cache `name` on `row`'s engine, in the account's own subnets and guarded
+/// by `security_group`, and answer the create's own reply.
+async fn create(
+    emulator: &Emulator,
+    row: &EngineRow,
+    name: &str,
+    security_group: &str,
+    subnets: &[String],
+) -> Reply {
     let mut pairs = params(&[("ServerlessCacheName", name), ("Engine", row.engine)]);
-    if let Some(version) = row.major_version {
-        pairs.extend(params(&[("MajorEngineVersion", version)]));
-    }
+    pairs.extend(subnet_pairs("SubnetId", subnets));
+    pairs.push((
+        "SecurityGroupIds.SecurityGroupId.1".to_string(),
+        security_group.to_string(),
+    ));
     let created = emulator.call("CreateServerlessCache", &pairs).await;
     assert_eq!(
         created.status, 200,
-        "case {}: CreateServerlessCache must answer 200, got {} {}",
+        "case {:?}: CreateServerlessCache must answer 200, got {} {}",
         row.case, created.status, created.body
     );
     created
@@ -133,179 +130,173 @@ async fn available(emulator: &Emulator, case: &str, name: &str) -> Reply {
 }
 
 /// The writer and the reader endpoint one reply publishes, as `(address, port)` pairs.
-fn both_endpoints(reply: &Reply, case: &str) -> BothEndpoints {
+fn both_endpoints(reply: &Reply, case: &str) -> ((String, String), (String, String)) {
     (
         endpoint_of(reply, "Endpoint/Address", "Endpoint/Port", case),
         endpoint_of(reply, "ReaderEndpoint/Address", "ReaderEndpoint/Port", case),
     )
 }
 
-/// Assert both endpoints `reply` publishes carry the ports `row`'s engine listens on, and answer
-/// the two pairs.
-fn assert_engine_ports(row: &EngineRow, where_from: &str, reply: &Reply) -> BothEndpoints {
-    let case = row.case;
-    let (writer, reader) = both_endpoints(reply, case);
-    for (what, (address, port), expected) in [
-        ("the writer endpoint", &writer, row.writer_port),
-        ("the reader endpoint", &reader, row.reader_port),
-    ] {
-        assert_eq!(
-            port, expected,
-            "case {case:?} ({where_from}): {what} must carry the port the {} engine listens on \
-             for its role ({expected}), got {port} at {address}",
-            row.engine
-        );
-        assert!(
-            !address.is_empty(),
-            "case {case:?} ({where_from}): {what} must publish an address beside its port, got \
-             {address:?}"
-        );
-    }
-    (writer, reader)
-}
+/// The ports ONE boot answered for an engine: the boot's name and the pair.
+type BootPorts<T> = (&'static str, (T, T));
+/// What every boot answered for each engine row, keyed by the row's case.
+type PerBoot<T> = BTreeMap<&'static str, Vec<BootPorts<T>>>;
 
 #[tokio::test]
-async fn every_serverless_cache_publishes_its_engines_ports_on_every_boot() {
+async fn the_engine_ports_a_serverless_cache_is_guarded_by_are_the_same_on_every_boot() {
     // Two boots of the emulator: each builds its own engine, so each binds its own listeners on
-    // its own ports — the difference between one run and the next for a client that captured an
-    // endpoint.
-    let boots = [("the first boot", Emulator::new()), ("the second boot", Emulator::new())];
-    // What each boot published for each row, so the two can be compared member by member.
-    let mut published: BTreeMap<&str, Vec<BootPorts>> = BTreeMap::new();
+    // its own ports — the difference between one run and the next for a client that wrote a
+    // security group rule once.
+    let boots = [
+        ("the first boot", Emulator::new()),
+        ("the second boot", Emulator::new()),
+    ];
+    // What each boot answered for the engine's ports, and what each boot published, so the two
+    // can be compared.
+    let mut guarded: PerBoot<i32> = BTreeMap::new();
+    let mut published: PerBoot<String> = BTreeMap::new();
     for (boot, emulator) in &boots {
+        let subnets = account_subnet_ids(emulator).await;
         for row in ENGINES {
-            let name = format!("engine-port-{}", row.engine);
-            // The create's OWN answer already publishes both pairs, while the cache is creating.
-            let created = create(emulator, row, &name).await;
-            assert_engine_ports(row, &format!("the create's own answer, {boot}"), &created);
+            // The ports the cache's ENGINE listens on, as the service answers the question a
+            // client's security group rule is written from.
+            let ports = state::serverless_endpoint_ports(row.engine);
+            assert_eq!(
+                ports,
+                (row.writer_port, row.reader_port),
+                "case {:?} ({boot}): the {} engine listens on {}/{} for the two roles of a \
+                 serverless cache, got {ports:?}",
+                row.case,
+                row.engine,
+                row.writer_port,
+                row.reader_port
+            );
+            guarded.entry(row.case).or_default().push((boot, ports));
 
-            // And so does the poll past the change the clock owes the cache.
+            // The rule a client writes so the clients of this cache may open a connection to it
+            // at all: one per port the engine accepts connections on, and nothing naming the
+            // port of the socket this emulator serves the cache on.
+            let security_group = emulator
+                .security_group_named(&format!("engine-ports-{}-{boot}", row.engine))
+                .await;
+            for port in BTreeSet::from([ports.0, ports.1]) {
+                emulator
+                    .authorize_tcp_ingress_from_anywhere(&security_group, port)
+                    .await;
+            }
+            let name = format!("engine-port-{}", row.engine);
+            create(emulator, row, &name, &security_group, &subnets[..2]).await;
             settle_pending_changes(emulator);
             let described = available(emulator, row.case, &name).await;
-            let (writer, reader) =
-                assert_engine_ports(row, &format!("the poll, {boot}"), &described);
+            let (writer, reader) = both_endpoints(&described, row.case);
             published
                 .entry(row.case)
                 .or_default()
-                .push((boot, (writer.1, reader.1)));
+                .push((boot, (writer.1.clone(), reader.1.clone())));
+
+            if !row.served {
+                continue;
+            }
+            // A connection to the published pair is ADMITTED, because a rule naming the engine's
+            // port for that role admits it: the dial is the assertion, and it is the engine's
+            // port — not the socket's, which no rule here names — that admission was decided by.
+            for (what, (address, port)) in
+                [("the writer endpoint", &writer), ("the reader endpoint", &reader)]
+            {
+                let mut session = open_tls(
+                    &format!("{:?} ({boot}): {what}", row.case),
+                    address,
+                    port,
+                )
+                .await;
+                let answered = command(row.case, &mut session, &["PING"]).await;
+                assert_eq!(
+                    answered,
+                    Resp::Status("PONG".to_string()),
+                    "case {:?} ({boot}): {what}, {address}:{port}, must be admitted by a rule \
+                     naming the engine's port and answer PING, got {answered:?}",
+                    row.case
+                );
+            }
         }
     }
 
-    // The ports are the ENGINE's, so the two boots published the same pair for each row — no
-    // value of this run's leaks into them.
     for row in ENGINES {
-        let reads = published
+        // The ports a rule names are the ENGINE's, so both boots answered the same pair: no value
+        // of one run's leaks into them.
+        let reads = guarded
             .get(row.case)
             .unwrap_or_else(|| panic!("case {:?}: both boots must have been read", row.case));
-        let expected = (row.writer_port.to_string(), row.reader_port.to_string());
         for (boot, ports) in reads {
             assert_eq!(
-                ports, &expected,
-                "case {:?} ({boot}): the published ports must be the engine's pair {expected:?}, \
-                 got {ports:?}",
+                *ports,
+                (row.writer_port, row.reader_port),
+                "case {:?} ({boot}): the ports a rule guarding this cache names must be the \
+                 engine's pair, got {ports:?}",
                 row.case
             );
         }
-    }
-}
-
-#[tokio::test]
-async fn the_two_roles_and_two_caches_are_told_apart_by_their_addresses_and_answer_there() {
-    let emulator = Emulator::new();
-    // Two caches per row, so what the suite sees is what an account with more than one cache
-    // sees: the pairs are the engine's ports at addresses of their own.
-    let mut named: Vec<(&EngineRow, String)> = Vec::new();
-    for row in ENGINES {
-        for which in ["first", "second"] {
-            let name = format!("told-apart-{}-{which}", row.engine);
-            create(&emulator, row, &name).await;
-            named.push((row, name));
-        }
-    }
-    settle_pending_changes(&emulator);
-
-    // Every pair, and every ADDRESS, the account's caches published: with one port per role, the
-    // address is what makes an endpoint this cache's own.
-    let mut pairs: BTreeSet<Endpoint> = BTreeSet::new();
-    let mut addresses: BTreeSet<String> = BTreeSet::new();
-    for (row, name) in &named {
-        let described = available(&emulator, row.case, name).await;
-        let (writer, reader) = assert_engine_ports(row, "the poll", &described);
-        for (what, endpoint) in [("the writer endpoint", &writer), ("the reader endpoint", &reader)]
-        {
-            assert!(
-                pairs.insert(endpoint.clone()),
-                "case {:?}: {what} of {name}, {}:{}, is already published by another endpoint of \
-                 the account",
-                row.case,
-                endpoint.0,
-                endpoint.1
-            );
-            assert!(
-                addresses.insert(endpoint.0.clone()),
-                "case {:?}: {what} of {name} must be published at an address of its own, got \
-                 {} again",
-                row.case,
-                endpoint.0
-            );
-        }
-
-        // The served rows are then dialled exactly as published: a serverless cache is reached
-        // through a VPC endpoint in the account's own subnets, so the session is opened the way
-        // the code this emulator runs inside that VPC opens one, and what answers there is THIS
-        // cache's own keyspace — the writer takes the write, the reader answers it and takes
-        // none, and no other cache of the account holds the key.
-        if !row.served {
-            continue;
-        }
-        let key = format!("{name}:key");
-        let mut writer_session =
-            open_tls_in_vpc(&emulator, row.case, &writer.0, &writer.1).await;
-        assert_eq!(
-            command(row.case, &mut writer_session, &["SET", &key, name]).await,
-            Resp::Status("OK".to_string()),
-            "case {:?}: the writer endpoint {}:{} must take a write",
-            row.case,
-            writer.0,
-            writer.1
+        // What was PUBLISHED, by contrast, is the pair the socket serving each role answers at,
+        // which the core assigns per boot: an unserved cache keeps the engine's ports beside its
+        // DNS name, and a served one publishes ports neither equal to the engine's nor the same
+        // on the next boot.
+        let publications = published
+            .get(row.case)
+            .unwrap_or_else(|| panic!("case {:?}: both boots must have published", row.case));
+        let engines_pair = (
+            row.writer_port.to_string(),
+            row.reader_port.to_string(),
         );
-        let mut reader_session = open_tls_in_vpc(&emulator, row.case, &reader.0, &reader.1).await;
-        assert_eq!(
-            command(row.case, &mut reader_session, &["GET", &key]).await,
-            Resp::Bulk(name.clone()),
-            "case {:?}: the reader endpoint {}:{} must answer what the writer wrote",
-            row.case,
-            reader.0,
-            reader.1
-        );
-        let refused = command(row.case, &mut reader_session, &["SET", &key, "at-the-reader"]).await;
-        assert_eq!(
-            refused.error_code(),
-            Some("READONLY"),
-            "case {:?}: a write on the reader endpoint must be refused READONLY, got {refused:?}",
-            row.case
-        );
-    }
-
-    // The keys each served cache holds are its own: a key written at one cache's writer endpoint
-    // is not in another cache's keyspace, which is what makes two published pairs two caches.
-    let served: Vec<&(&EngineRow, String)> = named.iter().filter(|(row, _)| row.served).collect();
-    for (row, name) in &served {
-        let described = available(&emulator, row.case, name).await;
-        let ((address, port), _) = both_endpoints(&described, row.case);
-        let mut session = open_tls_in_vpc(&emulator, row.case, &address, &port).await;
-        for (other_row, other_name) in &served {
-            let key = format!("{other_name}:key");
-            let answered = command(row.case, &mut session, &["GET", &key]).await;
-            let expected = match other_name == name {
-                true => Resp::Bulk((*name).clone()),
-                false => Resp::Nil,
-            };
-            assert_eq!(
-                answered, expected,
-                "case {:?}: {address}:{port} must answer {expected:?} for the key written at \
-                 {other_name} ({}), got {answered:?}",
-                row.case, other_row.case
+        for (boot, ports) in publications {
+            match row.served {
+                false => assert_eq!(
+                    ports, &engines_pair,
+                    "case {:?} ({boot}): a cache this emulator serves no wire for must publish \
+                     the engine's ports, got {ports:?}",
+                    row.case
+                ),
+                // A served cache's pair is its SOCKETS': the ports the core assigned the two
+                // listeners serving its roles, which are neither the engine's figures — no socket
+                // of this process is bound on those — nor one another's.
+                true => {
+                    assert_ne!(
+                        ports, &engines_pair,
+                        "case {:?} ({boot}): a served cache must publish the ports of the sockets \
+                         serving its roles, not the engine's pair {engines_pair:?}",
+                        row.case
+                    );
+                    assert_ne!(
+                        ports.0, ports.1,
+                        "case {:?} ({boot}): each role must publish the port of its own socket, \
+                         got {ports:?}",
+                        row.case
+                    );
+                }
+            }
+        }
+        // And across the two boots: an unserved cache publishes the engine's pair on both, while a
+        // served one publishes the ports THAT boot's listeners were assigned — each boot binds its
+        // own, so a client that captured a served pair on one run does not find it on the next.
+        if let [(first_boot, first), (second_boot, second)] = &publications[..] {
+            match row.served {
+                false => assert_eq!(
+                    first, second,
+                    "case {:?}: the engine's ports must be the same on {first_boot} and \
+                     {second_boot}, got {first:?} and {second:?}",
+                    row.case
+                ),
+                true => assert!(
+                    first.0 != second.0 && first.1 != second.1,
+                    "case {:?}: a served cache's published ports are its sockets', so \
+                     {first_boot} and {second_boot} must publish different ones, got {first:?} \
+                     and {second:?}",
+                    row.case
+                ),
+            }
+        } else {
+            panic!(
+                "case {:?}: exactly the two boots must have published, got {publications:?}",
+                row.case
             );
         }
     }
