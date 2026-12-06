@@ -187,7 +187,11 @@ pub(crate) fn find<'a>(blocks: &'a [Value], id: &str) -> Option<&'a Value> {
 }
 
 /// Collapse runs of whitespace, so a LINE's text can be compared with its words.
-fn collapse(text: &str) -> String {
+///
+/// `pub(crate)`: a raster carries no characters, only ink, so every suite that compares a
+/// line read off pixels with the text it was drawn from compares the words and the single
+/// separator between them — one normaliser serves them all.
+pub(crate) fn collapse(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -12,13 +12,16 @@
 //! then `SUCCEEDED` or the modelled `FAILED` with the stored `StatusMessage` — and
 //! `MaxResults` / `NextToken` page the job's STORED block list.
 //!
-//! NOTE on coverage: a job only reaches `SUCCEEDED` when its document was readable, and
-//! an asynchronous document is always an S3 object this emulator's Amazon S3 cannot
-//! serve bytes for yet, so today every job settles `FAILED` and the block-serving
-//! branch below is not reached over the wire. It becomes reachable unchanged as soon as
-//! S3 can serve objects; until then the paging rule it relies on is asserted directly
-//! over `state::page_of_blocks` / `encode_page_token` / `decode_page_token` in
-//! `tests/all/document_extraction.rs`.
+//! NOTE on coverage: a job only reaches `SUCCEEDED` when its document was readable, and an
+//! asynchronous document is always an S3 object, whose bytes this emulator's Amazon S3 does
+//! serve — so the block-serving branch below is reached over the wire, and the blocks it
+//! pages are the reading of those bytes the shared recogniser made at submit time. What a
+//! job reports for a page — the characters that page draws and the word breaks its gaps set,
+//! taken whole or collected over `NextToken`, and the same reading the synchronous
+//! `DetectDocumentText` path makes of the same bytes — is asserted end to end in
+//! `tests/all/asynchronous_text_detection_reading.rs`; the paging rule it relies on is
+//! asserted directly over `state::page_of_blocks` / `encode_page_token` /
+//! `decode_page_token` in `tests/all/document_extraction.rs`.
 //!
 //! ## Shape of an operation
 //!
