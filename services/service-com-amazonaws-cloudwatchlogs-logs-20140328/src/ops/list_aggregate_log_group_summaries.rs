@@ -473,6 +473,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read from the stored creation instant, so nothing is written by this report.
         let aggregated_from = crate::state::now_ms()
             .saturating_sub(crate::state::AGGREGATE_SUMMARY_VISIBILITY_DELAY_MS);
+        // The search the request's `logGroupNamePattern` states, compiled ONCE for this read
+        // rather than per log group ([`crate::state::LogGroupNameSearch`]).
+        let name_search = input
+            .log_group_name_pattern
+            .as_deref()
+            .map(crate::state::LogGroupNameSearch::compile);
         let selected = store
             .log_groups
             .values()
@@ -480,12 +486,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Use this parameter to limit the returned log groups to only those with
             // names that match the pattern that you specify."
             .filter(|group| {
-                input
-                    .log_group_name_pattern
-                    .as_deref()
-                    .is_none_or(|pattern| {
-                        crate::state::log_group_name_matches_pattern(&group.name, pattern)
-                    })
+                name_search
+                    .as_ref()
+                    .is_none_or(|search| search.matches(&group.name))
             })
             // "Filters the results by log group class to include only log groups of the
             // specified class."

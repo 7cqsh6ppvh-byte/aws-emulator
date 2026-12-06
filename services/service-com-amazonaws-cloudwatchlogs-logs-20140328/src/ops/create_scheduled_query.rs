@@ -360,7 +360,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let created_at = crate::state::now_ms();
-        let arn = crate::state::scheduled_query_arn(&region, &input.name);
+        // "The ARN of the created scheduled query" names the query by an id the SERVICE mints
+        // for it ([`crate::state::mint_scheduled_query_id`]), not by the name the request
+        // chose: the name identifies the query within the account, the ARN is the identity the
+        // service gave the resource, and a name created again after a delete is a different
+        // scheduled query with an ARN of its own.
+        let arn = crate::state::scheduled_query_arn(
+            &region,
+            &crate::state::mint_scheduled_query_id(store.take_scheduled_query_seq()),
+        );
 
         let mut record = crate::state::ScheduledQueryRecord::new(
             &input.name,

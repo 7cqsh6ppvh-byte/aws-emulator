@@ -522,6 +522,10 @@ pub struct ComAmazonawsCloudwatchlogsLogs20140328State {
     /// one ("The name must be unique within your account and region"). A `BTreeMap` so the
     /// stored order is stable in query-name order without re-sorting.
     pub scheduled_queries: BTreeMap<String, ScheduledQueryRecord>,
+    /// Monotonic counter behind the ids the scheduled-query ARNs are minted from, so every
+    /// create mints an ARN no earlier create used — including after the query holding one has
+    /// been deleted. See [`mint_scheduled_query_id`].
+    pub next_scheduled_query_seq: u64,
     /// Every integration of this account — the resource `PutIntegration` creates,
     /// `GetIntegration` and `ListIntegrations` report and `DeleteIntegration` removes —
     /// keyed by `integrationName`, the one member every other integration operation
@@ -676,6 +680,13 @@ impl ComAmazonawsCloudwatchlogsLogs20140328State {
     pub fn take_query_seq(&mut self) -> u64 {
         let seq = self.next_query_seq;
         self.next_query_seq = self.next_query_seq.saturating_add(1);
+        seq
+    }
+
+    /// Take the next scheduled-query sequence number, advancing the counter.
+    pub fn take_scheduled_query_seq(&mut self) -> u64 {
+        let seq = self.next_scheduled_query_seq;
+        self.next_scheduled_query_seq = self.next_scheduled_query_seq.saturating_add(1);
         seq
     }
 
@@ -852,12 +863,14 @@ impl ComAmazonawsCloudwatchlogsLogs20140328State {
     ///
     /// A scheduled query is keyed by its name, but every reader identifies one by "The ARN or
     /// name of the scheduled query" (`ScheduledQueryIdentifier`), so both forms resolve to the
-    /// same record: the name is the store's key, and an ARN names the query its resource
-    /// segment does ([`scheduled_query_name_from_identifier`]).
+    /// same record: the name is the store's key, and an ARN is the one the service MINTED for
+    /// the query ([`ScheduledQueryRecord::arn`]) — an identity of its own rather than the name
+    /// spelled differently, so an ARN resolves by what is stored on the record.
     pub fn scheduled_query(&self, identifier: &str) -> Option<&ScheduledQueryRecord> {
         self.scheduled_queries.get(identifier).or_else(|| {
             self.scheduled_queries
-                .get(scheduled_query_name_from_identifier(identifier))
+                .values()
+                .find(|query| query.arn == identifier)
         })
     }
 
@@ -865,12 +878,16 @@ impl ComAmazonawsCloudwatchlogsLogs20140328State {
     /// `ScheduledQueryIdentifier` resolve to the one record, so a write addressed by an ARN
     /// and a write addressed by a name reach the same query.
     pub fn scheduled_query_mut(&mut self, identifier: &str) -> Option<&mut ScheduledQueryRecord> {
-        let key = if self.scheduled_queries.contains_key(identifier) {
-            identifier
-        } else {
-            scheduled_query_name_from_identifier(identifier)
-        };
-        self.scheduled_queries.get_mut(key)
+        let key = self.scheduled_query_key(identifier)?;
+        self.scheduled_queries.get_mut(&key)
+    }
+
+    /// The store's key — the query's name — for the query `identifier` names, whichever of the
+    /// two `ScheduledQueryIdentifier` forms it is. The ONE resolution the writes share with
+    /// [`Self::scheduled_query`].
+    fn scheduled_query_key(&self, identifier: &str) -> Option<String> {
+        self.scheduled_query(identifier)
+            .map(|query| query.name.clone())
     }
 
     /// Remove the scheduled query `identifier` names, returning the record that was stored
@@ -881,11 +898,7 @@ impl ComAmazonawsCloudwatchlogsLogs20140328State {
     /// and the whole configuration goes with the record, because the record is where all of it
     /// (the query, the schedule, the destinations and the tags) lives.
     pub fn remove_scheduled_query(&mut self, identifier: &str) -> Option<ScheduledQueryRecord> {
-        let key = if self.scheduled_queries.contains_key(identifier) {
-            identifier.to_string()
-        } else {
-            scheduled_query_name_from_identifier(identifier).to_string()
-        };
+        let key = self.scheduled_query_key(identifier)?;
         self.scheduled_queries.remove(&key)
     }
 
@@ -2586,22 +2599,22 @@ fn is_log_group_name_pattern_char(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_' | '/' | '#')
 }
 
-/// The longest `logGroupNamePattern` the SUBSTRING search takes, from the member's own
-/// `LogGroupNamePattern` `@length(min: 0, max: 512)`
+/// The longest `logGroupNamePattern` the search of `DescribeLogGroups` takes, from the
+/// member's own `LogGroupNamePattern` `@length(min: 0, max: 512)`
 /// (`smithy_query(query="shape",shape="LogGroupNamePattern")`).
 pub const LOG_GROUP_NAME_SUBSTRING_PATTERN_MAX_LEN: usize = 512;
 
-/// Judge a `logGroupNamePattern` of the SUBSTRING search — the member `DescribeLogGroups`
-/// carries, "if you specify a string for this parameter, the operation returns only log groups
-/// that have names that match the string based on a case-sensitive substring search" —
-/// answering the message to refuse it with.
+/// Judge a `logGroupNamePattern` of the search `DescribeLogGroups` selects by — "if you specify
+/// a string for this parameter, the operation returns only log groups that have names that
+/// match the string based on a case-sensitive substring search" — answering the message to
+/// refuse it with.
 ///
-/// That value is LITERAL TEXT matched against the names the account holds rather than an
-/// expression, so the character class its shape declares is no bound on what the service
-/// takes: a value carrying a character a log group name can never hold matches no log group,
-/// which the service reports as an empty page rather than refusing. The member's own
+/// That value is MATCHED against the names the account holds rather than validated
+/// ([`LogGroupNameSearch`]), so the character class its shape declares is no bound on what the
+/// service takes: a value carrying a character a log group name can never hold matches no log
+/// group, which the service reports as an empty page rather than refusing. The member's own
 /// `@length(min: 0)` says the same thing from the other end — a zero-length value is legal,
-/// and a search for the empty string matches every name.
+/// and a search for the empty expression matches every name.
 ///
 /// What the service cannot take is a value LONGER than the member admits, which is enforced
 /// here because the member carries `skip_validation` and the boundary walk no longer sees it
@@ -2861,25 +2874,61 @@ fn pattern_constraint() -> String {
     format!("Member must satisfy regular expression pattern: {LOG_GROUP_NAME_REGEX_PATTERN}")
 }
 
-/// Whether a log group name matches a `logGroupNamePattern`.
+/// The search ONE `logGroupNamePattern` selects log group names with, compiled once for the
+/// read that carries it.
 ///
-/// The member documents the whole match rule: "Use ^ to match log group names by prefix.
-/// For a substring match, specify the string to match. All matches are case sensitive To
-/// match multiple patterns, separate them with a | as in the example ^/aws/lambda|
-/// discovery". The pattern's character class admits no regular-expression metacharacter
-/// beyond that `^` and `|`, so each alternative is literal text: anchored, a prefix;
-/// otherwise, a substring. A name matches when ANY alternative matches it.
+/// This is the ONE rule every read that selects log groups by a name pattern follows —
+/// `ListLogGroups`, `ListAggregateLogGroupSummaries` and `DescribeLogGroups` — so one pattern
+/// selects the same groups whichever read a client sends it to. Caller-side the value has
+/// already been through [`check_log_group_name_pattern`] on the reads whose member states that
+/// grammar.
 ///
-/// Caller-side the value has already been through [`check_log_group_name_pattern`].
-pub fn log_group_name_matches_pattern(name: &str, pattern: &str) -> bool {
-    pattern
-        .split(LOG_GROUP_NAME_PATTERN_SEPARATOR)
-        .any(|alternative| {
-            match alternative.strip_prefix(LOG_GROUP_NAME_PATTERN_ANCHOR) {
-                Some(prefix) => name.starts_with(prefix),
-                None => name.contains(alternative),
-            }
-        })
+/// A log-group name pattern is a REGULAR EXPRESSION, searched unanchored against the name:
+/// that is what `LogGroupNameRegexPattern` — the shape `ListLogGroups` and
+/// `ListAggregateLogGroupSummaries` select by — is named for, and what its member documents
+/// the metacharacters of ("Use ^ to match log group names by prefix. For a substring match,
+/// specify the string to match. All matches are case sensitive To match multiple patterns,
+/// separate them with a | as in the example ^/aws/lambda|discovery"): `^` anchors an
+/// alternative to the start of the name, `|` separates alternatives, and an expression of
+/// only literal characters is searched anywhere in the name — exactly the "case-sensitive
+/// substring search" `DescribeLogGroups$logGroupNamePattern` documents for the same value.
+///
+/// A value that is not a usable expression — an unbalanced bracket, a dangling quantifier,
+/// one that would compile to more than [`MAX_COMPILED_PATTERN_BYTES`] of program — selects NO
+/// log group, which a read reports as an empty page rather than a refusal: the pattern is
+/// matched against names rather than validated, which is why one carrying a character no log
+/// group name can hold is answered the same way
+/// ([`check_log_group_name_substring_pattern`]).
+#[derive(Debug)]
+pub struct LogGroupNameSearch {
+    /// The compiled expression, or `None` for a value no name can be matched against.
+    expression: Option<::regex::Regex>,
+}
+
+/// THE EMULATOR'S OWN CEILING on how large a program one caller-supplied log-group name
+/// pattern may compile to, so what a read allocates is bounded by this rather than by the
+/// expression a client sent. The engine behind it matches in time linear in the name, so the
+/// SIZE of the compiled program is the whole cost of one search.
+const MAX_COMPILED_PATTERN_BYTES: usize = 1 << 20;
+
+impl LogGroupNameSearch {
+    /// Compile `pattern` into the search it states. Infallible: a value that is not a usable
+    /// expression becomes a search no log group name matches.
+    pub fn compile(pattern: &str) -> Self {
+        Self {
+            expression: ::regex::RegexBuilder::new(pattern)
+                .size_limit(MAX_COMPILED_PATTERN_BYTES)
+                .build()
+                .ok(),
+        }
+    }
+
+    /// Whether `name` matches this search.
+    pub fn matches(&self, name: &str) -> bool {
+        self.expression
+            .as_ref()
+            .is_some_and(|expression| expression.is_match(name))
+    }
 }
 
 /// One log-group level transformer — "a series of processors, where each processor
@@ -3809,12 +3858,17 @@ fn filter_pattern_structure(pattern: &str, opened: char) -> Result<(), PatternDe
     }
 }
 
-/// The scheduled query name a `ScheduledQueryIdentifier` names: the identifier itself when it
-/// is a name, or the name segment of a scheduled-query ARN ([`scheduled_query_arn`]).
+/// The NAME a `ScheduledQueryIdentifier` carries: the identifier itself when it is a name, or
+/// the resource segment of a scheduled-query ARN ([`scheduled_query_arn`]).
 ///
-/// A scheduled query is identified by "The ARN or name of the scheduled query", and the ARN
-/// is built FROM the name, so an ARN names the query its resource segment does — the way a
-/// `logGroupIdentifier` names a log group through [`log_group_name_from_identifier`].
+/// A scheduled query a CALLER created is identified by "The ARN or name of the scheduled
+/// query", and its ARN names it by the id the service minted rather than by its name, so a
+/// caller's query is resolved from the identifier through the store
+/// ([`ComAmazonawsCloudwatchlogsLogs20140328State::scheduled_query`]) and not by this. What
+/// this answers is the segment itself, which is what the two readers of it need: the bound a
+/// NAME is held to applies to the name form alone ([`scheduled_query_identifier_refusal`]),
+/// and the query CloudWatch manages for a log alarm is named by that alarm, whose ARN carries
+/// the alarm's name as its segment ([`log_alarm_queries`]).
 pub fn scheduled_query_name_from_identifier(identifier: &str) -> &str {
     const MARKER: &str = ":scheduled-query:";
     match identifier.find(MARKER) {

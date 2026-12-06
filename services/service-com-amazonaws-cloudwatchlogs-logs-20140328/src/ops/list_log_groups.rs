@@ -431,6 +431,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // The search the request's `logGroupNamePattern` states, compiled ONCE for this read
+        // rather than per log group ([`crate::state::LogGroupNameSearch`]).
+        let name_search = input
+            .log_group_name_pattern
+            .as_deref()
+            .map(crate::state::LogGroupNameSearch::compile);
+
         // The store keys groups by name, so iteration is already in name order.
         let matching: Vec<&crate::state::LogGroupRecord> = store
             .log_groups
@@ -438,12 +445,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Use this parameter to limit the returned log groups to only those with
             // names that match the pattern that you specify."
             .filter(|group| {
-                input
-                    .log_group_name_pattern
-                    .as_deref()
-                    .is_none_or(|pattern| {
-                        crate::state::log_group_name_matches_pattern(&group.name, pattern)
-                    })
+                name_search
+                    .as_ref()
+                    .is_none_or(|search| search.matches(&group.name))
             })
             // "Use this parameter to limit the results to only those log groups in the
             // specified log group class."

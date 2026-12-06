@@ -29,7 +29,7 @@
 use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
-    scheduled_query_arn, scheduled_query_not_found_message, too_many_suppressions_message,
+    scheduled_query_not_found_message, too_many_suppressions_message,
     ComAmazonawsCloudwatchlogsLogs20140328State, MAX_EVALUATED_DATA_SOURCE_FILTERS,
     MAX_SUPPRESSIONS_PER_DETECTOR, MIN_PUBLISHED_PAGE_SIZE, SCHEDULE_START_TIME_GRACE_MS,
 };
@@ -611,11 +611,16 @@ async fn a_scheduled_query_is_addressed_by_the_name_bound_in_either_form() {
         ("the longest name the member admits", "q".repeat(LONGEST_NAME)),
     ];
     for (case, name) in &names {
-        logs.ok(CREATE_QUERY, &create_query(name, json!({}))).await;
-        let arn = scheduled_query_arn(REGION, name);
+        let created = logs.ok(CREATE_QUERY, &create_query(name, json!({}))).await;
+        // The ARN is the identity the create minted for the query, which is what the other
+        // form of the identifier is: it is accepted whatever the length of the name.
+        let arn = created["scheduledQueryArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: a create answers scheduledQueryArn, got {created}"))
+            .to_string();
         assert!(
-            arn.chars().count() > name.chars().count(),
-            "case {case}: the ARN carries the name and more, got {arn}"
+            arn.starts_with(&format!("arn:aws:logs:{REGION}:")),
+            "case {case}: the ARN names this service in the requesting Region, got {arn}"
         );
 
         // Every operation addressed by the identifier reaches the query under either form.

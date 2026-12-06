@@ -304,21 +304,13 @@ pub fn reported_request_id(case: &str, headers: &http::HeaderMap) -> String {
     reported
 }
 
-/// The 8-4-4-4-12 lowercase-hex form every AWS request id has — ONE definition, shared by the id
-/// a response reports ([`reported_request_id`]) and the id its envelope states
-/// ([`envelope_request_id`]).
+/// The 8-4-4-4-12 lowercase-hex form every AWS request id has — asserted through [`uuid_form`],
+/// the ONE definition of that form in this target, shared by the id a response reports
+/// ([`reported_request_id`]) and the id its envelope states ([`envelope_request_id`]).
 fn assert_request_id_shape(case: &str, request_id: &str) {
-    let groups: Vec<&str> = request_id.split('-').collect();
-    assert_eq!(
-        groups.iter().map(|group| group.len()).collect::<Vec<_>>(),
-        vec![8usize, 4, 4, 4, 12],
-        "case {case}: expected an 8-4-4-4-12 request id, got {request_id:?}"
-    );
     assert!(
-        groups.iter().all(|group| group
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())),
-        "case {case}: expected lowercase hex in the request id, got {request_id:?}"
+        uuid_form(request_id),
+        "case {case}: expected an 8-4-4-4-12 lowercase-hex request id, got {request_id:?}"
     );
 }
 
@@ -368,6 +360,47 @@ pub fn without_worded_sdk_envelope(case: &str, worded: &str, status: u16, code: 
             panic!("case {case}: expected {envelope:?} after the sentence, got {worded:?}")
         })
         .to_string()
+}
+
+/// Whether `value` is written in the canonical hyphenated UUID form AWS renders a generated
+/// resource id — and every request id — in: five lowercase-hexadecimal groups of 8-4-4-4-12
+/// characters.
+///
+/// THE definition of that form in this target, written out here rather than read from the crate
+/// so a value of some other form fails the suites that assert what a create minted or what a
+/// response reported ([`assert_request_id_shape`]).
+pub fn uuid_form(value: &str) -> bool {
+    let groups: Vec<&str> = value.split('-').collect();
+    groups.iter().map(|group| group.len()).collect::<Vec<_>>() == vec![8usize, 4, 4, 4, 12]
+        && groups.iter().all(|group| {
+            group
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        })
+}
+
+/// One created query's ARN, asserted to be the identity the SERVICE minted for it: a
+/// `scheduled-query` resource of this service in `region`, named by a minted id rather than by
+/// the name the create carried.
+///
+/// Shared here because every suite that reads a scheduled query back has to know what the ARN
+/// identifying it looks like, and none of them can predict the id the service minted.
+pub fn assert_minted_scheduled_query_arn(case: &str, arn: &str, region: &str, name: &str) {
+    let prefix = format!(
+        "arn:aws:logs:{region}:{}:scheduled-query:",
+        ::engine::emulator_account_id()
+    );
+    let id = arn.strip_prefix(&prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a scheduled-query ARN under {prefix}, got {arn}")
+    });
+    assert!(
+        uuid_form(id),
+        "case {case:?}: the ARN names the query by an id the service minted, got {arn}"
+    );
+    assert_ne!(
+        id, name,
+        "case {case:?}: the ARN does not echo the name the create carried, got {arn}"
+    );
 }
 
 /// Wall-clock milliseconds, the unit every CloudWatch Logs timestamp member carries.

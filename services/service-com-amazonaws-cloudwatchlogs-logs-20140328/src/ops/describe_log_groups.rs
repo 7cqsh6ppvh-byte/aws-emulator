@@ -366,18 +366,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect()
         });
 
+        // The search the request's `logGroupNamePattern` states, compiled ONCE for this read:
+        // the value is a regular expression searched unanchored against each name
+        // ([`crate::state::LogGroupNameSearch`]), which for a value of only literal characters
+        // is the "case-sensitive substring search" this member documents, and which selects no
+        // log group at all when the value is not a usable expression.
+        let name_search = input
+            .log_group_name_pattern
+            .as_deref()
+            .map(crate::state::LogGroupNameSearch::compile);
+
         // Which log groups this request selects, whichever members it selects them with.
         let selects = |group: &crate::state::LogGroupRecord| {
             input
                 .log_group_name_prefix
                 .as_deref()
                 .is_none_or(|prefix| group.name.starts_with(prefix))
-                // "the operation returns only log groups that have names that match the
-                // string based on a case-sensitive substring search".
-                && input
-                    .log_group_name_pattern
-                    .as_deref()
-                    .is_none_or(|pattern| group.name.contains(pattern))
+                && name_search
+                    .as_ref()
+                    .is_none_or(|search| search.matches(&group.name))
                 && input
                     .log_group_class
                     .as_deref()
@@ -387,7 +394,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|names| names.contains(&group.name.as_str()))
         };
 
-        // A `logGroupNamePattern` selection is a case-sensitive SUBSTRING search, which no
+        // A `logGroupNamePattern` selection is an EXPRESSION match over each name, which no
         // index over log group names can serve: the service WALKS the account's log groups and
         // reports the matches it comes across. A name prefix, an identifier list and a class
         // each select a known set of groups instead, which the walk below reaches directly.

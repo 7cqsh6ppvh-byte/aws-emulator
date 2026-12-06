@@ -11,11 +11,11 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-// `skip_validation = ["logGroupNamePattern"]`: that member is LITERAL TEXT for a
-// case-sensitive substring search ("the operation returns only log groups that have names
-// that match the string based on a case-sensitive substring search"), so the character class
-// its shape declares is no bound on what the service takes — a value carrying a character no
-// log group name can hold matches nothing, which is an empty page rather than a refusal. Its
+// `skip_validation = ["logGroupNamePattern"]`: that member is the MATCH EXPRESSION a listing
+// selects log group names with ("the operation returns only log groups that have names that
+// match the string based on a case-sensitive substring search"), so the character class its
+// shape declares is no bound on what the service takes — a value carrying a character no log
+// group name can hold matches nothing, which is an empty page rather than a refusal. Its
 // `@length` still is a bound, and the handler enforces it off the boundary
 // ([`crate::state::check_log_group_name_substring_pattern`]). Re-apply this after a model
 // update: this file is rendered from the model, which declares the class as a `@pattern`.

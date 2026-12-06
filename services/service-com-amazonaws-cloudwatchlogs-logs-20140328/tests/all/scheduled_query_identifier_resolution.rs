@@ -101,19 +101,26 @@ fn request(operation: &str, identifier: Option<&str>) -> Value {
     Value::Object(body)
 }
 
-/// Put one scheduled query in the store over the wire, like any client's call.
-async fn create(logs: &Logs, name: &str) {
-    logs.ok(
-        CREATE,
-        &json!({
-            "name": name,
-            "queryLanguage": "CWLI",
-            "queryString": "fields @timestamp, @message",
-            "scheduleExpression": "cron(0 12 * * ? *)",
-            "executionRoleArn": ROLE,
-        }),
-    )
-    .await;
+/// Put one scheduled query in the store over the wire, like any client's call, answering the
+/// ARN the service minted for it.
+async fn create(logs: &Logs, name: &str) -> String {
+    let created = logs
+        .ok(
+            CREATE,
+            &json!({
+                "name": name,
+                "queryLanguage": "CWLI",
+                "queryString": "fields @timestamp, @message",
+                "scheduleExpression": "cron(0 12 * * ? *)",
+                "executionRoleArn": ROLE,
+            }),
+        )
+        .await;
+    created
+        .get("scheduledQueryArn")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("a create answers scheduledQueryArn, got {created}"))
+        .to_string()
 }
 
 /// The names `ListScheduledQueries` reports, in the order it reports them — what a client can
@@ -252,9 +259,7 @@ async fn an_identifier_holding_no_query_is_refused_on_every_operation_that_addre
 async fn a_delete_answers_an_empty_response_only_for_the_record_it_removed() {
     // The name the query is created under, and the form of the identifier the delete addresses
     // it by: an ordinary name under each form, and a name at each length bound the shape
-    // publishes, so the rule is asserted across the span of admissible names. A name at the
-    // maximum has no admissible ARN form — the ARN is built from the name, so it is longer than
-    // the identifier the shape admits — which is why that row is addressed by its name.
+    // publishes, so the rule is asserted across the span of admissible names.
     let rows: [(&str, String, bool); 4] = [
         (
             "an ordinary name, deleted by its name",
@@ -280,8 +285,7 @@ async fn a_delete_answers_an_empty_response_only_for_the_record_it_removed() {
 
     for (case, name, by_arn) in rows.iter() {
         let logs = Logs::new();
-        create(&logs, name).await;
-        let arn = scheduled_query_arn(REGION, name);
+        let arn = create(&logs, name).await;
         let identifier = if *by_arn { arn.clone() } else { name.clone() };
 
         let (status, body) = logs
@@ -306,8 +310,8 @@ async fn a_delete_answers_an_empty_response_only_for_the_record_it_removed() {
         // fires once cannot pass — is refused in the sentence naming the identifier it asked
         // for, under either form of it.
         //
-        // Both forms of the identifier are asked, except where the ARN built from the name is
-        // itself past the length the shape admits, which no request can carry.
+        // Both forms of the identifier are asked: the name, and the ARN the create minted for
+        // the query that has just been removed.
         let mut forms = vec![name.clone()];
         if arn.chars().count() <= IDENTIFIER_MAX_LENGTH {
             forms.push(arn.clone());
@@ -331,22 +335,29 @@ async fn a_delete_answers_an_empty_response_only_for_the_record_it_removed() {
         }
 
         // A create under the freed name is accepted again, and the delete of THAT record is the
-        // only call that answers an empty response for it.
-        create(&logs, name).await;
+        // only call that answers an empty response for it. The recreated query is a NEW
+        // resource with an ARN of its own, so the identifier addressing it is that ARN where
+        // the row addresses a query by one.
+        let recreated_arn = create(&logs, name).await;
+        let recreated_identifier = if *by_arn {
+            recreated_arn.clone()
+        } else {
+            name.clone()
+        };
         let (status, body) = logs
-            .call(DELETE, &json!({"identifier": identifier}))
+            .call(DELETE, &json!({"identifier": recreated_identifier}))
             .await;
         assert_eq!(
             status, 200,
             "case {case:?}: the delete of the recreated record is accepted, expected HTTP 200, \
              got {status} {body}"
         );
-        let expected = not_found_message(&identifier);
+        let expected = not_found_message(&recreated_identifier);
         assert_refusal(
             &logs,
             case,
             DELETE,
-            &request(DELETE, Some(&identifier)),
+            &request(DELETE, Some(&recreated_identifier)),
             NOT_FOUND,
             &expected,
         )

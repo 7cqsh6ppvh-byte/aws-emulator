@@ -37,7 +37,7 @@ use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     scheduled_query_arn, DEFAULT_LIST_LIMIT,
 };
 
-use crate::harness::{Logs, REGION};
+use crate::harness::{assert_minted_scheduled_query_arn, Logs, REGION};
 
 /// The operation under test, the one that puts a query in the store, and the single-query read
 /// a listing must agree with.
@@ -456,12 +456,11 @@ async fn every_held_query_is_reported_in_ascending_name_order() {
         let case = seed.case;
         let query = summary_of(seed.name, case);
 
-        let expected_arn = scheduled_query_arn(REGION, seed.name);
-        assert_eq!(
-            query.get("scheduledQueryArn").and_then(Value::as_str),
-            Some(expected_arn.as_str()),
-            "case {case:?}: expected scheduledQueryArn {expected_arn}, got {query}"
-        );
+        let arn = query
+            .get("scheduledQueryArn")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: a summary carries scheduledQueryArn, got {query}"));
+        assert_minted_scheduled_query_arn(case, arn, REGION, seed.name);
         assert_eq!(
             query.get("state").and_then(Value::as_str),
             Some(seed.reported_state()),

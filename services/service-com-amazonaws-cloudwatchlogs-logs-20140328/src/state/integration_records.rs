@@ -76,14 +76,25 @@ impl LookupTableRecord {
 
 /// A scheduled query's ARN, the form `ScheduledQuerySummary$scheduledQueryArn` ("The ARN of
 /// the scheduled query") carries: a `scheduled-query` resource of this service, identified by
-/// the query's own name, which is what makes the ARN and the name interchangeable as the
-/// `ScheduledQueryIdentifier` every reader accepts.
+/// `resource_id`.
 ///
-/// This is also the form CloudWatch mints for the query it manages for a log alarm
-/// (`ScheduledQueryConfiguration$QueryARN`), which is why that ARN resolves here too
-/// ([`log_alarm_queries`]).
-pub fn scheduled_query_arn(region: &str, name: &str) -> String {
-    ::engine::emulator_arn("logs", region, &format!("scheduled-query:{name}"))
+/// For a query a CALLER created that id is the one the service minted for it
+/// ([`mint_scheduled_query_id`]) — the query's identity is not its name, so renaming nothing
+/// and re-creating a name mints a new ARN — and for the query CloudWatch manages on a log
+/// alarm's behalf (`ScheduledQueryConfiguration$QueryARN`) it is whatever segment CloudWatch
+/// minted the ARN with, which is why that ARN resolves here too ([`log_alarm_queries`]).
+pub fn scheduled_query_arn(region: &str, resource_id: &str) -> String {
+    ::engine::emulator_arn("logs", region, &format!("scheduled-query:{resource_id}"))
+}
+
+/// The id the ARN of a scheduled query a create mints names it by: minted from the store's
+/// monotonic scheduled-query counter, so it is unique for the life of the store and DERIVED
+/// FROM STORED STATE rather than from anything the request carried.
+///
+/// CloudWatch Logs renders one as a canonical hyphenated UUID, so it is minted through the
+/// shared [`super::mint_uuid_from_seq`] every UUID-shaped id of this service comes from.
+pub fn mint_scheduled_query_id(seq: u64) -> String {
+    super::mint_uuid_from_seq(seq)
 }
 
 /// The state a scheduled query a create named none for starts in: `CreateScheduledQuery$state`

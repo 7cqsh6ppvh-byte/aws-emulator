@@ -34,7 +34,7 @@ use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     log_group_arn, scheduled_query_arn, ComAmazonawsCloudwatchlogsLogs20140328State,
 };
 
-use crate::harness::{now_ms, Logs, REGION};
+use crate::harness::{assert_minted_scheduled_query_arn, now_ms, Logs, REGION};
 
 /// The operation under test, the create that puts a query in the store, and the readers every
 /// removal is proved through.
@@ -211,10 +211,11 @@ impl Row {
         Value::Object(body)
     }
 
-    /// The identifier the delete names this query by.
-    fn identifier(&self) -> String {
+    /// The identifier the delete names this query by: its name, or the ARN the create minted
+    /// for it.
+    fn identifier(&self, minted_arn: &str) -> String {
         if self.by_arn {
-            scheduled_query_arn(REGION, self.name)
+            minted_arn.to_string()
         } else {
             self.name.to_string()
         }
@@ -345,7 +346,12 @@ async fn a_delete_removes_exactly_the_query_it_names() {
             )
             .await;
         }
-        logs.ok(CREATE, &row.create_request()).await;
+        let created = logs.ok(CREATE, &row.create_request()).await;
+        let minted_arn = created
+            .get("scheduledQueryArn")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: a create answers scheduledQueryArn, got {created}"))
+            .to_string();
 
         // What the queries the account keeps report BEFORE the removal, so the removal can be
         // shown to have left them untouched.
@@ -354,7 +360,7 @@ async fn a_delete_removes_exactly_the_query_it_names() {
             before.push(logs.ok(GET, &json!({"identifier": kept})).await);
         }
 
-        let identifier = row.identifier();
+        let identifier = row.identifier(&minted_arn);
         let (status, body) = logs
             .call(DELETE, &json!({"identifier": identifier}))
             .await;
@@ -370,7 +376,7 @@ async fn a_delete_removes_exactly_the_query_it_names() {
 
         // The removed query is reported by no reader any more, under EITHER form of its
         // identifier.
-        for form in [row.name.to_string(), scheduled_query_arn(REGION, row.name)] {
+        for form in [row.name.to_string(), minted_arn.clone()] {
             let (code, message) = logs.refusal(GET, &json!({"identifier": form})).await;
             assert_eq!(
                 code, NOT_FOUND,
@@ -422,12 +428,17 @@ async fn a_delete_removes_exactly_the_query_it_names() {
             )
             .await;
         let minted = recreated.get("scheduledQueryArn").and_then(Value::as_str);
-        let arn = scheduled_query_arn(REGION, row.name);
-        assert_eq!(
+        assert_minted_scheduled_query_arn(
+            case,
+            minted.unwrap_or_else(|| panic!("case {case:?}: a create answers scheduledQueryArn, got {recreated}")),
+            REGION,
+            row.name,
+        );
+        assert_ne!(
             minted,
-            Some(arn.as_str()),
-            "case {case:?}: a create under the freed name mints its ARN again, expected \
-             {arn:?}, got {minted:?}"
+            Some(minted_arn.as_str()),
+            "case {case:?}: a create under the freed name is a NEW query, so its ARN is not the \
+             removed one's {minted_arn:?}, got {minted:?}"
         );
         let fresh = logs.ok(GET, &json!({"identifier": row.name})).await;
         for (member, expected) in [

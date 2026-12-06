@@ -465,8 +465,8 @@ fn assert_reports_update(
     assert_eq!(
         member(report, "scheduledQueryArn").as_deref(),
         Some(arn),
-        "case {case:?} in {under}: the ARN is derived from the name, which an update does not \
-         change, got {report}"
+        "case {case:?} in {under}: the ARN is the identity the create minted, which an update \
+         does not change, got {report}"
     );
     assert_eq!(
         member(report, "name").as_deref(),
@@ -604,8 +604,16 @@ async fn an_update_stores_exactly_what_it_states() {
         // One account per row, so each row starts from the same fully populated query.
         let logs = Logs::new();
         seed_log_groups(&logs).await;
-        logs.ok(CREATE, &create_request(NAME)).await;
-        let arn = scheduled_query_arn(REGION, NAME);
+        let created_response = logs.ok(CREATE, &create_request(NAME)).await;
+        let arn = created_response["scheduledQueryArn"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a create answers scheduledQueryArn, got {created_response}",
+                    row.case
+                )
+            })
+            .to_string();
 
         let created = logs.ok(GET, &json!({"identifier": NAME})).await;
         let created_at = number(&created, "creationTime").unwrap_or_else(|| {

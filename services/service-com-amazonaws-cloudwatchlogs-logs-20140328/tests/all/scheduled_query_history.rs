@@ -315,8 +315,12 @@ async fn the_history_reports_the_runs_the_schedule_made_due() {
         );
 
         // Reading the history changes nothing a later caller sees: the same run, under the ARN
-        // form of the identifier too.
-        let again = history(&logs, &scheduled_query_arn(REGION, name)).await;
+        // form of the identifier too — the ARN the service minted for the query, which the read
+        // above reports.
+        let arn = reported["scheduledQueryArn"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the read reports the query's ARN, got {reported}"));
+        let again = history(&logs, arn).await;
         assert_eq!(
             again, found,
             "case {case:?}: a second read reports the same runs, got {again:?}"
@@ -597,6 +601,13 @@ async fn the_history_is_ordered_newest_first_and_filtered_by_window_and_status()
     // is the very unit the records' own instants are kept and reported in.
     query_with_recorded_runs(&logs, name, &recorded_runs(&instants)).await;
     let newest_first: Vec<&str> = RUN_IDS.iter().rev().copied().collect();
+    // The ARN the history names its query by is the one the service minted for it, which the
+    // read of the query reports.
+    let read = logs.ok(GET, &json!({"identifier": name})).await;
+    let expected_arn = read["scheduledQueryArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the read reports the query's ARN, got {read}"))
+        .to_string();
 
     let rows: Vec<Filter> = vec![
         Filter {
@@ -710,7 +721,7 @@ async fn the_history_is_ordered_newest_first_and_filtered_by_window_and_status()
         );
         assert_eq!(
             page["scheduledQueryArn"].as_str(),
-            Some(scheduled_query_arn(REGION, name).as_str()),
+            Some(expected_arn.as_str()),
             "case {case:?}: the history names its own query's ARN, got {page}"
         );
         let reported: Vec<String> = records(&page)

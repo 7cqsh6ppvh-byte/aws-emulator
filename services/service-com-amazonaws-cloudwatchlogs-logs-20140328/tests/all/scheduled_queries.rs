@@ -4,8 +4,9 @@
 //! `CreateScheduledQuery`.
 //!
 //! The rule under test: a scheduled query is an account-level resource identified by the name
-//! it was created under and by the ARN derived from that name, so `GetScheduledQuery` reports,
-//! under EITHER form of `ScheduledQueryIdentifier` ("The ARN or name of the scheduled query"),
+//! it was created under and by the ARN the service MINTED for it, so `GetScheduledQuery`
+//! reports, under EITHER form of `ScheduledQueryIdentifier` ("The ARN or name of the scheduled
+//! query"),
 //! exactly the configuration the create persisted — every member the create named echoed back,
 //! every member it did not named by nothing, the state it asked for or the documented `ENABLED`
 //! default, the `CUSTOMER_MANAGED` schedule type of a schedule the caller states, and the
@@ -32,7 +33,7 @@ use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     ComAmazonawsCloudwatchlogsLogs20140328State, ScheduledQueryRecord, MAX_SCHEDULED_QUERIES,
 };
 
-use crate::harness::{now_ms, Logs, REGION};
+use crate::harness::{assert_minted_scheduled_query_arn, now_ms, uuid_form, Logs, REGION};
 
 /// The operation that creates a scheduled query, and the one that reports it back.
 const CREATE: &str = "CreateScheduledQuery";
@@ -566,21 +567,24 @@ async fn a_created_scheduled_query_is_reported_back_exactly() {
     let logs = Logs::new();
     seed_log_groups(&logs).await;
 
+    // Every ARN this account's creates minted, so no two queries can be shown to share one.
+    let mut minted: Vec<String> = Vec::new();
+
     for row in rows() {
         let before = now_ms();
         let created = logs.ok(CREATE, &create_request(&row)).await;
         let after = now_ms();
 
-        let expected_arn = scheduled_query_arn(REGION, row.name);
         let arn = member(&created, "scheduledQueryArn").unwrap_or_else(|| {
             panic!("case {:?}: a create answers scheduledQueryArn, got {created}", row.case)
         });
-        assert_eq!(
-            arn, expected_arn,
-            "case {:?}: the create answers the ARN built for the name it was given, expected \
-             {expected_arn}, got {arn}",
+        assert_minted_scheduled_query_arn(row.case, &arn, REGION, row.name);
+        assert!(
+            !minted.contains(&arn),
+            "case {:?}: every create mints an ARN of its own, got {arn} again after {minted:?}",
             row.case
         );
+        minted.push(arn.clone());
         assert_eq!(
             member(&created, "state").as_deref(),
             Some(row.expected_state()),
@@ -625,11 +629,11 @@ async fn a_created_scheduled_query_is_reported_back_exactly() {
     }
 }
 
-/// The ARN segments are pinned LITERALLY here, once, so the assertions above — which build the
-/// expected ARN with the same helper the handler uses — cannot pass on an ARN of the wrong
-/// SHAPE. The form is the one every named CloudWatch Logs resource of this service carries:
-/// `arn:aws:logs:<region>:<account>:<resource-type>:<name>`, with the region taken from the
-/// request's credential scope.
+/// The ARN segments are pinned LITERALLY here, once, so the assertions above cannot pass on an
+/// ARN of the wrong SHAPE. The form is the one every CloudWatch Logs resource of this service
+/// carries: `arn:aws:logs:<region>:<account>:<resource-type>:<resource-id>`, with the Region
+/// taken from the request's credential scope and the id the one the SERVICE minted for the
+/// query — a UUID, not the name the caller chose.
 #[tokio::test]
 async fn the_created_arn_carries_the_documented_segments() {
     let logs = Logs::new();
@@ -649,11 +653,11 @@ async fn the_created_arn_carries_the_documented_segments() {
         .await;
     let arn = member(&created, "scheduledQueryArn")
         .unwrap_or_else(|| panic!("a create answers scheduledQueryArn, got {created}"));
-    let segments: Vec<&str> = arn.splitn(6, ':').collect();
+    let segments: Vec<&str> = arn.splitn(7, ':').collect();
     assert_eq!(
         segments.len(),
-        6,
-        "case \"the ARN's segments\": an ARN has six segments, got {arn}"
+        7,
+        "case \"the ARN's segments\": a scheduled query's ARN has seven segments, got {arn}"
     );
     assert_eq!(
         (segments[0], segments[1], segments[2], segments[3]),
@@ -662,9 +666,17 @@ async fn the_created_arn_carries_the_documented_segments() {
     );
     assert_eq!(
         (segments[4].len(), segments[5]),
-        (12, format!("scheduled-query:{NAME}").as_str()),
+        (12, "scheduled-query"),
         "case \"the ARN's segments\": expected a 12-digit account and the scheduled-query \
-         resource segment, got {arn}"
+         resource type, got {arn}"
+    );
+    assert!(
+        uuid_form(segments[6]),
+        "case \"the ARN's segments\": the resource id is one the service minted, got {arn}"
+    );
+    assert_ne!(
+        segments[6], NAME,
+        "case \"the ARN's segments\": the resource id is not the name the caller chose, got {arn}"
     );
 }
 
@@ -692,12 +704,7 @@ async fn the_arn_carries_the_requesting_region() {
         .await;
     let arn = member(&created, "scheduledQueryArn")
         .unwrap_or_else(|| panic!("a create answers scheduledQueryArn, got {created}"));
-    let expected = scheduled_query_arn(OTHER_REGION, NAME);
-    assert_eq!(
-        arn, expected,
-        "case {OTHER_REGION:?}: the ARN names the Region the create was signed for, expected \
-         {expected}, got {arn}"
-    );
+    assert_minted_scheduled_query_arn(OTHER_REGION, &arn, OTHER_REGION, NAME);
 
     let read = logs.ok(GET, &json!({"identifier": arn})).await;
     assert_eq!(
@@ -706,15 +713,15 @@ async fn the_arn_carries_the_requesting_region() {
         "case {OTHER_REGION:?}: the ARN identifies the query it was minted for, got {read}"
     );
 
-    // An ARN names the query its resource segment does, so one account's query is reported
-    // under the ARN form of its name whatever Region that ARN carries — the same way a
-    // `logGroupIdentifier` names a log group.
-    let cross_region = scheduled_query_arn(REGION, NAME);
-    let read = logs.ok(GET, &json!({"identifier": cross_region})).await;
+    // The ARN identifies ONE query in ONE account, so the read reports it whatever Region the
+    // READ was signed for — the Region in the ARN is the one the query was created in.
+    let read_elsewhere = logs
+        .ok_in_region(OTHER_REGION, GET, &json!({"identifier": arn}))
+        .await;
     assert_eq!(
-        member(&read, "name").as_deref(),
-        Some(NAME),
-        "case {REGION:?}: an ARN names the query its resource segment does, got {read}"
+        read_elsewhere, read,
+        "case {REGION:?}: one ARN identifies one query whichever Region reads it, got \
+         {read_elsewhere} and {read}"
     );
 }
 

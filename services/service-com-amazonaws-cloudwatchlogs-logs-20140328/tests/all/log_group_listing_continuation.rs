@@ -20,10 +20,13 @@
 //!   instead — no index over log group names serves a substring — so every page whose walk
 //!   examined a group is resumable from the group it stopped on, and only the page whose walk
 //!   is past every log group of the account finishes the enumeration.
-//! * **`logGroupNamePattern` is LITERAL TEXT for a case-sensitive substring search**, not an
-//!   expression: a value carrying a character a log group name can never hold matches no log
-//!   group, which is a success whose `logGroups` is the EMPTY LIST rather than a refusal. The
-//!   member's length is still a bound on what the service takes.
+//! * **`logGroupNamePattern` is a REGULAR EXPRESSION searched unanchored against each log
+//!   group name**: a leading `^` binds an alternative to the start of the name, `|` separates
+//!   alternatives, `.` stands for any one character, and a value of only literal characters is
+//!   the case-sensitive substring search this member documents. So a value nothing matches —
+//!   including one that is no usable expression at all — is a success whose `logGroups` is the
+//!   EMPTY LIST rather than a refusal. The member's length is still a bound on what the
+//!   service takes.
 //!
 //! The tables span what the rules generalise over — how the groups were selected, how many
 //!   of the account's groups match (none, one, several, all), WHERE those matches sit in the
@@ -460,20 +463,22 @@ async fn every_other_selector_is_still_judged_by_its_own_constraint() {
     }
 }
 
-/// A `logGroupNamePattern` is matched as literal text: a value carrying a character a log
-/// group name can never hold selects nothing and is SERVED with an empty list, and a value
-/// that is a substring of a name selects exactly the names holding it.
+/// A `logGroupNamePattern` is matched as an expression searched against each name: a value no
+/// name matches — a literal nothing holds, or no usable expression at all — selects nothing and
+/// is SERVED with an empty list, and a value that does match selects exactly the names it
+/// matches.
 #[tokio::test]
 async fn a_pattern_that_cannot_match_is_an_empty_page_and_not_a_refusal() {
     let logs = Logs::new();
     account_with_groups(&logs).await;
 
-    // Each row carries a character outside the class a log group name is built from —
-    // `[\.\-_/#A-Za-z0-9]`, the expression this service publishes for `LogGroupName`
-    // (`smithy_query(query="shape",shape="LogGroupName")`) — so no name can ever hold it.
+    // Each row states an expression no name matches: most of them carry a character outside
+    // the class a log group name is built from — `[\.\-_/#A-Za-z0-9]`, the expression this
+    // service publishes for `LogGroupName`
+    // (`smithy_query(query="shape",shape="LogGroupName")`) — as a literal the names cannot
+    // hold, and the last of them is no usable expression at all.
     // (case, the pattern)
     let unmatchable: Vec<(&str, String)> = vec![
-        ("a trailing wildcard", "alpha*".to_string()),
         ("a question mark", "alpha?logs".to_string()),
         ("a space", "alpha app logs".to_string()),
         (
@@ -481,8 +486,12 @@ async fn a_pattern_that_cannot_match_is_an_empty_page_and_not_a_refusal() {
             "arn:aws:logs:eu-west-2:000000000000:log-group:alpha-app-logs".to_string(),
         ),
         (
-            "alternatives separated by a pipe",
-            "audit-logs|app-logs".to_string(),
+            "alternatives none of which any name holds",
+            "metrics-logs|traces-logs".to_string(),
+        ),
+        (
+            "an anchored alternative no name opens with",
+            "^audit-logs".to_string(),
         ),
         ("a braced placeholder", "{domain}-app-logs".to_string()),
         ("a plus", "alpha+logs".to_string()),
@@ -524,6 +533,35 @@ async fn a_pattern_that_cannot_match_is_an_empty_page_and_not_a_refusal() {
             "a whole name",
             GROUPS[0].to_string(),
             vec![GROUPS[0]],
+        ),
+        // `|` separates alternatives and a name matches when ANY of them matches it, so one
+        // pattern selects groups no single substring covers.
+        (
+            "a quantifier applied to the character before it",
+            "alpha*".to_string(),
+            vec![GROUPS[1], GROUPS[2]],
+        ),
+        (
+            "two alternatives, one name each",
+            "audit-logs|lambda".to_string(),
+            vec![GROUPS[0], GROUPS[1]],
+        ),
+        (
+            "one alternative of two matches",
+            "metrics|app-logs".to_string(),
+            vec![GROUPS[2]],
+        ),
+        // `^` anchors an alternative to the START of the name, which is how a client selects
+        // by prefix through this member.
+        (
+            "an anchored alternative",
+            "^/aws/lambda".to_string(),
+            vec![GROUPS[0]],
+        ),
+        (
+            "an anchored and an unanchored alternative",
+            "^alpha|audit-logs".to_string(),
+            vec![GROUPS[1], GROUPS[2]],
         ),
         // `@length(min: 0)`: a zero-length value is legal, and every name holds the empty
         // string.
