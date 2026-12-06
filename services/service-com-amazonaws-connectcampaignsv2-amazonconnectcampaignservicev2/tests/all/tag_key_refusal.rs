@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::service::validation::unanchored;
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
-    ONBOARDING_JOB_DURATION, TAG_KEY_MAX_LENGTH, TAG_KEY_MIN_LENGTH, TAG_KEY_PATTERN,
+    campaign_arn, ONBOARDING_JOB_DURATION, TAG_KEY_MAX_LENGTH, TAG_KEY_MIN_LENGTH, TAG_KEY_PATTERN,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -443,5 +443,183 @@ async fn a_tag_map_with_an_inadmissible_key_is_refused_whole_on_every_path_that_
             stored, expected_stored,
             "case {case:?}: expected the host to hold {expected_stored:?}, got {stored:?}"
         );
+    }
+}
+
+/// One key a request can carry, and what the key shape makes of it: `Some(bound)` for a
+/// key outside the shape, `None` for one it admits.
+struct KeyCase {
+    case: &'static str,
+    key: String,
+    failed: Option<Failed>,
+}
+
+impl KeyCase {
+    fn refused(case: &'static str, key: String, failed: Failed) -> Self {
+        Self {
+            case,
+            key,
+            failed: Some(failed),
+        }
+    }
+
+    fn admitted(case: &'static str, key: String) -> Self {
+        Self {
+            case,
+            key,
+            failed: None,
+        }
+    }
+}
+
+/// The keys one request can carry, spanning how a key is SPELLED.
+///
+/// The rows differ along the one thing the rule generalises over: the characters a key is
+/// written in — all digits, all letters, the two mixed, and a key far longer than any
+/// element position could be — each held to the bound of the key shape it actually breaks,
+/// and each bound of that shape reached from both sides (`TagKey`'s `@length` 1..128, from
+/// `smithy_query(query="shape", shape="TagKey")`), since digits are characters its
+/// `@pattern` admits.
+fn key_cases() -> Vec<KeyCase> {
+    vec![
+        KeyCase::refused(
+            "one past the maximum, in letters",
+            "a".repeat(TAG_KEY_MAX_LENGTH + 1),
+            Failed::TooLong,
+        ),
+        KeyCase::refused(
+            "one past the maximum, in digits",
+            "1".repeat(TAG_KEY_MAX_LENGTH + 1),
+            Failed::TooLong,
+        ),
+        KeyCase::refused(
+            "one past the maximum, digits and letters mixed",
+            format!(
+                "7a{}",
+                "9b".repeat((TAG_KEY_MAX_LENGTH + 1 - 2).div_ceil(2))
+            )
+            .chars()
+            .take(TAG_KEY_MAX_LENGTH + 1)
+            .collect(),
+            Failed::TooLong,
+        ),
+        KeyCase::refused(
+            // Longer than a position could ever be: the digits of such a key do not even
+            // fit the integer an element position is read as.
+            "far past the maximum, in digits",
+            "4".repeat(TAG_KEY_MAX_LENGTH * 2),
+            Failed::TooLong,
+        ),
+        KeyCase::refused(
+            "one short of the minimum",
+            String::new(),
+            Failed::TooShort,
+        ),
+        KeyCase::refused(
+            "digits the reserved namespace precedes",
+            "aws:4242".to_string(),
+            Failed::Pattern,
+        ),
+        KeyCase::admitted(
+            "the maximum itself, in digits",
+            "2".repeat(TAG_KEY_MAX_LENGTH),
+        ),
+        KeyCase::admitted("the minimum itself, in digits", "8".repeat(TAG_KEY_MIN_LENGTH)),
+        KeyCase::admitted("digits and letters mixed, inside the bounds", "3rd0".to_string()),
+    ]
+}
+
+/// A campaign ARN of this region the store holds no campaign under: well formed, so the
+/// `arn` member's own constraints are satisfied and the request reaches the handler, where
+/// the key check precedes resolving it.
+fn unknown_campaign_arn() -> String {
+    campaign_arn(REGION, "11111111-1111-1111-1111-111111111111")
+}
+
+#[tokio::test]
+async fn a_tag_key_refusal_is_shaped_by_the_key_shape_and_not_by_how_the_key_is_spelled() {
+    let router = router();
+    let arn = unknown_campaign_arn();
+
+    for row in key_cases() {
+        let KeyCase { case, key, failed } = row;
+        let tags = tag_map(std::slice::from_ref(&key));
+
+        // ---- the merge path ---------------------------------------------------
+        // A key outside the shape is refused before the ARN is resolved, so a key the
+        // shape ADMITS reaches the resolution step and is answered by it: whichever of the
+        // two happens tells which of them judged the key.
+        let (status, body) = call(
+            &router,
+            REGION,
+            "POST",
+            &format!("/v2/tags/{}", encoded(&arn)),
+            &json!({"tags": tags}),
+        )
+        .await;
+        let merged_message = message_of(&body).to_string();
+        match failed {
+            Some(failed) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: TagResource expected HTTP 400, got {status} {body}"
+                );
+                assert!(
+                    error_code(&body).ends_with("ValidationException"),
+                    "case {case:?}: TagResource expected ValidationException, got {} {body}",
+                    error_code(&body)
+                );
+                assert_eq!(
+                    merged_message,
+                    expected_message(&[(key.clone(), failed)]),
+                    "case {case:?}: TagResource worded the refusal {merged_message:?}"
+                );
+            }
+            None => assert_eq!(
+                status, 404,
+                "case {case:?}: TagResource expected the admitted key to reach the \
+                 resolution step (HTTP 404), got {status} {body}"
+            ),
+        }
+
+        // ---- the create path, on the same key ---------------------------------
+        let (status, body) = call(
+            &router,
+            REGION,
+            "PUT",
+            "/v2/campaigns",
+            &json!({
+                "name": format!("spelling case {case}"),
+                "connectInstanceId": INSTANCE,
+                "tags": tags,
+            }),
+        )
+        .await;
+        let created_message = message_of(&body).to_string();
+        match failed {
+            Some(failed) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: CreateCampaign expected HTTP 400, got {status} {body}"
+                );
+                assert_eq!(
+                    created_message,
+                    expected_message(&[(key.clone(), failed)]),
+                    "case {case:?}: CreateCampaign worded the refusal {created_message:?}"
+                );
+                // The member is the same on both operations, so one key is refused with
+                // one sentence whichever of them carried it.
+                assert_eq!(
+                    created_message, merged_message,
+                    "case {case:?}: CreateCampaign and TagResource worded one refusal \
+                     differently: {created_message:?} vs {merged_message:?}"
+                );
+            }
+            None => assert_eq!(
+                status, 404,
+                "case {case:?}: CreateCampaign expected the admitted key to reach the \
+                 instance gate (HTTP 404), got {status} {body}"
+            ),
+        }
     }
 }

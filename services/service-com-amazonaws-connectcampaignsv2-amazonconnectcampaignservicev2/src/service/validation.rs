@@ -35,7 +35,9 @@
 //! * a violation of a constraint on an ELEMENT of a list of scalars is reported against the
 //!   LIST member, quoting the list and nesting the element shape's whole constraint set,
 //!   which the shared renderer reads off this service's own input schemas
-//!   ([`input_schemas`]);
+//!   ([`input_schemas`]) — and those same schemas are what say which members are LISTS, so a
+//!   clause about an entry of a MAP member is never grouped there however its key is
+//!   spelled;
 //!
 //! and one operation's refusal body is double-encoded: every validation failure of
 //! `PutOutboundRequestBatch` carries the whole envelope nested in a `{ "message": … }` JSON

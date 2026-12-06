@@ -243,7 +243,11 @@ fn map_keys_violation<'k>(
             let echoed = elided(key);
             Some(::smithy_server_runtime::Violation {
                 // The path names the offending key, the spelling the boundary walk's
-                // own path builder gives a map entry.
+                // own path builder gives a map entry. Which SHAPE of refusal that
+                // earns is decided by what the model declares `member` to be — a map,
+                // so the clause is the entry's own — and not by how the key happens to
+                // be written, so a key of digits (characters the key shape admits) is
+                // reported exactly as a key of letters is.
                 path: format!(
                     "{member}.{}",
                     ::aws_smithy_schema_server::constraints::path::entry(&echoed)
