@@ -220,6 +220,11 @@ pub async fn open_endpoint_plane<Eng: Send + Sync + 'static>(
     endpoint_name: &str,
 ) -> Option<EndpointPlane> {
     let listeners = super::shared_engine(engine)?.listeners();
+    // What a request SERVED here will need of the shared engine, stated while the engine is
+    // in hand: a published address answers long after this call returns, and the handler
+    // below is handed this service's own store alone — see
+    // [`super::revision_key::KeyLeg`].
+    state.lock().key_leg.establish(engine);
     let handler = EndpointFrontDoor {
         state: state.clone(),
         function_name: function_name.to_string(),
@@ -528,6 +533,34 @@ pub async fn serve_request(
         );
     };
 
+    // The MATERIAL this request is about to run, opened under the revision's own key
+    // before any of its code runs: a revision encrypted with a customer managed key is
+    // served by opening the data key its code was sealed with, which is the use of the key
+    // the account's event history records (see [`super::revision_key`]). A run holds no
+    // state from the run before it, so each request opens the material it runs.
+    if let Some(sealed) = &serving.sealed_code_key {
+        if !super::revision_key::open_revision_material(
+            &addressed.key_leg,
+            sealed,
+            SystemTime::now(),
+        ) {
+            ::tracing::warn!(
+                audit = true,
+                operation = "WebFunctionEndpointRequest",
+                outcome = "no-code",
+                endpoint_arn = %addressed.endpoint_arn,
+                revision_id = %serving.revision_id,
+                request_id = %request_id,
+                "web function endpoint request reached a revision whose code could not be \
+                 decrypted under its customer managed key"
+            );
+            return attributed(
+                plain(head, SERVICE_UNAVAILABLE, NO_CODE_TO_SERVE),
+                &request_id,
+            );
+        }
+    }
+
     // The revision's OWN code answers from here on: it is handed the request the client
     // sent and run under the engine's own bounds, with no store guard held.
     let outcome = web_runtime::serve_handler(
@@ -679,6 +712,9 @@ struct Addressed {
     auth_type: String,
     /// The endpoint's ARN, which every log line of this request names it by.
     endpoint_arn: String,
+    /// The shared stores a revision's key leg is performed against, as this store holds
+    /// them ([`super::revision_key::KeyLeg`]).
+    key_leg: super::revision_key::KeyLeg,
     /// The revision this request routes to, and everything running it needs — `None` when
     /// the endpoint serves no revision whose code this emulator holds.
     serving: Option<Serving>,
@@ -698,6 +734,10 @@ struct Serving {
     timeout_seconds: i32,
     /// The runtime identifier its build configuration names.
     runtime: String,
+    /// The data key its code and environment variables are sealed with, when it is
+    /// encrypted under a customer managed key: the material this request has to OPEN
+    /// before the code can run ([`super::revision_key::open_revision_material`]).
+    sealed_code_key: Option<super::revision_key::SealedRevisionKey>,
 }
 
 /// Resolve the endpoint this address publishes and the revision this request routes to, and
@@ -739,11 +779,13 @@ fn addressed(
                     .collect(),
                 timeout_seconds: revision.service_config.timeout_seconds,
                 runtime: revision.build_config.runtime_config.runtime.clone(),
+                sealed_code_key: revision.sealed_code_key.clone(),
             })
         });
     Some(Addressed {
         auth_type: endpoint.auth_type.clone(),
         endpoint_arn: endpoint.endpoint_arn.clone(),
+        key_leg: store.key_leg.clone(),
         serving,
     })
 }

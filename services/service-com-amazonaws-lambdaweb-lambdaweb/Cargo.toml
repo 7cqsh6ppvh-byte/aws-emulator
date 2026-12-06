@@ -84,6 +84,12 @@ base64 = "0.22"
 # SigV4 writes it in, so the validity window such a URL carries is decided by a calendar
 # rather than by hand (`src/state/endpoint_plane.rs`).
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# A revision's `kmsKeyArn` names a key of the emulator's own KMS, and what that key IS —
+# its key spec, its key usage and the key state it is in — is that service's answer, as is
+# the material a revision's code is sealed under and opened again with
+# (`src/state/revision_key.rs`). The key record and both cryptographic legs are reached
+# through the shared engine, which needs the owning service's state TYPE.
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -113,6 +119,10 @@ service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The Amazon S3 client the build-outcome harness stages objects with, over the same
 # in-process callback the build reads them through.
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The AWS KMS client the customer-managed-key suite creates its keys with, over that same
+# callback: a revision's key is judged against keys the key service really holds, so they
+# are created through its own `CreateKey` rather than written into its store.
+aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 
 [lints]
 workspace = true

@@ -248,6 +248,15 @@ pub struct Revision {
     /// that has been materialised.
     pub activates_at: Option<SystemTime>,
     /// Why this revision's build fails, as established by the read of its deployment
+    /// The data key this revision's code and environment variables are sealed with, drawn
+    /// under the customer managed key [`Self::kms_key_arn`] names when the create was
+    /// served ([`revision_key::seal_revision_material`]), or `None` for a revision
+    /// encrypted under no customer managed key — and for one whose key this emulator can
+    /// say nothing about, which is every answer `revision_key` records as establishing
+    /// nothing. It is what an endpoint serving this revision OPENS again before the code
+    /// runs, so a revision whose key is gone is not served as if its code were readable.
+    pub sealed_code_key: Option<revision_key::SealedRevisionKey>,
+    /// Why this revision's build fails, as established by the read of its deployment
     /// package ([`code_package`]) when the create was served, or `None` for a build
     /// that succeeds. It is what decides whether the revision settles `Active` or
     /// `Failed`, so a revision whose code is not an archive the build can read is never
@@ -527,6 +536,12 @@ pub struct ComAmazonawsLambdawebLambdawebState {
     /// the published `domainName` an address this emulator answers on; removing the
     /// entry closes it ([`Self::prune_endpoint_planes`]).
     pub endpoint_planes: BTreeMap<String, EndpointPlane>,
+    /// The shared stores a revision's KEY leg is performed against, established where an
+    /// endpoint's data plane is opened ([`open_endpoint_plane`]) — the one path that has
+    /// both the shared engine and this store. A published endpoint answers requests long
+    /// after the call that opened it returned and is handed this store alone, so the key
+    /// service and the account's event history are reached through these handles.
+    pub key_leg: revision_key::KeyLeg,
 }
 
 impl ComAmazonawsLambdawebLambdawebState {
@@ -633,11 +648,38 @@ impl ComAmazonawsLambdawebLambdawebState {
             activates_at: Some(now + PROVISIONING_DELAY),
             build_failure: new.build_failure,
             package: new.package,
+            // Drawn after the revision is stored, because the data key is sealed under the
+            // encryption context naming THIS revision's ARN, which the insert above is what
+            // settles ([`Self::attach_sealed_code_key`]).
+            sealed_code_key: None,
         };
         function.revisions.insert(revision_id.clone(), revision);
         function.latest_revision_id = Some(revision_id.clone());
         function.updated_at = now;
         Some(revision_id)
+    }
+
+    /// Keep `sealed` as the data key the revision `revision_id` of `function_name` has its
+    /// code and environment variables sealed with.
+    ///
+    /// Written by the create that drew it, once the revision it was drawn FOR exists: the
+    /// data key is sealed under the encryption context naming that revision's own ARN, so
+    /// it can only be drawn after the ARN is settled. A revision that is gone by then —
+    /// deleted between the two writes of one create — keeps nothing, and the sealed copy is
+    /// dropped with it.
+    pub fn attach_sealed_code_key(
+        &mut self,
+        function_name: &str,
+        revision_id: &str,
+        sealed: revision_key::SealedRevisionKey,
+    ) {
+        if let Some(revision) = self
+            .functions
+            .get_mut(function_name)
+            .and_then(|function| function.revisions.get_mut(revision_id))
+        {
+            revision.sealed_code_key = Some(sealed);
+        }
     }
 }
 

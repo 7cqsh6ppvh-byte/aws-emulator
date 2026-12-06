@@ -5,10 +5,12 @@
 //! Persists an immutable revision under a stored web function, with the model's
 //! `serviceConfig` defaults applied, and reports it back out of the store.
 //!
-//! The customer managed KMS key the request names is resolved in KMS before anything is
-//! stored, because building the revision encrypts under that key: a key whose state admits
-//! no cryptographic use is refused here rather than accepted into a revision nothing could
-//! build — see [`crate::state::revision_key`].
+//! The customer managed KMS key the request names is judged against the key service's own
+//! key record before anything is stored, because building the revision encrypts under that
+//! key: a key no data key can be wrapped with, and one whose state admits no cryptographic
+//! use, are refused here rather than accepted into a revision nothing could build. The
+//! revision's material is then sealed under it, and every call this service makes on the
+//! key reaches the account's event history — see [`crate::state::revision_key`].
 //!
 //! ## Shape of an operation
 //!
@@ -272,34 +274,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // serving it runs, so the package is read once here rather than per request.
         let package = resolved.package();
 
-        // Whether the key this revision would be encrypted under is one KMS would still
-        // encrypt with, asked of KMS itself with no store guard held, because it is a call
-        // out of the handler — see `crate::state::revision_key`.
-        let key_refusal =
-            crate::state::revision_key::refusal(ctx, &region, input.kms_key_arn.as_deref()).await;
-
-        let mut state = state.lock();
+        // Whether the key this revision would be encrypted under is one this service could
+        // still encrypt with, judged against the key service's own key record with no
+        // store guard held — see `crate::state::revision_key`.
         let now = ::std::time::SystemTime::now();
-        state.materialise_due_transitions(now);
+        let key_refusal = crate::state::revision_key::refusal(
+            &*self.engine,
+            ctx,
+            &region,
+            input.kms_key_arn.as_deref(),
+            now,
+        );
 
-        refuse_if_absent(&state, &name, &input.function_name)?;
-        let function = state
-            .functions
-            .get(&name)
-            .expect("the function just refused on is in the store");
+        let revision_id;
+        let output;
+        {
+            let mut state = state.lock();
+            state.materialise_due_transitions(now);
 
-        // The key the revision would be encrypted under, judged before the quota and before
-        // anything is written: a revision AWS would never have built is not stored, so the
-        // function's revision list is left exactly as the caller left it.
-        if let Some(message) = key_refusal {
-            return Err(CreateWebFunctionRevisionErrorModeled::ValidationException(
-                ValidationException { message },
-            )
-            .into());
-        }
+            refuse_if_absent(&state, &name, &input.function_name)?;
+            let function = state
+                .functions
+                .get(&name)
+                .expect("the function just refused on is in the store");
 
-        if function.revisions.len() >= crate::state::MAX_REVISIONS_PER_FUNCTION {
-            return Err(
+            // The key the revision would be encrypted under, judged before the quota and
+            // before anything is written: a revision AWS would never have built is not
+            // stored, so the function's revision list is left exactly as the caller left
+            // it.
+            if let Some(message) = key_refusal {
+                return Err(CreateWebFunctionRevisionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+
+            if function.revisions.len() >= crate::state::MAX_REVISIONS_PER_FUNCTION {
+                return Err(
                 CreateWebFunctionRevisionErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
                         message: format!(
@@ -314,57 +325,76 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into(),
             );
+            }
+
+            // The revision's own ARN is derived from the FUNCTION's stored ARN, so the two
+            // always name the same function, region and account.
+            revision_id = state
+                .add_revision(
+                    &name,
+                    crate::state::NewRevision {
+                        description: input.description,
+                        kms_key_arn: input.kms_key_arn.clone(),
+                        build_config: input.build_config,
+                        service_config: input.service_config,
+                        build_failure,
+                        package,
+                    },
+                    now,
+                )
+                .expect("the function found above is in the store");
+
+            let function = state
+                .functions
+                .get(&name)
+                .expect("the function found above is in the store");
+            let revision = function
+                .revisions
+                .get(&revision_id)
+                .expect("the revision stored above is under that function");
+            // The audit record for a state change: who, what, outcome. No secret and no
+            // credential material — the access key id identifies the caller the way the
+            // real service's trail does.
+            ::tracing::info!(
+                operation = "CreateWebFunctionRevision",
+                akid = %akid,
+                function_name = %function.function_name,
+                revision_arn = %revision.revision_arn,
+                outcome = "created",
+                "web function revision created"
+            );
+            output = CreateWebFunctionRevisionOutput {
+                function_arn: function.function_arn.clone(),
+                revision_arn: revision.revision_arn.clone(),
+                revision_id: revision.revision_id.clone(),
+                description: revision.description.clone(),
+                kms_key_arn: revision.kms_key_arn.clone(),
+                // The stored configuration verbatim, defaults included.
+                build_config: revision.build_config.clone(),
+                service_config: revision.service_config.clone(),
+                state: revision.state.wire().to_string(),
+                state_reason: revision.state_reason.clone(),
+                errors: revision.modeled_errors(),
+                created_at: ::aws_smithy_types::DateTime::from(revision.created_at),
+            };
         }
 
-        // The revision's own ARN is derived from the FUNCTION's stored ARN, so the two
-        // always name the same function, region and account.
-        let revision_id = state
-            .add_revision(
-                &name,
-                crate::state::NewRevision {
-                    description: input.description,
-                    kms_key_arn: input.kms_key_arn,
-                    build_config: input.build_config,
-                    service_config: input.service_config,
-                    build_failure,
-                    package,
-                },
-                now,
-            )
-            .expect("the function found above is in the store");
-
-        let function = state
-            .functions
-            .get(&name)
-            .expect("the function found above is in the store");
-        let revision = function
-            .revisions
-            .get(&revision_id)
-            .expect("the revision stored above is under that function");
-        // The audit record for a state change: who, what, outcome. No secret and no
-        // credential material — the access key id identifies the caller the way the
-        // real service's trail does.
-        ::tracing::info!(
-            operation = "CreateWebFunctionRevision",
-            akid = %akid,
-            function_name = %function.function_name,
-            revision_arn = %revision.revision_arn,
-            outcome = "created",
-            "web function revision created"
+        // The revision's code and environment variables are SEALED under its key, which is
+        // what the member says the key is for — drawn with no store guard held, and under
+        // the encryption context naming the revision the insert above settled the ARN of.
+        let sealed = crate::state::revision_key::seal_revision_material(
+            &*self.engine,
+            ctx,
+            &region,
+            &output.revision_arn,
+            input.kms_key_arn.as_deref(),
+            now,
         );
-        Ok(CreateWebFunctionRevisionOutput {
-            function_arn: function.function_arn.clone(),
-            revision_arn: revision.revision_arn.clone(),
-            revision_id: revision.revision_id.clone(),
-            description: revision.description.clone(),
-            kms_key_arn: revision.kms_key_arn.clone(),
-            // The stored configuration verbatim, defaults included.
-            build_config: revision.build_config.clone(),
-            service_config: revision.service_config.clone(),
-            state: revision.state.wire().to_string(),
-            state_reason: revision.state_reason.clone(),
-            errors: revision.modeled_errors(),
-            created_at: ::aws_smithy_types::DateTime::from(revision.created_at),
-        })
+        if let Some(sealed) = sealed {
+            state
+                .lock()
+                .attach_sealed_code_key(&name, &revision_id, sealed);
+        }
+        Ok(output)
     }
 }

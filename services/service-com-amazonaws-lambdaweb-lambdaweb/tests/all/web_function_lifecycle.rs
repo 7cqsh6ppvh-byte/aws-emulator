@@ -94,7 +94,7 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
-        Self::assembled(false)
+        Self::assembled(false, false)
     }
 
     /// This service with the emulator's own Amazon S3 mounted beside it on ONE engine —
@@ -102,10 +102,17 @@ impl Emulator {
     /// on the owner of objects (a revision's build fetches its deployment package from
     /// it).
     pub(crate) fn with_object_store() -> Self {
-        Self::assembled(true)
+        Self::assembled(true, false)
     }
 
-    fn assembled(object_store: bool) -> Self {
+    /// The same, with the emulator's own AWS KMS mounted beside both: for a suite whose
+    /// behaviour depends on the owner of KEYS — what a revision's `kmsKeyArn` names, and
+    /// the material its code is sealed under and opened again with.
+    pub(crate) fn with_object_store_and_key_service() -> Self {
+        Self::assembled(true, true)
+    }
+
+    fn assembled(object_store: bool, key_service: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are not what these tests are about; the router still routes by
@@ -117,6 +124,11 @@ impl Emulator {
             router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
                 Arc::clone(&engine),
             ));
+        }
+        if key_service {
+            router.register_service(
+                service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
+            );
         }
         Self { router, engine }
     }

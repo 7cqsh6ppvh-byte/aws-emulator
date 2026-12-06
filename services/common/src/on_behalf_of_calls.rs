@@ -30,7 +30,7 @@ use std::time::SystemTime;
 
 use crate::management_events::{
     recorded_caller, recorded_user_agent, AuditedResource, ManagementEventLog,
-    SessionAuditDirectory,
+    SessionAuditDirectory, PRINCIPAL_TYPE_AWS_SERVICE,
 };
 
 /// One call an emulated service made to another service's API for the caller it was
@@ -204,6 +204,118 @@ pub fn record_on_behalf_of_answered<Eng: Send + Sync + 'static>(
     Some(recording.record_answered(served, now, request_id))
 }
 
+/// One call an emulated service made to another service's API AS ITS OWN SERVICE
+/// PRINCIPAL — for a resource of the account rather than for a request a client made.
+///
+/// The other half of [`OnBehalfOfCall`]. Both record a call one service made to another,
+/// and both name the service that made it; what differs is WHOSE call it is. A call a
+/// service makes while serving a client's own request is that client's
+/// ([`record_on_behalf_of`]). A call a service makes for a resource it is operating — the
+/// decrypt an execution environment needs to open the code it is about to run, made long
+/// after the create that stated the key returned — belongs to no principal of the account
+/// at all: CloudTrail records it with the SERVICE as the identity
+/// ([`PRINCIPAL_TYPE_AWS_SERVICE`]), named by `invokedBy` and carrying no credential, no
+/// ARN and no account id, which is how a key owner tells a use of the key by the service
+/// itself from one a principal of the account asked for.
+#[derive(Debug, Clone)]
+pub struct ServicePrincipalApiCall {
+    /// The operation that was called, as the CALLED service's model spells it
+    /// (`Decrypt`).
+    pub event_name: String,
+    /// The service that was called, in CloudTrail's `<endpoint-prefix>.amazonaws.com`
+    /// form (`kms.amazonaws.com`).
+    pub event_source: String,
+    /// The service principal that made the call (`lambda.amazonaws.com`) — the record's
+    /// `userIdentity.invokedBy`, and the whole of the identity it names.
+    pub principal: String,
+    /// The Region the call was made in, which is the Region of the resource it was made
+    /// for.
+    pub aws_region: String,
+    /// Whether the called operation only READ state, which is the record's `readOnly`.
+    pub read_only: bool,
+    /// The parameters the call carried, as the record's `requestParameters`.
+    pub request_parameters: serde_json::Value,
+    /// The values it answered with, as the record's `responseElements`; `None` for a call
+    /// whose answer the record does not carry — which is every answer holding key
+    /// material.
+    pub response_elements: Option<serde_json::Value>,
+    /// The resources the called operation acted on, stated by the caller for the same
+    /// reason [`OnBehalfOfCall::resources`] is: only a resource the calling service
+    /// RESOLVED before it made the call.
+    pub resources: Vec<AuditedResource>,
+    /// The class the called service answered under, when that answer is the one the
+    /// calling service asked for — see [`OnBehalfOfCall::answered_as`].
+    pub answered_as: Option<CalledServiceRefusal>,
+}
+
+/// Record `call` in the account's event history as a call the service principal it names
+/// made, and answer the event's id.
+///
+/// `None` when the engine carries no event history, which records nothing — best effort,
+/// like every recorder in this tree.
+///
+/// Everything a record of a client's call reads off the request is absent here, because
+/// there is no request: no access key id, no user name, no session, no user agent and no
+/// client transport. What names the call is the service principal and the resources the
+/// calling service resolved, and the record is named by a request id of its own.
+pub fn record_by_service_principal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    call: ServicePrincipalApiCall,
+    now: SystemTime,
+) -> Option<String> {
+    Some(record_by_service_principal_in(
+        &management_event_log(engine)?,
+        call,
+        now,
+    ))
+}
+
+/// [`record_by_service_principal`], against the log HANDLE rather than the engine.
+///
+/// What a service's DATA PLANE reaches for: a listener answering requests long after the
+/// call that published it returned is handed the stores it needs rather than the engine,
+/// so the call it makes for one of the account's resources is recorded through the handle
+/// it holds — the very log every other recorder of this tree writes to.
+pub fn record_by_service_principal_in(
+    log: &::engine::ServiceState<ManagementEventLog>,
+    call: ServicePrincipalApiCall,
+    now: SystemTime,
+) -> String {
+    let (error_code, error_message) = call.answered_as.map_or((None, None), |answered| {
+        (Some(answered.code), Some(answered.message))
+    });
+    let served = crate::management_events::ServedApiCall {
+        event_name: call.event_name,
+        event_source: call.event_source,
+        aws_region: call.aws_region,
+        read_only: call.read_only,
+        // No credential of the account signed this call, so the record names none — and
+        // the identity it does name is the service, whose only field is `invokedBy`.
+        access_key_id: None,
+        user_name: None,
+        principal_type: PRINCIPAL_TYPE_AWS_SERVICE.to_string(),
+        principal_id: None,
+        identity_provider: None,
+        invoked_by: Some(call.principal),
+        session: None,
+        account_id: ::engine::emulator_account_id().to_string(),
+        // No client made this call, so it sent no user agent and opened no connection of
+        // its own: both members are left out of the record rather than filled in.
+        user_agent: None,
+        transport: None,
+        resources: call.resources,
+        request_parameters: call.request_parameters,
+        response_elements: call.response_elements,
+        additional_event_data: None,
+        error_code,
+        error_message,
+    };
+    // The guard is BOUND rather than used as a temporary, so it is released before the
+    // handle it borrows.
+    let mut recording = log.lock();
+    recording.record(served, now)
+}
+
 /// The account's management-event log in the shared engine, or `None` for an engine that
 /// carries none.
 ///
@@ -341,6 +453,85 @@ mod tests {
                 "case {case:?}: a call whose answer the record does not carry records none, \
                  got {event}"
             );
+            assert_eq!(
+                event["resources"][0]["ARN"],
+                serde_json::json!("arn:aws:kms:us-east-1:000000000000:key/a-key"),
+                "case {case:?}: the record names the resource the calling service resolved, \
+                 got {event}"
+            );
+        }
+    }
+
+    /// RULE: a call a service made AS ITS OWN SERVICE PRINCIPAL names the service as the
+    /// whole of the identity — `userIdentity.type` `AWSService` with `invokedBy` naming it,
+    /// and none of the fields that describe a principal of the account — while a call made
+    /// for a CALLER names that caller with `invokedBy` beside it. The rows differ along which
+    /// service made which call for which resource.
+    #[test]
+    fn a_service_principals_own_call_names_the_service_as_the_identity() {
+        let engine = ::engine::InMemoryEngine::new();
+        let rows = [
+            ("a decrypt an execution environment needed", "Decrypt", "lambda.amazonaws.com"),
+            ("a decrypt a delivery needed", "Decrypt", "firehose.amazonaws.com"),
+            (
+                "a data key a distribution's fetch needed",
+                "GenerateDataKey",
+                "cloudfront.amazonaws.com",
+            ),
+        ];
+        for (case, event_name, principal) in rows {
+            let recorded = record_by_service_principal(
+                &engine,
+                ServicePrincipalApiCall {
+                    event_name: event_name.to_string(),
+                    event_source: "kms.amazonaws.com".to_string(),
+                    principal: principal.to_string(),
+                    aws_region: "us-east-1".to_string(),
+                    read_only: true,
+                    request_parameters: serde_json::json!({"keyId": "a-key"}),
+                    response_elements: None,
+                    resources: vec![AuditedResource::new(
+                        "AWS::KMS::Key",
+                        "arn:aws:kms:us-east-1:000000000000:key/a-key",
+                    )],
+                    answered_as: None,
+                },
+                SystemTime::now(),
+            );
+            assert!(
+                recorded.is_some(),
+                "case {case:?}: the shared engine carries event history, so the call must be \
+                 recorded, got {recorded:?}"
+            );
+            let log = management_event_log(&engine).expect("the engine carries event history");
+            let held = log.lock();
+            let event = held
+                .iter()
+                .next_back()
+                .expect("the record just written is the newest one")
+                .to_cloudtrail_event_json();
+            assert_eq!(
+                event["userIdentity"]["type"],
+                serde_json::json!(PRINCIPAL_TYPE_AWS_SERVICE),
+                "case {case:?}: expected the service's own identity type, got {event}"
+            );
+            assert_eq!(
+                event["userIdentity"]["invokedBy"],
+                serde_json::json!(principal),
+                "case {case:?}: expected invokedBy {principal:?}, got {event}"
+            );
+            assert_eq!(
+                event["eventName"],
+                serde_json::json!(event_name),
+                "case {case:?}: expected eventName {event_name:?}, got {event}"
+            );
+            for absent in ["accessKeyId", "arn", "accountId", "userName", "principalId"] {
+                assert!(
+                    event["userIdentity"][absent].is_null(),
+                    "case {case:?}: a service principal's own call names no {absent} of the \
+                     account, got {event}"
+                );
+            }
             assert_eq!(
                 event["resources"][0]["ARN"],
                 serde_json::json!("arn:aws:kms:us-east-1:000000000000:key/a-key"),

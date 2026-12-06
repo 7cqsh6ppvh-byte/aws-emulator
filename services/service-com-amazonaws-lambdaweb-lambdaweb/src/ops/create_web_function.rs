@@ -13,7 +13,7 @@
 //! rule that only a `HomeRegion` endpoint serves a revision pinned to a network
 //! connector — see [`crate::state::connector_endpoint_type_violation`]) is
 //! refused as a `ValidationException` before anything is stored — as is a
-//! `revisionConfig.kmsKeyArn` naming a key KMS would not encrypt the initial revision
+//! `revisionConfig.kmsKeyArn` naming a key the initial revision could not be encrypted
 //! under (see [`crate::state::revision_key`]).
 //!
 //! ## Shape of an operation
@@ -367,20 +367,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(crate::state::code_package::CodePackage::package);
 
-        // Whether the key the initial revision would be encrypted under is one KMS would
-        // still encrypt with — the same pre-flight `CreateWebFunctionRevision` runs, because
-        // this is the other entry point that takes a revision's `kmsKeyArn`. Asked with no
-        // store guard held, and BEFORE the endpoint's address is opened below, so a refused
-        // create neither stores a function nor binds a port.
+        // Whether the key the initial revision would be encrypted under is one this
+        // service could still encrypt with — the same pre-flight
+        // `CreateWebFunctionRevision` runs, because this is the other entry point that
+        // takes a revision's `kmsKeyArn`. Judged with no store guard held, and BEFORE the
+        // endpoint's address is opened below, so a refused create neither stores a function
+        // nor binds a port.
+        let requested_key = input
+            .revision_config
+            .as_ref()
+            .and_then(|config| config.kms_key_arn.clone());
         let key_refusal = crate::state::revision_key::refusal(
+            &*self.engine,
             ctx,
             &region,
-            input
-                .revision_config
-                .as_ref()
-                .and_then(|config| config.kms_key_arn.as_deref()),
-        )
-        .await;
+            requested_key.as_deref(),
+            ::std::time::SystemTime::now(),
+        );
         if let Some(message) = key_refusal {
             return Err(
                 CreateWebFunctionErrorModeled::ValidationException(ValidationException { message })
@@ -415,17 +418,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => None,
         };
 
-        let mut state = state.lock();
+        let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
-        state.materialise_due_transitions(now);
+        store.materialise_due_transitions(now);
 
-        refuse_if_taken(&state, &input.function_name)?;
-        refuse_if_at_the_quota(&state)?;
+        refuse_if_taken(&store, &input.function_name)?;
+        refuse_if_at_the_quota(&store)?;
 
         // The ARN names the region the call was signed for and the emulator's
         // canonical account, never anything the request body supplied.
         let function_arn = crate::state::function_arn(&region, &input.function_name);
-        state.functions.insert(
+        store.functions.insert(
             input.function_name.clone(),
             crate::state::WebFunction {
                 function_name: input.function_name.clone(),
@@ -451,7 +454,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut initial_revision_id = None;
         if let Some(config) = input.revision_config {
-            initial_revision_id = state.add_revision(
+            initial_revision_id = store.add_revision(
                 &input.function_name,
                 crate::state::NewRevision {
                     description: config.description,
@@ -471,7 +474,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let (Some(config), Some(revision_id), Some(plane)) =
             (input.endpoint_config, &initial_revision_id, &endpoint_plane)
         {
-            initial_endpoint_name = state.add_endpoint(
+            initial_endpoint_name = store.add_endpoint(
                 &input.function_name,
                 crate::state::NewEndpoint {
                     endpoint_name: config.endpoint_name,
@@ -496,20 +499,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint's ARN: holding it is what keeps the published address answering, and a
         // delete of the endpoint (or of its function) closes it.
         if let (Some(endpoint_name), Some(plane)) = (&initial_endpoint_name, endpoint_plane) {
-            let endpoint_arn = state
+            let endpoint_arn = store
                 .functions
                 .get(&input.function_name)
                 .and_then(|function| function.endpoints.get(endpoint_name))
                 .map(|endpoint| endpoint.endpoint_arn.clone());
             if let Some(endpoint_arn) = endpoint_arn {
-                state.endpoint_planes.insert(endpoint_arn, plane);
+                store.endpoint_planes.insert(endpoint_arn, plane);
             }
         }
 
         // Every member below comes out of the stored record — including the revision
         // and endpoint summaries, which are read back through the records the writes
         // above left in the store.
-        let stored = state
+        let stored = store
             .functions
             .get(&input.function_name)
             .expect("the function inserted above is in the store");
@@ -526,7 +529,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             outcome = "created",
             "web function created"
         );
-        Ok(CreateWebFunctionOutput {
+        let output = CreateWebFunctionOutput {
             function_name: stored.function_name.clone(),
             function_arn: stored.function_arn.clone(),
             state: stored.state.wire().to_string(),
@@ -539,6 +542,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // report for the same endpoint.
             endpoint: initial_endpoint.map(crate::state::Endpoint::summary),
             tags: stored.modeled_tags(),
-        })
+        };
+        // The ARN of the revision whose material is sealed below, read off the record the
+        // write above left in the store rather than derived a second time.
+        let initial_revision_arn = stored
+            .latest_revision()
+            .map(|revision| revision.revision_arn.clone());
+        drop(store);
+
+        // The initial revision's code and environment variables are SEALED under its key,
+        // which is what the member says the key is for — drawn with no store guard held,
+        // and under the encryption context naming the revision the write above settled the
+        // ARN of (see `crate::state::revision_key`).
+        if let (Some(revision_id), Some(revision_arn)) =
+            (&initial_revision_id, &initial_revision_arn)
+        {
+            let sealed = crate::state::revision_key::seal_revision_material(
+                &*self.engine,
+                ctx,
+                &region,
+                revision_arn,
+                requested_key.as_deref(),
+                now,
+            );
+            if let Some(sealed) = sealed {
+                state.lock().attach_sealed_code_key(
+                    &input.function_name,
+                    revision_id,
+                    sealed,
+                );
+            }
+        }
+        Ok(output)
     }
 }

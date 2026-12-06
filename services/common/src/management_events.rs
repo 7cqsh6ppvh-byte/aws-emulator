@@ -94,6 +94,15 @@ pub const PRINCIPAL_TYPE_FEDERATED_USER: &str = "FederatedUser";
 /// identity from.
 pub const PRINCIPAL_TYPE_UNKNOWN: &str = "Unknown";
 
+/// `userIdentity.type` for a call an AWS SERVICE made as its own service principal, for a
+/// resource of the account rather than for a request a client made.
+///
+/// Such a call belongs to no principal of the account: the identity is the SERVICE, named by
+/// `invokedBy` alone, which is why a record of this type carries no access key id, no ARN and
+/// no account id — there is no credential of the account behind it to name. The one place that
+/// builds such a record is [`crate::on_behalf_of_calls::record_by_service_principal`].
+pub const PRINCIPAL_TYPE_AWS_SERVICE: &str = "AWSService";
+
 /// `sessionContext.sessionIssuer.type` for a session an IAM ROLE issued, which is what an
 /// assumed-role session's issuer is.
 pub const SESSION_ISSUER_TYPE_ROLE: &str = "Role";
@@ -1275,8 +1284,12 @@ impl ManagementEvent {
         // CloudTrail reports exactly that for it — a `userIdentity` of the unknown type and
         // nothing else — so the field is left out rather than filled with the account that
         // happened to serve the call: the caller of an anonymous data-plane operation is not
-        // an identity of this account.
-        if call.principal_type != PRINCIPAL_TYPE_UNKNOWN {
+        // an identity of this account. A call a SERVICE made as its own service principal
+        // names no principal of the account either — the identity is the service, which
+        // `invokedBy` names — so that record carries no account id for the same reason.
+        if call.principal_type != PRINCIPAL_TYPE_UNKNOWN
+            && call.principal_type != PRINCIPAL_TYPE_AWS_SERVICE
+        {
             identity.insert(
                 "accountId".to_string(),
                 serde_json::Value::String(call.account_id.clone()),
