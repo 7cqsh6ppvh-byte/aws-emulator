@@ -4066,6 +4066,60 @@ pub fn effective_trace_header(
         .or(from_body)
 }
 
+/// The tracing header the execution a start creates is ASSOCIATED with, and the one
+/// value every report of that execution carries.
+///
+/// Every execution belongs to ONE trace chain: the chain the caller named, where the
+/// start supplied a header in X-Ray's own form
+/// ([`::service_common::xray_trace::tracing_header`] — the one reading of that form this
+/// workspace has), and a chain STARTED for the run where the caller named none. A start
+/// that sent no header, sent the empty value the modelled `TraceHeader` (len 0..256)
+/// admits, or sent text naming no chain at all has named none, so what is reported is
+/// never empty and a reader can always take the run's chain back out of it.
+///
+/// The sampling decision is the caller's where its header took one — a decision a client
+/// takes travels the whole chain — and otherwise the one the run is recorded under:
+/// `recorded` is whether the configuration this run was started with has X-Ray tracing
+/// enabled ([`reported_tracing_configuration`]).
+///
+/// The chain named here is the chain the run's own segment is recorded under
+/// ([`xray_tracing`]), which is what makes the reported header the correlation it exists
+/// for: the trace the header names is the trace the run's work is in.
+pub fn associated_trace_header(
+    parts: &::http::request::Parts,
+    from_body: Option<String>,
+    recorded: bool,
+    started: std::time::SystemTime,
+) -> String {
+    let supplied = effective_trace_header(parts, from_body);
+    if let Some(named) = supplied
+        .as_deref()
+        .and_then(::service_common::xray_trace::tracing_header)
+    {
+        return named.to_string();
+    }
+    let sampled = supplied
+        .as_deref()
+        .and_then(::service_common::xray_trace::sampling_decision)
+        .unwrap_or(recorded);
+    started_chain_header(
+        &::service_common::xray_trace::mint_trace_id(started),
+        sampled,
+    )
+}
+
+/// The tracing header of a chain this service STARTED: the chain's own trace id and the
+/// sampling decision it was started under, in the fields X-Ray writes them in.
+///
+/// A chain that begins here names no parent span, which is what tells it apart from the
+/// header a HOP of an existing chain stamps
+/// ([`::service_common::xray_trace::stamped_tracing_header`]): the run is the beginning of
+/// the chain, so no earlier span's work is its parent.
+fn started_chain_header(root: &str, sampled: bool) -> String {
+    let decision = u8::from(sampled);
+    format!("Root={root};Sampled={decision}")
+}
+
 // ---------------------------------------------------------------------------
 // Names
 // ---------------------------------------------------------------------------

@@ -457,15 +457,44 @@ async fn tracing_configuration_decides_whether_a_synchronous_run_is_recorded() {
             )
             .await;
 
-        // "The X-Ray trace header that was passed to the execution": what the caller
-        // supplied is what the response echoes, and a caller that supplied none is echoed
-        // none.
-        assert_eq!(
-            on_traced.get("traceHeader").and_then(Value::as_str),
-            row.header,
-            "case {:?}: expected the supplied traceHeader echoed, got {on_traced}",
-            row.case
-        );
+        // "The X-Ray trace header that was passed to the execution": the chain the run
+        // belongs to, which is the caller's own header where that header NAMED a chain in
+        // X-Ray's own form, and a chain started for the run where it named none — so what
+        // a run reports is never empty and never absent, and a synchronous caller can
+        // correlate the only response it gets.
+        let reported = on_traced
+            .get("traceHeader")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: expected a traceHeader on the run, got {on_traced}",
+                    row.case
+                )
+            });
+        match row.header.filter(|header| named_a_chain(header)) {
+            Some(supplied) => assert_eq!(
+                reported, supplied,
+                "case {:?}: expected the caller's own header carried as written, got \
+                 {reported:?}",
+                row.case
+            ),
+            None => {
+                assert!(
+                    root_of(reported).is_some_and(is_trace_id),
+                    "case {:?}: expected a header naming a chain of X-Ray's own form, got \
+                     {reported:?}",
+                    row.case
+                );
+                // A tracing state machine records the runs it is asked about, and a decision
+                // the caller took travels the chain: both are `Sampled=1` for these rows.
+                assert!(
+                    reported.contains("Sampled=1"),
+                    "case {:?}: expected the decision the run was recorded under, got \
+                     {reported:?}",
+                    row.case
+                );
+            }
+        }
 
         let control_arn = text(&control, "executionArn");
         let control_segment = emulator.awaited_segment(row.case, &control_arn).await;
@@ -574,6 +603,20 @@ fn is_trace_id(value: &str) -> bool {
         field.len() == digits && field.bytes().all(|byte| byte.is_ascii_hexdigit())
     };
     matches!(fields.as_slice(), ["1", time, unique] if hex(time, 8) && hex(unique, 24))
+}
+
+/// The `Root` field of the tracing header `value`, which is where a chain is named.
+fn root_of(value: &str) -> Option<&str> {
+    value
+        .split(';')
+        .filter_map(|field| field.split_once('='))
+        .find(|(name, _)| *name == "Root")
+        .map(|(_, root)| root)
+}
+
+/// Whether `value` NAMED a chain: a `Root` field holding a trace id of X-Ray's own form.
+fn named_a_chain(value: &str) -> bool {
+    root_of(value).is_some_and(is_trace_id)
 }
 
 // ---------------------------------------------------------------------------

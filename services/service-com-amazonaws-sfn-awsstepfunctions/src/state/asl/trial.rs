@@ -955,7 +955,17 @@ impl Interpreter<'_> {
             trial.retry_index = retry_index;
             return trial;
         }
-        Trial::failed(inspection, failure)
+        // A failure the state's own `Retry` answered for names that retrier even where
+        // the attempts it allows are spent and no catcher took the failure over:
+        // `retryIndex` is "the array index of the Retry which handled the exception", so
+        // the handler that answered for the error is reported, and how many attempts it
+        // has left decides the STATUS rather than whether it answered. A failure no
+        // retrier of the state matched was handled by nothing, and names none.
+        let mut trial = Trial::failed(inspection, failure);
+        if retrier.is_some() {
+            trial.retry_index = retry_index;
+        }
+        trial
     }
 
     /// The output a CATCHER puts out for the failure it took over, recording the

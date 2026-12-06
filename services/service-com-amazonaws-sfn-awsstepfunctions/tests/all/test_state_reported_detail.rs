@@ -411,7 +411,7 @@ async fn a_handled_failure_reports_the_handlers_that_answered_for_it() {
             handlers: RETRY_FIRST,
             taken: 1,
             status: "FAILED",
-            retry_index: None,
+            retry_index: Some(0),
             catch_index: None,
             backoff: None,
         },

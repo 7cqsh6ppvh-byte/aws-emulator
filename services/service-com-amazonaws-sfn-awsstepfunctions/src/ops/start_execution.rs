@@ -601,8 +601,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             cause: None,
             // "If both sources are provided, Step Functions will use the header value
             // (preferred) over the value in the request body" — the one rule both start
-            // operations state, applied through [`crate::state::effective_trace_header`].
-            trace_header: crate::state::effective_trace_header(ctx.parts(), input.trace_header),
+            // operations state, applied through
+            // [`crate::state::associated_trace_header`], which also starts a chain for a
+            // run whose caller named none so the execution always reports the trace it
+            // belongs to.
+            trace_header: Some(crate::state::associated_trace_header(
+                ctx.parts(),
+                input.trace_header,
+                crate::state::reported_tracing_configuration(
+                    configuration.tracing_configuration.as_ref(),
+                )
+                .enabled,
+                started,
+            )),
             // "Step Functions associates executions that you start with an alias ARN
             // with that alias and the state machine version used for that execution",
             // and an execution started with a version ARN with that version alone —

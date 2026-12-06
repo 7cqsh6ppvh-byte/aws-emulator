@@ -579,7 +579,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             output: outcome.output,
             error: outcome.error,
             cause: outcome.cause,
-            trace_header: crate::state::effective_trace_header(ctx.parts(), input.trace_header),
+            // The chain this run belongs to, read exactly as `StartExecution` reads it
+            // ([`crate::state::associated_trace_header`]): the caller's header where it
+            // named one, and a chain started for the run where it named none — which is
+            // the only place a synchronous caller can obtain it, since this response is
+            // the whole of what the run reports.
+            trace_header: Some(crate::state::associated_trace_header(
+                ctx.parts(),
+                input.trace_header,
+                crate::state::reported_tracing_configuration(
+                    configuration.tracing_configuration.as_ref(),
+                )
+                .enabled,
+                started,
+            )),
             // The alias and version this run was started through, recorded exactly as
             // `StartExecution` records them; this response declares no member for
             // either, so they are what the stored record attributes the run by.
