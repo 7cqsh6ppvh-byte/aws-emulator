@@ -206,6 +206,9 @@ pub(super) fn settings_view(
 /// and a setting the body does not name is left exactly as it was: an update is of the
 /// settings it names.
 ///
+/// A body may also be WRAPPED in a `settings` member ([`updated_settings`]) — the shape a
+/// create's body carries them in — and names the same settings either way.
+///
 /// Read and checked WHOLE before anything is stored, over every index the path names, so a
 /// refused update leaves every one of them carrying the settings it had.
 fn updated(domain: &mut Domain, request: &Request<'_>, named: Option<&str>) -> RtResponse {
@@ -225,6 +228,7 @@ fn updated(domain: &mut Domain, request: &Request<'_>, named: Option<&str>) -> R
         }
         Err(refusal) => return *refusal,
     };
+    let body = updated_settings(body);
     let mut written: Vec<WrittenSetting> = Vec::new();
     if let Err(refusal) = flatten_settings(&body, &mut String::new(), &mut written) {
         return *refusal;
@@ -308,6 +312,30 @@ fn updated(domain: &mut Domain, request: &Request<'_>, named: Option<&str>) -> R
         request.record_served(domain, &served);
     }
     ok(&json!({ "acknowledged": true }))
+}
+
+/// The settings an update's body asks for: the body's own [`state::SCHEMA_SETTINGS`] member
+/// where it carries one as an object, and the body itself otherwise.
+///
+/// A client writes an index's settings in two shapes — the settings named at the top level
+/// (`{"index.refresh_interval": "1s"}`), which is what this API's own documentation shows,
+/// and the same settings wrapped in `settings`, which is the shape they are named in
+/// everywhere else they are written (the create's body, a template's, a snapshot restore's).
+/// The cluster accepts both here: its update-settings request takes the wrapper off before it
+/// reads a single name, so the two shapes name the SAME settings. Without that step the
+/// wrapper is read as a section of the names it encloses, and a client that wrote
+/// `{"settings": {"index.indexing.slowlog.threshold.index.warn": "0ms"}}` is answered
+/// `acknowledged` for an update that left the setting it asked for unset — the index then
+/// behaves as though it had never been given it, and no reader of that setting can see what
+/// went wrong.
+///
+/// The wrapper is taken off rather than merged, because it is the whole of what the body
+/// names once it is there: a member BESIDE a `settings` object is not a setting of the update.
+fn updated_settings(body: Map<String, Value>) -> Map<String, Value> {
+    match body.get(state::SCHEMA_SETTINGS) {
+        Some(Value::Object(wrapped)) => wrapped.clone(),
+        _ => body,
+    }
 }
 
 /// The refusal an update naming a setting the index cannot be given carries, and `None`
