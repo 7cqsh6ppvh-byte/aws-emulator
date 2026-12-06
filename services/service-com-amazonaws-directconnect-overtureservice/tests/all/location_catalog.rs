@@ -229,16 +229,16 @@ async fn every_region_answers_its_own_catalog_locations_in_full() {
 
 #[tokio::test]
 async fn a_published_location_is_answered_with_its_own_code_name_partners_and_modes() {
-    // Five `us-west-2` locations written out, spanning the class: locations published
+    // Four `us-west-2` locations written out, spanning the class: locations published
     // for a whole building (an unsuffixed code, the building alone as the name, its own
-    // partner roster, a five-tier flat-rate ladder at two of them and none at the
-    // third) and two published for one partner's demarcation in a shared building (a
-    // suffixed code, a two-part name), with and without 400G and with and without
-    // MACsec.
+    // partner roster, and a five-tier flat-rate ladder measured from the metro it
+    // stands in) and two published for one partner's demarcation in a shared building
+    // (a suffixed code, a two-part name, the usage-based mode alone), with and without
+    // 400G, and with rosters from thirty names down to six.
     //
     // Source: the recorded `DescribeLocations` response for this Region for the Westin
-    // Building, Las Vegas and TierPoint Seattle elements; the rest is the catalogued
-    // facility data in the service's `published_locations` module.
+    // Building, Las Vegas, TierPoint Seattle and Pittock Block elements; the rest is
+    // the catalogued facility data in the service's `published_locations` module.
     let dx = Emulator::in_region("us-west-2");
     let (status, locations) = describe_locations(&dx).await;
     assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
@@ -274,6 +274,11 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         answered_order.get(4).copied(),
         Some("TPS19"),
         "expected the TierPoint Seattle metro site fifth, got {answered_order:?}"
+    );
+    assert_eq!(
+        answered_order.get(5).copied(),
+        Some("PEH51"),
+        "expected the Portland building sixth, got {answered_order:?}"
     );
 
     let las_vegas = json!({
@@ -497,28 +502,89 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         ],
     });
 
-    let usage_only_demarcation = json!({
-        "locationCode": "Pittock-PB",
-        "locationName": "Pittock Block, Portland, OR | Pittock Block - Main MMR, Portland, OR",
+    // The recorded Portland building: a whole-building row — an unsuffixed code, the
+    // building alone as its name, a roster of seven opening on the delivery partner
+    // only the Hillsboro building shares, and the same five bands the other Pacific
+    // Northwest locations publish.
+    let portland_building = json!({
+        "locationCode": "PEH51",
+        "locationName": "Pittock Block, Portland, OR",
         "region": "us-west-2",
-        "availablePortSpeeds": ["1G", "10G"],
+        "availablePortSpeeds": ["100G", "1G", "10G"],
         "availableProviders": [
-            "Colt",
-            "Megaport",
+            "Datapath.io GmbH",
+            "Verizon",
+            "Allstream",
             "Zayo Group",
-            "CenturyLink",
             "AT&T",
-            "IX Reach",
-            "Comcast",
-            "PacketFabric",
-            "Telus",
+            "XO Communications",
             "Arelion",
         ],
-        // No MACsec here: the catalog publishes none at this location.
-        "availableMacSecPortSpeeds": [],
-        // No flat-rate mode either: the catalog publishes the usage-based mode alone.
+        "availableMacSecPortSpeeds": ["100G", "10G"],
         "availableBillingModes": [
-            {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["1G", "10G"]},
+            {"billingMode": "PayAsYouGo", "availablePortSpeeds": ["100G", "1G", "10G"]},
+            {
+                "billingMode": "FlatRateTier1",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": ["us-west-2"],
+            },
+            {
+                "billingMode": "FlatRateTier2",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "us-east-2",
+                    "eu-west-1",
+                    "us-east-1",
+                    "eu-west-2",
+                    "us-west-1",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier3",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "eu-north-1",
+                    "eu-west-3",
+                    "eu-central-1",
+                    "sa-east-1",
+                    "ap-northeast-3",
+                    "eu-south-1",
+                    "ap-northeast-1",
+                    "ca-central-1",
+                    "ca-west-1",
+                    "eu-south-2",
+                    "eu-central-2",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier4",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-south-1",
+                    "af-south-1",
+                    "ap-east-1",
+                    "ap-northeast-2",
+                    "ap-southeast-4",
+                    "mx-central-1",
+                    "ap-southeast-1",
+                    "ap-southeast-2",
+                    "il-central-1",
+                ],
+            },
+            {
+                "billingMode": "FlatRateTier5",
+                "availablePortSpeeds": ["10G", "100G"],
+                "includedRegions": [
+                    "ap-southeast-6",
+                    "me-south-1",
+                    "ap-southeast-7",
+                    "ap-southeast-3",
+                    "me-central-1",
+                    "ap-south-2",
+                    "ap-southeast-5",
+                    "ap-east-2",
+                ],
+            },
         ],
     });
 
@@ -526,7 +592,7 @@ async fn a_published_location_is_answered_with_its_own_code_name_partners_and_mo
         &las_vegas,
         &carrier_hotel_partner,
         &metro_site,
-        &usage_only_demarcation,
+        &portland_building,
     ] {
         let case = expected["locationCode"].as_str().unwrap_or_default();
         let answered = location_of(&locations, case);
@@ -573,7 +639,7 @@ async fn a_location_publishes_the_flat_rate_modes_the_catalog_holds_for_it() {
     // (locationCode, the billing modes published there, in order)
     let rows: &[(&str, &[&str])] = &[
         ("EqSe2-EQ", &["PayAsYouGo"]),
-        ("Pittock-PB", &["PayAsYouGo"]),
+        ("EqSe3-EQ", &["PayAsYouGo"]),
         ("Pittock-OPX", &["PayAsYouGo", "FlatRateTier1"]),
         (
             "FlexHB1",
@@ -1703,9 +1769,23 @@ async fn each_metro_publishes_the_bands_measured_from_it() {
         // A location publishing no flat-rate mode names no Region in any band.
         (
             "a location on the usage-based mode alone",
-            "Pittock-PB",
+            "EqSe3-EQ",
             "us-west-2",
             "",
+        ),
+        // The Portland building, of that same band set: its own Region is its nearest
+        // band, and South East Asia lands in the band this set puts it in.
+        (
+            "the location's own Region, from the Portland metro",
+            "PEH51",
+            "us-west-2",
+            "FlatRateTier1",
+        ),
+        (
+            "South East Asia, from the Portland metro",
+            "PEH51",
+            "ap-southeast-1",
+            "FlatRateTier4",
         ),
         // The second Pacific Northwest metro: one band set reaches every Region from
         // both of them, so the bands this location publishes are the ones above.
@@ -1962,8 +2042,8 @@ async fn a_flat_rate_mode_is_published_on_the_ports_that_mode_is_sold_on() {
         (
             "a location publishing no flat-rate mode",
             "us-west-2",
-            "Pittock-PB",
-            &["1G", "10G"],
+            "EqSe3-EQ",
+            &["100G", "1G", "10G"],
             0,
         ),
     ];
@@ -2011,5 +2091,263 @@ async fn a_flat_rate_mode_is_published_on_the_ports_that_mode_is_sold_on() {
                 mode["availablePortSpeeds"]
             );
         }
+    }
+}
+
+/// One row of the published-identity table: the position the catalog publishes the
+/// location at, its code, its name, its own port speeds and its MACsec speeds.
+type IdentityRow<'a> = (usize, &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
+
+#[tokio::test]
+async fn each_published_location_is_answered_at_its_own_position_under_its_own_identity() {
+    // Source: the recorded `DescribeLocations` response for `us-west-2`, whose first six
+    // elements this emulator holds the published identity of. The rows span the two
+    // shapes a published location takes — a demarcation in a shared building (a code
+    // suffixed with the colocation partner's, a name carrying the building AND that
+    // partner's site) and a whole building (an unsuffixed code, the building alone, no
+    // partner anywhere in either) — and the port-speed sets those rows land, with and
+    // without 400G and with and without a 100G port.
+    let rows: &[IdentityRow<'_>] = &[
+        (
+            0,
+            "EqSe2-EQ",
+            "Westin Building Exchange, Seattle, WA | Equinix, SE2, Seattle, WA",
+            &["100G", "1G", "10G"],
+            &["100G", "10G"],
+        ),
+        (
+            1,
+            "EqSe2-WBE",
+            "Westin Building Exchange, Seattle, WA | Westin Building Exchange - SEA10 - Main FMMR, Seattle, WA",
+            &["100G", "1G", "10G", "400G"],
+            &["100G", "10G", "400G"],
+        ),
+        (
+            2,
+            "SNAP",
+            "Switch SUPERNAP 8, Las Vegas, NV",
+            &["100G", "1G", "10G"],
+            &["100G", "10G"],
+        ),
+        (
+            3,
+            "ECPO1",
+            "EdgeConnex, Hillsboro, OR",
+            &["100G", "1G", "10G"],
+            &["100G", "10G"],
+        ),
+        (
+            4,
+            "TPS19",
+            "TierPoint, Seattle, WA",
+            &["1G", "10G"],
+            &["10G"],
+        ),
+        (
+            5,
+            "PEH51",
+            "Pittock Block, Portland, OR",
+            &["100G", "1G", "10G"],
+            &["100G", "10G"],
+        ),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+    let published: Vec<&str> = locations
+        .iter()
+        .map(|location| location["locationCode"].as_str().unwrap_or_default())
+        .collect();
+
+    for (position, code, name, port_speeds, mac_sec_speeds) in rows {
+        let case = format!("{code} at index {position}");
+        let answered = locations.get(*position).cloned().unwrap_or(Value::Null);
+        assert_eq!(
+            answered["locationCode"],
+            json!(code),
+            "case {case:?}: expected this location at this position, got {published:?}"
+        );
+        assert_eq!(
+            answered["locationName"],
+            json!(name),
+            "case {case:?}: expected the published name {name:?}, got {:?}",
+            answered["locationName"]
+        );
+        assert_eq!(
+            answered["availablePortSpeeds"],
+            json!(port_speeds),
+            "case {case:?}: expected the location's own speeds {port_speeds:?}, got {:?}",
+            answered["availablePortSpeeds"]
+        );
+        assert_eq!(
+            answered["availableMacSecPortSpeeds"],
+            json!(mac_sec_speeds),
+            "case {case:?}: expected the MACsec speeds {mac_sec_speeds:?}, got {:?}",
+            answered["availableMacSecPortSpeeds"]
+        );
+        // One row per published identity: a building answered for the WHOLE building is
+        // not answered a second time under another code carrying the same name.
+        let under_this_name = locations
+            .iter()
+            .filter(|location| location["locationName"] == json!(name))
+            .count();
+        assert_eq!(
+            under_this_name, 1,
+            "case {case:?}: the Region publishes this name once, got {published:?}"
+        );
+    }
+}
+
+/// One row of the roster table: the location and the delivery partners it publishes,
+/// in published order.
+type RosterRow<'a> = (&'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn each_published_location_answers_its_own_roster_in_the_catalogs_order() {
+    // Source: the recorded `DescribeLocations` response for `us-west-2`. The rows span
+    // the roster sizes the recording fixes — a single building's nine names, a metro
+    // site's six and a whole building's seven, beside the carrier hotel's thirty
+    // asserted above — and, read together, they are what fixes the catalog's ONE order:
+    // the Hillsboro row opens on the delivery partner the Portland row publishes ahead
+    // of `Verizon`, while the carrier hotel publishes `Verizon` and not that partner.
+    let rows: &[RosterRow<'_>] = &[
+        (
+            "SNAP",
+            &[
+                "Verizon",
+                "Megaport",
+                "Zayo Group",
+                "CenturyLink",
+                "AT&T",
+                "Crown Castle",
+                "IX Reach",
+                "Cox Business",
+                "XO Communications",
+            ],
+        ),
+        (
+            "ECPO1",
+            &[
+                "Datapath.io GmbH",
+                "Megaport",
+                "Zayo Group",
+                "CenturyLink",
+                "EdgeConneX",
+                "Comcast",
+                "Cox Business",
+                "XO Communications",
+                "Arelion",
+            ],
+        ),
+        (
+            "TPS19",
+            &[
+                "Verizon",
+                "Zayo Group",
+                "TierPoint",
+                "AT&T",
+                "XO Communications",
+                "Arelion",
+            ],
+        ),
+        (
+            "PEH51",
+            &[
+                "Datapath.io GmbH",
+                "Verizon",
+                "Allstream",
+                "Zayo Group",
+                "AT&T",
+                "XO Communications",
+                "Arelion",
+            ],
+        ),
+    ];
+
+    let dx = Emulator::in_region("us-west-2");
+    let (status, locations) = describe_locations(&dx).await;
+    assert_eq!(status, 200, "expected 200, got {status} with {locations:?}");
+
+    for (case, roster) in rows {
+        let answered = location_of(&locations, case);
+        assert_eq!(
+            answered["availableProviders"],
+            json!(roster),
+            "case {case:?}: expected the location's own partners {roster:?}, got {:?}",
+            answered["availableProviders"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_two_locations_publish_two_partners_in_opposite_orders() {
+    // Over EVERY location of EVERY Region the catalog holds: `availableProviders` comes
+    // back in the catalog's ONE published order, so of any two partners that two
+    // locations both publish, both publish them the same way round, and a partner is
+    // published once per location. A per-row ordering would show up here as one pair
+    // answered both ways.
+    let regions = catalog_regions();
+    assert!(
+        regions.len() > 1,
+        "the catalog must span more than one Region for this rule to be observable, got {regions:?}"
+    );
+
+    // (the earlier partner, the later one) -> the location that published them that way
+    let mut order: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut compared_pairs = 0_usize;
+
+    for region in &regions {
+        let dx = Emulator::in_region(region);
+        let (status, locations) = describe_locations(&dx).await;
+        assert_eq!(
+            status, 200,
+            "case {region:?}: expected 200, got {status} with {locations:?}"
+        );
+
+        for location in &locations {
+            let code = location["locationCode"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let providers = strings_of(&location["availableProviders"]);
+            assert!(
+                !providers.is_empty(),
+                "case {code:?}: a location publishes the partners that deliver there, got {location:?}"
+            );
+            for (offset, earlier) in providers.iter().enumerate() {
+                for later in providers.iter().skip(offset + 1) {
+                    assert_ne!(
+                        earlier, later,
+                        "case {code:?}: a partner delivers at a place or does not, so it is published once, got {providers:?}"
+                    );
+                    let contradiction = order.get(&(later.clone(), earlier.clone()));
+                    assert!(
+                        contradiction.is_none(),
+                        "case {code:?}: it publishes {earlier:?} before {later:?} while {contradiction:?} publishes them the other way round, got {providers:?}"
+                    );
+                    order.insert((earlier.clone(), later.clone()), code.clone());
+                    compared_pairs += 1;
+                }
+            }
+        }
+    }
+
+    assert!(
+        compared_pairs > 0,
+        "the catalog must publish partner rosters for this rule to be observable, got {compared_pairs}"
+    );
+    // Non-vacuous on the pairs the recorded rows fix: one partner the carrier hotel does
+    // not reach is published ahead of two names other rows of the catalog publish too.
+    for case in [
+        ("Datapath.io GmbH", "Verizon"),
+        ("Datapath.io GmbH", "Megaport"),
+    ] {
+        let (earlier, later) = case;
+        assert!(
+            order.contains_key(&(earlier.to_string(), later.to_string())),
+            "case {case:?}: a location of the catalog publishes this pair in this order, got {:?}",
+            order.keys().collect::<Vec<_>>()
+        );
     }
 }

@@ -281,6 +281,13 @@ pub(crate) type ProviderPresence = &'static [&'static str];
 /// `Location$availableProviders` ("the name of the service provider for the
 /// location", `ProviderList`, via `smithy_query(query="shape",shape="Location")`)
 /// constrains neither the names nor their order, so both are catalog data.
+///
+/// WHERE a partner the carrier hotel does not reach sits in the roster is fixed by the
+/// recorded rows that DO publish it: it has to come before every name those rows print
+/// after it, and it is written at the LATEST position they all allow, so admitting one
+/// name reorders nothing else. `Datapath.io GmbH` is the case this is observable on —
+/// one recorded element prints it ahead of `Megaport` and another ahead of `Verizon`,
+/// so it stands ahead of the earlier of those two.
 pub const DIRECT_CONNECT_PROVIDERS: [&str; 35] = [
     "Pureport",
     "Beanfield Metroconnect",
@@ -288,11 +295,11 @@ pub const DIRECT_CONNECT_PROVIDERS: [&str; 35] = [
     "Datapipe",
     "Telstra",
     "Colt",
+    "Datapath.io GmbH",
     "Verizon",
     "Console Connect",
     "Internet2",
     "Transtelco",
-    "Datapath.io GmbH",
     "Megaport",
     "GTT",
     "Layer42",

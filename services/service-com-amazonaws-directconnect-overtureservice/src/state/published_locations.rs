@@ -39,24 +39,26 @@
 //! the Region next door and the location's own Region lands a band farther out. Each
 //! ladder here is therefore named for the metros it is measured FROM, one name per band
 //! set: two metros whose distance to every Region falls in the same bands publish ONE
-//! set of bands, which the recording shows too — the Seattle metro site's five tiers
-//! and the Hillsboro building's name the same Regions tier for tier, while the Las
-//! Vegas building's do not. A row carries the ladder of its own metro, with a shorter
+//! set of bands, which the recording shows too — the Seattle metro site's five tiers,
+//! the Hillsboro building's and the Portland building's name the same Regions tier for
+//! tier, while the Las Vegas building's do not. A row carries the ladder of its own metro, with a shorter
 //! ladder taking that same ladder's nearer bands unchanged.
 //!
 //! WHICH rows are recorded: the `us-west-2` elements this emulator has a recorded
 //! `DescribeLocations` response for — the Seattle carrier hotel's two demarcations, the
-//! Las Vegas building, the Hillsboro building and the TierPoint Seattle metro site,
-//! with their codes, names, speeds, partner rosters and (for the Las Vegas building,
-//! the Hillsboro building and the metro site) all five flat-rate tiers'
+//! Las Vegas building, the Hillsboro building, the TierPoint Seattle metro site and the
+//! Portland building, with their codes, names, speeds, partner rosters and (for every
+//! one of them but the two Seattle demarcations) all five flat-rate tiers'
 //! `includedRegions`. That response also fixes how MANY locations the Region publishes
 //! — ten — so writing a recorded row in means one CATALOGUED row of that Region
 //! leaves; the ones that left were a second demarcation of the building the recorded
-//! carrier-hotel rows already publish and the catalogued guess at the metro site the
-//! recorded TierPoint row now publishes. Every other row, and every other metro's
-//! ladder, is CATALOGUED: written from the public location and delivery-partner lists
-//! under the same published shape, so a later fixer holding a recording for one of them
-//! should refine that row rather than read it as a recorded fact.
+//! carrier-hotel rows already publish, the catalogued guess at the metro site the
+//! recorded TierPoint row now publishes, and the catalogued guess at the main meet-me
+//! room of the Portland building the recorded whole-building row now publishes. Every
+//! other row, and every other metro's ladder, is CATALOGUED: written from the public
+//! location and delivery-partner lists under the same published shape, so a later fixer
+//! holding a recording for one of them should refine that row rather than read it as a
+//! recorded fact.
 //!
 //! The rows deliberately span the class: locations published for a whole building and
 //! for one partner's demarcation in it, port-speed sets with and without 100G and
@@ -176,8 +178,8 @@ const EDGE_CONNEX_HILLSBORO_PROVIDERS: ProviderPresence = &[
 /// The Pacific Northwest metros' tier 1: recorded — the nearest band, one Region wide,
 /// and the Region it names is the location's OWN, because the Region's own data centres
 /// are the nearest ones to a location in that Region's metro. Recorded alike from the
-/// Hillsboro building and from the Seattle metro site, which is why ONE band set serves
-/// both of those metros.
+/// Hillsboro building, from the Seattle metro site and from the Portland building,
+/// which is why ONE band set serves those metros.
 const PACIFIC_NORTHWEST_TIER_1: CatalogFlatRateMode = CatalogFlatRateMode {
     billing_mode: "FlatRateTier1",
     included_regions: &["us-west-2"],
@@ -261,8 +263,8 @@ const PACIFIC_NORTHWEST_TIER_5: CatalogFlatRateMode = CatalogFlatRateMode {
     ],
 };
 
-/// The whole Pacific Northwest ladder, which the recorded Hillsboro building and the
-/// recorded Seattle metro site both publish.
+/// The whole Pacific Northwest ladder, which the recorded Hillsboro building, the
+/// recorded Seattle metro site and the recorded Portland building all publish.
 const PACIFIC_NORTHWEST_FLAT_RATE_LADDER: &[CatalogFlatRateMode] = &[
     PACIFIC_NORTHWEST_TIER_1,
     PACIFIC_NORTHWEST_TIER_2,
@@ -680,6 +682,34 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
         flat_rate_modes: PACIFIC_NORTHWEST_FLAT_RATE_LADDER,
     },
     CatalogLocation {
+        // Recorded: the Portland carrier hotel published for the WHOLE building — an
+        // unsuffixed code and the building alone as its name — right after the metro
+        // site in this Region's published order. It replaces the catalogued guess at
+        // this same building's main meet-me room, which the recording publishes as this
+        // whole-building row instead.
+        code: "PEH51",
+        name: "Pittock Block, Portland, OR",
+        region: "us-west-2",
+        port_speeds: &["1G", "10G", "100G"],
+        // Recorded: MACsec on its two eligible ports, 10G and 100G.
+        offers_mac_sec: true,
+        // Recorded, and the row that fixes where one roster name sits: it publishes the
+        // delivery partner the Hillsboro building also names AHEAD of `Verizon`, which
+        // is why that name stands where it does in [`DIRECT_CONNECT_PROVIDERS`].
+        providers: &[
+            "Datapath.io GmbH",
+            "Verizon",
+            "Allstream",
+            "Zayo Group",
+            "AT&T",
+            "XO Communications",
+            "Arelion",
+        ],
+        // Recorded: the bands measured from this metro, which name the same Regions
+        // tier for tier as the Hillsboro building's and the Seattle metro site's.
+        flat_rate_modes: PACIFIC_NORTHWEST_FLAT_RATE_LADDER,
+    },
+    CatalogLocation {
         // Catalogued: a demarcation in a second Seattle building. One INFERENCE, not a
         // recorded fact, shapes this row: it publishes the usage-based mode alone
         // because both RECORDED demarcations of the carrier hotel in its own metro do.
@@ -725,26 +755,6 @@ const BUILT_IN_LOCATIONS: &[CatalogLocation] = &[
             "Arelion",
         ],
         flat_rate_modes: PACIFIC_NORTHWEST_FIRST_TWO_TIERS,
-    },
-    CatalogLocation {
-        code: "Pittock-PB",
-        name: "Pittock Block, Portland, OR | Pittock Block - Main MMR, Portland, OR",
-        region: "us-west-2",
-        port_speeds: &["1G", "10G"],
-        offers_mac_sec: false,
-        providers: &[
-            "Colt",
-            "Megaport",
-            "Zayo Group",
-            "CenturyLink",
-            "AT&T",
-            "IX Reach",
-            "Comcast",
-            "PacketFabric",
-            "Telus",
-            "Arelion",
-        ],
-        flat_rate_modes: NO_FLAT_RATE_MODES,
     },
     CatalogLocation {
         code: "Pittock-OPX",
