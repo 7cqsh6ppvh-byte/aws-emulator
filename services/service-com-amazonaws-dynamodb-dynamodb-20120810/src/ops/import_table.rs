@@ -37,9 +37,10 @@
 //! WHICH ROWS a task dropped is not among the figures those three report — they count the
 //! errors without naming any — so the task reports that where the import says its errors
 //! are: the log group it names ([`crate::state::import_log_group`]), in a stream of its own
-//! carrying the task beginning, one record per row it could not apply and the record of how
-//! it ended ([`crate::state::publish_import_log`]). Published once the store's guard is
-//! released, because those records live in CloudWatch Logs' own store.
+//! carrying the line the task begins with and one record per row it could not apply
+//! ([`crate::state::publish_import_log`]). Published once the store's guard is released,
+//! because those records live in CloudWatch Logs' own store. How the task ENDED is reported
+//! by the three readers above and by no record of that group.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -688,11 +689,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 encryption.as_ref(),
             );
         }
-        // What the task leaves in its own log group: the record of it beginning, one record
+        // What the task leaves in its own log group: the line it begins with, and one record
         // per row it could not apply — the only record of which rows an import dropped,
-        // since the figures above only count them — and the record of how it ended
-        // ([`crate::state::publish_import_log`]). Published with this store released, like
-        // the grant above, because the records live in CloudWatch Logs' own.
+        // since the figures above only count them ([`crate::state::publish_import_log`]).
+        // Published with this store released, like the grant above, because the records live
+        // in CloudWatch Logs' own.
         crate::state::publish_import_log(ctx.callback(), &settled.import, &settled.dropped_rows)
             .await;
         Ok(ImportTableOutput {
