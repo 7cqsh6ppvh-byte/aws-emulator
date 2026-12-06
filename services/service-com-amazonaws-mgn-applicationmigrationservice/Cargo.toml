@@ -50,6 +50,11 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `proptest`: the generator behind the drawn sequences of the wave-membership invariant
+# suite (`tests/all/wave_membership_invariants.rs`). Only the standard strategies are
+# needed, so the default feature set — which pulls in process forking and RNG backends the
+# suite never uses — is off.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Mounted beside this service in the import suites: an import reads its inventory sheet
 # from an object the test stages through Amazon S3's own front door, so what the import
 # places is grounded in what the object store serves.

@@ -94,13 +94,13 @@ fn assert_empty_success(case: &str, operation: &str, status: u16, raw: &[u8]) {
 }
 
 /// `AssociateApplications`, asserting the modelled empty success.
-async fn associate(mgn: &Mgn, case: &str, body: &Value) {
+pub(crate) async fn associate(mgn: &Mgn, case: &str, body: &Value) {
     let (status, raw) = membership_call(mgn, "AssociateApplications", body).await;
     assert_empty_success(case, "AssociateApplications", status, &raw);
 }
 
 /// `DisassociateApplications`, asserting the modelled empty success.
-async fn disassociate(mgn: &Mgn, case: &str, body: &Value) {
+pub(crate) async fn disassociate(mgn: &Mgn, case: &str, body: &Value) {
     let (status, raw) = membership_call(mgn, "DisassociateApplications", body).await;
     assert_empty_success(case, "DisassociateApplications", status, &raw);
 }
@@ -128,7 +128,7 @@ async fn application(mgn: &Mgn, case: &str, application_id: &str) -> Value {
 }
 
 /// The `waveID` the stored application reports, or `None` when it is in no wave.
-async fn wave_of(mgn: &Mgn, case: &str, application_id: &str) -> Option<String> {
+pub(crate) async fn wave_of(mgn: &Mgn, case: &str, application_id: &str) -> Option<String> {
     application(mgn, case, application_id).await["waveID"]
         .as_str()
         .map(ToString::to_string)
@@ -136,7 +136,7 @@ async fn wave_of(mgn: &Mgn, case: &str, application_id: &str) -> Option<String> 
 
 /// The application's `lastModifiedDateTime`, for the rule that a membership a call did not
 /// change leaves the record exactly as it was.
-async fn last_modified(mgn: &Mgn, case: &str, application_id: &str) -> String {
+pub(crate) async fn last_modified(mgn: &Mgn, case: &str, application_id: &str) -> String {
     application(mgn, case, application_id).await["lastModifiedDateTime"]
         .as_str()
         .unwrap_or("<absent>")
@@ -144,7 +144,7 @@ async fn last_modified(mgn: &Mgn, case: &str, application_id: &str) -> String {
 }
 
 /// The `totalApplications` the wave reports — counted from the applications assigned to it.
-async fn total_applications(mgn: &Mgn, case: &str, wave_id: &str) -> i64 {
+pub(crate) async fn total_applications(mgn: &Mgn, case: &str, wave_id: &str) -> i64 {
     let (status, listed) = mgn
         .call("ListWaves", &json!({"filters": {"waveIDs": [wave_id]}}))
         .await;
@@ -158,7 +158,7 @@ async fn total_applications(mgn: &Mgn, case: &str, wave_id: &str) -> i64 {
 }
 
 /// `CreateWave`, answering the minted `waveID`.
-async fn create_wave(mgn: &Mgn, case: &str, name: &str) -> String {
+pub(crate) async fn create_wave(mgn: &Mgn, case: &str, name: &str) -> String {
     let (status, wave) = mgn.call("CreateWave", &json!({"name": name})).await;
     assert_eq!(
         status, 201,
@@ -171,7 +171,7 @@ async fn create_wave(mgn: &Mgn, case: &str, name: &str) -> String {
 }
 
 /// `CreateApplication`, answering the minted `applicationID`.
-async fn create_application(mgn: &Mgn, case: &str, name: &str) -> String {
+pub(crate) async fn create_application(mgn: &Mgn, case: &str, name: &str) -> String {
     let (status, created) = mgn
         .call("CreateApplication", &json!({"name": name}))
         .await;
