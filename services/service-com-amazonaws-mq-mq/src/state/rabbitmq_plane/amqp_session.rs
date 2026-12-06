@@ -56,9 +56,11 @@ use ::amq_protocol::types::{AMQPValue, FieldTable, LongString, ShortString};
 use ::emulator_server::{ListenerConn, NativeHandler};
 use ::tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::message_broker::{BrokerError, Message, REASON_REJECTED};
+use super::message_broker::{
+    BrokerError, ConnectionSettlement, Message, REASON_REJECTED,
+};
 use super::message_broker;
-use crate::state::BrokerSocket;
+use crate::state::{BrokerSocket, SharedMessageBroker};
 
 /// How many bytes one read off a connection takes at most.
 const READ_CHUNK: usize = 16 * 1024;
@@ -133,7 +135,7 @@ const LOCALE: &str = "en_US";
 /// The virtual host a broker serves. Amazon MQ for RabbitMQ creates the broker with the
 /// default virtual host, and a connection asking for another one is refused rather than
 /// served the default's queues under a name that does not exist.
-const DEFAULT_VHOST: &str = "/";
+const DEFAULT_VHOST: &str = super::message_broker::VIRTUAL_HOST;
 
 /// The reply code a `mandatory` publish that reached no queue is returned with.
 const NO_ROUTE: u16 = 312;
@@ -274,6 +276,46 @@ struct Session {
     /// connection that declared it: no other connection may use it, and it is deleted
     /// when this one ends.
     exclusive_queues: Vec<String>,
+    /// The record the broker keeps of THIS connection while it is open, once its handshake
+    /// settled — see [`RecordedConnection`].
+    recorded_as: Option<RecordedConnection>,
+}
+
+/// The broker's record of ONE open connection, closed when this guard is dropped.
+///
+/// A guard rather than a close call at the end of the session because a session whose task
+/// ends without running its own teardown — one the core severed — must not leave the broker
+/// holding a connection it no longer serves: what a read of the broker's connections reports
+/// is then exactly the set being served.
+struct RecordedConnection {
+    /// The broker holding the record, shared with every other session on it.
+    broker: SharedMessageBroker,
+    /// The sequence that broker minted for this connection.
+    id: u64,
+}
+
+impl RecordedConnection {
+    /// Record a connection its handshake has settled, and hold it open.
+    fn open(broker: &SharedMessageBroker, settled: ConnectionSettlement, now: SystemTime) -> Self {
+        let id = broker.lock().open_connection(settled, now);
+        Self {
+            broker: broker.clone(),
+            id,
+        }
+    }
+
+    /// Record how many channels this connection holds open now.
+    fn note_channels(&self, channels: usize) {
+        self.broker
+            .lock()
+            .note_connection_channels(self.id, channels);
+    }
+}
+
+impl Drop for RecordedConnection {
+    fn drop(&mut self) {
+        self.broker.lock().close_connection(self.id);
+    }
 }
 
 impl Session {
@@ -286,6 +328,7 @@ impl Session {
             channel_max: CHANNEL_MAX,
             user: String::new(),
             exclusive_queues: Vec::new(),
+            recorded_as: None,
         }
     }
 
@@ -296,7 +339,19 @@ impl Session {
         if !self.handshake(&mut io).await {
             return;
         }
-        loop {
+        // The broker holds this connection from the instant its handshake settled until it
+        // ends, so a read of the broker's open connections reports exactly the ones being
+        // served ([`RecordedConnection`]).
+        self.recorded_as = Some(RecordedConnection::open(
+            &self.socket.broker,
+            ConnectionSettlement {
+                user: self.user.clone(),
+                frame_max: self.frame_max,
+                channel_max: self.channel_max,
+                heartbeat_seconds: self.heartbeat.as_secs(),
+            },
+            SystemTime::now(),
+        ));        loop {
             if !self.pump(&mut io).await {
                 break;
             }
@@ -635,6 +690,7 @@ impl Session {
                     .await;
             }
             self.channels.insert(id, ChannelState::default());
+            self.note_channels();
             let written = io
                 .write_frame(&AMQPFrame::Method(
                     id,
@@ -687,6 +743,7 @@ impl Session {
             AMQPClass::Channel(channel::AMQPMethod::Close(_)) => {
                 self.release_channel(id);
                 self.channels.remove(&id);
+                self.note_channels();
                 self.reply(
                     io,
                     id,
@@ -1365,6 +1422,7 @@ impl Session {
     ) -> Flow {
         self.release_channel(id);
         self.channels.remove(&id);
+        self.note_channels();
         let written = io
             .write_frame(&AMQPFrame::Method(
                 id,
@@ -1478,9 +1536,18 @@ impl Session {
         }
     }
 
+    /// How many channels this connection holds open, recorded on the broker, so a read of
+    /// its connections reports what each of them is carrying.
+    fn note_channels(&self) {
+        if let Some(recorded) = &self.recorded_as {
+            recorded.note_channels(self.channels.len());
+        }
+    }
+
     /// The same for every channel, when the connection ends: a message a client never
     /// acknowledged is still in its queue for the next consumer, and the queues this
-    /// connection declared EXCLUSIVE go with it.
+    /// connection declared EXCLUSIVE go with it. The broker stops holding the connection
+    /// open as the session's own record of it is dropped ([`RecordedConnection`]).
     fn release_everything(&mut self) {
         let channels: Vec<u16> = self.channels.keys().copied().collect();
         for id in channels {

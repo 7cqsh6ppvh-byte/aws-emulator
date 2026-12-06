@@ -134,6 +134,11 @@ impl ::emulator_server::HttpHandler for BrokerConsoleServer {
 /// One request to a broker's console, answered from the store — the decision the listener's
 /// handler serves, and the one this service's tests drive.
 ///
+/// A RabbitMQ broker's console is also its MANAGEMENT API: that engine's management plugin
+/// serves the operator's pages and the `/api` resources on one socket, so a request under
+/// that prefix is answered by [`super::rabbitmq_management`] out of the broker's own
+/// exchanges and queues.
+///
 /// A READ: the page is rendered from the broker as it stands, so opening the console changes
 /// nothing a later caller sees. The one write behind it is the clock's own
 /// ([`Broker::apply_due_changes`] through [`ComAmazonawsMqMqState::settled_broker`]), owed at
@@ -144,20 +149,6 @@ pub fn console_response(
     request: &::http::Request<Vec<u8>>,
 ) -> ::http::Response<Vec<u8>> {
     let method = request.method();
-    // A console is READ; nothing is submitted to it here, so every other method is answered
-    // with the methods this address does serve.
-    if method != ::http::Method::GET && method != ::http::Method::HEAD {
-        let mut response = page(
-            ::http::StatusCode::METHOD_NOT_ALLOWED,
-            &refusal_page("Method not allowed"),
-            false,
-        );
-        response.headers_mut().insert(
-            ::http::header::ALLOW,
-            ::http::HeaderValue::from_static("GET, HEAD"),
-        );
-        return response;
-    }
     let now = SystemTime::now();
     // The record is copied out and the control plane's store RELEASED before anything else
     // is read, so no two locks are ever held at once.
@@ -174,6 +165,25 @@ pub fn console_response(
             method == ::http::Method::HEAD,
         );
     };
+    if broker_record.engine_type == ENGINE_TYPE_RABBITMQ
+        && super::rabbitmq_management::is_management_path(request.uri().path())
+    {
+        return super::rabbitmq_management::management_response(state, &broker_record, request);
+    }
+    // A console is READ; nothing is submitted to it here, so every other method is answered
+    // with the methods this address does serve.
+    if method != ::http::Method::GET && method != ::http::Method::HEAD {
+        let mut response = page(
+            ::http::StatusCode::METHOD_NOT_ALLOWED,
+            &refusal_page("Method not allowed"),
+            false,
+        );
+        response.headers_mut().insert(
+            ::http::header::ALLOW,
+            ::http::HeaderValue::from_static("GET, HEAD"),
+        );
+        return response;
+    }
     let head = method == ::http::Method::HEAD;
     match admitted(&broker_record, presented_credentials(request.headers())) {
         Admission::Granted(username) => page(
@@ -191,7 +201,11 @@ pub fn console_response(
 }
 
 /// What the console does with the credentials one request carried.
-enum Admission {
+///
+/// Visible to the rest of the state module because a RabbitMQ broker's MANAGEMENT API
+/// ([`super::rabbitmq_management`]) is served on this same socket and admits exactly the
+/// users this console does.
+pub(super) enum Admission {
     /// They are a user the broker admits: the console is served, signed in as that user.
     Granted(String),
     /// The request carried no credentials, or none that are a user of this broker — the
@@ -208,7 +222,7 @@ enum Admission {
 /// ActiveMQ Web Console for the ActiveMQ user. Does not apply to RabbitMQ brokers", so the
 /// flag decides for an ActiveMQ broker and every user of a RabbitMQ broker may open its
 /// management console.
-fn admitted(broker: &Broker, presented: Option<(String, String)>) -> Admission {
+pub(super) fn admitted(broker: &Broker, presented: Option<(String, String)>) -> Admission {
     let Some((username, password)) = presented else {
         return Admission::Unauthenticated;
     };
@@ -231,7 +245,7 @@ fn admitted(broker: &Broker, presented: Option<(String, String)>) -> Admission {
 /// `None` for a request carrying no credentials, another scheme, or a value that is not that
 /// encoding — each of which presents no user, and is answered with the challenge rather than
 /// with a reading of the request.
-fn presented_credentials(headers: &::http::HeaderMap) -> Option<(String, String)> {
+pub(super) fn presented_credentials(headers: &::http::HeaderMap) -> Option<(String, String)> {
     let value = headers.get(::http::header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, credentials) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case(CONSOLE_AUTH_SCHEME) {

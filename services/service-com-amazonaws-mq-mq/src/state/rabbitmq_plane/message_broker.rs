@@ -28,10 +28,15 @@
 //!
 //! The store is in memory and shared by every session on the broker's socket, so each
 //! dimension it can grow in is capped: [`MAX_EXCHANGES`], [`MAX_QUEUES`],
-//! [`MAX_MESSAGES_PER_QUEUE`], [`MAX_BINDINGS_PER_EXCHANGE`], [`MAX_MESSAGE_BYTES`] and
-//! [`MAX_BROKER_BYTES`] — which is enforced where a body is STORED, so a message that
-//! fans out to many queues is accounted for every copy it leaves behind, and refused its
-//! whole cost before the first one is made. Past a cap a publish is REFUSED with the
+//! [`MAX_MESSAGES_PER_QUEUE`], [`MAX_BINDINGS_PER_EXCHANGE`], [`MAX_MESSAGE_BYTES`],
+//! [`MAX_PROPERTIES_BYTES`] and
+//! [`MAX_BROKER_BYTES`] — the last one over the WHOLE of what a message retains
+//! ([`Message::retained_bytes`]): its body, the names it was routed under and the
+//! properties and header table a publisher chose, so nothing a publish carries grows what
+//! the broker holds without being charged for it. The broker's budget is enforced where a
+//! message is STORED, so one that fans out to many queues is accounted for every copy it
+//! leaves behind, and refused its whole cost before the first one is made. Past a cap a
+//! publish is REFUSED with the
 //! engine's own error rather than silently dropped; a copy an expiry or a length bound
 //! produces, which has no caller left to refuse, is dropped. A dead-letter chain is
 //! bounded by [`MAX_PLACEMENT_STEPS`] and [`MAX_PENDING_PLACEMENTS`] within one publish
@@ -65,7 +70,18 @@ pub const MAX_MESSAGES_PER_QUEUE: usize = 10_000;
 /// The largest message body this broker accepts.
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 
-/// How many bytes of message bodies one broker holds across every queue.
+/// The largest set of PROPERTIES this broker accepts with one message
+/// ([`properties_bytes`]), header table included.
+///
+/// A message's properties travel in its content header frame, so no publish can carry more
+/// of them than one frame holds: this is the room the frames of this broker's wire have
+/// (128 KiB, the frame size it negotiates), which is what makes a header table nothing a
+/// publisher can grow the broker with. It also bounds the `x-death` history a dead-lettered
+/// message can be seeded with, since that history is a header like any other.
+pub const MAX_PROPERTIES_BYTES: usize = 128 * 1024;
+
+/// How many bytes of message bodies, properties and names one broker may hold across every
+/// queue — the whole of what it retains ([`Message::retained_bytes`]).
 pub const MAX_BROKER_BYTES: usize = 64 * 1024 * 1024;
 
 /// How many placements one publish may cause: the message itself plus the dead-letter
@@ -145,6 +161,19 @@ pub const REASON_MAXLEN: &str = "maxlen";
 /// The exchange every broker has and no client declares: the default exchange, which
 /// routes a message to the queue its routing key names.
 pub const DEFAULT_EXCHANGE: &str = "";
+
+/// What one value of a message's properties costs this broker beyond the bytes it carries.
+///
+/// Every entry of a field table and every element of a field list is a value of its own, so
+/// the COUNT of them is charged as well as their content: a table of empty values is not
+/// free, and a publish cannot grow what the broker retains without growing what it is
+/// charged for.
+const FIELD_BYTES: usize = 8;
+
+/// The one virtual host a broker of this emulator holds, as RabbitMQ names it: the
+/// exchanges and queues below ARE that virtual host's, and a session asking for another is
+/// refused.
+pub const VIRTUAL_HOST: &str = "/";
 
 /// What a client is answered when its request cannot be served, and at which level the
 /// protocol closes.
@@ -277,6 +306,24 @@ impl Message {
         }
     }
 
+    /// The room this message takes in the broker while it is HELD: its body, the names the
+    /// publish routed it under, and everything its properties carry — the header table a
+    /// publisher chose most of all.
+    ///
+    /// The WHOLE retained footprint is what the broker's budget is charged, so a message with
+    /// a small body and a large header table costs what it really holds rather than nothing,
+    /// and [`MAX_BROKER_BYTES`] holds whatever a publisher puts the bytes in (the body is
+    /// bounded by [`MAX_MESSAGE_BYTES`] and everything else by [`MAX_PROPERTIES_BYTES`]). The
+    /// reading is derived from the record alone, so the charge taken when a message is stored
+    /// and the credit given when it leaves are the same number.
+    pub fn retained_bytes(&self) -> usize {
+        self.body
+            .len()
+            .saturating_add(self.exchange.len())
+            .saturating_add(self.routing_key.len())
+            .saturating_add(properties_bytes(&self.properties))
+    }
+
     /// The per-message time to live the publisher set (`expiration`, in milliseconds),
     /// when it set one that is a number of milliseconds — held to
     /// [`MAX_MESSAGE_TTL`], the longest span this broker computes an instant for.
@@ -353,6 +400,66 @@ pub struct QueueState {
     pub consumer_count: u32,
 }
 
+/// What a read of this broker's own management surface reports about one queue: the
+/// declaration it stands under, and what it holds right now.
+#[derive(Debug, Clone)]
+pub struct QueueReport {
+    pub name: String,
+    pub durable: bool,
+    pub exclusive: bool,
+    pub auto_delete: bool,
+    pub arguments: FieldTable,
+    /// How many messages are waiting in it.
+    pub messages: usize,
+    /// How many consumers are reading it, across every session.
+    pub consumers: usize,
+}
+
+/// The same for one exchange.
+#[derive(Debug, Clone)]
+pub struct ExchangeReport {
+    pub name: String,
+    pub kind: ExchangeKind,
+    pub durable: bool,
+    pub auto_delete: bool,
+    pub internal: bool,
+}
+
+/// The same for one binding of a queue to an exchange.
+#[derive(Debug, Clone)]
+pub struct BindingReport {
+    /// The exchange the binding is on.
+    pub source: String,
+    pub queue: String,
+    pub routing_key: String,
+    pub arguments: FieldTable,
+}
+
+/// What one client connection's handshake settled about it.
+#[derive(Debug, Clone)]
+pub struct ConnectionSettlement {
+    /// The broker user the connection authenticated as.
+    pub user: String,
+    /// The largest frame the connection agreed to carry.
+    pub frame_max: u32,
+    /// The highest channel number it agreed to open.
+    pub channel_max: u16,
+    /// The heartbeat interval in force, in seconds; zero when heartbeats are off.
+    pub heartbeat_seconds: u64,
+}
+
+/// One connection this broker is holding open right now.
+///
+/// The sequence the broker minted for it is the key it is held under, which is what the
+/// session closes it by; a reading of the connections does not report it.
+#[derive(Debug, Clone)]
+pub struct ConnectionReport {
+    pub settled: ConnectionSettlement,
+    pub opened_at: SystemTime,
+    /// How many channels are open on it.
+    pub channels: usize,
+}
+
 /// One broker's exchanges and queues: the whole of its virtual host.
 #[derive(Debug)]
 pub struct MessageBroker {
@@ -362,6 +469,13 @@ pub struct MessageBroker {
     held_bytes: usize,
     /// The sequence the next server-generated queue name is built from.
     next_generated_name: u64,
+    /// Every client connection open on this broker right now, keyed by the sequence it was
+    /// minted under. A connection is recorded once its handshake settles and removed when
+    /// it ends, so this is exactly the set the broker holds — the core owns the socket and
+    /// its connection caps, so nothing here bounds it a second time.
+    connections: BTreeMap<u64, ConnectionReport>,
+    /// The sequence the next connection's id is minted from.
+    next_connection_id: u64,
 }
 
 impl Default for MessageBroker {
@@ -393,6 +507,8 @@ impl Default for MessageBroker {
             queues: BTreeMap::new(),
             held_bytes: 0,
             next_generated_name: 1,
+            connections: BTreeMap::new(),
+            next_connection_id: 1,
         }
     }
 }
@@ -642,7 +758,11 @@ impl MessageBroker {
         let removed = match self.queues.remove(name) {
             None => 0,
             Some(queue) => {
-                let bytes: usize = queue.messages.iter().map(|message| message.body.len()).sum();
+                let bytes: usize = queue
+                    .messages
+                    .iter()
+                    .map(Message::retained_bytes)
+                    .sum();
                 self.held_bytes = self.held_bytes.saturating_sub(bytes);
                 queue.messages.len()
             }
@@ -664,7 +784,7 @@ impl MessageBroker {
         let mut bytes = 0usize;
         if let Some(queue) = self.queues.get_mut(name) {
             purged = queue.messages.len();
-            bytes = queue.messages.iter().map(|message| message.body.len()).sum();
+            bytes = queue.messages.iter().map(Message::retained_bytes).sum();
             queue.messages.clear();
         }
         self.held_bytes = self.held_bytes.saturating_sub(bytes);
@@ -689,7 +809,20 @@ impl MessageBroker {
                 body.len()
             )));
         }
-        if self.held_bytes.saturating_add(body.len()) > MAX_BROKER_BYTES {
+        let message = Message::published(exchange, routing_key, properties, body);
+        // Everything that travels WITH the message is bounded too, so nothing a publisher
+        // puts beside the body grows what the broker retains unbounded.
+        let carried = properties_bytes(&message.properties);
+        if carried > MAX_PROPERTIES_BYTES {
+            return Err(BrokerError::content_too_large(format!(
+                "CONTENT_TOO_LARGE - message properties of {carried} bytes are larger than the \
+                 {MAX_PROPERTIES_BYTES} bytes this broker accepts"
+            )));
+        }
+        // What ONE copy of this message costs the broker: everything the record holds, the
+        // properties and their header table included ([`Message::retained_bytes`]).
+        let held = message.retained_bytes();
+        if self.held_bytes.saturating_add(held) > MAX_BROKER_BYTES {
             return Err(BrokerError::resource_error(format!(
                 "RESOURCE_ERROR - this broker already holds its limit of {MAX_BROKER_BYTES} bytes \
                  of messages"
@@ -697,15 +830,14 @@ impl MessageBroker {
         }
         // The cost of the message in every queue it reaches is checked once the routing
         // is known, below.
-        let message = Message::published(exchange, routing_key, properties, body);
         let targets = self.route(exchange, routing_key, &message)?;
         if targets.is_empty() {
             return Ok(false);
         }
         // Every queue the message reached holds its OWN copy, so what a publish costs is
-        // the body once per target — checked here, before a copy is made, so a fan-out
-        // past the broker's room is refused rather than half stored.
-        let cost = message.body.len().saturating_mul(targets.len());
+        // one copy per target — checked here, before a copy is made, so a fan-out past the
+        // broker's room is refused rather than half stored.
+        let cost = held.saturating_mul(targets.len());
         if self.held_bytes.saturating_add(cost) > MAX_BROKER_BYTES {
             return Err(BrokerError::resource_error(format!(
                 "RESOURCE_ERROR - this broker holds {} of its limit of {MAX_BROKER_BYTES} bytes \
@@ -723,7 +855,7 @@ impl MessageBroker {
     pub fn take_next(&mut self, queue: &str, now: SystemTime) -> Option<Message> {
         self.expire_queue(queue, now);
         let message = self.queues.get_mut(queue)?.messages.pop_front()?;
-        self.held_bytes = self.held_bytes.saturating_sub(message.body.len());
+        self.held_bytes = self.held_bytes.saturating_sub(message.retained_bytes());
         Some(message)
     }
 
@@ -751,25 +883,22 @@ impl MessageBroker {
     /// growing past either bound.
     pub fn requeue(&mut self, queue: &str, mut message: Message) {
         message.redelivered = true;
+        let room = message.retained_bytes();
         let len = self.queues.get(queue).map_or(0, |q| q.messages.len());
         if len >= MAX_MESSAGES_PER_QUEUE
-            || self
-                .held_bytes
-                .saturating_add(message.body.len())
-                > MAX_BROKER_BYTES
+            || self.held_bytes.saturating_add(room) > MAX_BROKER_BYTES
         {
             // The queue filled up while the message was out; it is dropped rather than
             // taking the broker past its bound.
             return;
         }
-        let body_len = message.body.len();
         let mut held = false;
         if let Some(target) = self.queues.get_mut(queue) {
             target.messages.push_front(message);
             held = true;
         }
         if held {
-            self.held_bytes = self.held_bytes.saturating_add(body_len);
+            self.held_bytes = self.held_bytes.saturating_add(room);
         }
     }
 
@@ -829,6 +958,105 @@ impl MessageBroker {
     /// deliver. `None` when the queue is gone.
     pub fn queue_depth(&self, name: &str) -> Option<usize> {
         self.queues.get(name).map(|queue| queue.messages.len())
+    }
+
+    /// What a read of this broker's management surface reports about every queue it holds,
+    /// in name order.
+    pub fn queue_reports(&self) -> Vec<QueueReport> {
+        self.queues
+            .keys()
+            .filter_map(|name| self.queue_report(name))
+            .collect()
+    }
+
+    /// The same for ONE queue, and `None` for a queue this broker does not hold.
+    pub fn queue_report(&self, name: &str) -> Option<QueueReport> {
+        let queue = self.queues.get(name)?;
+        Some(QueueReport {
+            name: name.to_string(),
+            durable: queue.durable,
+            exclusive: queue.exclusive,
+            auto_delete: queue.auto_delete,
+            arguments: queue.arguments.clone(),
+            messages: queue.messages.len(),
+            consumers: queue.consumers,
+        })
+    }
+
+    /// The same for every exchange this broker holds, in name order — the ones it started
+    /// with and the ones a client declared.
+    pub fn exchange_reports(&self) -> Vec<ExchangeReport> {
+        self.exchanges
+            .keys()
+            .filter_map(|name| self.exchange_report(name))
+            .collect()
+    }
+
+    /// The same for ONE exchange, and `None` for an exchange this broker does not hold.
+    pub fn exchange_report(&self, name: &str) -> Option<ExchangeReport> {
+        let exchange = self.exchanges.get(name)?;
+        Some(ExchangeReport {
+            name: name.to_string(),
+            kind: exchange.kind,
+            durable: exchange.durable,
+            auto_delete: exchange.auto_delete,
+            internal: exchange.internal,
+        })
+    }
+
+    /// Every binding this broker routes by: the ones a client declared, and the one every
+    /// queue has to the default exchange under its own name — the binding that makes a
+    /// publish to `""` reach the queue the routing key names.
+    pub fn binding_reports(&self) -> Vec<BindingReport> {
+        let declared = self.exchanges.iter().flat_map(|(name, exchange)| {
+            exchange.bindings.iter().map(move |binding| BindingReport {
+                source: name.clone(),
+                queue: binding.queue.clone(),
+                routing_key: binding.routing_key.clone(),
+                arguments: binding.arguments.clone(),
+            })
+        });
+        let by_name = self.queues.keys().map(|queue| BindingReport {
+            source: DEFAULT_EXCHANGE.to_string(),
+            queue: queue.clone(),
+            routing_key: queue.clone(),
+            arguments: FieldTable::default(),
+        });
+        by_name.chain(declared).collect()
+    }
+
+    /// Record that a client connection has opened on this broker, answering the id it is
+    /// reported under and closed by.
+    pub fn open_connection(&mut self, settled: ConnectionSettlement, now: SystemTime) -> u64 {
+        let id = self.next_connection_id;
+        self.next_connection_id = self.next_connection_id.saturating_add(1);
+        self.connections.insert(
+            id,
+            ConnectionReport {
+                settled,
+                opened_at: now,
+                channels: 0,
+            },
+        );
+        id
+    }
+
+    /// Record how many channels the connection `id` holds open now.
+    pub fn note_connection_channels(&mut self, id: u64, channels: usize) {
+        if let Some(connection) = self.connections.get_mut(&id) {
+            connection.channels = channels;
+        }
+    }
+
+    /// Record that the connection `id` has ended, so it is no longer one this broker
+    /// holds.
+    pub fn close_connection(&mut self, id: u64) {
+        self.connections.remove(&id);
+    }
+
+    /// Every connection open on this broker right now, oldest first.
+    pub fn connection_reports(&self) -> Vec<ConnectionReport> {
+        self.connections.values().cloned().collect()
     }
 
     /// Record that a session started consuming from `queue`, which is what the queue's
@@ -958,23 +1186,23 @@ impl MessageBroker {
                 .flatten()
                 .min();
             let max_length = record.max_length();
-            let body_len = message.body.len();
+            let held = message.retained_bytes();
             // The room this copy needs, as it is stored: the budget is enforced here
-            // because this is where a body is held, whichever path brought it.
-            if self.held_bytes.saturating_add(body_len) > MAX_BROKER_BYTES {
+            // because this is where a message is held, whichever path brought it.
+            if self.held_bytes.saturating_add(held) > MAX_BROKER_BYTES {
                 continue;
             }
-            let mut held = false;
+            let mut stored_here = false;
             if let Some(record) = self.queues.get_mut(&queue) {
                 let mut stored = message;
                 // An instant the platform's clock cannot represent is no deadline at
                 // all: the message keeps waiting rather than the computation failing.
                 stored.expires_at = ttl.and_then(|ttl| now.checked_add(ttl));
                 record.messages.push_back(stored);
-                held = true;
+                stored_here = true;
             }
-            if held {
-                self.held_bytes = self.held_bytes.saturating_add(body_len);
+            if stored_here {
+                self.held_bytes = self.held_bytes.saturating_add(held);
             }
             // A queue past its length bound drops from the FRONT, and what is dropped is
             // dead-lettered with the reason `maxlen`.
@@ -997,7 +1225,7 @@ impl MessageBroker {
     /// Take the message at the head of a queue without expiring anything.
     fn take_front(&mut self, queue: &str) -> Option<Message> {
         let message = self.queues.get_mut(queue)?.messages.pop_front()?;
-        self.held_bytes = self.held_bytes.saturating_sub(message.body.len());
+        self.held_bytes = self.held_bytes.saturating_sub(message.retained_bytes());
         Some(message)
     }
 
@@ -1416,4 +1644,71 @@ pub fn field_table(entries: &[(&str, AMQPValue)]) -> FieldTable {
         table.insert(ShortString::from(*name), value.clone());
     }
     table
+}
+
+/// The room one message's properties take: the text of every short string it carries, each
+/// member charged whether it is set or not, and the whole of its header table.
+fn properties_bytes(properties: &AMQPProperties) -> usize {
+    let mut total = 0usize;
+    for text in [
+        properties.content_type(),
+        properties.content_encoding(),
+        properties.correlation_id(),
+        properties.reply_to(),
+        properties.expiration(),
+        properties.message_id(),
+        properties.kind(),
+        properties.user_id(),
+        properties.app_id(),
+        properties.cluster_id(),
+    ] {
+        total = total.saturating_add(FIELD_BYTES);
+        if let Some(text) = text {
+            total = total.saturating_add(text.as_str().len());
+        }
+    }
+    match properties.headers() {
+        Some(headers) => total.saturating_add(field_table_bytes(headers)),
+        None => total,
+    }
+}
+
+/// The room one field table takes: every entry's name, and the value under it, all the way
+/// down.
+///
+/// Walked with a worklist rather than by recursion: how deeply a table is nested is the
+/// PUBLISHER's choice, and no caller-controlled depth belongs on the stack. What the walk
+/// costs is bounded by the table itself, which the wire that carried it already bounded.
+fn field_table_bytes(table: &FieldTable) -> usize {
+    let mut total = 0usize;
+    let mut pending: Vec<&AMQPValue> = Vec::new();
+    charge_entries(table, &mut total, &mut pending);
+    while let Some(value) = pending.pop() {
+        total = total.saturating_add(FIELD_BYTES);
+        match value {
+            AMQPValue::ShortString(text) => total = total.saturating_add(text.as_str().len()),
+            AMQPValue::LongString(text) => total = total.saturating_add(text.as_bytes().len()),
+            AMQPValue::ByteArray(bytes) => total = total.saturating_add(bytes.as_slice().len()),
+            AMQPValue::FieldArray(items) => pending.extend(items.as_slice().iter()),
+            AMQPValue::FieldTable(nested) => charge_entries(nested, &mut total, &mut pending),
+            // Every other value is a number, a flag or nothing at all, and costs what every
+            // value costs.
+            _ => {}
+        }
+    }
+    total
+}
+
+/// Charge the NAMES of one table's entries and hand their values to the walk above.
+fn charge_entries<'a>(
+    table: &'a FieldTable,
+    total: &mut usize,
+    pending: &mut Vec<&'a AMQPValue>,
+) {
+    for (name, value) in table.inner() {
+        *total = total
+            .saturating_add(FIELD_BYTES)
+            .saturating_add(name.as_str().len());
+        pending.push(value);
+    }
 }

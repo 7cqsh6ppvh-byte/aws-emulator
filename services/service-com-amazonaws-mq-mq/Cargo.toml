@@ -35,6 +35,9 @@ amq-protocol = { version = "10.7", default-features = false }
 # Escapes the stored values a broker's web console page renders, so no name a caller
 # chose can open or close an element of that document.
 html-escape = "0.2"
+# Writes the path of the binding a management-API bind answers with, so a name carrying a
+# separator addresses one path segment rather than two.
+percent-encoding = "2"
 # `service-common` carries the ONE reading of the address a client reaches this
 # emulator at, which a broker's published endpoints name, and of the framing an
 # answer that carries no content states (`service_common::no_content_responses`),

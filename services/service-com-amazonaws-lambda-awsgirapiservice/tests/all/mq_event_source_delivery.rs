@@ -1103,8 +1103,12 @@ impl Publisher {
 /// core generated for its listeners, self-signed and naming loopback, and this client is the
 /// emulator's own test connecting to a port the same process opened — so there is no authority
 /// to check it against.
+///
+/// `pub(crate)` because the suite that drives the same broker's MANAGEMENT API over that
+/// socket's TLS (`tests/all/mq_management_declared_queue_delivery.rs`) verifies the one
+/// certificate this one does, through this one verifier rather than a second copy of it.
 #[derive(Debug)]
-struct AcceptTheEmulatorsCertificate(Arc<rustls::crypto::CryptoProvider>);
+pub(crate) struct AcceptTheEmulatorsCertificate(pub(crate) Arc<rustls::crypto::CryptoProvider>);
 
 impl rustls::client::danger::ServerCertVerifier for AcceptTheEmulatorsCertificate {
     fn verify_server_cert(

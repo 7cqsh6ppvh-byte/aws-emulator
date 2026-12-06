@@ -49,6 +49,8 @@ mod configuration_document;
 mod configuration_syntax;
 /// The AMQP 0-9-1 wire a RabbitMQ broker's clients speak, and the message broker behind it.
 mod rabbitmq_plane;
+/// The management HTTP API a RabbitMQ broker answers on its console's address.
+mod rabbitmq_management;
 
 pub use activemq_plane::*;
 pub use broker_configuration::*;
@@ -60,6 +62,7 @@ pub use broker_published_values::*;
 pub use broker_restart::*;
 pub use configuration_document::*;
 pub use configuration_syntax::*;
+pub use rabbitmq_management::*;
 pub use rabbitmq_plane::*;
 
 /// Region used for an ARN when the request carries no SigV4 credential scope to

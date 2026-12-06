@@ -19785,6 +19785,7 @@ dependencies = [
  "hex",
  "html-escape",
  "http",
+ "percent-encoding",
  "quick-xml",
  "rustls",
  "serde_json",
