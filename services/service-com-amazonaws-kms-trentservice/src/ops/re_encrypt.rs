@@ -418,17 +418,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let tokens = input.grant_tokens.clone().unwrap_or_default();
         let dry_run = input.dry_run == Some(true);
-        // "DryRunModifiers is an optional parameter that only applies when DryRun is set
-        // to true. When set to IGNORE_CIPHERTEXT, KMS performs only authorization
-        // validation without ciphertext validation"
-        // (`smithy_query(query="doc",shape="ReEncryptRequest",member="DryRunModifiers")`).
-        let ignore_ciphertext = dry_run
-            && input
-                .dry_run_modifiers
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .any(|modifier| modifier == DRY_RUN_MODIFIER_IGNORE_CIPHERTEXT);
+        // The one reading of the modifier that waives ciphertext validation this service
+        // makes (`crate::state::waives_ciphertext_validation`), which `Decrypt` reads the
+        // same way.
+        let ignore_ciphertext = crate::state::waives_ciphertext_validation(
+            dry_run,
+            input.dry_run_modifiers.as_deref(),
+        );
 
         // WHICH SCHEME produced the source ciphertext follows from the SOURCE KEY, not
         // from the bytes — the reading `Decrypt` makes of the same question. A ciphertext
@@ -841,10 +837,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
-
-/// The `DryRunModifierType` that waives ciphertext validation
-/// (`crate::ops::types::DRY_RUN_MODIFIER_TYPE_VALUES`).
-const DRY_RUN_MODIFIER_IGNORE_CIPHERTEXT: &str = "IGNORE_CIPHERTEXT";
 
 /// The `GrantOperation` that permits the DECRYPT half of this operation
 /// (`crate::state::GRANT_OPERATION_PROFILES`).

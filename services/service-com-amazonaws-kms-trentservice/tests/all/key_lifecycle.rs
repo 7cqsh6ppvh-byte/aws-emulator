@@ -557,8 +557,11 @@ async fn decrypt_refuses_a_ciphertext_it_cannot_authenticate() {
         );
     }
 
-    // A `KeyId` that names no key at all is the refusal every other operation
-    // answers for one, not "the wrong key".
+    // A `KeyId` that names no key at all is the SAME refusal as naming a key that did
+    // not seal this ciphertext: the ciphertext names its own key, so the member is only
+    // an assertion about that key and nothing about the identifier is reported back
+    // (`kms-decrypt-names-missing-key-or-alias-not-found#task#4` of the
+    // `simparity-wire-aws-v1` corpus).
     let account = engine::emulator_account_id();
     let absent: Vec<(&str, String)> = vec![
         (
@@ -587,8 +590,8 @@ async fn decrypt_refuses_a_ciphertext_it_cannot_authenticate() {
             "case {case}: expected HTTP 400, got {status} ({code})"
         );
         assert_eq!(
-            code, "NotFoundException",
-            "case {case}: expected NotFoundException, got {code}"
+            code, "IncorrectKeyException",
+            "case {case}: expected IncorrectKeyException, got {code}"
         );
     }
 

@@ -103,6 +103,8 @@ pub mod management_events;
 pub mod recorded_response_members;
 /// Which members of this service a refusal states no value for, read from the model.
 pub mod sensitive_members;
+/// The collection a constraint clause about a collection member of this service quotes.
+pub mod submitted_collections;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
@@ -253,22 +255,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // leaving both alone.
         //
         // One rewording is wired in here: a constraint refusal is stated the way AWS
-        // states it by the shared renderer every service on this protocol uses
-        // (`service_common::validation_message`), with the clause for a member this
-        // service does not disclose the value of stating no value at all. WHICH members
-        // those are is this service's own model's `@sensitive`, read by
-        // [`sensitive_members`]; the code, the envelope, the member paths and every
+        // states it by the shared renderer every service on this protocol uses, with the
+        // clause for a member this service does not disclose the value of stating no value
+        // at all. WHICH members those are is this service's own model's `@sensitive`, read
+        // by [`sensitive_members`]; the code, the envelope, the member paths and every
         // requirement stay the shared renderer's and the framework's.
         //
         // A `@pattern` requirement is quoted as the MODEL writes it, anchors included:
         // that is what this service's recorded refusal of an alias name outside
         // `AliasNameType`'s pattern carries, so the expression passes through unchanged
         // rather than through the unanchoring other services' recordings show.
-        ::service_common::validation_message::aws_validation_refusal_withholding_with(
-            refusal,
-            |pattern: &str| pattern.to_string(),
-            sensitive_members::withholds_value,
-        )
+        //
+        // Both choices live in ONE place ([`submitted_collections::stated_refusal`]),
+        // because the layer that states the COLLECTION a clause about a collection member
+        // quotes — the one half this seam cannot state, since it is handed the violations
+        // and never the request — words its refusals through the same function.
+        submitted_collections::stated_refusal(refusal)
     }
 
     fn override_routing_error(

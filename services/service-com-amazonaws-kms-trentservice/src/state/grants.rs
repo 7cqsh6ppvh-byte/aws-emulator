@@ -380,21 +380,6 @@ pub fn issuing_account_arn() -> String {
     ::engine::emulator_arn("iam", "", "root")
 }
 
-/// How KMS words `DryRunOperationException` on the wire: the request it checked would
-/// have been served, and the dry-run switch is what refused it. Fixed text with no
-/// variable parts.
-///
-/// The exception shape's own documentation — "the request was rejected because the DryRun
-/// parameter was specified"
-/// (`smithy_query(query="doc",shape="DryRunOperationException")`) — is API-reference prose
-/// about the error class and is NOT the message a dry run is answered with, so every
-/// operation that takes `DryRun` refuses with this constant instead.
-///
-/// One constant for the whole service, so no two operations word the same refusal
-/// differently.
-pub const DRY_RUN_MESSAGE: &str =
-    "The request would have succeeded, but the DryRun option is set.";
-
 /// How a `GrantId` that cannot name any grant is refused: `InvalidGrantIdException`'s
 /// message names the value the request gave, since that string is the whole of what
 /// is wrong with it.

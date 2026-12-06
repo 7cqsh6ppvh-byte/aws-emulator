@@ -203,17 +203,21 @@ async fn a_constraint_violation_on_a_sensitive_member_withholds_the_value() {
                 .to_string(),
         ),
         (
-            // A LIST, not a sensitive member: a collection has no scalar rendering to
-            // quote, so the shared renderer every service on this protocol uses states
-            // no value for one either — the rule this row pins is that the withheld
-            // value is not keyed to the member being sensitive alone.
+            // A LIST, not a sensitive member: the clause quotes the collection the
+            // request carried, as a list renders — the value half of a clause about a
+            // collection is the collection itself, which is what this service's recorded
+            // refusal of an over-long `GrantTokens` carries. The rule this row pins is
+            // that a withheld value is keyed to the member being one this service does not
+            // disclose, and a collection is not one of those.
             "more GrantTokens than the ceiling, a collection rather than a value",
             "Encrypt",
             json!({"KeyId": symmetric, "Plaintext": b64(b"short"),
                    "GrantTokens": vec!["token"; 11]}),
-            "Value at 'grantTokens' failed to satisfy constraint: Member must have length \
-             less than or equal to 10"
-                .to_string(),
+            format!(
+                "Value '[{}]' at 'grantTokens' failed to satisfy constraint: Member must \
+                 have length less than or equal to 10",
+                ["token"; 11].join(", ")
+            ),
         ),
     ];
 

@@ -1459,8 +1459,10 @@ async fn each_refusal_carries_the_wording_aws_words_that_class_with() {
         "case the sealing key: the answer names the key that opened it, got {opened}"
     );
 
-    // And a `KeyId` that names NO key is a different failure from naming the wrong one:
-    // the resource is missing, not incorrect.
+    // And a `KeyId` that names NO key is the SAME failure as naming the wrong one: the
+    // ciphertext names the key that sealed it, so the member is only an assertion about
+    // that key and a caller presenting another key's ciphertext is told nothing about what
+    // it named (`kms-decrypt-names-missing-key-or-alias-not-found#task#4`).
     let (status, payload) = call(
         &router,
         REGION,
@@ -1471,13 +1473,14 @@ async fn each_refusal_carries_the_wording_aws_words_that_class_with() {
     .await;
     assert_eq!(
         (status, error_code(&payload).as_str()),
-        (400, "NotFoundException"),
-        "case a key that does not exist: expected the missing-resource refusal, got \
+        (400, "IncorrectKeyException"),
+        "case a key that does not exist: expected the wrong-key refusal, got \
          {status} {payload}"
     );
-    assert!(
-        !error_message(&payload).is_empty(),
-        "case a key that does not exist: this refusal does say what was not found, got \
-         {payload}"
+    assert_eq!(
+        error_message(&payload),
+        "The key ID in the request does not identify a CMK that can perform this \
+         operation.",
+        "case a key that does not exist: expected the wrong-key wording, got {payload}"
     );
 }

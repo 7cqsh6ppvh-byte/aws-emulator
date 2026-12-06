@@ -75,6 +75,14 @@ pub fn seal(
 /// Read the envelope a `CiphertextBlob` carries, or `None` when the bytes are not
 /// one — which is what makes a foreign or truncated blob an
 /// `InvalidCiphertextException` instead of a panic.
+///
+/// What this answers is also what tells the two ciphertext FORMS a KMS key opens apart
+/// (see [`crate::ops::decrypt`]): bytes that carry this metadata were sealed by the
+/// symmetric key the metadata names, and bytes that do not were produced outside KMS under
+/// the public half of a key pair. So the id the metadata carries has to be one KMS could
+/// have issued ([`names_a_key_id`]) before these bytes count as an envelope at all —
+/// otherwise a raw ciphertext whose leading bytes happened to look like a header would be
+/// read as an envelope naming a key no caller ever had.
 pub fn parse_envelope(blob: &[u8]) -> Option<Envelope> {
     let (&version, rest) = blob.split_first()?;
     if version != ENVELOPE_VERSION {
@@ -87,6 +95,9 @@ pub fn parse_envelope(blob: &[u8]) -> Option<Envelope> {
     }
     let (id, rest) = rest.split_at(id_len);
     let key_id = std::str::from_utf8(id).ok()?.to_string();
+    if !names_a_key_id(&key_id) {
+        return None;
+    }
     let (nonce, body) = rest.split_at(NONCE_LEN_BYTES);
     Some(Envelope {
         key_id,

@@ -235,10 +235,17 @@ async fn key_material_of_another_region_is_refused_on_authorization() {
 }
 
 /// An identifier that names no key of THIS Region, and is not an ARN of another one, is
-/// still reported as a resource that does not exist: the authorization refusal is about
-/// material of another Region, not about every failed lookup.
+/// not refused as material of another Region: the authorization refusal is about material
+/// of another Region, not about every identifier that resolves to nothing.
+///
+/// What it IS refused with is the wrong-key refusal, because the ciphertext names the key
+/// that sealed it and the identifier is only an assertion about that key: a caller
+/// presenting a ciphertext of one key is not told what the identifier it named is
+/// (`kms-decrypt-names-missing-key-or-alias-not-found#task#4` of the `simparity-wire-aws-v1`
+/// corpus answers `IncorrectKeyException` for a `KeyId` naming a key id no key of the
+/// account has).
 #[tokio::test]
-async fn an_identifier_naming_no_key_of_this_region_is_still_not_found() {
+async fn an_identifier_naming_no_key_of_this_region_is_not_the_cross_region_refusal() {
     let router = router();
     let (key_arn, blob) = sealed_in(&router, HOME, b"local material").await;
 
@@ -266,9 +273,9 @@ async fn an_identifier_naming_no_key_of_this_region_is_still_not_found() {
         );
         assert_eq!(
             error_code(&payload),
-            "NotFoundException",
-            "case {case:?}: an identifier of this Region that names no key is a lookup \
-             miss, got {payload}"
+            "IncorrectKeyException",
+            "case {case:?}: an identifier of this Region that is not the key the ciphertext \
+             names is the wrong-key refusal, got {payload}"
         );
     }
 }

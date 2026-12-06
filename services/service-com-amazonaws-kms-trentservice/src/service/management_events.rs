@@ -305,7 +305,10 @@ macro_rules! call_kind {
 
 /// Serve one operation of this service audited, as a call of the stated kind, behind
 /// [`ServedCall`] — so every call of this service both records and starts with no id held
-/// from another one.
+/// from another one — and, inside that, behind the layer that states the COLLECTION a
+/// constraint clause about a collection member quotes
+/// ([`super::submitted_collections::QuotingSubmittedCollections`], which is the only layer
+/// holding the request that clause is about).
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
@@ -315,7 +318,11 @@ macro_rules! audited {
             $table.serve_behind(
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 call_kind!($kind),
-                |audited, _envelope| ServedCall { inner: audited },
+                |audited, _envelope| ServedCall {
+                    inner: super::submitted_collections::QuotingSubmittedCollections::new(
+                        audited,
+                    ),
+                },
             );
         )*
     }};

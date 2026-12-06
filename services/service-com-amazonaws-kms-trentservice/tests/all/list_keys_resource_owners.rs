@@ -255,28 +255,37 @@ struct RefusedOwners {
 /// Every way a `ResourceOwners` value can fall outside what the model declares: each
 /// published bound of `ResourceOwnersList` (`@length(1..2)`) crossed, and a value
 /// `ResourceOwnerType` does not declare.
+///
+/// A clause about the LIST quotes the list the request carried, as a list renders, and a
+/// constraint one of its ELEMENTS broke is stated at the list too, carrying the element
+/// shape's whole declared set — the two halves this service's recorded refusals of a
+/// `GrantTokens` list outside its bounds carry
+/// (`kms-unrecognised-grant-token-ignored-for-authorized-caller#task#7` and `#task#8` of the
+/// `simparity-wire-aws-v1` corpus).
 fn refused_owners() -> Vec<RefusedOwners> {
     vec![
         RefusedOwners {
             case: "one below the published minimum: the empty list",
             owners: json!([]),
-            clause: "Value at 'resourceOwners' failed to satisfy constraint: Member must have \
-                     length greater than or equal to 1"
+            clause: "Value '[]' at 'resourceOwners' failed to satisfy constraint: Member must \
+                     have length greater than or equal to 1"
                 .to_string(),
         },
         RefusedOwners {
             case: "one past the published maximum: three values",
             owners: json!([SELF, OTHER_ACCOUNTS_VIA_RAM, SELF]),
-            clause: "Value at 'resourceOwners' failed to satisfy constraint: Member must have \
-                     length less than or equal to 2"
-                .to_string(),
+            clause: format!(
+                "Value '[{SELF}, {OTHER_ACCOUNTS_VIA_RAM}, {SELF}]' at 'resourceOwners' failed \
+                 to satisfy constraint: Member must have length less than or equal to 2"
+            ),
         },
         RefusedOwners {
             case: "a value the enum does not declare",
             owners: json!(["EVERYONE"]),
             clause: format!(
-                "Value 'EVERYONE' at 'resourceOwners.1.member' failed to satisfy constraint: \
-                 Member must satisfy enum value set: [{SELF}, {OTHER_ACCOUNTS_VIA_RAM}]"
+                "Value '[EVERYONE]' at 'resourceOwners' failed to satisfy constraint: Member \
+                 must satisfy constraint: [Member must satisfy enum value set: [{SELF}, \
+                 {OTHER_ACCOUNTS_VIA_RAM}]]"
             ),
         },
     ]

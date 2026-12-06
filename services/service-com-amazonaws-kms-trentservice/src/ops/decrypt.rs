@@ -34,6 +34,18 @@
 //! public key) is answered with the scaffold's 501: the capability is not
 //! implemented, and no response here may carry a plaintext in its place.
 //!
+//! A `DryRun` request is checked exactly as the call it stands in for and then refused
+//! `DryRunOperationException`, so every refusal a real call would earn is answered ahead
+//! of it and nothing is produced. `DryRunModifiers` is the one waiver: set to
+//! `IGNORE_CIPHERTEXT` it means "KMS performs only authorization validation without
+//! ciphertext validation. This allows you to test permissions without requiring a valid
+//! ciphertext blob"
+//! (`smithy_query(query="doc",shape="DecryptRequest",member="DryRunModifiers")`), so no
+//! ciphertext is parsed, resolved or opened and the request's own `KeyId` — "required …
+//! when DryRun is true and DryRunModifiers is set to IGNORE_CIPHERTEXT" — names the key
+//! the key state and the permission are judged on
+//! ([`crate::state::waives_ciphertext_validation`]).
+//!
 //! Permission is the service's one authorization decision
 //! ([`crate::state::authorization`]): a request that presents NO `GrantTokens` is judged
 //! against the key policy of the key that sealed the ciphertext, the calling principal's
@@ -422,12 +434,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller and the other is a ciphertext that is not its own.
         crate::state::check_encryption_context(input.encryption_context.as_ref())?;
 
-        // The model does not mark `CiphertextBlob` required, so an absent one reaches
-        // the handler; it is a malformed request rather than an invalid ciphertext.
-        let Some(blob) = input.ciphertext_blob.as_deref() else {
-            return Err(crate::scaffolded::Scaffolded::validation(
-                "CiphertextBlob is required and was not provided",
-            ));
+        // A dry run is checked exactly as the call it stands in for, with ONE waiver:
+        // the modifier that drops ciphertext validation, read by the one reading of it
+        // this service makes (`crate::state::waives_ciphertext_validation`).
+        let dry_run = input.dry_run == Some(true);
+        let ignore_ciphertext = crate::state::waives_ciphertext_validation(
+            dry_run,
+            input.dry_run_modifiers.as_deref(),
+        );
+
+        // The bytes this call opens. The model does not mark `CiphertextBlob` required,
+        // so an absent one reaches the handler; it is a malformed request rather than an
+        // invalid ciphertext. A dry run that waived ciphertext validation examines NO
+        // ciphertext — whether or not the request carried one — so nothing below parses,
+        // resolves or unseals it.
+        let blob = if ignore_ciphertext {
+            None
+        } else {
+            let Some(blob) = input.ciphertext_blob.as_deref() else {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    "CiphertextBlob is required and was not provided",
+                ));
+            };
+            Some(blob)
         };
 
         // Who the request speaks for, resolved BEFORE this service's store is locked, so
@@ -441,37 +470,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // known and its key state has been judged.
         let tokens = input.grant_tokens.clone().unwrap_or_default();
 
-        // WHICH SCHEME produced this ciphertext follows from the KEY, not from the
-        // bytes. A ciphertext an ASYMMETRIC key opens was produced outside KMS, under
-        // the public half `GetPublicKey` published, and carries no metadata at all —
-        // "the standard format for asymmetric key ciphertext does not include
-        // configurable fields" — so nothing in it names a key and the request must:
-        // `KeyId` "is required only when the ciphertext was encrypted under an
-        // asymmetric KMS key"
-        // (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`). A
-        // ciphertext a SYMMETRIC encryption key sealed carries "metadata that it adds
-        // to the symmetric ciphertext blob", which is this service's envelope, and so
-        // names its own key.
-        let asymmetric = match input.key_id.as_deref() {
-            Some(requested) => match state.resolve(&region, requested) {
-                crate::state::KeyRef::Found(requested_key) if requested_key.is_asymmetric() => {
-                    Some(requested_key)
-                }
-                _ => None,
-            },
-            None => None,
-        };
+        // WHICH SCHEME produced this ciphertext follows from the CIPHERTEXT, not from the
+        // key the request names. A ciphertext a SYMMETRIC encryption key sealed carries
+        // "metadata that it adds to the symmetric ciphertext blob" — this service's
+        // envelope — so it names the key whose material sealed it, and that key is the
+        // only one that can open it whatever the request asserts about it. A ciphertext an
+        // ASYMMETRIC key opens was produced outside KMS under the public half
+        // `GetPublicKey` published, and "the standard format for asymmetric key ciphertext
+        // does not include configurable fields": it carries no metadata at all, so nothing
+        // in it names a key and the request has to — `KeyId` "is required only when the
+        // ciphertext was encrypted under an asymmetric KMS key"
+        // (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`).
+        let envelope = blob.and_then(crate::state::parse_envelope);
 
-        // The envelope of a ciphertext this service's `Encrypt` sealed — `None` for a
-        // raw ciphertext an asymmetric key opens, which is not an envelope at all.
-        let mut envelope = None;
-        let key = match asymmetric {
-            Some(key) => key,
-            None => {
-                let Some(parsed) = crate::state::parse_envelope(blob) else {
-                    return Err(invalid_ciphertext());
-                };
-
+        let key = match (&envelope, blob) {
+            (Some(parsed), _) => {
                 // The envelope names the key whose material sealed it, and this endpoint
                 // can open the ciphertext only with a key of its OWN Region:
                 // single-Region key material does not travel, so a ciphertext whose key
@@ -486,44 +499,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 };
 
                 // "Specify the key ID ... of the KMS key" only when the caller wants KMS
-                // to check its assumption. A `KeyId` that names an EXISTING key other than
-                // the one which sealed the ciphertext is an `IncorrectKeyException`; one
-                // that names no key at all is the same `NotFoundException` any other
-                // operation answers for it (`Decrypt` models no `InvalidArnException`, so
-                // a malformed ARN is reported the same way).
+                // to check its assumption: "if you identify a DIFFERENT KMS key, the
+                // Decrypt operation throws an IncorrectKeyException"
+                // (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`). The
+                // member is an ASSERTION about the key that sealed this ciphertext, so an
+                // identifier that is not that key is refused that one way whatever else it
+                // is — another key of this account, a key that could not decrypt anything,
+                // or no key at all: KMS does not disclose, to a caller presenting a
+                // ciphertext of another key, what the identifier it named is, so none of
+                // those is reported as a lookup miss or as a key of the wrong usage.
                 if let Some(requested) = input.key_id.as_deref() {
                     match state.resolve(&region, requested) {
                         crate::state::KeyRef::Found(requested_key)
                             if requested_key.key_id == key.key_id => {}
-                        crate::state::KeyRef::Found(_) => {
-                            return Err(incorrect_key());
-                        }
                         crate::state::KeyRef::UnauthorizedAccount => {
                             return Err(crate::state::unauthorized_account(Self::NAME));
                         }
                         // A `KeyId` that is an ARN of another Region names a key this
                         // endpoint cannot authorize for the ciphertext either, so it is
                         // refused the same way the ciphertext's own foreign key is: on
-                        // authorization, not as a lookup miss.
+                        // authorization, not as a statement about this ciphertext's key.
                         crate::state::KeyRef::NotFound | crate::state::KeyRef::MalformedArn
                             if crate::state::names_another_region(&region, requested) =>
                         {
                             return Err(crate::state::foreign_key_material(&caller.arn, Self::NAME));
                         }
-                        crate::state::KeyRef::NotFound | crate::state::KeyRef::MalformedArn => {
-                            return Err(DecryptErrorModeled::NotFoundException(
-                                NotFoundException {
-                                    message: Some(crate::state::key_not_found_message(
-                                        &region, requested,
-                                    )),
-                                },
-                            )
-                            .into());
-                        }
+                        _ => return Err(incorrect_key()),
                     }
                 }
-                envelope = Some(parsed);
                 key
+            }
+            // Bytes carrying no metadata of this service's: a ciphertext produced under
+            // the public half of a key pair, for which the request's own `KeyId` is the
+            // only reference to a key there is. So an identifier that resolves to nothing
+            // is reported as the key it names being missing — there is no ciphertext
+            // metadata for it to contradict, which is what makes the mismatch above a
+            // statement about the ciphertext's key instead — and a key that seals its
+            // ciphertexts into an envelope cannot have produced these bytes at all.
+            (None, Some(_)) => {
+                let Some(requested) = input.key_id.as_deref() else {
+                    return Err(invalid_ciphertext());
+                };
+                match state.resolve(&region, requested) {
+                    crate::state::KeyRef::Found(key) if key.is_asymmetric() => key,
+                    crate::state::KeyRef::Found(_) => return Err(invalid_ciphertext()),
+                    crate::state::KeyRef::UnauthorizedAccount => {
+                        return Err(crate::state::unauthorized_account(Self::NAME));
+                    }
+                    crate::state::KeyRef::NotFound | crate::state::KeyRef::MalformedArn
+                        if crate::state::names_another_region(&region, requested) =>
+                    {
+                        return Err(crate::state::foreign_key_material(&caller.arn, Self::NAME));
+                    }
+                    crate::state::KeyRef::NotFound | crate::state::KeyRef::MalformedArn => {
+                        return Err(DecryptErrorModeled::NotFoundException(NotFoundException {
+                            message: Some(crate::state::key_not_found_message(&region, requested)),
+                        })
+                        .into());
+                    }
+                }
+            }
+            // No ciphertext is examined at all, so nothing but the request names the key
+            // this call runs on: "this parameter is required … when DryRun is true and
+            // DryRunModifiers is set to IGNORE_CIPHERTEXT"
+            // (`smithy_query(query="doc",shape="DecryptRequest",member="KeyId")`), the one
+            // case that reaches here with no blob. The identifier is resolved and reported
+            // exactly as `Encrypt` resolves and reports its own: `Decrypt` models no
+            // `InvalidArnException`, so an identifier that names nothing and a malformed
+            // one are the same `NotFoundException`.
+            (None, None) => {
+                let Some(requested) = input.key_id.as_deref() else {
+                    return Err(crate::scaffolded::Scaffolded::validation(
+                        "KeyId is required when DryRunModifiers is IGNORE_CIPHERTEXT",
+                    ));
+                };
+                match state.resolve(&region, requested) {
+                    crate::state::KeyRef::Found(key) => key,
+                    crate::state::KeyRef::UnauthorizedAccount => {
+                        return Err(crate::state::unauthorized_account(Self::NAME));
+                    }
+                    crate::state::KeyRef::NotFound | crate::state::KeyRef::MalformedArn => {
+                        return Err(DecryptErrorModeled::NotFoundException(NotFoundException {
+                            message: Some(crate::state::key_not_found_message(&region, requested)),
+                        })
+                        .into());
+                    }
+                }
             }
         };
 
@@ -595,28 +656,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // A dry run checks the request and then always fails, so it is answered AFTER
-        // every check above and BEFORE the ciphertext is opened. What it is refused WITH
-        // is the one sentence this service words that refusal with
-        // (`crate::state::DRY_RUN_MESSAGE`), which is the message KMS answers rather than
-        // the exception shape's own documentation.
-        if input.dry_run == Some(true) {
-            return Err(DecryptErrorModeled::DryRunOperationException(
-                DryRunOperationException {
-                    message: Some(crate::state::DRY_RUN_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-
-        let (plaintext, key_material_id) = match &envelope {
+        let (plaintext, key_material_id) = match (&envelope, blob) {
             // A ciphertext this service's `Encrypt` sealed. The encryption context is
             // authenticated, not stored: a context that differs from the one `Encrypt`
             // was given fails the tag, exactly as a tampered ciphertext does. Which
             // VERSION of the key's material sealed the ciphertext is read from the same
             // tag, so a ciphertext sealed before a rotation opens under the material it
             // was sealed with.
-            Some(envelope) => {
+            (Some(envelope), _) => {
                 let Some(opened) =
                     crate::state::unseal(key, envelope, input.encryption_context.as_ref())
                 else {
@@ -634,7 +681,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cryptographic parameter and not a label. No `KeyMaterialId` accompanies
             // it: that member "is present only when the operation uses a symmetric
             // encryption KMS key".
-            None => match crate::state::decrypt_asymmetric(key, &algorithm, blob) {
+            (None, Some(blob)) => match crate::state::decrypt_asymmetric(key, &algorithm, blob) {
                 Ok(plaintext) => (plaintext, None),
                 Err(crate::state::AsymmetricRefusal::NotThisCiphertext) => {
                     return Err(invalid_ciphertext());
@@ -655,7 +702,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             },
+            // Only a dry run that waived ciphertext validation gets here: every check
+            // above has run on the key the request named, there is no ciphertext to open
+            // and a dry run produces no plaintext either way.
+            (None, None) => return Err(dry_run_refusal()),
         };
+
+        // A dry run that DID validate the ciphertext is refused here: every check has
+        // run, the ciphertext opened, and nothing has been produced or recorded.
+        if dry_run {
+            return Err(dry_run_refusal());
+        }
+
         let key_arn = key.arn.clone();
         let key_origin = key.origin.clone();
         let key_id = key.key_id.clone();
@@ -701,6 +759,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 fn invalid_ciphertext() -> DecryptError {
     DecryptErrorModeled::InvalidCiphertextException(InvalidCiphertextException {
         message: None,
+    })
+    .into()
+}
+
+/// Refuse the request the dry run checked: it would have been served, and the switch is
+/// what refused it.
+///
+/// The message is [`crate::state::DRY_RUN_MESSAGE`], the one sentence this service words
+/// that refusal with — the message KMS answers rather than the exception shape's own
+/// documentation, which is API-reference prose about the error class.
+fn dry_run_refusal() -> DecryptError {
+    DecryptErrorModeled::DryRunOperationException(DryRunOperationException {
+        message: Some(crate::state::DRY_RUN_MESSAGE.to_string()),
     })
     .into()
 }
