@@ -40,11 +40,12 @@ enum Licence {
 }
 
 /// The form each of these images reports, chosen to span the class where the sibling suite's
-/// per-row table does not reach: an application image on Linux/Unix, a retired (inactive)
+/// per-row table does not reach: a Marketplace-listed operating system, a retired (inactive)
 /// operating-system entry, an older Windows release, both editions of one product tier, and the
-/// two releases of a family published the two different ways.
+/// two releases of a family published the two different ways. The images this catalog holds no
+/// page for are the table below it.
 ///
-/// SOURCE: `amazon_linux_2`, `wordpress` and `debian_12` are the form a recorded `GetBlueprints`
+/// SOURCE: `amazon_linux_2`, `freebsd_14` and `debian_12` are the form a recorded `GetBlueprints`
 /// answer reports — each image's own listing, at its usage section or whole, where the current
 /// Amazon Linux release carries an agreement document — as is `windows_server_2016`'s family
 /// document. `debian_10` is retired, so a recorded answer does not serve it; it carries the form
@@ -53,13 +54,22 @@ enum Licence {
 const EXPECTED_LICENCES: &[(&str, Licence)] = &[
     ("amazon_linux_2", Licence::ListingUsageTerms),
     ("amazon_linux_2023", Licence::Document),
-    ("wordpress", Licence::ListingUsageTerms),
+    ("freebsd_14", Licence::ListingUsageTerms),
     ("debian_12", Licence::Listing),
     ("debian_10", Licence::ListingUsageTerms),
     ("windows_server_2016", Licence::Document),
     ("windows_server_2022_sql_2022_express", Licence::ListingUsageTerms),
     ("windows_server_2022_sql_2019_express", Licence::Document),
 ];
+
+/// Images whose published page this catalog does not hold, so there is no listing of theirs to
+/// read terms off and no agreement document named for them: both optional members are reported
+/// ABSENT.
+///
+/// SOURCE: a recorded answer reports the application stacks on Marketplace listings published at a
+/// product CODE, which this catalog does not hold. The rows span the application block — a Bitnami
+/// stack and a hosting panel.
+const UNPUBLISHED_PAGE_IMAGES: &[&str] = &["wordpress", "plesk_ubuntu_18_0_35"];
 
 /// The form of the licence `entry` reports, or `None` where it reports no `licenseUrl` at all —
 /// an image this catalog can name no agreement for — or where the value is neither published form
@@ -69,7 +79,9 @@ fn licence_of(entry: &Value) -> Option<Licence> {
     if license_url.starts_with(LICENSE_AGREEMENT_PREFIX) {
         return Some(Licence::Document);
     }
-    let product_url = text(entry, "productUrl");
+    // Both listing forms are read off the entry's OWN page, so an entry whose published page this
+    // catalog does not hold has no listing of its own to carry its terms.
+    let product_url = entry["productUrl"].as_str()?.to_string();
     if license_url == product_url {
         return Some(Licence::Listing);
     }
@@ -102,6 +114,24 @@ async fn the_licence_form_an_image_reports_is_its_own_and_not_its_row_s() {
             Some(want),
             "case {blueprint_id}: expected the agreement AWS publishes for THIS image as a \
              {want:?}, got {reported:?}"
+        );
+    }
+
+    // An image whose published page this catalog does not hold reports no licence link either:
+    // the terms of the listing AWS publishes it on cannot be read without that listing, and a
+    // link built from any other page would name another product's terms.
+    for blueprint_id in UNPUBLISHED_PAGE_IMAGES {
+        let reported = image_of(&catalog, blueprint_id);
+        assert_eq!(
+            licence_of(&reported),
+            None,
+            "case {blueprint_id}: expected no licenceUrl where this catalog holds no listing of \
+             this image's, got {reported:?}"
+        );
+        assert!(
+            reported["licenseUrl"].is_null() && reported["productUrl"].is_null(),
+            "case {blueprint_id}: expected both optional links ABSENT rather than another \
+             product's listing, got {reported:?}"
         );
     }
 

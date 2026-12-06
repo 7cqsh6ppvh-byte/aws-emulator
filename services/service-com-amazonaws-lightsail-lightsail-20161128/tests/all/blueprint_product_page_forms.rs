@@ -14,7 +14,8 @@
 //! a listing of its own — and `licenseUrl` is the agreement published for THAT
 //! image: that same listing, whole or at its usage section, or the image's own
 //! agreement document on AWS's licence host. So a page is never a page shaped like
-//! a listing id to fill the column, and where the page is NOT a listing the licence
+//! a listing id to fill the column — an image whose published page this catalog
+//! does not hold reports none — and where the page is NOT a listing the licence
 //! link is a document of its own or the optional member is absent, never a usage
 //! section of a page that has none.
 //!
@@ -254,7 +255,17 @@ async fn no_published_image_reports_a_page_or_licence_form_that_is_not_its_own()
 
     for blueprint in &catalog {
         let case = text(blueprint, "blueprintId");
-        let product_url = text(blueprint, "productUrl");
+        // An image whose published page this catalog does not hold reports no page, and then no
+        // licence read off one either: an absent optional member says nothing, where a page
+        // shaped like a listing id would name another product.
+        let Some(product_url) = blueprint["productUrl"].as_str().map(str::to_string) else {
+            assert!(
+                blueprint["licenseUrl"].is_null(),
+                "case {case}: with no page of its own there is no listing to carry this image's \
+                 terms, so no licenseUrl either, got {blueprint:?}"
+            );
+            continue;
+        };
         let form = page_form(&product_url).unwrap_or_else(|| {
             panic!(
                 "case {case}: expected the AWS page published for this image, in one of the \

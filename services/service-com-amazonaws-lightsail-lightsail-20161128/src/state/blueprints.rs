@@ -194,9 +194,9 @@ pub struct BlueprintSpec {
     /// the wrong product and the wrong agreement, which an absent optional member
     /// does not.
     ///
-    /// A row a recorded answer has not named a page for yet carries a listing path
-    /// of this catalog's own — the one value in this column that is not published
-    /// data, and what a recording of that row replaces.
+    /// A row whose published page this catalog does not hold carries NO path
+    /// ([`BLUEPRINT_PAGE_NOT_PUBLISHED`]), and the optional member is reported
+    /// absent: every path in this column is a published one.
     pub product_page: &'static str,
     /// Where AWS publishes the end-user licence agreement for this image, which
     /// [`BlueprintSpec::license_url`] builds `Blueprint$licenseUrl` from.
@@ -290,6 +290,21 @@ pub const AWS_PRODUCT_PAGE_URL_PREFIX: &str = "https://aws.amazon.com/";
 /// instead, which is why the Marketplace path is a prefix of SOME entries rather
 /// than of the whole column.
 pub const MARKETPLACE_PRODUCT_VIEW_PATH: &str = "marketplace/pp/";
+
+/// What [`BlueprintSpec::product_page`] carries where this catalog does not hold
+/// the page AWS publishes for the image: no path at all, so
+/// [`BlueprintSpec::product_url`] reports the optional member ABSENT and
+/// [`BlueprintSpec::license_url`] has no listing of this image's to read terms
+/// off.
+///
+/// SOURCE: a recorded `GetBlueprints` answer reports the application-stack images
+/// on Marketplace listings published at a product CODE (`marketplace/pp/B…`),
+/// whose codes are named nowhere this crate can read. A path shaped like a listing
+/// id and written here to fill the column would send a caller to ANOTHER
+/// product's listing and another product's agreement, which an absent optional
+/// member does not — so the column stays empty on those rows until a recording
+/// names the listing.
+pub const BLUEPRINT_PAGE_NOT_PUBLISHED: &str = "";
 
 /// Where this service publishes a blueprint's end-user licence agreement as a
 /// document of its own: the AWS licence host the agreement path of
@@ -449,7 +464,10 @@ macro_rules! windows_family_copy {
 /// [`AWS_PRODUCT_PAGE_URL_PREFIX`] / [`BLUEPRINT_LICENSE_AGREEMENT_URL_PREFIX`]
 /// for the URL forms). Where a recorded answer quotes a row's paragraph, version,
 /// page path or agreement, that row carries the recorded value; the other rows'
-/// text and paths are this catalog's own, as each of those members records.
+/// catalog text is this catalog's own prose about that image, and a row whose
+/// published page a recorded answer has not named carries NO page and no
+/// agreement read off one ([`BLUEPRINT_PAGE_NOT_PUBLISHED`]), as each of those
+/// members records.
 ///
 /// The ORDER is the catalog's published one, which `GetBlueprints` walks: the
 /// Windows images first — the operating-system releases newest first, then the
@@ -798,7 +816,10 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
         // listing.
         license: BlueprintLicense::NotPublished,
     },
-    // Application stacks.
+    // Application stacks. A recorded answer reports every one of these images on
+    // a Marketplace listing published at a product CODE, which this catalog does
+    // not hold, so each carries no page and no agreement read off one
+    // ([`BLUEPRINT_PAGE_NOT_PUBLISHED`]).
     BlueprintSpec {
         blueprint_id: "wordpress",
         published_name: None,
@@ -812,8 +833,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Apache, PHP and MySQL, with the Bitnami tooling that keeps the \
                       components up to date.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-c3thaabbmnmfy",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "wordpress_multisite",
@@ -827,8 +848,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       and users. The image installs WordPress with the multisite network \
                       enabled on Apache, PHP and MySQL.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-g4jkpwqz2mvxb",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "lamp_8_bitnami",
@@ -841,8 +862,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Apache, MySQL and PHP with the extensions, Composer and command-line \
                       tools a PHP application expects, ready to take your own code.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-n7qzmkw4tvbx9",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "nodejs",
@@ -856,8 +877,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       can be deployed to a Lightsail instance without assembling the stack \
                       first.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-d2kmqzw8tvbx5",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "joomla",
@@ -870,8 +891,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       for building web sites and online applications, preinstalled on Apache, \
                       PHP and MySQL and configured to serve as soon as the instance starts.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-j6wzqmk3tvbx7",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "drupal",
@@ -885,8 +906,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       content and multilingual publishing, preinstalled on Apache, PHP and \
                       MySQL.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-r8kzqmw2tvbx4",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "magento",
@@ -899,8 +920,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       catalogues, carts and checkout, preinstalled with Apache, PHP, MySQL and \
                       Elasticsearch and configured for the catalogue indexing a store needs.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-y3mzqkw7tvbx6",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "mean",
@@ -913,8 +934,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       environment — MongoDB, Express, Angular and Node.js — with the build \
                       tooling to develop and run a single-page application on one instance.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-e5kzqmw9tvbx2",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "ghost_bitnami",
@@ -927,8 +948,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       professional blogs and newsletters, preinstalled with Node.js, MySQL and \
                       Apache and configured for the Ghost admin client.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-h4mzqkw5tvbx8",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "redmine",
@@ -941,8 +962,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       issue-tracking application with wikis, time tracking and repository \
                       integration, preinstalled with Ruby, Apache and MySQL.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-u9kzqmw6tvbx3",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "nginx",
@@ -956,8 +977,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       configuration layout to serve a static site or front your own \
                       application.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-k2mzqwt7vbxd4",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "django",
@@ -971,8 +992,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Django project can be deployed to a Lightsail instance without building \
                       the environment by hand.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-b6kzqmw8tvbx5",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "gitlab",
@@ -985,8 +1006,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       with code review, issue tracking and continuous integration, \
                       preinstalled with its PostgreSQL database, Redis and web server.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-w3mzqkt9vbxd7",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "prestashop",
@@ -999,8 +1020,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       for building an online store, preinstalled on Apache, PHP and MySQL with \
                       the store's back office ready to use.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-p7kzqmw2tvbx6",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "cpanel_whm_almalinux",
@@ -1014,8 +1035,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       from a browser. The image installs cPanel & WHM on AlmaLinux; a cPanel \
                       licence is required once the trial period ends.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-a8mzqkw3tvbx9",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
     BlueprintSpec {
         blueprint_id: "plesk_ubuntu_18_0_35",
@@ -1030,8 +1051,8 @@ pub const BLUEPRINTS: &[BlueprintSpec] = &[
                       Plesk hosting stack on Ubuntu; a Plesk licence is required once the \
                       trial period ends.",
         version: BLUEPRINT_IMAGE_BUILD_VERSION,
-        product_page: "marketplace/pp/prodview-l5kzqmw7tvbx2",
-        license: BlueprintLicense::ListingUsageTerms,
+        product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
+        license: BlueprintLicense::NotPublished,
     },
 ];
 
@@ -1107,7 +1128,7 @@ pub const LFR_BLUEPRINTS: &[BlueprintSpec] = &[BlueprintSpec {
     // this image that this crate can name, and no agreement document of its own,
     // so both optional links are reported ABSENT rather than pointing at a page
     // that is not this image's.
-    product_page: "",
+    product_page: BLUEPRINT_PAGE_NOT_PUBLISHED,
     license: BlueprintLicense::NotPublished,
 }];
 

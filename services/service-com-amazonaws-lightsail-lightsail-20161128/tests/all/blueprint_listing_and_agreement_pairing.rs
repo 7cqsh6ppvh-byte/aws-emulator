@@ -9,8 +9,10 @@
 //! image in the form AWS serves it: that SAME listing, whole or at its usage section, or that
 //! image's own agreement document on AWS's licence host. So a row never carries a neighbour's
 //! listing id, and never a neighbour's licence form; a row this catalog can name no agreement for
-//! reports no `licenseUrl` at all rather than one built from another form; and the catalog text a
-//! row reports is the copy published for that image, with its own release named in it.
+//! reports no `licenseUrl` at all rather than one built from another form; a row whose published
+//! page this catalog does not hold reports NEITHER link rather than a page shaped like a listing
+//! id; and the catalog text a row reports is the copy published for that image, with its own
+//! release named in it.
 //!
 //! The cases are tables spanning what the rule generalises over — every licence form, both
 //! `type` values, both platforms, an image offered through a Marketplace listing and one AWS
@@ -50,13 +52,23 @@ enum Agreement {
     NotPublished,
 }
 
+/// Which page a row reports.
+enum Page {
+    /// The exact page a recorded `GetBlueprints` answer names for this image.
+    Published(&'static str),
+    /// A Marketplace listing of the image's OWN, for a row the recording does not name the page
+    /// of: the row is held to the published form instead of to a value.
+    OwnListing,
+    /// No page at all: AWS publishes this image on a Marketplace listing named by a product code
+    /// this catalog does not hold, so the optional member is reported ABSENT rather than a link to
+    /// another product's listing — and there is then no listing of this image's to read terms off.
+    NotHeld,
+}
+
 /// One published image, the AWS page it is linked to and the agreement published for it.
-///
-/// `page` is the exact page where a recorded answer names it, and `None` where the row only has to
-/// carry a Marketplace listing of its own.
 struct Pair {
     blueprint_id: &'static str,
-    page: Option<&'static str>,
+    page: Page,
     agreement: Agreement,
 }
 
@@ -66,32 +78,32 @@ const WINDOWS_SERVER_AGREEMENT: &str =
     "b0e459f5-2c38-4939-ad2a-d9784ecab690/0e7c7387-f24a-45b5-9206-e5ab5ff5fd9c.txt";
 
 /// SOURCE: the `productUrl` and `licenseUrl` values a recorded `GetBlueprints` answer reports for
-/// the rows it names them for. The rows that name no page (`page: None`) and no document are held
-/// to the published FORM instead: which form an image carries is published per image, so a row the
-/// recording does not reach still has to carry one of them, whole and its own.
+/// the rows it names them for. The rows held to a FORM rather than to a value ([`Page::OwnListing`])
+/// still have to carry one of the published forms, whole and their own; the rows this catalog holds
+/// no page for ([`Page::NotHeld`]) carry neither member.
 const PAIRS: &[Pair] = &[
     // The Windows Server releases: one listing each — at a `prodview-` product view, or at the
     // product code an older listing is published under — and the family's one agreement document.
     Pair {
         blueprint_id: "windows_server_2025",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-g76csvka4r3by"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-g76csvka4r3by"),
         agreement: Agreement::Document(Some(WINDOWS_SERVER_AGREEMENT)),
     },
     Pair {
         blueprint_id: "windows_server_2019",
-        page: Some("https://aws.amazon.com/marketplace/pp/B07QZ4XZ8F"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/B07QZ4XZ8F"),
         agreement: Agreement::Document(Some(WINDOWS_SERVER_AGREEMENT)),
     },
     // Both editions of the Windows SQL Server tier: the terms of one are on its listing, the
     // other's are an agreement document of its own, so the form is not read off the row.
     Pair {
         blueprint_id: "windows_server_2022_sql_2022_express",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-c2jz4lr4h2yc6"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-c2jz4lr4h2yc6"),
         agreement: Agreement::ListingUsageTerms,
     },
     Pair {
         blueprint_id: "windows_server_2022_sql_2019_express",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-xbikutlmywslu"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-xbikutlmywslu"),
         agreement: Agreement::Document(Some(
             "5c071384-f68c-4519-9040-342072d7e3de/1402cd01-4590-4cf4-bd59-092f727456ca.txt",
         )),
@@ -100,7 +112,7 @@ const PAIRS: &[Pair] = &[
     // document — an openly licensed operating system carries one too.
     Pair {
         blueprint_id: "amazon_linux_2023",
-        page: Some("https://aws.amazon.com/linux/amazon-linux-2023"),
+        page: Page::Published("https://aws.amazon.com/linux/amazon-linux-2023"),
         agreement: Agreement::Document(Some(
             "f37c8255-1ff9-48bd-b5da-b5046f4fee68/17864b80-f5b6-4f0a-aa26-7346ef135ebc.txt",
         )),
@@ -108,7 +120,7 @@ const PAIRS: &[Pair] = &[
     // The previous release of that family: its own listing, with the terms on it.
     Pair {
         blueprint_id: "amazon_linux_2",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-s4zvkzmlirbga"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-s4zvkzmlirbga"),
         agreement: Agreement::ListingUsageTerms,
     },
     // The Marketplace-listed Linux/Unix releases the recording names the listing of. Two of them
@@ -116,63 +128,64 @@ const PAIRS: &[Pair] = &[
     // the image's own and not the family's or the neighbour's.
     Pair {
         blueprint_id: "ubuntu_22_04",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-goqtn6wuqa2sc"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-goqtn6wuqa2sc"),
         agreement: Agreement::Listing,
     },
     Pair {
         blueprint_id: "ubuntu_20_04",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-g5rooj5oqzrw4"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-g5rooj5oqzrw4"),
         agreement: Agreement::ListingUsageTerms,
     },
     Pair {
         blueprint_id: "debian_12",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-kweb77e4ra73a"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-kweb77e4ra73a"),
         agreement: Agreement::Listing,
     },
     Pair {
         blueprint_id: "debian_11",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-sxzreyutwngxy"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-sxzreyutwngxy"),
         agreement: Agreement::ListingUsageTerms,
     },
     // A listing AWS publishes at its Marketplace PRODUCT CODE rather than at a `prodview-`
     // product view, with the terms on that page.
     Pair {
         blueprint_id: "almalinux_9",
-        page: Some("https://aws.amazon.com/marketplace/pp/B01N4R3GJI"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/B01N4R3GJI"),
         agreement: Agreement::Listing,
     },
     Pair {
         blueprint_id: "centos_stream_9",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-ykmb6re2rcouy"),
         agreement: Agreement::ListingUsageTerms,
     },
     Pair {
         blueprint_id: "freebsd_14",
-        page: Some("https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve"),
+        page: Page::Published("https://aws.amazon.com/marketplace/pp/prodview-k66o7o642dfve"),
         agreement: Agreement::ListingUsageTerms,
     },
     // An image described on a page of the AWS product site rather than on a Marketplace listing:
     // the page is not a listing, so neither listing form can carry its terms.
     Pair {
         blueprint_id: "opensuse_15",
-        page: Some("https://aws.amazon.com/lightsail/features/#topic-0"),
+        page: Page::Published("https://aws.amazon.com/lightsail/features/#topic-0"),
         agreement: Agreement::NotPublished,
     },
-    // Rows no per-row table names: two application stacks and a retired entry. Each has to carry
-    // a listing of its own and the terms on it.
+    // The application stacks: AWS publishes each on a Marketplace listing named by a product code
+    // this catalog does not hold, so neither link is reported for them.
     Pair {
         blueprint_id: "nginx",
-        page: None,
-        agreement: Agreement::ListingUsageTerms,
+        page: Page::NotHeld,
+        agreement: Agreement::NotPublished,
     },
     Pair {
         blueprint_id: "cpanel_whm_almalinux",
-        page: None,
-        agreement: Agreement::ListingUsageTerms,
+        page: Page::NotHeld,
+        agreement: Agreement::NotPublished,
     },
+    // A retired entry no per-row table names: it carries a listing of its own and the terms on it.
     Pair {
         blueprint_id: "ubuntu_18_04",
-        page: None,
+        page: Page::OwnListing,
         agreement: Agreement::ListingUsageTerms,
     },
 ];
@@ -201,14 +214,35 @@ async fn the_page_and_the_agreement_a_published_image_reports_are_that_image_s_p
     for want in PAIRS {
         let case = want.blueprint_id;
         let reported = image_of(&catalog, case);
-        let product_url = text(&reported, "productUrl");
+        let reported_page = reported["productUrl"].as_str().map(str::to_string);
+        let product_url = match (&want.page, &reported_page) {
+            (Page::NotHeld, _) => {
+                assert_eq!(
+                    reported_page, None,
+                    "case {case}: expected NO productUrl where this catalog holds no page \
+                     published for the image, got {reported:?}"
+                );
+                assert!(
+                    matches!(want.agreement, Agreement::NotPublished)
+                        && reported["licenseUrl"].is_null(),
+                    "case {case}: an image with no page of its own has no listing to carry its \
+                     terms, so no licenseUrl either, got {reported:?}"
+                );
+                continue;
+            }
+            (_, None) => panic!(
+                "case {case}: expected the AWS page published for this image, got {reported:?}"
+            ),
+            (_, Some(product_url)) => product_url.clone(),
+        };
         match want.page {
-            Some(page) => assert_eq!(
+            Page::NotHeld => unreachable!("handled above"),
+            Page::Published(page) => assert_eq!(
                 product_url, page,
                 "case {case}: expected the AWS page published for THIS image, {page:?}, got \
                  {reported:?}"
             ),
-            None => assert!(
+            Page::OwnListing => assert!(
                 product_url
                     .starts_with(&format!("{AWS_PRODUCT_PAGE_PREFIX}{MARKETPLACE_LISTING_PATH}")),
                 "case {case}: expected this image's own AWS Marketplace listing, got \
@@ -282,7 +316,16 @@ async fn no_published_image_carries_another_image_s_listing_or_agreement() {
 
     for blueprint in &catalog {
         let case = text(blueprint, "blueprintId");
-        let product_url = text(blueprint, "productUrl");
+        // An image whose published page this catalog does not hold reports neither link: the
+        // member is optional, and a page shaped like a listing id would name another product.
+        let Some(product_url) = blueprint["productUrl"].as_str().map(str::to_string) else {
+            assert!(
+                blueprint["licenseUrl"].is_null(),
+                "case {case}: with no page of its own there is no listing to read terms off, so \
+                 no licenseUrl either, got {blueprint:?}"
+            );
+            continue;
+        };
         assert!(
             product_url.starts_with(AWS_PRODUCT_PAGE_PREFIX)
                 && product_url.len() > AWS_PRODUCT_PAGE_PREFIX.len(),

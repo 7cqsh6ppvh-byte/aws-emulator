@@ -409,19 +409,22 @@ pub const BUNDLE_SPECS: &[BundleSpec] = &[
 /// GB SSD, power 4,000, 6,144 GB of transfer and $144 are reported too.
 ///
 /// The family starts at the `large` size: the recorded answer reports no smaller
-/// memory-optimized plan. The plan table prices this family only in its
-/// Linux/Unix column — `windows` and `ipv6_only_price_usd_per_month` are `None`
-/// on both rows, so no Windows or IPv6-only plan of this family is published
-/// ([`BundleSpec::is_published_in`]) rather than one priced like a column the
-/// table does not sell.
+/// memory-optimized plan. The two rows this catalog holds the figures of are
+/// priced in the plan table's Linux/Unix column only — `windows` and
+/// `ipv6_only_price_usd_per_month` are `None` on both, so a column this catalog
+/// cannot price publishes no plan of this family
+/// ([`BundleSpec::is_published_in`]) rather than one priced like its Linux/Unix
+/// twin.
 ///
-/// A recorded answer serves FURTHER sizes of this family above `xlarge`
-/// (`m_2xlarge_1_0` and up), naming them by id only: their vCPU counts, RAM, SSD
-/// sizes, monthly transfer, power and monthly prices are named nowhere this crate
-/// can read. They are not published here, because a row whose figures are
-/// extrapolated from these two would announce hardware and a price no catalog
-/// publishes, and `CreateInstances` would then size an instance by it. They wait
-/// for a recording that reports their contents.
+/// A recorded answer serves MORE of this family than the two rows below: further
+/// sizes above `xlarge` (`m_2xlarge_1_0` and up) and a Windows column of it
+/// (`m_large_win_1_0`, reported with `supportedPlatforms` `WINDOWS`), all named by
+/// id and platform only. Their vCPU counts, RAM, SSD sizes, monthly transfer,
+/// power and monthly prices are named nowhere this crate can read. They are not
+/// published here, because a row whose figures are extrapolated from these two
+/// would announce hardware and a price no catalog publishes, and `CreateInstances`
+/// would then size an instance by it. They wait for a recording that reports their
+/// contents.
 pub const MEMORY_OPTIMIZED_BUNDLE_SPECS: &[BundleSpec] = &[
     BundleSpec {
         size: "large",

@@ -173,9 +173,12 @@ fn bundle_family_of(bundle_id: &str) -> String {
 /// software the entry is an image of — which is what makes the column the
 /// entry's own text rather than one paragraph reused across the catalog.
 /// `publishes_license` is whether the catalog publishes the end-user licence
-/// agreement AWS serves for the image, which every image it offers carries — a
-/// recorded Amazon Linux entry, whose software is offered under its own open
-/// terms, carries one too.
+/// agreement AWS serves for the image, and `publishes_page` whether it holds the
+/// AWS page published for it: a row a recorded answer names a page for carries
+/// both — a recorded Amazon Linux entry, whose software is offered under its own
+/// open terms, carries an agreement too — and a row whose published page this
+/// catalog does not hold carries neither, rather than a page shaped like a listing
+/// id.
 ///
 /// The rows span what the rule generalises over: an operating-system image and
 /// an application image, a Windows image and Linux/Unix ones, an image the
@@ -185,6 +188,7 @@ fn bundle_family_of(bundle_id: &str) -> String {
 struct Image {
     blueprint_id: &'static str,
     names: &'static str,
+    publishes_page: bool,
     publishes_license: bool,
 }
 
@@ -192,26 +196,31 @@ const IMAGES: &[Image] = &[
     Image {
         blueprint_id: "windows_server_2025",
         names: "Windows Server 2025",
+        publishes_page: true,
         publishes_license: true,
     },
     Image {
         blueprint_id: "windows_server_2016",
         names: "Windows Server 2016",
+        publishes_page: true,
         publishes_license: true,
     },
     Image {
         blueprint_id: "windows_server_2022_sql_2019_express",
         names: "SQL Server 2019 Express",
+        publishes_page: true,
         publishes_license: true,
     },
     Image {
         blueprint_id: "amazon_linux_2023",
         names: "Amazon Linux 2023",
+        publishes_page: true,
         publishes_license: true,
     },
     Image {
         blueprint_id: "freebsd_14",
         names: "FreeBSD 14",
+        publishes_page: true,
         publishes_license: true,
     },
     // A retired entry is still an entry: it carries the same columns, which is
@@ -219,17 +228,22 @@ const IMAGES: &[Image] = &[
     Image {
         blueprint_id: "debian_10",
         names: "Debian 10",
+        publishes_page: true,
         publishes_license: true,
     },
+    // The application stacks: AWS publishes each on a Marketplace listing named by
+    // a product code this catalog does not hold, so neither link is reported.
     Image {
         blueprint_id: "wordpress",
         names: "WordPress",
-        publishes_license: true,
+        publishes_page: false,
+        publishes_license: false,
     },
     Image {
         blueprint_id: "plesk_ubuntu_18_0_35",
         names: "Plesk",
-        publishes_license: true,
+        publishes_page: false,
+        publishes_license: false,
     },
 ];
 
@@ -320,13 +334,21 @@ async fn every_published_image_links_to_the_pages_this_service_serves() {
         let case = want.blueprint_id;
         let reported = image_of(&blueprints, case);
 
-        let product_url = text(&reported, "productUrl");
-        assert!(
-            product_url.starts_with(AWS_PRODUCT_PAGE_PREFIX)
-                && product_url.len() > AWS_PRODUCT_PAGE_PREFIX.len(),
-            "case {case}: productUrl must be the AWS page this image is described at, got \
-             {product_url:?}"
+        let product_url = reported["productUrl"].as_str().map(str::to_string);
+        assert_eq!(
+            product_url.is_some(),
+            want.publishes_page,
+            "case {case}: expected productUrl to be published={}, got {product_url:?}",
+            want.publishes_page
         );
+        if let Some(product_url) = &product_url {
+            assert!(
+                product_url.starts_with(AWS_PRODUCT_PAGE_PREFIX)
+                    && product_url.len() > AWS_PRODUCT_PAGE_PREFIX.len(),
+                "case {case}: productUrl must be the AWS page this image is described at, got \
+                 {product_url:?}"
+            );
+        }
 
         let license_url = reported["licenseUrl"].as_str().map(str::to_string);
         assert_eq!(
@@ -348,11 +370,19 @@ async fn every_published_image_links_to_the_pages_this_service_serves() {
 
     // Catalog-wide: every link a published entry carries is served by AWS — the
     // page describing the image, the agreement on AWS's own licence host — no two
-    // entries point at one page, and every entry publishes the agreement.
+    // entries point at one page, and an entry whose page this catalog does not
+    // hold publishes neither link.
     let mut listings: BTreeSet<String> = BTreeSet::new();
     for blueprint in &blueprints {
         let case = text(blueprint, "blueprintId");
-        let product_url = text(blueprint, "productUrl");
+        let Some(product_url) = blueprint["productUrl"].as_str().map(str::to_string) else {
+            assert!(
+                blueprint["licenseUrl"].is_null(),
+                "case {case}: with no page of its own there is no listing to carry this image's \
+                 terms, so no licenseUrl either, got {blueprint:?}"
+            );
+            continue;
+        };
         assert!(
             product_url.starts_with(AWS_PRODUCT_PAGE_PREFIX),
             "case {case}: productUrl must be under {AWS_PRODUCT_PAGE_PREFIX}, got \
@@ -1289,9 +1319,15 @@ const IMAGE_PAGES: &[(&str, Option<&str>)] = &[
         Some("https://aws.amazon.com/marketplace/pp/prodview-s4zvkzmlirbga"),
     ),
     ("windows_server_2025", None),
-    ("wordpress", None),
+    ("centos_stream_9", None),
     ("debian_10", None),
 ];
+
+/// The images whose published page this catalog does not hold, which therefore
+/// report NO page: AWS publishes the application stacks on Marketplace listings
+/// named by a product code, and a page written here to fill the column would name
+/// another product.
+const IMAGES_WITH_NO_PAGE: &[&str] = &["wordpress", "gitlab", "cpanel_whm_almalinux"];
 
 #[tokio::test]
 async fn every_published_image_links_to_the_aws_page_published_for_it() {
@@ -1314,6 +1350,15 @@ async fn every_published_image_links_to_the_aws_page_published_for_it() {
                  {product_url:?}"
             ),
         }
+    }
+
+    for blueprint_id in IMAGES_WITH_NO_PAGE {
+        let reported = image_of(&catalog, blueprint_id);
+        assert!(
+            reported["productUrl"].is_null() && reported["licenseUrl"].is_null(),
+            "case {blueprint_id}: expected no productUrl and no licenseUrl where this catalog \
+             holds no page published for the image, got {reported:?}"
+        );
     }
 }
 
@@ -1646,7 +1691,7 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
     // listing, so following it from any row presents that row's terms.
     let pages: BTreeSet<String> = catalog
         .iter()
-        .map(|blueprint| text(blueprint, "productUrl"))
+        .filter_map(|blueprint| blueprint["productUrl"].as_str().map(str::to_string))
         .collect();
     for blueprint in &catalog {
         let case = text(blueprint, "blueprintId");
@@ -1659,8 +1704,8 @@ async fn every_published_image_links_to_the_listing_and_agreement_published_for_
             continue;
         };
         assert_eq!(
-            listing,
-            text(blueprint, "productUrl"),
+            Some(listing.to_string()),
+            blueprint["productUrl"].as_str().map(str::to_string),
             "case {case}: the terms on a listing are this image's own listing's, and \
              {pages:?} are the catalog's pages"
         );

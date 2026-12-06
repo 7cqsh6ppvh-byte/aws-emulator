@@ -62,3 +62,34 @@ No open issue owns these clusters; the nearest open Lightsail issues (20261127T1
 3. Replay fixture lightsail-catalog-and-operations-lifecycle step task#4 (GetBlueprints) and check that the catalog position the recording fills with an app-type blueprint is not occupied by the os blueprint 'opensuse_15', and that the marketplace entries' productUrl/licenseUrl match the recording.
 4. Replay fixture lightsail-catalog-get-bundles step task#1 (GetBundles) and count $.bundles: the list must continue past index 45 and must include the 2xlarge..16xlarge LINUX_UNIX tiers and at least one bundle whose supportedPlatforms contains 'WINDOWS'.
 5. As a functional cross-check, select a WINDOWS blueprint from GetBlueprints and look for a compatible bundle in GetBundles — on the emulator there is none.
+
+## Resolution
+
+The per-entry URL columns of causes 1 and 2 are closed. `Blueprint$productUrl` is the page AWS
+publishes for THAT image and `Blueprint$licenseUrl` the agreement AWS publishes for THAT image in
+the form AWS serves it, so where this catalog does not hold the published page it reports NEITHER
+optional member — never a well-formed link to another product's listing and another product's
+terms. The 16 application-stack rows of `BLUEPRINTS` (`src/state/blueprints.rs`) carried a
+`marketplace/pp/prodview-…` path authored in this crate, with a licence link derived from it, while
+a recorded answer reports those images on listings named by a Marketplace product CODE; they now
+carry `BLUEPRINT_PAGE_NOT_PUBLISHED` and `BlueprintLicense::NotPublished`. Replay: the
+`$.blueprints[*].productUrl` and `$.blueprints[*].licenseUrl` keys are now FIXED.
+
+Cause 3's functional claim does not hold against this checkout and is pinned by a new suite
+(`tests/all/blueprint_plan_compatibility.rs`): the plan catalog publishes the large Linux/Unix
+tiers (2xlarge through 16xlarge) and the WINDOWS column of every general-purpose size, so every
+published image — the Windows releases and the Windows SQL application images included — has a
+published plan sold on its platform whose power meets its `minPower`. Replay reports
+`$.bundles[0..45]` matching the recording field for field.
+
+STILL OPEN, with nothing invented for it (the `$.blueprints[*]` and `$.bundles[*]` keys): AWS's
+catalog prose for the rows after `ubuntu_22_04`, the Marketplace product codes and agreement
+documents of the 16 application stacks, the four rows a recorded answer serves after the last
+stack, and the memory-optimized plan family's sizes above `m_xlarge_1_0` together with its Windows
+column (`m_large_win_1_0`), which a recorded answer names by id and platform only. A marketing
+paragraph, a Marketplace product code, an agreement document id and a plan's monthly price are
+values no AWS rule produces; they are named nowhere in this report, in the replay detail (which
+withholds recorded values) or in this repository, and the emulator has no egress to read AWS's
+catalogs. Writing them from guesswork would publish exactly the locally authored catalog data this
+issue family is about, so they wait for a recording that reports their contents; the evidence for
+the memory-optimized rows is recorded in that family's doc comment.

@@ -105,9 +105,13 @@ struct Expected {
     /// runs on.
     min_power: i64,
     /// Whether the catalog publishes an AWS page describing this image, and
-    /// whether it publishes the end-user licence agreement AWS serves for it —
-    /// which every image the catalog offers carries, a recorded Amazon Linux
-    /// entry included.
+    /// whether it publishes the end-user licence agreement AWS serves for it.
+    ///
+    /// Both are published PER ROW, from what a recorded answer names for that
+    /// image: a row a recording names a page for carries it (a recorded Amazon
+    /// Linux entry carries an agreement too, though its software is offered under
+    /// its own open terms), and a row whose published page no recording names
+    /// carries neither member rather than a link to another product's listing.
     publishes_product_url: bool,
     publishes_license_url: bool,
 }
@@ -212,6 +216,9 @@ const EXPECTED: &[Expected] = &[
         publishes_product_url: true,
         publishes_license_url: true,
     },
+    // The application stacks: AWS publishes each on a Marketplace listing named
+    // by a product CODE, which this catalog does not hold, so these rows publish
+    // neither link.
     Expected {
         blueprint_id: "wordpress",
         blueprint_type: "app",
@@ -220,8 +227,8 @@ const EXPECTED: &[Expected] = &[
         platform: "LINUX_UNIX",
         is_active: true,
         min_power: 0,
-        publishes_product_url: true,
-        publishes_license_url: true,
+        publishes_product_url: false,
+        publishes_license_url: false,
     },
     Expected {
         blueprint_id: "lamp_8_bitnami",
@@ -231,8 +238,8 @@ const EXPECTED: &[Expected] = &[
         platform: "LINUX_UNIX",
         is_active: true,
         min_power: 0,
-        publishes_product_url: true,
-        publishes_license_url: true,
+        publishes_product_url: false,
+        publishes_license_url: false,
     },
     Expected {
         blueprint_id: "plesk_ubuntu_18_0_35",
@@ -242,8 +249,8 @@ const EXPECTED: &[Expected] = &[
         platform: "LINUX_UNIX",
         is_active: true,
         min_power: 0,
-        publishes_product_url: true,
-        publishes_license_url: true,
+        publishes_product_url: false,
+        publishes_license_url: false,
     },
     Expected {
         blueprint_id: "cpanel_whm_almalinux",
@@ -253,8 +260,8 @@ const EXPECTED: &[Expected] = &[
         platform: "LINUX_UNIX",
         is_active: true,
         min_power: 0,
-        publishes_product_url: true,
-        publishes_license_url: true,
+        publishes_product_url: false,
+        publishes_license_url: false,
     },
 ];
 
