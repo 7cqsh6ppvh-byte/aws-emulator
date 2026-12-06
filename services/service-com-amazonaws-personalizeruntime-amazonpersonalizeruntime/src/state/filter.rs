@@ -60,6 +60,11 @@
 //! finite number are compared as numbers, and anything else is compared as text, so a
 //! clause over a categorical column is applied rather than silently satisfied by
 //! nothing, and set membership agrees with `=` on when two spellings name one quantity.
+//! The operator slot admits exactly the spellings the `predicate` production above lists:
+//! the parser reads it through [`Comparison`]'s own spellings, so no other run of
+//! comparison characters is an operator of this language, and an expression writing one is
+//! refused where the filter is CREATED rather than read as some operator it resembles.
+//!
 //! The ORDERING operators (`<`, `<=`, `>`, `>=`) are defined over numerical metadata
 //! only, so an operand that names no number leaves the clause unapplicable and is
 //! refused where it becomes known — at [`parse`] for a literal written into the
@@ -200,6 +205,30 @@ pub enum Comparison {
 }
 
 impl Comparison {
+    /// Every comparison the grammar's `predicate` production defines, in the order that
+    /// production lists them.
+    ///
+    /// The parser reads the operator slot through this table ([`Comparison::written`]),
+    /// so the spellings an expression may write are exactly the ones this enum spells
+    /// ([`Comparison::spelling`]) and no others.
+    const ALL: [Self; 6] = [
+        Self::Equal,
+        Self::NotEqual,
+        Self::Less,
+        Self::LessOrEqual,
+        Self::Greater,
+        Self::GreaterOrEqual,
+    ];
+
+    /// The comparison `operator` spells, or `None` when the grammar defines no operator
+    /// with that spelling: the inverse of [`Comparison::spelling`] over
+    /// [`Comparison::ALL`].
+    fn written(operator: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|comparison| comparison.spelling() == operator)
+    }
+
     /// Whether this operator ORDERS its operands, and is therefore defined over
     /// numerical metadata only — as opposed to `=` and `<>`, which test equality of
     /// categorical or numerical values alike.
@@ -333,7 +362,10 @@ enum Token {
     Operator(String),
 }
 
-/// Characters that start a comparison operator.
+/// Characters a run of comparison characters is spelled with: the three the grammar's
+/// operators are written with, and `!`, which no operator of this language carries — so a
+/// run containing it is read as one operator token and refused as the unknown operator it
+/// is, rather than split across a word boundary.
 const OPERATOR_CHARS: [char; 4] = ['=', '<', '>', '!'];
 
 /// Whether `ch` is a character a BARE word of an expression is spelled with — beside the
@@ -581,19 +613,9 @@ impl Parser {
         match self.peek().cloned() {
             Some(Token::Operator(operator)) => {
                 self.at += 1;
-                let op = match operator.as_str() {
-                    "=" | "==" => Comparison::Equal,
-                    "<>" | "!=" => Comparison::NotEqual,
-                    "<" => Comparison::Less,
-                    "<=" => Comparison::LessOrEqual,
-                    ">" => Comparison::Greater,
-                    ">=" => Comparison::GreaterOrEqual,
-                    other => {
-                        return Err(format!(
-                            "filter expression has an unknown comparison operator '{other}'"
-                        ))
-                    }
-                };
+                let op = Comparison::written(&operator).ok_or_else(|| {
+                    format!("filter expression has an unknown comparison operator '{operator}'")
+                })?;
                 Ok(Predicate::Compare {
                     op,
                     operand: self.operand()?,
