@@ -16,8 +16,10 @@
 //! deletes the subscription, and has that endpoint POSTed exactly ONE final cancellation, whose
 //! `x-amz-sns-*` headers name that message, topic and subscription and whose `Token`
 //! `ConfirmSubscription` accepts ("if the token is valid, the action creates a new
-//! subscription"), restoring the subscription the visit ended. An `Unsubscribe` the OWNER signed
-//! deletes the subscription and POSTs none: the owner asked for it.
+//! subscription"), restoring the subscription the visit ended. Until that token is presented the
+//! subscription is still HELD for it, so the topic's listing reports it with `Deleted` where its
+//! ARN was. An `Unsubscribe` the OWNER signed deletes the subscription and POSTs none: the owner
+//! asked for it, so nothing holds it and the listing reports it no more.
 //!
 //! The rows differ along what the rule generalises over:
 //!
@@ -74,6 +76,11 @@ const WAIT_TIME_SECONDS: u64 = 1;
 
 /// The API version every call of this service's query wire names.
 const SNS_VERSION: &str = "2010-03-31";
+
+/// What a topic's listing reports in place of the ARN of a subscription a credential-less
+/// visit to its unsubscribe link ended: the subscription is still held, against the token that
+/// cancellation carries, so it is still reported — under the state it is in.
+const DELETED_LISTED: &str = "Deleted";
 
 /// The kinds of document this scenario is about, as the `Type` member of a delivered envelope
 /// and the `x-amz-sns-message-type` header name them.
@@ -490,7 +497,16 @@ fn only_the_anonymous_unsubscribe_link_posts_a_cancellation_on_a_started_emulato
              got {status} with {body}; the log:\n{}",
             emulator.log()
         );
-        until_listed(&emulator, case, round.region, &visited_topic, &[]);
+        // The subscription the visit ended is still HELD, against the token the cancellation
+        // carries, so the topic reports it under that state rather than dropping it
+        // ([`DELETED_LISTED`]) — while the one its owner ended is reported by nobody.
+        until_listed(
+            &emulator,
+            case,
+            round.region,
+            &visited_topic,
+            &[DELETED_LISTED],
+        );
 
         // Exactly ONE final cancellation, for the subscription the anonymous visit ended: the
         // count spans both rows, so the owner's own call having POSTed one would fail here too.

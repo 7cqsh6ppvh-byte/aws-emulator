@@ -239,6 +239,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for arn in orphaned {
                 store.remove_subscription(&arn);
             }
+            // The subscriptions an unsubscribe only DEACTIVATED go with it too: nothing can
+            // restore a subscription of a topic that is gone, so none of them is held — or
+            // reported — any more ([`crate::state::deactivated_subscription`]).
+            store
+                .deactivated_subscriptions
+                .forget_topic(&input.topic_arn);
             // And the topic's message archive goes with it: there is no topic left to
             // replay its messages to a subscription of.
             store.forget_archive(&input.topic_arn);

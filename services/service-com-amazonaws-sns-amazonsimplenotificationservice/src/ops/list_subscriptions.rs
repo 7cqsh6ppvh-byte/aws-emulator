@@ -181,12 +181,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint names: a subscription record is what this listing reports, and
         // nothing here resolves an endpoint to decide whether to report it. The order
         // is the one every subscription listing reports, so a page boundary falls in
-        // the same place however many times the listing is read.
-        let all: Vec<Subscription> = store
-            .subscriptions_in_region(&region)
-            .into_iter()
-            .map(state::listed_subscription)
-            .collect();
+        // the same place however many times the listing is read — and a subscription a
+        // non-owner's `Unsubscribe` deactivated is still a record this service holds
+        // against the token that restores it, so it is reported here too, under the state
+        // it is in ([`state::deactivated_subscription::DELETED_LISTED`]).
+        let all: Vec<Subscription> = store.listed_subscriptions_in_region(&region);
 
         let Some((page, next_token)) = state::listing_continuation::continued_page(
             all,

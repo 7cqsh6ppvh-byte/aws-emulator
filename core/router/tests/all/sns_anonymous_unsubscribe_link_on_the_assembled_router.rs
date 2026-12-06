@@ -495,6 +495,9 @@ fn a_visit_to_an_unsubscribe_link_is_served_on_a_started_emulator() {
             answered.contains(UNSUBSCRIBE_RESPONSE),
             "case {case:?}: expected the {UNSUBSCRIBE_RESPONSE:?} document, got {answered}"
         );
+        // Nothing holds this subscription once the visit has ended it: its endpoint is a QUEUE,
+        // so no final cancellation carrying a token that could restore it was POSTed anywhere,
+        // and the topic reports it no more.
         let listed = started_sns("ListSubscriptionsByTopic", &[("TopicArn", &topic)]);
         assert_eq!(
             opt_element(&listed, "SubscriptionArn"),

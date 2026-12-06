@@ -70,6 +70,10 @@ const UNAUTHENTICATED_REFUSAL: &str = "This subscription may only be deleted by 
 /// The `Type` of the final cancellation a subscription's endpoint is POSTed.
 const UNSUBSCRIBE_CONFIRMATION: &str = "UnsubscribeConfirmation";
 
+/// What a topic's listing reports in place of the ARN of a subscription a credential-less visit
+/// ended: it is still held for the token that cancellation carries, so it is still reported.
+const DELETED_LISTED: &str = "Deleted";
+
 /// The opening of the document a performed `Unsubscribe` answers: this API's own response
 /// element, in the namespace its wire protocol declares.
 const UNSUBSCRIBE_RESPONSE: &str =
@@ -548,7 +552,9 @@ fn only_the_unflagged_twin_is_unsubscribed_by_a_credential_less_visit() {
                 answered.contains(UNSUBSCRIBE_RESPONSE),
                 "case {case:?}: the performed unsubscribe answers its own document, got {answered}"
             );
-            until_listed(&emulator, case, &topics[index], &[]);
+            // The subscription the visit ended is still held for the token its cancellation
+            // carries, so the topic reports it under that state rather than dropping it.
+            until_listed(&emulator, case, &topics[index], &[DELETED_LISTED]);
             continue;
         }
         assert_eq!(

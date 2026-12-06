@@ -19,6 +19,12 @@
 //! cancellation is only kept for a subscription whose endpoint was SENT the token (an HTTP/S
 //! endpoint), because nobody else can present it.
 //!
+//! A subscription held HERE is still a subscription this service holds, so the listings report
+//! it ([`DELETED_LISTED`], [`listed_deactivated_subscription`]): a client reading a topic sees
+//! that the subscription ended and that it can still come back, and sees it gone once nothing
+//! holds it — the owner's own `Unsubscribe` keeps nothing, and neither does one whose endpoint
+//! no such message could be POSTed to.
+//!
 //! Bounded like every other caller-grown store here ([`super::MAX_RECORDS_PER_STORE`]): a
 //! cancellation is one call's work, so the oldest is dropped once the store is full — a
 //! dropped one simply cannot be restored, exactly as an expired token cannot.
@@ -119,6 +125,30 @@ impl Deactivated {
         }
     }
 
+    /// The subscriptions held here, in the order they were deactivated — which is the
+    /// order they were kept in, oldest first.
+    ///
+    /// What a LISTING reports them as is [`listed_deactivated_subscription`]: the record is
+    /// still held, so it is still reported.
+    pub fn held_subscriptions(&self) -> impl Iterator<Item = &SubscriptionRecord> {
+        self.order.iter().filter_map(|token| self.held.get(token))
+    }
+
+    /// Forget every cancellation held for a subscription of `topic_arn`: the topic is gone, so
+    /// there is nothing left to restore a subscription of it to.
+    pub fn forget_topic(&mut self, topic_arn: &str) {
+        let dropped: Vec<String> = self
+            .held
+            .iter()
+            .filter(|(_token, sub)| sub.topic_arn == topic_arn)
+            .map(|(token, _sub)| token.clone())
+            .collect();
+        for token in dropped {
+            self.held.remove(&token);
+            self.order.retain(|held| *held != token);
+        }
+    }
+
     /// The subscription `token` restores, taken out of this store — so one cancellation is
     /// restored once and the token then confirms nothing.
     ///
@@ -130,6 +160,89 @@ impl Deactivated {
         self.order.retain(|held| held != token);
         Some(taken)
     }
+}
+
+/// The value a subscription LISTING carries in place of the ARN of a subscription that was
+/// deactivated this way.
+///
+/// Recorded behavior: a subscription ended by an `Unsubscribe` that was not its owner's — the
+/// one whose endpoint is POSTed the final cancellation — is still reported by the topic's
+/// listing, with this value where its ARN was, and `ConfirmSubscription` presenting that
+/// message's token lists it under its own ARN again. It is the same kind of value
+/// [`super::PENDING_CONFIRMATION_LISTED`] is: a word in the place of an ARN, naming the state
+/// the subscription is in rather than a resource, which is why the listing can report a
+/// subscription whose ARN no caller may use.
+pub const DELETED_LISTED: &str = "Deleted";
+
+/// One deactivated subscription as a LISTING reports it: the record as it was, with
+/// [`DELETED_LISTED`] in place of its ARN.
+///
+/// The counterpart of [`super::listed_subscription`] for a record this store holds, so the two
+/// agree member for member about everything but the one member the state decides.
+pub fn listed_deactivated_subscription(sub: &SubscriptionRecord) -> Subscription {
+    Subscription {
+        subscription_arn: Some(DELETED_LISTED.to_string()),
+        owner: Some(sub.owner.clone()),
+        protocol: Some(sub.protocol.clone()),
+        endpoint: sub.endpoint.clone(),
+        topic_arn: Some(sub.topic_arn.clone()),
+    }
+}
+
+impl ComAmazonawsSnsAmazonsimplenotificationserviceState {
+    /// Every subscription a listing of `topic_arn` reports, in the order every subscription
+    /// listing reports its records: the ones this topic holds, and the ones a non-owner's
+    /// `Unsubscribe` deactivated and this service still holds against the token that restores
+    /// them ([`DELETED_LISTED`]).
+    pub fn listed_subscriptions_of(&self, topic_arn: &str) -> Vec<Subscription> {
+        reported(
+            self.subscriptions_of(topic_arn),
+            self.deactivated_subscriptions
+                .held_subscriptions()
+                .filter(|sub| sub.topic_arn == topic_arn),
+        )
+    }
+
+    /// The same for the ACCOUNT-WIDE listing of `region`: what a subscription looks like in a
+    /// list does not depend on which listing selected it, so a deactivated subscription is
+    /// reported by both ([`super::listed_subscription`] states that rule for a live one).
+    pub fn listed_subscriptions_in_region(&self, region: &str) -> Vec<Subscription> {
+        reported(
+            self.subscriptions_in_region(region),
+            self.deactivated_subscriptions
+                .held_subscriptions()
+                .filter(|sub| belongs_to_region(&sub.topic_arn, region)),
+        )
+    }
+}
+
+/// `live` and `deactivated` reported as ONE sequence, each record in the form its own state
+/// has.
+///
+/// Ordered the way both selections already order their records — oldest first, ARN breaking a
+/// tie — so a page boundary falls in the same place however many times a listing is read, and
+/// a subscription that is restored is reported where it always was rather than at the end.
+fn reported<'a>(
+    live: Vec<&'a SubscriptionRecord>,
+    deactivated: impl Iterator<Item = &'a SubscriptionRecord>,
+) -> Vec<Subscription> {
+    let mut all: Vec<(&SubscriptionRecord, bool)> =
+        live.into_iter().map(|sub| (sub, false)).collect();
+    all.extend(deactivated.map(|sub| (sub, true)));
+    all.sort_by(|(a, _), (b, _)| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.arn.cmp(&b.arn))
+    });
+    all.into_iter()
+        .map(|(sub, deactivated)| {
+            if deactivated {
+                listed_deactivated_subscription(sub)
+            } else {
+                super::listed_subscription(sub)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -196,11 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let all: Vec<Subscription> = store
-            .subscriptions_of(&input.topic_arn)
-            .into_iter()
-            .map(state::listed_subscription)
-            .collect();
+        // Every subscription this topic's listing reports: the ones it holds, and the ones a
+        // non-owner's `Unsubscribe` deactivated and this service still holds against the
+        // token that restores them, reported under the state they are in
+        // ([`state::deactivated_subscription::DELETED_LISTED`]).
+        let all: Vec<Subscription> = store.listed_subscriptions_of(&input.topic_arn);
 
         let Some((page, next_token)) =
             state::paginate(all, input.next_token.as_deref(), state::PAGE_SIZE)
