@@ -9,7 +9,7 @@
 //! Compute Optimizer's own analysis of an observed workload is what records such a row, so
 //! this handler invents no recommendation and no observation: the option it reports is the
 //! one the recommendation reader reports for the same row
-//! ([`crate::state::rds_changes_instance_configuration`]), and each metric it projects is
+//! ([`crate::state::rds_reports_instance_option`]), and each metric it projects is
 //! computed from a utilization the analysis actually observed on that database.
 //!
 //! ## The projection
@@ -32,9 +32,12 @@
 //! the analysis observed under another statistic is not reported under the requested one.
 //!
 //! `recommendationPreferences` "Describes the recommendation preferences to return in the
-//! response", and this response carries no preference member: the analysis records ONE
-//! configuration it would move a database to, so the CPU vendor architecture a request asks
-//! for selects no option away and the projection is the same under either value.
+//! response": its `cpuVendorArchitectures` selects WHICH option is projected — "when you
+//! specify `AWS_ARM64` with a … request, Compute Optimizer returns recommendations that
+//! consist of Graviton instance types only" — so a request that asks for an architecture the
+//! recommended DB instance class does not run under is answered with no projection at all,
+//! by the one admission rule the recommendation reader of the same row applies
+//! ([`crate::state::rds_reports_instance_option`]).
 //!
 //! ## Shape of an operation
 //!
@@ -275,6 +278,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
+        // The CPU vendor architectures the request asks its answer to be computed under:
+        // "Describes the recommendation preferences to return in the response". A request that
+        // leaves `recommendationPreferences` out, one that sends the object with no
+        // architectures and one that sends an empty list all ask for none, so all three admit
+        // every option. A value outside the model's own `CpuVendorArchitecture` vocabulary is
+        // refused by the request walk before this handler runs.
+        let requested_architectures: Vec<String> = input
+            .recommendation_preferences
+            .as_ref()
+            .and_then(|preferences| preferences.cpu_vendor_architectures.clone())
+            .unwrap_or_default();
+
         let guard = state.lock();
         // "The account is not opted in to Compute Optimizer": the service analyses an
         // account's resources only once it has opted in, so an account that never did — or
@@ -324,8 +339,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A row whose instance configuration the analysis would not change carries no
-        // recommendation option, so there is nothing to project metrics onto.
-        let options = if crate::state::rds_changes_instance_configuration(resource) {
+        // recommendation option, so there is nothing to project metrics onto — and neither
+        // does one whose option the request's CPU vendor architectures do not admit: the ONE
+        // rule a reader of this row reports its instance option by
+        // ([`crate::state::rds_reports_instance_option`]), so this projection covers exactly
+        // the option `GetRDSDatabaseRecommendations` reports under the same preference.
+        let reports_option =
+            crate::state::rds_reports_instance_option(resource, &requested_architectures);
+        let options = if reports_option {
             let detail = resource.rds_database.clone().unwrap_or_default();
             let recommended_class = detail.recommended_db_instance_class.clone();
             let projected: Vec<RDSDatabaseProjectedMetric> = detail

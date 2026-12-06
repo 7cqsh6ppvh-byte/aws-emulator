@@ -3013,6 +3013,34 @@ pub fn rds_changes_instance_configuration(resource: &AnalysedResource) -> bool {
         && instance_finding.is_some_and(|finding| finding != FINDING_OPTIMIZED)
 }
 
+/// Does a reader asking for the CPU vendor architectures `requested_architectures` REPORT the
+/// DB instance recommendation option of `resource`?
+///
+/// Two conditions: the analysis records a different instance configuration for the database at
+/// all ([`rds_changes_instance_configuration`]), and the architecture the option's DB instance
+/// class runs under ([`rds_class_architecture`]) is one the request admits — "when you specify
+/// `AWS_ARM64` with a … request, Compute Optimizer returns recommendations that consist of
+/// Graviton instance types only" (`RecommendationPreferences$cpuVendorArchitectures`), which is
+/// this service's one admission rule ([`architecture_admitted`]), so a request asking for none
+/// restricts nothing. An option the analysis recorded no class for states no architecture, so
+/// no architecture preference tells it apart from another.
+///
+/// Stated once here so every reader of one catalog row — the recommendation, its export and
+/// the metrics projected for its option — reports the same option under the same preference.
+pub fn rds_reports_instance_option(
+    resource: &AnalysedResource,
+    requested_architectures: &[String],
+) -> bool {
+    rds_changes_instance_configuration(resource)
+        && resource
+            .rds_database
+            .as_ref()
+            .and_then(|detail| detail.recommended_db_instance_class.as_deref())
+            .is_none_or(|class| {
+                architecture_admitted(requested_architectures, rds_class_architecture(class))
+            })
+}
+
 /// The capacity of one DB instance class — or EC2 instance type — RELATIVE to the `xlarge`
 /// size of the same family, or `None` for a size name outside the catalog below.
 ///
@@ -3221,46 +3249,50 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
         // The one saving this recommendation is for, computed once from the stored costs, so
         // every savings member of the response reports the same two figures.
         let (saved_percentage, saved) = rds_savings_figures(resource);
-        // The INSTANCE side of that condition is [`rds_changes_instance_configuration`],
-        // stated there so the metrics `GetRDSDatabaseRecommendationProjectedMetrics` projects
-        // for an option are projected for exactly the rows that report one here.
-        let instance_recommendation_options =
-            rds_changes_instance_configuration(resource).then(|| {
-                // The utilization the observed workload is projected to reach on the
-                // recommended class, and the risk that class then runs: both computed from the
-                // stored observation and the two class names, by the one rule this service
-                // projects a resized database's utilization with
-                // ([`rds_projected_metric_value`]) — so this option and the series
-                // `GetRDSDatabaseRecommendationProjectedMetrics` projects for it cannot
-                // disagree.
-                let projected = rds_projected_utilization_metrics(
-                    &detail.utilization_metrics,
-                    detail.current_db_instance_class.as_deref(),
-                    detail.recommended_db_instance_class.as_deref(),
-                );
-                let performance_risk = rds_option_performance_risk(&projected);
-                vec![RDSDBInstanceRecommendationOption {
-                    db_instance_class: detail.recommended_db_instance_class.clone(),
-                    projected_utilization_metrics: (!projected.is_empty()).then_some(projected),
-                    performance_risk,
-                    rank: RDS_FIRST_RANK,
-                    savings_opportunity: Some(rds_savings_opportunity(saved_percentage, saved)),
-                    // This emulator prices a database from the public prices stored with its
-                    // own analysis and records no Reserved Instances or Savings Plans
-                    // commitment against its spend, so the after-discount figures are those
-                    // before discounts — which is exactly what the reported
-                    // [`SAVINGS_ESTIMATION_SOURCE`] says they came from.
-                    savings_opportunity_after_discounts: after_discounts.then(|| {
-                        RDSInstanceSavingsOpportunityAfterDiscounts {
-                            savings_opportunity_percentage: saved_percentage,
-                            estimated_monthly_savings: Some(RDSInstanceEstimatedMonthlySavings {
-                                currency: Some(CURRENCY_USD.to_string()),
-                                value: saved,
-                            }),
-                        }
-                    }),
-                }]
-            });
+        // The INSTANCE side of that condition is [`rds_reports_instance_option`], stated there
+        // so the metrics `GetRDSDatabaseRecommendationProjectedMetrics` projects for an option
+        // are projected for exactly the rows that report one here, under the same requested CPU
+        // vendor architectures.
+        let instance_recommendation_options = rds_reports_instance_option(
+            resource,
+            requested_cpu_vendor_architectures.unwrap_or_default(),
+        )
+        .then(|| {
+            // The utilization the observed workload is projected to reach on the
+            // recommended class, and the risk that class then runs: both computed from the
+            // stored observation and the two class names, by the one rule this service
+            // projects a resized database's utilization with
+            // ([`rds_projected_metric_value`]) — so this option and the series
+            // `GetRDSDatabaseRecommendationProjectedMetrics` projects for it cannot
+            // disagree.
+            let projected = rds_projected_utilization_metrics(
+                &detail.utilization_metrics,
+                detail.current_db_instance_class.as_deref(),
+                detail.recommended_db_instance_class.as_deref(),
+            );
+            let performance_risk = rds_option_performance_risk(&projected);
+            vec![RDSDBInstanceRecommendationOption {
+                db_instance_class: detail.recommended_db_instance_class.clone(),
+                projected_utilization_metrics: (!projected.is_empty()).then_some(projected),
+                performance_risk,
+                rank: RDS_FIRST_RANK,
+                savings_opportunity: Some(rds_savings_opportunity(saved_percentage, saved)),
+                // This emulator prices a database from the public prices stored with its
+                // own analysis and records no Reserved Instances or Savings Plans
+                // commitment against its spend, so the after-discount figures are those
+                // before discounts — which is exactly what the reported
+                // [`SAVINGS_ESTIMATION_SOURCE`] says they came from.
+                savings_opportunity_after_discounts: after_discounts.then(|| {
+                    RDSInstanceSavingsOpportunityAfterDiscounts {
+                        savings_opportunity_percentage: saved_percentage,
+                        estimated_monthly_savings: Some(RDSInstanceEstimatedMonthlySavings {
+                            currency: Some(CURRENCY_USD.to_string()),
+                            value: saved,
+                        }),
+                    }
+                }),
+            }]
+        });
         let storage_recommendation_options = changes(storage_finding).then(|| {
             vec![RDSDBStorageRecommendationOption {
                 storage_configuration: detail.recommended_storage_configuration.clone(),

@@ -1317,3 +1317,264 @@ async fn the_cross_account_refusal_precedes_every_gate_this_reader_applies() {
         );
     }
 }
+
+/// The `CpuVendorArchitecture` values the model declares, which are the only values a request
+/// can carry (`smithy_query query="shape" shape="CpuVendorArchitecture"`): the architecture the
+/// database runs today, and the Graviton one.
+const CURRENT_ARCHITECTURE: &str = "CURRENT";
+/// See [`CURRENT_ARCHITECTURE`].
+const GRAVITON_ARCHITECTURE: &str = "AWS_ARM64";
+
+/// The CPU vendor architecture a DB instance class runs under, read off the published
+/// `db.<family>.<size>` naming: the ATTRIBUTE letters that follow a family's generation number
+/// state the processor, and `g` there is an AWS Graviton one — `db.r6g.xlarge` and
+/// `db.t4g.large` carry it, `db.m5.24xlarge`, `db.r5.12xlarge` and `db.t3.small` do not.
+///
+/// Source: the "DB instance classes" section of the Amazon RDS User Guide, which names the
+/// Graviton generations with that letter. An AWS Graviton processor is the `arm64`
+/// architecture, which is what `AWS_ARM64` names
+/// (`smithy_query query="doc" shape="RecommendationPreferences" member="cpuVendorArchitectures"`).
+fn architecture_of(db_instance_class: &str) -> &'static str {
+    let family = db_instance_class
+        .strip_prefix("db.")
+        .and_then(|rest| rest.split('.').next())
+        .unwrap_or_default();
+    if family
+        .trim_start_matches(|character: char| character.is_ascii_alphabetic())
+        .contains('g')
+    {
+        GRAVITON_ARCHITECTURE
+    } else {
+        CURRENT_ARCHITECTURE
+    }
+}
+
+/// One row of the preference table: the case, the `recommendationPreferences` member the
+/// request carries (`None` leaves the member out entirely), and the architectures that
+/// selection asks for — an empty list asking for none, which admits every option.
+type PreferenceRow = (&'static str, Option<Value>, &'static [&'static str]);
+
+/// Every spelling of a `cpuVendorArchitectures` selection a request can send: the member left
+/// out, the object carrying no architectures, the empty list, each single architecture, and
+/// both of them — ordered either way and repeated, since admission is MEMBERSHIP in the list.
+fn preference_rows() -> Vec<PreferenceRow> {
+    vec![
+        ("no preference member at all", None, &[]),
+        (
+            "the preference object with no architectures",
+            Some(json!({})),
+            &[],
+        ),
+        (
+            "an empty architecture list asks for none",
+            Some(json!({"cpuVendorArchitectures": []})),
+            &[],
+        ),
+        (
+            "the architecture the database runs today",
+            Some(json!({"cpuVendorArchitectures": [CURRENT_ARCHITECTURE]})),
+            &[CURRENT_ARCHITECTURE],
+        ),
+        (
+            "Graviton only",
+            Some(json!({"cpuVendorArchitectures": [GRAVITON_ARCHITECTURE]})),
+            &[GRAVITON_ARCHITECTURE],
+        ),
+        (
+            "Graviton named twice",
+            Some(json!({
+                "cpuVendorArchitectures": [GRAVITON_ARCHITECTURE, GRAVITON_ARCHITECTURE],
+            })),
+            &[GRAVITON_ARCHITECTURE],
+        ),
+        (
+            "both architectures",
+            Some(json!({
+                "cpuVendorArchitectures": [CURRENT_ARCHITECTURE, GRAVITON_ARCHITECTURE],
+            })),
+            &[CURRENT_ARCHITECTURE, GRAVITON_ARCHITECTURE],
+        ),
+        (
+            "both architectures, named the other way round",
+            Some(json!({
+                "cpuVendorArchitectures": [GRAVITON_ARCHITECTURE, CURRENT_ARCHITECTURE],
+            })),
+            &[GRAVITON_ARCHITECTURE, CURRENT_ARCHITECTURE],
+        ),
+    ]
+}
+
+/// The databases of [`corpus`] this preference is read over, each with the DB instance class
+/// the analysis recorded as its recommended option — `None` for a row that carries no instance
+/// option at all, whatever any request asks for.
+const PROJECTED_DATABASES: [(&str, Option<&str>); 7] = [
+    ("orders-writer", Some("db.r6g.xlarge")),
+    ("reports-primary", Some("db.t4g.large")),
+    ("tiny-shard", Some("db.t3.small")),
+    ("wide-shard", Some("db.r5.12xlarge")),
+    ("legacy-metal", Some("db.m5.24xlarge")),
+    // The analysis would not move this one, and it recorded no configuration for it either.
+    ("audit-archive", None),
+    // Its finding is about the storage, so the instance side is optimized: no instance option.
+    ("ledger-primary", None),
+];
+
+/// The request this preference table sends: one database over one window, carrying `preference`
+/// when the row states one.
+fn request_asking(name: &str, preference: Option<&Value>) -> Value {
+    let mut body = request(
+        name,
+        "Maximum",
+        3_600,
+        WINDOW_START,
+        WINDOW_START + 2 * 3_600,
+    );
+    if let Some(preference) = preference {
+        body["recommendationPreferences"] = preference.clone();
+    }
+    body
+}
+
+/// The options a projection reports, as the DB instance class each one names.
+fn projected_classes(response: &Value) -> Vec<String> {
+    response["recommendedOptionProjectedMetrics"]
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .map(|option| {
+                    option["recommendedDBInstanceClass"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `recommendationPreferences.cpuVendorArchitectures` selects WHICH option is projected: "when
+/// you specify `AWS_ARM64` with a … request, Compute Optimizer returns recommendations that
+/// consist of Graviton instance types only", so a request asking for an architecture the
+/// recommended DB instance class does not run under is answered with no projection, and one
+/// asking for none — or for both — is answered with the projection it reports with no
+/// preference at all.
+///
+/// The table spans the databases of the corpus (Graviton and non-Graviton recommended classes,
+/// and rows with no instance option at all) crossed with every spelling of a selection a
+/// request can send ([`preference_rows`]), so what is asserted is the admission rule rather
+/// than one recorded call.
+#[tokio::test]
+async fn a_cpu_vendor_architecture_preference_selects_the_projected_option() {
+    let (router, _engine) = emulator_with_corpus().await;
+    let rows = preference_rows();
+    let mut saw_admitted = false;
+    let mut saw_class_excluded = false;
+
+    for (name, recommended_class) in PROJECTED_DATABASES {
+        // What the database projects with no preference at all: the baseline every selection
+        // either leaves whole or leaves empty.
+        let baseline = projected(&router, name, request_asking(name, None)).await;
+        let baseline_options = baseline["recommendedOptionProjectedMetrics"].clone();
+        assert_eq!(
+            projected_classes(&baseline),
+            recommended_class
+                .map(|class| vec![class.to_string()])
+                .unwrap_or_default(),
+            "case {name:?}: the baseline projects the recorded option, got {baseline}"
+        );
+
+        for (spelling, preference, requested) in &rows {
+            let case = format!("{name} asking for {spelling}");
+            let response = projected(
+                &router,
+                &case,
+                request_asking(name, preference.as_ref()),
+            )
+            .await;
+            // The rule: an option is admitted when the request asks for no architecture at
+            // all, or names the one its class runs under.
+            let admitted = recommended_class.is_some_and(|class| {
+                requested.is_empty() || requested.contains(&architecture_of(class))
+            });
+            if admitted {
+                saw_admitted = true;
+                assert_eq!(
+                    response["recommendedOptionProjectedMetrics"], baseline_options,
+                    "case {case:?}: an admitted option is projected exactly as it is with no \
+                     preference, {baseline_options}, got {response}"
+                );
+            } else {
+                saw_class_excluded |= recommended_class.is_some();
+                assert_eq!(
+                    response["recommendedOptionProjectedMetrics"],
+                    json!([]),
+                    "case {case:?}: the preference admits no option, so there is nothing to \
+                     project, got {response}"
+                );
+            }
+        }
+    }
+
+    assert!(
+        saw_admitted && saw_class_excluded,
+        "the table must cover both a preference that admits a recorded option and one that \
+         excludes a recorded option, saw admitted={saw_admitted} \
+         excluded={saw_class_excluded}"
+    );
+}
+
+/// The projection covers exactly the DB instance recommendation option
+/// `GetRDSDatabaseRecommendations` reports for the same database under the same
+/// `recommendationPreferences`: both readers report the options of ONE analysis, so a client
+/// cannot see a class recommended by one path and absent from the next.
+///
+/// The ORACLE is the recommendation reader, not a list of classes: every database of the
+/// corpus is read both ways under every spelling of a selection.
+#[tokio::test]
+async fn the_projection_covers_the_options_the_recommendation_reader_reports() {
+    let (router, _engine) = emulator_with_corpus().await;
+
+    for (name, _) in PROJECTED_DATABASES {
+        for (spelling, preference, _) in preference_rows() {
+            let case = format!("{name} asking for {spelling}");
+            let mut read = json!({"resourceArns": [db_arn(ACCOUNT, name)]});
+            if let Some(preference) = &preference {
+                read["recommendationPreferences"] = preference.clone();
+            }
+            let (status, body) = call(&router, "GetRDSDatabaseRecommendations", read.clone()).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200 from {read}, got {status}: {body}"
+            );
+            let reported: Vec<String> = body["rdsDBRecommendations"][0]
+                ["instanceRecommendationOptions"]
+                .as_array()
+                .map(|options| {
+                    options
+                        .iter()
+                        .map(|option| {
+                            option["dbInstanceClass"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let response = projected(
+                &router,
+                &case,
+                request_asking(name, preference.as_ref()),
+            )
+            .await;
+            assert_eq!(
+                projected_classes(&response),
+                reported,
+                "case {case:?}: expected the projection to cover the options the reader \
+                 reports, {reported:?}, got {response}"
+            );
+        }
+    }
+}

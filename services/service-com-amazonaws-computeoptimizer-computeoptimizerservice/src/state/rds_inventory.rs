@@ -528,6 +528,29 @@ pub fn rds_recommended_class(engine: &str, current: &str, required_vcpus: f64) -
         .unwrap_or_else(|| current.to_string())
 }
 
+/// The `CpuVendorArchitecture` a DB instance of `db_instance_class` runs under:
+/// [`CPU_ARCHITECTURE_AWS_ARM64`] for a Graviton class, [`CPU_ARCHITECTURE_CURRENT`] for every
+/// other — the architecture a database of that class runs today.
+///
+/// The published DB instance class naming states the processor in the ATTRIBUTE letters that
+/// follow a family's generation number, where `g` is an AWS Graviton processor: that is what
+/// `db.r6g.large`, `db.m6gd.2xlarge` and `db.t4g.medium` carry and what `db.m5.large` and
+/// `db.x2iedn.xlarge` do not — the same reading the Amazon RDS front door takes the `d` local-
+/// NVMe letter off the same names with. An AWS Graviton processor is the `arm64` architecture,
+/// so a Graviton class is the one an `AWS_ARM64` request admits, exactly as a Graviton Amazon
+/// EC2 instance type is.
+pub fn rds_class_architecture(db_instance_class: &str) -> &'static str {
+    let family = rds_class_family(db_instance_class).unwrap_or_default();
+    // The family is the purpose letters, the generation number, then the attribute letters;
+    // only the last of the three states the processor.
+    let attributes = family.trim_start_matches(|character: char| character.is_ascii_alphabetic());
+    if attributes.contains('g') {
+        CPU_ARCHITECTURE_AWS_ARM64
+    } else {
+        CPU_ARCHITECTURE_CURRENT
+    }
+}
+
 /// The FAMILY part of a DB instance class — the `m5` of `db.m5.large` — or `None` for a value
 /// that is not a family-and-size class (`db.serverless`, the serverless capacity class).
 fn rds_class_family(db_instance_class: &str) -> Option<&str> {
