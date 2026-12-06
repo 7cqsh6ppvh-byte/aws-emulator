@@ -150,6 +150,19 @@ fn misconfigured(message: impl Into<String>) -> CreateNotificationRuleError {
     .into()
 }
 
+/// HTTP 400 `LimitExceededException`, the modelled shape — "One of the CodeStar
+/// Notifications limits has been exceeded" — stating a bound this service keeps.
+///
+/// `message` is always the crate's ONE text for the bound that was met, as `crate::state`
+/// declares it beside the bound itself, so no path renders a bound-refusal sentence of
+/// its own that could drift from the one every other path states.
+fn over_limit(message: String) -> CreateNotificationRuleError {
+    CreateNotificationRuleErrorModeled::LimitExceededException(LimitExceededException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The modelled error a refused tag map is answered with: the class comes from the
 /// condition the map broke, as [`crate::state::tag_keys_refusal`] names it, so this path
 /// answers each condition with the same error code as every other path that takes tag
@@ -157,13 +170,9 @@ fn misconfigured(message: impl Into<String>) -> CreateNotificationRuleError {
 fn refused_tags(refusal: crate::state::TagKeysRefusal) -> CreateNotificationRuleError {
     match refusal {
         // "Limits apply to accounts, notification rules, notifications, resources, and
-        // targets" — the per-rule tag bound is one of them.
-        crate::state::TagKeysRefusal::OverLimit(message) => {
-            CreateNotificationRuleErrorModeled::LimitExceededException(LimitExceededException {
-                message: Some(message),
-            })
-            .into()
-        }
+        // targets" — the per-rule tag bound is one of them, and the text it carries is
+        // [`crate::state::over_tag_limit`], the one text for that bound.
+        crate::state::TagKeysRefusal::OverLimit(message) => over_limit(message),
         crate::state::TagKeysRefusal::ReservedKey(message) => invalid(message),
     }
 }
@@ -322,34 +331,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot grow it without limit; the model declares `LimitExceededException` for
         // exactly this ("Limits apply to accounts, notification rules, ...").
         if store.rule_count_in_region(&region) >= st::MAX_RULES_PER_REGION {
-            return Err(
-                CreateNotificationRuleErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} notification rules in {region}",
-                            st::MAX_RULES_PER_REGION
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(over_limit(st::over_region_rule_limit(&region)));
         }
 
         // And a bound that is keyed on nothing the request chooses: the region a rule
         // lands in comes from the caller's own credential scope, so the per-region cap
         // above cannot bound the store by itself.
         if store.rule_count() >= st::MAX_RULES_TOTAL {
-            return Err(
-                CreateNotificationRuleErrorModeled::LimitExceededException(
-                    LimitExceededException {
-                        message: Some(format!(
-                            "This account already holds the maximum of {} notification rules",
-                            st::MAX_RULES_TOTAL
-                        )),
-                    },
-                )
-                .into(),
-            );
+            return Err(over_limit(st::over_total_rule_limit()));
         }
 
         let sequence = store.take_sequence();

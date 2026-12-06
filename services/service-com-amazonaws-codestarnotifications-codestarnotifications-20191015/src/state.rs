@@ -161,6 +161,24 @@ pub const MAX_RULES_PER_REGION: usize = 1_000;
 /// it so an ordinary multi-region caller never meets it first.
 pub const MAX_RULES_TOTAL: usize = 4 * MAX_RULES_PER_REGION;
 
+/// How this service states that the account already holds as many notification rules as
+/// one region keeps ([`MAX_RULES_PER_REGION`]): ONE text for the class, beside the bound
+/// it states, so every path refusing that bound words it the same way. It interpolates
+/// the bound and the region the request was signed for, and nothing else of the request.
+pub fn over_region_rule_limit(region: &str) -> String {
+    format!(
+        "This account already holds the maximum of {MAX_RULES_PER_REGION} notification \
+         rules in {region}"
+    )
+}
+
+/// How this service states that the store already holds as many notification rules as it
+/// keeps across every region at once ([`MAX_RULES_TOTAL`]): ONE text for the class, beside
+/// the bound it states. It interpolates the bound itself and nothing of the request.
+pub fn over_total_rule_limit() -> String {
+    format!("This account already holds the maximum of {MAX_RULES_TOTAL} notification rules")
+}
+
 /// The most idempotency tokens the ledger remembers at once. Also CHOSEN, for the same
 /// reason: a caller must not be able to grow the ledger without limit.
 pub const MAX_IDEMPOTENCY_TOKENS: usize = 10_000;
