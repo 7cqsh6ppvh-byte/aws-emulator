@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartReplicationTaskAssessmentRun
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartReplicationTaskAssessmentRun`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartReplicationTaskAssessmentRun::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the result location against Amazon S3, the result encryption key
+//! against KMS and the service access role against IAM, then mints a premigration
+//! assessment run for the replication task the request names and persists it in
+//! [`crate::state`], so `DescribeReplicationTaskAssessmentRuns` reads the same record. The
+//! notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -205,18 +201,283 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartReplicationTaskAssessmentRun` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartReplicationTaskAssessmentRunErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartReplicationTaskAssessmentRun"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A `ReplicationTaskArn` that is not written as an ARN of this service names
+        // nothing to assess, so it is refused as the parameter it is before anything is
+        // resolved — the same reading every operation addressed by one makes.
+        crate::state::check_arn_member(
+            crate::state::REPLICATION_TASK_ARN_MEMBER,
+            &input.replication_task_arn,
+        )?;
+
+        // "You can't set a value for Exclude if you also set a value for IncludeOnly"
+        // (`Exclude` doc), and the other way round (`IncludeOnly` doc).
+        let include_only = input.include_only.unwrap_or_default();
+        let excluded = input.exclude.unwrap_or_default();
+        if !include_only.is_empty() && !excluded.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                "IncludeOnly and Exclude must not both be specified",
+            ));
+        }
+
+        // "You can specify one of the options following: SSE_S3 ... SSE_KMS"
+        // (`ResultEncryptionMode` doc), which the model's plain `String` does not express.
+        if let Some(mode) = &input.result_encryption_mode {
+            if !crate::state::RESULT_ENCRYPTION_MODES.contains(&mode.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    format!(
+                        "Invalid value {mode} for ResultEncryptionMode, which must be one of {}",
+                        crate::state::RESULT_ENCRYPTION_MODES.join(", ")
+                    ),
+                ));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let encrypts_with_kms = input
+            .result_encryption_mode
+            .as_deref()
+            .is_some_and(|mode| mode == crate::state::RESULT_ENCRYPTION_SSE_KMS);
+        // The key the results would be written under, which is a key only where the
+        // request asked for KMS encryption: "ARN of a custom KMS encryption key that you
+        // specify when you set ResultEncryptionMode to SSE_KMS" (`ResultKmsKeyArn` doc).
+        let encryption_key = encrypts_with_kms
+            .then(|| input.result_kms_key_arn.clone())
+            .flatten();
+
+        // The run has to be able to STORE its results where the request points it, so the
+        // result location is resolved — against Amazon S3, which holds the bucket, and
+        // against KMS, which holds the key the results would be encrypted under — before
+        // anything else about the request is judged. A location that cannot take the
+        // write is refused with the modelled `S3AccessDeniedFault` and nothing is
+        // persisted: the write of the results is what fails, whichever half of the
+        // location the owning service answered for. An emulator with no Amazon S3 or no
+        // KMS to ask, and an answer that could not be read, ground no refusal: each
+        // reading is silent unless the owning service ANSWERED.
+        if ::service_common::s3_client::bucket_is_absent(
+            ctx,
+            &region,
+            &input.result_location_bucket,
+        )
+        .await
+        {
+            return Err(result_location_denied(
+                &input.service_access_role_arn,
+                &input.result_location_bucket,
+            ));
+        }
+        if let Some(key_arn) = &encryption_key {
+            if ::service_common::kms_key::key_is_absent(ctx, &region, key_arn).await {
+                return Err(result_location_denied(
+                    &input.service_access_role_arn,
+                    &input.result_location_bucket,
+                ));
+            }
+        }
+
+        let result_kms_key_arn = match (input.result_kms_key_arn.clone(), encrypts_with_kms) {
+            (Some(key_arn), true) => Some(key_arn),
+            // "This encryption can use either a custom KMS encryption key that you specify
+            // or the default KMS encryption key that DMS provides"
+            // (`ResultEncryptionMode` doc), so SSE_KMS without a key resolves to the
+            // account's default key for the Region rather than being refused.
+            (None, true) => Some(crate::state::default_kms_key_arn(&region)),
+            // Nothing is encrypted with a key of this request's choosing: "if you don't
+            // specify this request parameter, DMS stores the assessment run results
+            // without encryption" (`ResultEncryptionMode` doc).
+            (key_arn, false) => key_arn,
+        };
+
+        // The run acts AS the service access role the request names — "the role must allow
+        // the iam:PassRole action" (`ServiceAccessRoleArn` doc) — so the role is resolved
+        // against the account's IAM records before the run is persisted, the same reading
+        // every DMS member that names a role DMS acts as goes through.
+        if ::service_common::iam_role::role_is_unassumable(
+            ctx,
+            &region,
+            &input.service_access_role_arn,
+            crate::state::DMS_SERVICE_PRINCIPAL,
+        )
+        .await
+        {
+            return Err(
+                StartReplicationTaskAssessmentRunErrorModeled::AccessDeniedFault(
+                    AccessDeniedFault {
+                        message: Some(crate::state::role_not_configured_message(
+                            &input.service_access_role_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        // The task's own run is owed whatever the clock has made due before its status is
+        // read, so a task whose full load has finished reads `stopped` here — a status an
+        // assessment run can be started for.
+        crate::state::advance_task_runs(&*self.engine, ctx.callback(), now).await;
+        let mut store = state.lock();
+        store.settle(now);
+
+        let Some(task) = store.replication_tasks.get(&input.replication_task_arn) else {
+            return Err(not_found(
+                crate::state::replication_task_not_found_message(&input.replication_task_arn),
+            ));
+        };
+        // The assessment happens BESIDE the migration: a task that is on a run, or one
+        // that has not finished being created, cannot be assessed.
+        if !crate::state::ASSESSABLE_TASK_STATUSES.contains(&task.status.as_str()) {
+            return Err(invalid_state(format!(
+                "replication task {} is {} and must be one of {} for a premigration \
+                 assessment run",
+                task.arn,
+                task.status,
+                crate::state::ASSESSABLE_TASK_STATUSES.join(", ")
+            )));
+        }
+
+        // "Unique name to identify the assessment run" (`AssessmentRunName` doc): a second
+        // run of the same name for the same task is a resource that already exists.
+        if let Some(existing) =
+            store.assessment_run_named(&input.replication_task_arn, &input.assessment_run_name)
+        {
+            let existing_arn = existing.arn.clone();
+            return Err(
+                StartReplicationTaskAssessmentRunErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::assessment_run_name_in_use_message(
+                            &input.assessment_run_name,
+                            &input.replication_task_arn,
+                        )),
+                        resource_arn: Some(existing_arn),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The emulator keeps every run in memory for the life of the process and this is
+        // the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.assessment_runs.len() >= crate::state::MAX_ASSESSMENT_RUNS {
+            return Err(invalid_state(format!(
+                "this emulator already holds the maximum of {} premigration assessment runs",
+                crate::state::MAX_ASSESSMENT_RUNS
+            )));
+        }
+
+        let resource_id = store.mint_resource_id(crate::state::ASSESSMENT_RUN_RESOURCE_TYPE);
+        let arn = crate::state::dms_arn(
+            &region,
+            crate::state::ASSESSMENT_RUN_RESOURCE_TYPE,
+            &resource_id,
+        );
+        // The individual assessments the run performs are the ones the request SELECTS BY
+        // NAME. `Exclude`, and a request that names neither list, select the DEFAULT list
+        // of individual assessments DMS supports for the task — the list
+        // `DescribeApplicableIndividualAssessments` publishes, which this emulator does
+        // not hold while that operation is still a scaffold — so such a run performs none
+        // it can name rather than a count nothing stands behind.
+        let individual_assessments: Vec<crate::state::IndividualAssessmentRecord> = include_only
+            .iter()
+            .map(|name| {
+                let assessment_id =
+                    store.mint_resource_id(crate::state::INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE);
+                crate::state::IndividualAssessmentRecord {
+                    arn: crate::state::dms_arn(
+                        &region,
+                        crate::state::INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE,
+                        &assessment_id,
+                    ),
+                    name: name.clone(),
+                    status: crate::state::INDIVIDUAL_ASSESSMENT_PENDING.to_string(),
+                }
+            })
+            .collect();
+
+        let sequence = store.next_sequence();
+        let record = crate::state::AssessmentRunRecord {
+            arn: arn.clone(),
+            replication_task_arn: input.replication_task_arn,
+            assessment_run_name: input.assessment_run_name,
+            status: crate::state::ASSESSMENT_RUN_STARTING.to_string(),
+            creation_date: now,
+            service_access_role_arn: input.service_access_role_arn,
+            result_location_bucket: input.result_location_bucket,
+            result_location_folder: input.result_location_folder,
+            result_encryption_mode: input.result_encryption_mode,
+            result_kms_key_arn,
+            individual_assessments,
+            excluded,
+            // No individual assessment has failed, so there is no last failure to report.
+            last_failure_message: None,
+            tags: crate::state::tags_for(&arn, input.tags),
+            // `starting` is not terminal: the run is owed the status it completes in, so a
+            // caller that reads it straight back still sees it starting.
+            pending: Some(crate::state::Pending::after(
+                now,
+                crate::state::Owed::ToStatus(crate::state::ASSESSMENT_RUN_WARNING),
+            )),
+            sequence,
+        };
+
+        // A run just started is the newest of its task.
+        let replication_task_assessment_run = record.to_shape(true);
+        store.assessment_runs.insert(arn, record);
+
+        Ok(StartReplicationTaskAssessmentRunOutput {
+            replication_task_assessment_run: Some(replication_task_assessment_run),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the state
+/// error the operation does model rather than a 501, which would claim the operation
+/// is unimplemented.
+fn store_unavailable() -> StartReplicationTaskAssessmentRunError {
+    invalid_state("the dms emulator is mounted on an engine that holds no state for it".to_string())
+}
+
+/// The error this operation models for a result location the run's results cannot be
+/// written to — the bucket Amazon S3 does not hold, and the encryption key KMS does not
+/// hold, which are the same failure to a caller: the write of the results is refused.
+///
+/// What the RECORDED refusal establishes: an assessment run whose `ResultKmsKeyArn` names
+/// a key the account does not hold is answered `S3AccessDeniedFault`, not one of the KMS
+/// faults the operation also models — the key is what the write into the result location
+/// needs, so it is that write that is denied. The KMS faults stay for a key the account
+/// DOES hold and cannot use.
+fn result_location_denied(
+    role_arn: &str,
+    bucket: &str,
+) -> StartReplicationTaskAssessmentRunError {
+    StartReplicationTaskAssessmentRunErrorModeled::S3AccessDeniedFault(S3AccessDeniedFault {
+        message: Some(crate::state::result_location_inaccessible_message(
+            role_arn, bucket,
+        )),
+    })
+    .into()
+}
+
+/// The error this operation models for an ARN that names nothing.
+fn not_found(message: String) -> StartReplicationTaskAssessmentRunError {
+    StartReplicationTaskAssessmentRunErrorModeled::ResourceNotFoundFault(ResourceNotFoundFault {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The error this operation models for a resource that cannot be used for a migration
+/// in the state it is in.
+fn invalid_state(message: String) -> StartReplicationTaskAssessmentRunError {
+    StartReplicationTaskAssessmentRunErrorModeled::InvalidResourceStateFault(
+        InvalidResourceStateFault {
+            message: Some(message),
+        },
+    )
+    .into()
 }

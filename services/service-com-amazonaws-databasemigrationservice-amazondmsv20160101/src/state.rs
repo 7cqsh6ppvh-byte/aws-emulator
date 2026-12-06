@@ -23,6 +23,12 @@ pub mod arn_members;
 /// with.
 pub mod filters;
 
+/// The premigration assessment RUNS of a replication task: the record
+/// `StartReplicationTaskAssessmentRun` persists, the individual assessments it selects,
+/// and the one projection every operation that answers with a
+/// `ReplicationTaskAssessmentRun` goes through.
+pub mod assessment_runs;
+
 /// The data providers the account holds: the data store a schema-conversion workload reads
 /// or writes, which `CreateDataProvider` persists and `DescribeDataProviders` reports.
 pub mod data_providers;
@@ -58,6 +64,13 @@ pub mod task_settings;
 pub use arn_members::{
     check_arn_member, invalid_arn_value_message, replication_task_not_found_message, ARN_VENDOR,
     REPLICATION_TASK_ARN_MEMBER,
+};
+pub use assessment_runs::{
+    assessment_run_name_in_use_message, result_location_inaccessible_message, AssessmentRunRecord,
+    IndividualAssessmentRecord, ASSESSABLE_TASK_STATUSES, ASSESSMENT_RUN_RESOURCE_TYPE,
+    ASSESSMENT_RUN_STARTING, ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING,
+    INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE, INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS,
+    RESULT_ENCRYPTION_MODES, RESULT_ENCRYPTION_SSE_KMS,
 };
 pub use data_providers::{
     data_provider_engine_refusal, data_provider_identifier_in_use_message,
@@ -1191,6 +1204,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     pub replication_configs: BTreeMap<String, ReplicationConfigRecord>,
     /// `ReplicationConfigIdentifier` -> ARN, so a duplicate create is refused.
     pub config_arn_by_identifier: BTreeMap<String, String>,
+    /// Every premigration assessment run this emulator holds, keyed by ARN.
+    /// `StartReplicationTaskAssessmentRun` is the operation that persists one and
+    /// `DescribeReplicationTaskAssessmentRuns` the one that reports them, so every
+    /// operation that resolves an assessment-run ARN reads the one place runs are held.
+    pub assessment_runs: BTreeMap<String, AssessmentRunRecord>,
     /// Bumped once per created resource, so a describe can scan in creation order.
     pub next_sequence: u64,
     /// Bumped once per minted resource id, so two ids minted in the same instant
@@ -1310,6 +1328,11 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
             // it arrives at on its own.
             task.settle_run(now);
         }
+
+        // A premigration assessment run answered in its `starting` status is owed the
+        // status it completes in, and completing it completes the individual assessments
+        // it selected.
+        self.settle_assessment_runs(now);
     }
 
     /// The next creation sequence number.

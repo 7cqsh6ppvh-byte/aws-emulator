@@ -62,6 +62,12 @@ aws-sdk-iam = { version = "1", default-features = false }
 # crate outside its tests.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The owners of the result location a premigration assessment run stores its results in:
+# Amazon S3 holds the bucket and KMS the key the results are encrypted under, so the
+# resolution `StartReplicationTaskAssessmentRun` makes can only be driven end to end with
+# them on the same engine.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true
