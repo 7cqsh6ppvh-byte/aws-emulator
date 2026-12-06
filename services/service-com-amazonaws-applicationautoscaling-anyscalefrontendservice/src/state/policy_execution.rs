@@ -18,9 +18,11 @@
 //!   scale based on the size of the alarm breach"
 //!   (`StepScalingPolicyConfiguration$StepAdjustments`), interpreted by its `AdjustmentType`;
 //! * `TargetTrackingScaling` states a target value for a metric, so the capacity it asks for
-//!   is the answer of a control loop over the value its own alarm graded
-//!   ([`super::target_tracking_capacity`]) — which is why only the pair that policy minted on
-//!   the metric it tracks executes it.
+//!   is the answer of a control loop over that metric as measured for the invocation being
+//!   performed ([`TrackedRead`], [`super::target_tracking_capacity`]) — which is why only
+//!   the pair that policy minted on the metric it tracks executes it, and why a load that goes
+//!   on breaching goes on being answered until the metric reaches the target or a registered
+//!   bound stops it.
 //!
 //! A `PredictiveScaling` policy is driven by a forecast rather than by an alarm, so no breach
 //! executes one.
@@ -247,14 +249,14 @@ struct Breach {
     /// the instant the alarms of one scalable target are read as having been triggered TOGETHER
     /// at ([`arbitration_windows`]).
     invoked_secs: f64,
-    /// The instant the MEASUREMENT this invocation is decided over was graded, in epoch
-    /// seconds: the alarm's last state change, which is the evaluation its decision record
-    /// explains.
+    /// The instant the measurement the alarm's own RECORD names was graded, in epoch seconds:
+    /// the alarm's last state change, which is the evaluation that decision record explains.
     ///
-    /// Not the same instant as the invocation above, and not interchangeable with it: an
-    /// invocation raised while the alarm stands in `ALARM` is decided over the datapoints the
-    /// record still names, so what the measurement describes is the capacity the resource was
-    /// serving the load with THEN ([`measured_capacity`]).
+    /// Not the same instant as the invocation above, and not interchangeable with it: the record
+    /// names the datapoints of that one evaluation, so what it describes is the capacity the
+    /// resource was serving the load with THEN ([`measured_capacity`]). It answers for the
+    /// measurement only where no window of the series stands behind the invocation
+    /// ([`Self::measured_at_secs`]).
     measured_secs: f64,
     /// The alarm's own `Threshold`, which the difference below is measured from.
     threshold: f64,
@@ -266,11 +268,16 @@ struct Breach {
     above: bool,
     /// The LARGEST value among the datapoints the evaluation graded, where it graded any.
     peak: Option<f64>,
+    /// The tracked metric as it stands FOR THIS INVOCATION, for a breach of a target-tracking
+    /// policy's own tracked alarm ([`TrackedRead::fold`]), and `None` for every other breach and
+    /// for an alarm whose series this store holds no window of.
+    reading: Option<TrackedReading>,
 }
 
 impl Breach {
-    /// The metric value a target-tracking control loop computes a capacity from: the largest
-    /// value the alarm's evaluation graded.
+    /// The metric value a target-tracking control loop computes a capacity from: the metric as
+    /// measured for THIS invocation ([`TrackedRead`]), and the largest value the alarm's
+    /// evaluation graded where no window of the series stands behind it.
     ///
     /// The alarm fired because every datapoint in its evaluation range breached, so the whole
     /// of that range is the load the policy is answering — and the capacity that keeps the
@@ -289,9 +296,171 @@ impl Breach {
     /// answers the threshold itself — the metric is read as sitting exactly at the value the
     /// alarm compares against, which is the only thing such a state says.
     fn measured(&self) -> f64 {
-        self.peak.unwrap_or(self.threshold + self.difference)
+        self.reading.map_or_else(
+            || self.peak.unwrap_or(self.threshold + self.difference),
+            |reading| reading.value,
+        )
+    }
+
+    /// The instant the measurement [`Self::measured`] answers was taken at, which is the
+    /// instant the capacity it describes is read at ([`measured_capacity`]).
+    ///
+    /// The window the reading was folded out of for a measurement read from the series — the
+    /// time stamp a datapoint of that window carries — and the alarm's own state change for one
+    /// read from the record of that change.
+    fn measured_at_secs(&self) -> f64 {
+        self.reading
+            .map_or(self.measured_secs, |reading| reading.at_secs)
     }
 }
+
+/// The tracked metric as it was measured for ONE invocation of a target-tracking policy: the
+/// value, and the instant the window it was folded out of begins at.
+#[derive(Debug, Clone, Copy)]
+struct TrackedReading {
+    /// The value the control loop computes a capacity from.
+    value: f64,
+    /// The instant the window that value was folded out of begins at — the time stamp a
+    /// datapoint of that window carries, and so the instant the measurement was taken at
+    /// ([`measured_capacity`]).
+    at_secs: f64,
+}
+
+/// The series `alarm` watches as its own evaluation grades it at `at_secs`: the LARGEST of the
+/// values of the windows that evaluation covers, beside the window that value came from.
+///
+/// A target-tracking policy states a target for a METRIC — "Application Auto Scaling […] scales
+/// the capacity to keep the metric at, or close to, the specified target value" — so the capacity
+/// ONE invocation asks for is computed from the metric as measured for THAT invocation. What the
+/// alarm contributes is that the metric is past the target and which direction that is: its
+/// "explanation for the alarm state, in JSON format" (`MetricAlarm$StateReasonData`) is the record
+/// of the evaluation that PUT it in the state it reports, so an alarm standing in `ALARM` goes on
+/// naming the datapoints of its last state CHANGE — and a loop deciding every invocation over that
+/// one record goes on asking for the capacity it has already provided, however far the load has
+/// moved since. Reading the series is what makes each invocation a fresh decision about the load,
+/// and so what keeps a load that does not let up being answered until the metric reaches the
+/// target or a registered bound stops it.
+///
+/// The read is SPLIT from the fold that answers it ([`Self::fold`]) so that a pass folds a series
+/// only for the breaches it may actually perform: what to read is read off the alarm, and the
+/// folding happens once the pass's budget has chosen its breaches
+/// ([`unexecuted_breaches`]).
+#[derive(Debug, Clone)]
+struct TrackedRead {
+    /// The series to fold, as the metric store keys it.
+    key: ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::MetricKey,
+    /// The statistic each window is folded by, however the alarm spelled it.
+    statistic: String,
+    /// The unit the alarm selects datapoints by, where it selects one.
+    unit: Option<String>,
+    /// How wide one window is, in seconds.
+    period: i32,
+    /// How many windows back from the newest CLOSED one the range covers, within
+    /// [`MAX_GRADED_WINDOWS`].
+    periods: i32,
+    /// The instant the invocation this read decides was raised at, which the range ends at.
+    at_secs: f64,
+}
+
+impl TrackedRead {
+    /// What deciding one invocation of `alarm` needs read, or `None` for an alarm this store can
+    /// read no single series of — one whose configuration is a query array rather than one metric,
+    /// and one naming no statistic to fold its windows by.
+    ///
+    /// The number of windows is held at [`MAX_GRADED_WINDOWS`], so what one fold answers is
+    /// bounded by this emulator whatever an alarm's own `EvaluationPeriods` says.
+    fn of(
+        alarm: &::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::ops::types::MetricAlarm,
+        at_secs: f64,
+    ) -> Option<Self> {
+        use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
+
+        if !at_secs.is_finite() {
+            return None;
+        }
+        Some(Self {
+            key: cloudwatch::state::MetricKey {
+                namespace: alarm.namespace.clone()?,
+                metric_name: alarm.metric_name.clone()?,
+                dimensions: cloudwatch::state::dimension_set(alarm.dimensions.as_deref()),
+            },
+            // One of the basic five (`MetricAlarm$Statistic`) or the percentile
+            // `MetricAlarm$ExtendedStatistic` names.
+            statistic: alarm
+                .statistic
+                .clone()
+                .or_else(|| alarm.extended_statistic.clone())?,
+            unit: alarm.unit.clone(),
+            period: alarm.period.filter(|period| *period >= 1)?,
+            periods: alarm
+                .evaluation_periods
+                .filter(|periods| *periods >= 1)?
+                .min(MAX_GRADED_WINDOWS),
+            at_secs,
+        })
+    }
+
+    /// Fold that series out of `store` and answer the reading the invocation is decided over.
+    ///
+    /// The fold is CloudWatch's own, over the windows the alarm's evaluation grades: its
+    /// `EvaluationPeriods` periods back from the newest period that has CLOSED, since the period
+    /// the clock is in is still being published into and decides nothing yet. Those are the
+    /// windows whose values the decision record lists, laid on the grid an alarm reads its series
+    /// over — for a period no wider than the minute a regular-resolution series is aggregated
+    /// into, the multiples of the period itself.
+    ///
+    /// `None` where the graded range holds no datapoint at all, which is the alarm whose state was
+    /// FORCED rather than evaluated: nothing was measured for it ([`Breach::measured`] then
+    /// answers the threshold).
+    fn fold(
+        &self,
+        store: &::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::ComAmazonawsCloudwatchGraniteserviceversion20100801State,
+    ) -> Option<TrackedReading> {
+        use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
+
+        let period_secs = f64::from(self.period);
+        // The end of the range the evaluation grades: the start of the granule the clock is in,
+        // which is where the newest CLOSED period of the alarm's grid ends. The granule is the
+        // period itself where that is no wider than the minute a regular-resolution datapoint is
+        // aggregated into, and that minute where the period is wider.
+        let granularity = period_secs.clamp(1.0, REGULAR_RESOLUTION_SECS);
+        let end = (self.at_secs / granularity).floor() * granularity;
+        let start = end - period_secs * f64::from(self.periods);
+        let windows = cloudwatch::state::metric_query::folded_series(
+            store,
+            &self.key,
+            &self.statistic,
+            self.unit.as_deref(),
+            self.period,
+            start,
+            end,
+            self.at_secs,
+        );
+        windows
+            .into_iter()
+            .filter(|(at, value)| at.is_finite() && value.is_finite())
+            // The largest value of the range, and of two windows holding it the NEWER: the
+            // reading is the one measured most recently at the load the whole range asks a
+            // capacity for.
+            .reduce(|peak, window| if window.1 >= peak.1 { window } else { peak })
+            .map(|(at_secs, value)| TrackedReading { value, at_secs })
+    }
+}
+
+/// The granularity a REGULAR-resolution series is aggregated at, in seconds: "Setting this to 60
+/// specifies this metric as regular resolution, which CloudWatch stores at 1-minute resolution."
+/// (`MetricDatum$StorageResolution`) — the newest instant such a series has a value at, and so
+/// the granule the end of an alarm's graded range sits on the start of ([`TrackedRead::fold`]).
+const REGULAR_RESOLUTION_SECS: f64 = 60.0;
+
+/// How many period windows ONE reading is folded out of at most.
+///
+/// This emulator's own bound and not a limit AWS publishes: `EvaluationPeriods` is a number a
+/// stored alarm carries, so the range it names is a length this pass would otherwise let a caller
+/// choose. A day of one-minute periods is wider than any range an alarm of a target-tracking
+/// policy grades (its own are two, three and fifteen periods), so holding the range here changes
+/// no reading such a policy is decided over.
+const MAX_GRADED_WINDOWS: i32 = 1_440;
 
 /// The configuration ONE firing policy computes its capacity from, by policy type.
 #[derive(Debug, Clone)]
@@ -904,78 +1073,117 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
         .iter()
         .map(|policy| (policy.policy_arn.as_str(), policy))
         .collect();
-    let store = store.lock();
-    let mut fired: Vec<(FiringPolicy, Breach)> = Vec::new();
-    for stored in store.alarms.values() {
-        let alarm = &stored.alarm;
-        if alarm.state_value.as_deref() != Some(cloudwatch::state::ALARM_STATE_ALARM) {
-            continue;
-        }
-        if alarm.actions_enabled == Some(false) {
-            continue;
-        }
-        let Some(alarm_name) = alarm.alarm_name.clone() else {
-            continue;
-        };
-        // The instant the alarm last CHANGED state, which for an alarm standing in `ALARM` is
-        // when this breach began: the evaluation its decision record explains, and so the
-        // instant the measurement that record names was graded at.
-        let measured_secs = alarm
-            .state_transitioned_timestamp
-            .as_ref()
-            .or(alarm.state_updated_timestamp.as_ref())
-            .map_or(0.0, ::aws_smithy_types::DateTime::as_secs_f64);
-        // And the instant it last INVOKED the actions this state names, which is this
-        // invocation: the move itself, or a later evaluation that re-asserted `ALARM` over a
-        // measurement the alarm had not decided on yet. Never earlier than the move, whose
-        // actions were invoked by it.
-        let invoked_secs = stored
-            .action_invocation
-            .map_or(measured_secs, |invocation| {
-                invocation.invoked_at_secs.max(measured_secs)
-            });
-        let Some(graded) = breach_of(alarm) else {
-            continue;
-        };
-        for action in alarm.alarm_actions.iter().flatten() {
-            // An action names its policy by ARN, whether or not it carries the suffix that
-            // says the policy minted the alarm (`super::policy_alarm_action`).
-            let Some(policy) = wired.get(super::policy_arn_in_action(action)) else {
-                continue;
-            };
-            // The invocation this policy was last executed for; a newer one is a breach it
-            // owes, and the same one is a breach it has already performed.
-            if policy
-                .executed
-                .get(&alarm_name)
-                .is_some_and(|executed| *executed >= invoked_secs)
-            {
+    // STEP 1, over the alarm store: which invocations are owed, and for a target-tracking one
+    // WHICH read its decision needs. Nothing is folded here — the number of alarms wired to the
+    // policies of a region is the caller's, so a pass that read a series per candidate would do
+    // work no bound of this pass covers ([`MAX_EXECUTIONS_PER_PASS`] bounds what it PERFORMS).
+    let mut fired: Vec<(FiringPolicy, Breach, Option<TrackedRead>)> = Vec::new();
+    {
+        let store = store.lock();
+        for stored in store.alarms.values() {
+            let alarm = &stored.alarm;
+            if alarm.state_value.as_deref() != Some(cloudwatch::state::ALARM_STATE_ALARM) {
                 continue;
             }
-            fired.push((
-                (*policy).clone(),
-                Breach {
-                    alarm_name: alarm_name.clone(),
-                    invoked_secs,
-                    measured_secs,
-                    threshold: graded.threshold,
-                    difference: graded.difference,
-                    above: graded.above,
-                    peak: graded.peak,
-                },
-            ));
+            if alarm.actions_enabled == Some(false) {
+                continue;
+            }
+            let Some(alarm_name) = alarm.alarm_name.clone() else {
+                continue;
+            };
+            // The instant the alarm last CHANGED state, which for an alarm standing in `ALARM` is
+            // when this breach began: the evaluation its decision record explains, and so the
+            // instant the measurement that record names was graded at.
+            let measured_secs = alarm
+                .state_transitioned_timestamp
+                .as_ref()
+                .or(alarm.state_updated_timestamp.as_ref())
+                .map_or(0.0, ::aws_smithy_types::DateTime::as_secs_f64);
+            // And the instant it last INVOKED the actions this state names, which is this
+            // invocation: the move itself, or a later evaluation that re-asserted `ALARM` over a
+            // measurement the alarm had not decided on yet. Never earlier than the move, whose
+            // actions were invoked by it.
+            let invoked_secs = stored
+                .action_invocation
+                .map_or(measured_secs, |invocation| {
+                    invocation.invoked_at_secs.max(measured_secs)
+                });
+            let Some(graded) = breach_of(alarm) else {
+                continue;
+            };
+            for action in alarm.alarm_actions.iter().flatten() {
+                // An action names its policy by ARN, whether or not it carries the suffix that
+                // says the policy minted the alarm (`super::policy_alarm_action`).
+                let Some(policy) = wired.get(super::policy_arn_in_action(action)) else {
+                    continue;
+                };
+                // The invocation this policy was last executed for; a newer one is a breach it
+                // owes, and the same one is a breach it has already performed.
+                if policy
+                    .executed
+                    .get(&alarm_name)
+                    .is_some_and(|executed| *executed >= invoked_secs)
+                {
+                    continue;
+                }
+                // A target-tracking policy is a CONTROL LOOP over the metric it tracks, so a
+                // breach of one of the pair it minted on that metric is decided over the metric
+                // as measured for THIS invocation ([`TrackedRead`]) rather than over the record
+                // of the state change the breach began with. Every other breach is decided over
+                // the alarm's own explanation: a step adjustment is "based on the size of the
+                // alarm breach", which is the difference that record states, and the pair
+                // watching the provisioned capacity drives no capacity movement at all.
+                let read = match &policy.config {
+                    FiringConfig::TargetTracking(_)
+                        if super::policy_alarm_kind(&policy.key, &alarm_name)
+                            .is_some_and(|kind| !kind.watches_capacity()) =>
+                    {
+                        TrackedRead::of(alarm, invoked_secs)
+                    }
+                    _ => None,
+                };
+                fired.push((
+                    (*policy).clone(),
+                    Breach {
+                        alarm_name: alarm_name.clone(),
+                        invoked_secs,
+                        measured_secs,
+                        threshold: graded.threshold,
+                        difference: graded.difference,
+                        above: graded.above,
+                        peak: graded.peak,
+                        reading: None,
+                    },
+                    read,
+                ));
+            }
         }
     }
     // A total order, so what the pass's budget reaches does not depend on how the alarm store
     // happens to enumerate.
-    fired.sort_by(|(left_policy, left), (right_policy, right)| {
+    fired.sort_by(|(left_policy, left, _), (right_policy, right, _)| {
         left_policy
             .key
             .cmp(&right_policy.key)
             .then_with(|| left.alarm_name.cmp(&right.alarm_name))
     });
     fired.truncate(MAX_EXECUTIONS_PER_PASS);
+    // STEP 2, over the metric store: the reading each of the breaches this pass may perform is
+    // decided over ([`TrackedRead::fold`]). At most [`MAX_EXECUTIONS_PER_PASS`] series are folded
+    // per pass, each over a range of at most [`MAX_GRADED_WINDOWS`] windows, so the work one pass
+    // does under this lock is bounded whatever the store holds.
+    if fired.iter().any(|(_, _, read)| read.is_some()) {
+        let store = store.lock();
+        for (_, breach, read) in &mut fired {
+            if let Some(read) = read.as_ref() {
+                breach.reading = read.fold(&store);
+            }
+        }
+    }
     fired
+        .into_iter()
+        .map(|(policy, breach, _)| (policy, breach))
+        .collect()
 }
 
 /// What one alarm's last evaluation graded, as a breach: the threshold it compared against, how
@@ -1487,12 +1695,11 @@ fn plan_breach(
 /// proportional control loop computes its answer against — `base` for a measurement nothing
 /// has moved the target since.
 ///
-/// "An explanation for the alarm state, in JSON format" (`MetricAlarm$StateReasonData`) is the
-/// record of the evaluation that PUT the alarm in the state it reports, so an alarm standing in
-/// `ALARM` goes on naming the datapoints its last state CHANGE graded: the invocation that
-/// change raised answers that ONE measurement, taken at the capacity the
-/// resource held then. A movement of the target recorded since has changed that capacity, so
-/// the capacity the measurement describes is the one the first such movement started FROM
+/// A measurement is of ONE instant ([`Breach::measured_at_secs`]) — the window the reading was
+/// folded out of, or the state change whose record answered for it — and it measures the load at
+/// the capacity the resource was serving it with THEN. A movement of the target recorded since
+/// has changed that capacity, so the capacity the measurement describes is the one the first such
+/// movement started FROM
 /// ([`super::ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState::capacity_when_measured`])
 /// rather than the capacity the target holds now — which is what makes one measurement ask for
 /// one capacity however often it is read, instead of a multiple of it per pass.
@@ -1503,7 +1710,10 @@ fn measured_capacity(
     base: i32,
 ) -> i32 {
     store
-        .capacity_when_measured(target, super::instant_of_epoch_secs(breach.measured_secs))
+        .capacity_when_measured(
+            target,
+            super::instant_of_epoch_secs(breach.measured_at_secs()),
+        )
         .unwrap_or(base)
 }
 
