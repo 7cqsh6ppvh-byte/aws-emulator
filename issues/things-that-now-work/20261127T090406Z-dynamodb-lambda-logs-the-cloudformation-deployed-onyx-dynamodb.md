@@ -7,6 +7,35 @@ Issue-Commit: 891bdb4ec3b1dd6099e92756c6128712280d1708
 
 # dynamodb__lambda__logs: the CloudFormation-deployed Onyx DynamoDB-Streams→Lambda estate never reaches a graded verdict — the check is killed at the 60 s cap (1 cause)
 
+> _Resolution: both hypotheses the report names — "`DescribeStacks` never reporting a terminal
+> `CREATE_COMPLETE` for this template" and "both LATEST DynamoDB-Streams mappings never arming so
+> no stream record ever reaches the handler's log group" — are not present at this commit, measured
+> over the ASSEMBLED emulator: the declared estate (two `NEW_AND_OLD_IMAGES` tables, the execution
+> role, a `python3.12` function with inline `Code.ZipFile`, two `LATEST` mappings with
+> `BatchSize` 1 and `MaximumRetryAttempts` 3) settles `CREATE_COMPLETE` in 3.7 s and publishes every
+> Output (function name, log group, both table names, both stream ARNs, both mapping ids);
+> `ListEventSourceMappings(FunctionName=…)` reports exactly those two mappings, each reading the
+> table's live stream with `(LATEST, 1, 3)`; a write to either table is handed to the handler
+> inside 0.3 s and its line lands in `/aws/lambda/<function>`, where `FilterLogEvents` reads it back
+> whole, by time window, by pattern and per stream; an INSERT record carries no `OldImage` and a
+> MODIFY of the same item carries one; the function's own `PutMetricData` succeeds, so no publish
+> failure is logged; `Enabled=false` takes both mappings to `Disabled` in 0.5 s; `DeleteStack`
+> settles `DELETE_COMPLETE` in 6.1 s and `DescribeStackResources` for the deleted stack is then
+> refused `ValidationError` — 13.1 s for the whole lifecycle.
+> `core/router/tests/all/ddb_latest_stream_estate_reaped_log_lifecycle.rs` now pins all of that,
+> including the beat this replay key names (`_reap_log_group`): the log group is DELETED mid-flight
+> and both mappings go on delivering into the group that comes back. What remains of the recorded
+> failure is the harness's own WALL CLOCK, as the two earlier reports of this same replay key found
+> (`20261117T213136Z-dynamodb-lambda-logs-the-two-stream-onyx-stream.md` and
+> `20261120T001238Z-dynamodb-lambda-logs-the-dynamodb-stream-processing-failure-lifecycle-never-reaches.md`):
+> this report records the per-phase timings as "recorded behavior only" with no AWS-published
+> latency, and the spans left on the emulator's side are the ones the project's own transition rule
+> requires to be non-zero — one for the create, one per dependency level of the teardown (the
+> mappings, then the function and the tables) — beside the check's own client-side cadence of 3 s
+> between probes and 20 s between arming writes. One measured emulator-side contributor to that
+> residual is filed separately as
+> `issues/things-that-do-not-work/20261119T000000Z-cloudformation-independent-stack-resources-come-up-one-window-apart.md`._
+
 > _Note: this issue was identified against the code base at commit `891bdb4ec3b1dd6099e92756c6128712280d1708`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
