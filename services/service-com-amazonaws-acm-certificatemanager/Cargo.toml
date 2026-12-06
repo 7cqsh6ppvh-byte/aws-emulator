@@ -114,6 +114,11 @@ service-com-amazonaws-apigatewayv2-apigatewayv2 = { workspace = true }
 # hosted zone is created with: which VPCs the account holds is that service's fact.
 # TEST-ONLY — nothing in `src/` reaches it.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Frames the DNS queries one suite carries to the name servers a validated certificate's
+# zone is delegated to, and reads the replies back off the wire — the same maintained
+# message library the answering service uses, so the test writes no wire format of its
+# own. TEST-ONLY — nothing in `src/` reaches it.
+simple-dns = "0.13"
 
 [lints]
 workspace = true
