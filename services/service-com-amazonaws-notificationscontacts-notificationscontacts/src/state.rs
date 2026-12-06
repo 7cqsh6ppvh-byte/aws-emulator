@@ -846,17 +846,27 @@ pub fn contact_not_found(arn: &str) -> ResourceNotFoundException {
 /// the refusal a tag call gets for an ARN that resolves to nothing is that frontend's own
 /// `NotFoundException`. That shape is in no operation's modelled error set, so the refusal
 /// travels through [`crate::scaffolded::Scaffolded::unmodeled`].
-pub const TAGGING_NOT_FOUND_CODE: &str = "NotFoundException";
+///
+/// Taken from the workspace's one reading of that frontend's vocabulary
+/// ([`::service_common::tagging_refusal`]) rather than spelled again here, because the same
+/// frontend fronts several services and the class a client branches on is the frontend's,
+/// not this service's.
+pub const TAGGING_NOT_FOUND_CODE: &str =
+    ::service_common::tagging_refusal::TAG_NOT_FOUND_ERROR_CODE;
 
-/// The HTTP status that refusal carries.
+/// The HTTP status that refusal carries, which is this service's OWN: a tag call this
+/// service's frontend resolves to no email contact is answered 404, the status of the
+/// missing resource it looked for, so the status is the one thing not taken from the shared
+/// reading above.
 pub const TAGGING_NOT_FOUND_STATUS: u16 = 404;
 
 /// What the tag plane states for a resource it holds no record of: FIXED text, naming
 /// neither the resource it looked for nor the ARN the request asked about.
 ///
 /// The frontend addresses every taggable resource type through the one ARN member, so its
-/// sentence names no resource type and carries nothing the request sent.
-const TAGGED_RESOURCE_NOT_FOUND: &str = "Resource was not found";
+/// sentence names no resource type and carries nothing the request sent. Taken from the
+/// shared reading for the same reason the code above is.
+const TAGGED_RESOURCE_NOT_FOUND: &str = ::service_common::tagging_refusal::TAG_NOT_FOUND_MESSAGE;
 
 /// The refusal the TAG PLANE answers for a resource this store does not hold — the one
 /// lookup `TagResource`, `UntagResource` and `ListTagsForResource` share.

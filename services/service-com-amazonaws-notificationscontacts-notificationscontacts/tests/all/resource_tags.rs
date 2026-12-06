@@ -20,6 +20,15 @@ use crate::email_contacts::{
     as_millis, call, create, delete, emulator, error_code, get_ok, label, unknown_arn, Emulator,
 };
 
+/// Where the tag plane's not-found vocabulary comes from: the one reading of that layer the
+/// workspace owns, driven through each of the three operations that answer it. A child
+/// module of this suite rather than a suite of its own, so it drives the request builders
+/// below rather than growing a second copy of them. The `#[path]` is what points it into
+/// `tests/all/resource_tags/`: this file is itself reached through a `#[path]`, so a bare
+/// `mod` would resolve to a sibling of it.
+#[path = "resource_tags/shared_tagging_vocabulary.rs"]
+mod shared_tagging_vocabulary;
+
 /// The most pairs a `TagMap` may carry, from
 /// `smithy_query(query="shape",shape="TagMap")` (`len 0..200`).
 pub(crate) const MAX_TAGS: usize = 200;
