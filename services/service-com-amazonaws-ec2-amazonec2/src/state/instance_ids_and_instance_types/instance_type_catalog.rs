@@ -1399,6 +1399,32 @@ const C5N_FULL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
 /// four up to its own ([`PublishedInstanceTypeFacts::cores_in_complexes_of`]).
 const EPYC_ROME_CORES_PER_COMPLEX: i32 = 4;
 
+/// The ENA queues each interface of a 2nd generation AMD EPYC (7R32) instance is given by
+/// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the adapter
+/// that host's network card carries, which every size of the families built on it publishes
+/// whatever its own vCPUs are.
+const EPYC_ROME_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The network bandwidth, in Gbps, a size of those families below the host's dedicated share can
+/// REACH: the one ceiling the `Up to` of such a size's published column names, whatever share of
+/// the host it sustains under it.
+const EPYC_ROME_BURST_GBPS: f64 = 10.0;
+
+/// The network bandwidth, in Gbps, each of those sizes SUSTAINS under that ceiling: the share of
+/// the host its vCPUs carry, which the published column's `Up to` does not name — a `large`
+/// carries three quarters of a Gigabit and each step of the ladder doubles it.
+const EPYC_ROME_LARGE_BASELINE_GBPS: f64 = 0.75;
+
+/// The same figure for the `xlarge` step.
+const EPYC_ROME_XLARGE_BASELINE_GBPS: f64 = 1.25;
+
+/// The same figure for the `2xlarge` step.
+const EPYC_ROME_2XLARGE_BASELINE_GBPS: f64 = 2.5;
+
+/// The same figure for the `4xlarge` step, the widest size still below the host's dedicated
+/// share.
+const EPYC_ROME_4XLARGE_BASELINE_GBPS: f64 = 5.0;
+
 /// "The network performance" every size of the T3 family publishes: the sizes share one host's
 /// adapter, so the column reads the same at every step of the ladder.
 const T3_NETWORK_PERFORMANCE: &str = "Up to 5 Gigabit";
@@ -1436,6 +1462,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(200, 800, 3_170, 13_300)
         .instance_store(1, 75)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_LARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1445,6 +1473,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(400, 1_600, 3_170, 13_300)
         .instance_store(1, 150)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1454,6 +1484,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(800, 3_200, 3_170, 13_300)
         .instance_store(1, 300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_2XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1463,6 +1495,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(1_580, 6_600, 3_170, 13_300)
         .instance_store(2, 300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_4XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1472,6 +1506,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(3_170, 13_300, 3_170, 13_300)
         .instance_store(2, 600)
         .network("10 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1481,6 +1516,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(4_750, 20_000, 4_750, 20_000)
         .instance_store(2, 900)
         .network("12 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1490,6 +1526,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(6_300, 26_700, 6_300, 26_700)
         .instance_store(2, 1_200)
         .network("20 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1499,6 +1536,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ebs(9_500, 40_000, 9_500, 40_000)
         .instance_store(2, 1_900)
         .network("20 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false)
@@ -1867,21 +1905,33 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // and supports no On-Demand hibernation. Its three narrowest sizes publish every core count
     // up to their own, while each size from the `4xlarge` up takes its cores ALL at once — so
     // the one count such a size publishes is its default.
+    //
+    // Its network figures are the host's published ones: the four narrowest sizes sustain the
+    // share of it their vCPUs carry and burst to the host's 10 Gigabit, and from the `8xlarge`
+    // up each size reports the dedicated figure published for it. Each of its interfaces is
+    // given the [`EPYC_ROME_ENA_QUEUES_PER_INTERFACE`] queues its adapter carries, whatever the
+    // size.
     PublishedInstanceTypeFacts::of("c5a.large")
         .ebs(200, 800, 3_170, 13_300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_LARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.xlarge")
         .ebs(400, 1_600, 3_170, 13_300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
     PublishedInstanceTypeFacts::of("c5a.2xlarge")
         .ebs(800, 3_200, 3_170, 13_300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_2XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -1889,6 +1939,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_all_at_once()
         .ebs(1_580, 6_600, 3_170, 13_300)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(EPYC_ROME_4XLARGE_BASELINE_GBPS, EPYC_ROME_BURST_GBPS)
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -1896,6 +1948,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_all_at_once()
         .ebs(3_170, 13_300, 3_170, 13_300)
         .network("10 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -1903,6 +1956,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_all_at_once()
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("12 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -1910,6 +1964,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_all_at_once()
         .ebs(6_300, 26_700, 6_300, 26_700)
         .network("20 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -1917,6 +1972,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .cores_all_at_once()
         .ebs(9_500, 40_000, 9_500, 40_000)
         .network("20 Gigabit")
+        .ena_queues(EPYC_ROME_ENA_QUEUES_PER_INTERFACE)
         .processor("AMD", 3.3)
         .dedicated_hosts(false)
         .hibernation(false),
@@ -4243,7 +4299,9 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // offered on the family. Every size shares one host's adapter and publishes the same
     // ceiling ([`T3_ADAPTER_PEAK_GBPS`], the figure its column's `Up to` names), over its own
     // step of the published baseline ladder, which doubles from 32 Megabit at the `nano`.
+    // Every size takes its cores ALL at once, so the one count each publishes is its default.
     PublishedInstanceTypeFacts::of("t3.nano")
+        .cores_all_at_once()
         .ebs(43, 250, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.032, T3_ADAPTER_PEAK_GBPS)
@@ -4252,6 +4310,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.micro")
+        .cores_all_at_once()
         .ebs(87, 500, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.064, T3_ADAPTER_PEAK_GBPS)
@@ -4260,6 +4319,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.small")
+        .cores_all_at_once()
         .ebs(174, 1_000, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.128, T3_ADAPTER_PEAK_GBPS)
@@ -4268,6 +4328,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.medium")
+        .cores_all_at_once()
         .ebs(347, 2_000, 2_085, 11_800)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.256, T3_ADAPTER_PEAK_GBPS)
@@ -4276,6 +4337,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.large")
+        .cores_all_at_once()
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(0.512, T3_ADAPTER_PEAK_GBPS)
@@ -4284,6 +4346,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.xlarge")
+        .cores_all_at_once()
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(1.024, T3_ADAPTER_PEAK_GBPS)
@@ -4292,6 +4355,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
     PublishedInstanceTypeFacts::of("t3.2xlarge")
+        .cores_all_at_once()
         .ebs(695, 4_000, 2_780, 15_700)
         .network(T3_NETWORK_PERFORMANCE)
         .network_bandwidth(2.048, T3_ADAPTER_PEAK_GBPS)
