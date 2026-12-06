@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the identifier a write mints for an anomaly detection model IS, beside the single-token
-//! form the sibling suite `anomaly_detector_id_form` asserts: a value of the SERVICE's own,
+//! What the identifier a write mints for an anomaly detection model IS, beside the uuid form
+//! the sibling suite `anomaly_detector_id_form` asserts: a value of the SERVICE's own,
 //! minted once per model, carrying nothing of the request, and naming exactly one model of the
 //! store wherever a later call takes an identifier.
 //!
@@ -26,7 +26,7 @@
 use serde_json::{json, Value};
 
 use crate::anomaly_detector_id_form::{
-    assert_one_opaque_token, described_by_ids, described_ids, metric_math, put_detector,
+    assert_minted_detector_id, described_by_ids, described_ids, metric_math, put_detector,
     single_metric_in,
 };
 use crate::harness::{build_router, call};
@@ -155,7 +155,7 @@ async fn an_identifier_is_minted_whatever_the_definition_is_spelled_with() {
 
         // The form the model fixes — the length among it, whatever the length of the identity
         // the model watches — and nothing of the request in it.
-        assert_one_opaque_token(&id, row.case, from_secs, to_secs);
+        assert_minted_detector_id(&id, row.case, from_secs, to_secs);
         assert_carries_none_of(&id, &row.spelled, row.case);
 
         // And it is the handle the model is known by: the read reports the same bytes, the

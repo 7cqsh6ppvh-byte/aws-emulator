@@ -7,31 +7,30 @@
 //! along what the model it names watches: the identifier a write mints for a model ("The unique
 //! identifier of the anomaly detector that you created or updated.",
 //! `PutAnomalyDetectorOutput$AnomalyDetectorId`, length 1..128, pattern
-//! `^[A-Za-z0-9_./:%()+-]+$`) is ONE OPAQUE TOKEN: a single run of characters inside that
-//! pattern with none of its punctuation in it, so there is no segment separator for a client to
-//! split it on, and no clock reading for a client to recover the instant of the write from.
+//! `^[A-Za-z0-9_./:%()+-]+$`) is a UUID in its canonical hyphenated `8-4-4-4-12`
+//! lowercase-hexadecimal text, inside that pattern and that length, carrying no clock reading
+//! for a client to recover the instant of the write from.
 //!
-//! The other half of the rule is that the token is the model's identity, so this suite asserts
-//! it where a client meets it: the write reports it, a read reports the same bytes back, a
-//! second write of the same definition reports the one the model was created with, the model is
-//! found by it and deleted by it, and no other model of the store carries it.
+//! The other half of the rule is that the identifier is the model's identity, so this suite
+//! asserts it where a client meets it: the write reports it, a read reports the same bytes back,
+//! a second write of the same definition reports the one the model was created with, the model
+//! is found by it and deleted by it, and no other model of the store carries it.
 //!
 //! The bytes of any one identifier are the service's own per-run value — never a particular
-//! token — while the creation identity a metric alarm read reports names the WRITE that created
+//! uuid — while the creation identity a metric alarm read reports names the WRITE that created
 //! the alarm and keeps the composite form that identity has (`<uuid>/<epoch-millis>`,
-//! [`creation_identity_millis`]), which is why the two are minted apart.
+//! [`creation_identity_millis`]), which is why a bare uuid and that composite are told apart.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{build_router, call, creation_identity_millis, now_secs, ok};
+use crate::harness::{build_router, call, creation_identity_millis, is_uuid, now_secs, ok};
 
 /// The namespace the metrics of this suite live in.
 const NAMESPACE: &str = "MyApp/DetectorIdForm";
 
-/// The punctuation the modelled `AnomalyDetectorId` pattern (`^[A-Za-z0-9_./:%()+-]+$`) admits
-/// beside the alphanumerics — every character a client could read the identifier as a composite
-/// of segments on, and so every character ONE opaque token carries none of.
+/// The characters the modelled `AnomalyDetectorId` pattern (`^[A-Za-z0-9_./:%()+-]+$`) admits:
+/// the alphanumerics and this punctuation, of which a uuid's text uses the hyphen only.
 const PATTERN_PUNCTUATION: &str = "_./:%()+-";
 
 /// The modelled maximum length of an `AnomalyDetectorId` ("length 1..128",
@@ -42,13 +41,14 @@ const MAX_ID_LENGTH: usize = 128;
 /// seconds, thirteen for one in milliseconds.
 const CLOCK_WIDTHS: [usize; 2] = [10, 13];
 
-/// Fail `case` unless `id` is one opaque token: inside the modelled `AnomalyDetectorId` (length
-/// 1..128, pattern `^[A-Za-z0-9_./:%()+-]+$`), carrying none of that pattern's punctuation, and
-/// naming no instant of the span `from_secs..=to_secs` the write that minted it happened in.
+/// Fail `case` unless `id` is a minted identifier of an anomaly detection model: a uuid in its
+/// canonical hyphenated `8-4-4-4-12` lowercase-hexadecimal text, inside the modelled
+/// `AnomalyDetectorId` (length 1..128, pattern `^[A-Za-z0-9_./:%()+-]+$`), and naming no instant
+/// of the span `from_secs..=to_secs` the write that minted it happened in.
 ///
 /// The one reader of that form, so this suite and every suite that asserts a model's identifier
 /// agree on what the form is.
-pub fn assert_one_opaque_token(id: &str, case: &str, from_secs: f64, to_secs: f64) {
+pub fn assert_minted_detector_id(id: &str, case: &str, from_secs: f64, to_secs: f64) {
     assert!(
         !id.is_empty() && id.len() <= MAX_ID_LENGTH,
         "case {case:?}: an identifier stays inside the modelled length 1..{MAX_ID_LENGTH}, got \
@@ -56,9 +56,15 @@ pub fn assert_one_opaque_token(id: &str, case: &str, from_secs: f64, to_secs: f6
         id.len()
     );
     assert!(
-        id.chars().all(|glyph| glyph.is_ascii_alphanumeric()),
-        "case {case:?}: an identifier is one token, so it carries none of the modelled \
-         pattern's punctuation ({PATTERN_PUNCTUATION}), got {id:?}"
+        id.chars()
+            .all(|glyph| glyph.is_ascii_alphanumeric() || PATTERN_PUNCTUATION.contains(glyph)),
+        "case {case:?}: an identifier stays inside the modelled pattern \
+         (^[A-Za-z0-9{PATTERN_PUNCTUATION}]+$), got {id:?}"
+    );
+    assert!(
+        is_uuid(id),
+        "case {case:?}: an identifier is a uuid in its canonical hyphenated 8-4-4-4-12 \
+         lowercase-hexadecimal text, got {id:?}"
     );
     assert!(
         creation_identity_millis(id).is_none(),
@@ -209,7 +215,7 @@ pub async fn described_by_ids(router: &MultiServiceRouter, ids: &[String]) -> Ve
 }
 
 #[tokio::test]
-async fn a_write_mints_one_opaque_token_for_the_model_it_creates() {
+async fn a_write_mints_a_uuid_for_the_model_it_creates() {
     // Rows differ along the spelling that names the model and along what it watches — the
     // structure with dimensions, the structure without, the deprecated flat members, and the
     // metric-math structure — so the form is asserted over every write that mints a model's
@@ -238,7 +244,7 @@ async fn a_write_mints_one_opaque_token_for_the_model_it_creates() {
     for (case, request) in cases {
         let router = build_router();
         let (id, from_secs, to_secs) = put_detector(&router, &request, case).await;
-        assert_one_opaque_token(&id, case, from_secs, to_secs);
+        assert_minted_detector_id(&id, case, from_secs, to_secs);
 
         // The identity is the model's OWN: no model of any store this suite wrote carries it.
         assert!(
@@ -289,7 +295,7 @@ async fn a_write_mints_one_opaque_token_for_the_model_it_creates() {
             "case {case:?}: the deleted model is gone"
         );
         let (recreated, from_secs, to_secs) = put_detector(&router, &request, case).await;
-        assert_one_opaque_token(&recreated, case, from_secs, to_secs);
+        assert_minted_detector_id(&recreated, case, from_secs, to_secs);
         assert_ne!(
             recreated, id,
             "case {case:?}: a model created again after a delete carries a new identifier"
@@ -298,7 +304,7 @@ async fn a_write_mints_one_opaque_token_for_the_model_it_creates() {
 }
 
 #[tokio::test]
-async fn the_model_an_alarm_band_creates_carries_one_opaque_token_too() {
+async fn the_model_an_alarm_band_creates_carries_a_uuid_too() {
     // The other write that mints a model's identifier: the alarm whose threshold is drawn from a
     // band ("In an alarm based on an anomaly detection model, this is the ID of the
     // ANOMALY_DETECTION_BAND function used as the threshold for the alarm",
@@ -371,6 +377,6 @@ async fn the_model_an_alarm_band_creates_carries_one_opaque_token_too() {
             "case {case:?}: the alarm write creates the model its band is drawn from, got \
              {described:?}"
         );
-        assert_one_opaque_token(&described[0], case, before - 1.0, after + 1.0);
+        assert_minted_detector_id(&described[0], case, before - 1.0, after + 1.0);
     }
 }

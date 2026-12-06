@@ -12,10 +12,10 @@
 //! * the `AnomalyDetectorId` a write mints for an anomaly detection model names the MODEL ("The
 //!   unique identifier of the anomaly detector that you created or updated.",
 //!   `PutAnomalyDetectorOutput$AnomalyDetectorId`, length 1..128, pattern
-//!   `^[A-Za-z0-9_./:%()+-]+$`), and an identifier a service hands a client is opaque, so it is
-//!   ONE token: no separator to split it on and no clock reading in it
-//!   ([`assert_one_opaque_token`], whose own suite asserts that form over every write that mints
-//!   a model).
+//!   `^[A-Za-z0-9_./:%()+-]+$`), and it names no write and no instant, so it is a BARE uuid —
+//!   the canonical hyphenated text with no clock reading composed onto it
+//!   ([`assert_minted_detector_id`], whose own suite asserts that form over every write that
+//!   mints a model).
 //!
 //! The bytes of either value are the service's own per-run value; what every row here asserts is
 //! the form each keeps, that each value is its resource's own, and — for the creation identity —
@@ -23,7 +23,7 @@
 
 use serde_json::{json, Value};
 
-use crate::anomaly_detector_id_form::{assert_one_opaque_token, put_detector, single_metric};
+use crate::anomaly_detector_id_form::{assert_minted_detector_id, put_detector, single_metric};
 use crate::harness::{
     build_router, creation_identity_millis, described_alarm, merged, metric_alarm_request, ok,
     reported_creation_id, AlarmKind,
@@ -100,7 +100,7 @@ async fn the_two_identities_of_one_store_each_keep_their_own_form() {
         creation_millis(&creation_id, case);
 
         let (detector_id, from_secs, to_secs) = put_detector(&router, &detector, case).await;
-        assert_one_opaque_token(&detector_id, case, from_secs, to_secs);
+        assert_minted_detector_id(&detector_id, case, from_secs, to_secs);
 
         // Two values, two things named: neither resource is handed the other's identity.
         assert_ne!(

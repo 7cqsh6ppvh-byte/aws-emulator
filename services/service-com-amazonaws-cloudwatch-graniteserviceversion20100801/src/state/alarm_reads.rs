@@ -44,10 +44,10 @@ impl StoredAlarm {
 /// alarm, an alarm mute rule), so no two of them report the identity in different forms.
 ///
 /// Through [`minted_identity`], the ONE minting of a CREATION IDENTITY of this service. The
-/// identifier of an anomaly detection model is a different value in a different form — one
-/// opaque token, naming neither a write nor an instant
-/// ([`super::anomaly_detector_reads::minted_anomaly_detector_id`]) — so only the opaque bytes
-/// ([`minted_bytes`]) are shared with it.
+/// identifier of an anomaly detection model is a different value: a bare uuid, naming neither a
+/// write nor an instant ([`super::anomaly_detector_reads::minted_anomaly_detector_id`]) — so the
+/// opaque bytes ([`minted_bytes`]) and the uuid rendering are shared with it, and the composition
+/// with an instant is not.
 pub fn alarm_creation_id(now_secs: f64) -> String {
     minted_identity(now_secs)
 }
@@ -60,7 +60,7 @@ pub fn alarm_creation_id(now_secs: f64) -> String {
 /// minting — the creation identity a metric alarm and an alarm mute rule report
 /// ([`alarm_creation_id`]) — so no two of them are shaped differently and nothing has to know
 /// which resource an identity came from to parse it. The identifier a write mints for an anomaly
-/// detection model names no write and no instant, so it is minted in its own, single-token form
+/// detection model names no write and no instant, so it is minted as a bare uuid
 /// ([`super::anomaly_detector_reads::minted_anomaly_detector_id`]) rather than through here.
 ///
 /// The uuid is minted from this process's own opaque bytes ([`minted_bytes`]) and rendered by

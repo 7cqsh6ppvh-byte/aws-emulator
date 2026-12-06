@@ -966,7 +966,11 @@ pub fn alarm_stamp(alarm: &Value, member: &str) -> Option<f64> {
 ///
 /// The layout only: the version and variant bits belong to the one rendering of 16 opaque bytes
 /// this workspace mints a uuid with, which is asserted where that rendering lives.
-fn is_uuid(text: &str) -> bool {
+///
+/// Shared by every suite that reads a minted value of this service, so the one form a uuid takes
+/// is spelled out once: the uuid half of an alarm's creation identity
+/// ([`creation_identity_millis`]) and the identifier a write mints for an anomaly detection model.
+pub fn is_uuid(text: &str) -> bool {
     let groups: Vec<&str> = text.split('-').collect();
     groups.len() == 5
         && groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])

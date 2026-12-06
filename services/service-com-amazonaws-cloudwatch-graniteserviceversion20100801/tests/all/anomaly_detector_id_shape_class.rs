@@ -15,7 +15,7 @@
 //! metric's namespace and name, the statistic and the number of dimensions.
 //!
 //! * every identifier of the sweep is inside the modelled class and is the one form this
-//!   emulator mints (read through [`assert_one_opaque_token`], the one reader of that form, so
+//!   emulator mints (read through [`assert_minted_detector_id`], the one reader of that form, so
 //!   this suite adds no second claim about it);
 //! * no two models of a store share an identifier;
 //! * what the WRITE reported is what the READ reports, byte for byte, and reads are stable —
@@ -32,7 +32,7 @@
 //! properties hold across many mints of one process rather than the handful a table makes.
 
 use crate::anomaly_detector_id_form::{
-    assert_one_opaque_token, described_by_ids, described_ids, put_detector, single_metric_in,
+    assert_minted_detector_id, described_by_ids, described_ids, put_detector, single_metric_in,
 };
 use crate::harness::{build_router, call, now_secs};
 use serde_json::json;
@@ -76,7 +76,7 @@ async fn swept_store(router: &MultiServiceRouter) -> (Vec<(String, String)>, f64
     for draw in 0..DRAWS {
         let (case, request) = definition(draw);
         let (id, from_secs, to_secs) = put_detector(router, &request, &case).await;
-        assert_one_opaque_token(&id, &case, from_secs, to_secs);
+        assert_minted_detector_id(&id, &case, from_secs, to_secs);
         assert!(
             !minted.iter().any(|(_, already)| already == &id),
             "case {case:?}: every model carries an identifier of its own, got the repeated \
@@ -101,7 +101,7 @@ async fn every_mint_of_a_run_is_reported_back_unchanged() {
     for id in &described {
         // The read's own surface carries the same class the write's did: a model is not reported
         // under a value some other rendering produced.
-        assert_one_opaque_token(id, "a listed model", from_secs, to_secs);
+        assert_minted_detector_id(id, "a listed model", from_secs, to_secs);
     }
     assert_eq!(
         described, expected,

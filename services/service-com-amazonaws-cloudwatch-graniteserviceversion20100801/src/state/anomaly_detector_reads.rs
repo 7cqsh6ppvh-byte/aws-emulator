@@ -7,7 +7,7 @@
 //! them cannot answer differently:
 //!
 //! * a model carries the identifier the write that CREATED it minted
-//!   ([`minted_anomaly_detector_id`]) — ONE opaque token of this service's, not a function of
+//!   ([`minted_anomaly_detector_id`]) — a uuid this service mints, not a function of
 //!   what the model watches, so a model deleted and created again is a DIFFERENT model with a
 //!   different identifier, which is what lets a client tell a re-created model from the one it
 //!   replaced. Which model a write updates is decided by what the model WATCHES
@@ -166,35 +166,30 @@ pub fn detector_account_id(named: Option<&str>) -> String {
 /// for identical definitions carry different identifiers, and a model deleted and created again
 /// never reproduces the identifier it had.
 ///
-/// ONE TOKEN: the identifier is a single run of hexadecimal characters, two for each of the
-/// opaque bytes it is minted from, well inside the modelled `AnomalyDetectorId` (length
-/// 1..128, pattern `^[A-Za-z0-9_./:%()+-]+$`). An identifier a service hands a client is
-/// opaque, so its text carries NO separator a client could split it into segments on and NO
-/// clock a client could read the creation instant out of: a client that validates the
-/// identifier, places it in a path or interpolates it into an ARN or a URL reads one token, and
-/// nothing the identifier says changes with the instant the write happened at.
+/// A UUID: the canonical hyphenated `8-4-4-4-12` lowercase-hexadecimal text, 36 characters,
+/// which is the form this service hands out a minted resource identifier in and is well inside
+/// the modelled `AnomalyDetectorId` (length 1..128, pattern `^[A-Za-z0-9_./:%()+-]+$`, whose
+/// punctuation admits the hyphens). The identifier stays opaque in it: the only separator is the
+/// uuid's own group boundary, and NO group is a clock a client could read the creation instant
+/// out of, so nothing the identifier says changes with the instant the write happened at.
 ///
 /// The bytes are the mixing every identity this service mints draws from
 /// ([`super::alarm_reads::minted_bytes`]), which is where one identifier's uniqueness comes
-/// from; the RENDERING is this identifier's own, since the creation identity an alarm read
-/// reports is a composite of a uuid and the instant of its write and this identifier is not.
-///
-/// WHAT THE MODEL FIXES, AND NOTHING MORE: the length and the character set above are everything
-/// `AnomalyDetectorId` states, so a rendering of the minted bytes is a choice of this emulator's
-/// rather than a rule of the service's. What a client may rely on is the modelled form and the
-/// identity properties the suites beside it pin, which is why the rendering is left as it stands
-/// instead of being cycled through other forms that satisfy the same model.
+/// from, and the layout is the workspace's ONE rendering of 16 opaque bytes as a version-4 uuid
+/// ([`::service_common::uuid_from_random_bytes`]) — the same rendering the uuid half of an
+/// alarm's creation identity goes through, which that identity then composes with the instant of
+/// its write and this identifier does not.
 ///
 /// MINTED, NEVER RENDERED FROM THE REQUEST: the identifier cannot carry the identity of the
 /// series the model watches, because 128 characters do not hold it — a namespace and a metric
 /// name of 255 characters each (`SingleMetricAnomalyDetector$Namespace`, `$MetricName`), and up
 /// to thirty dimensions whose name runs to 255 characters and whose value to 1024
-/// (`Dimension$Name`, `$Value`). So the model fixes the identifier's LENGTH and CHARACTER SET
-/// and nothing else, and what a client may rely on is exactly that, plus the identity
-/// properties the suite `tests/all/anomaly_detector_id_is_minted.rs` pins: the value is the
-/// model's for as long as the model stands, it names that model and no other wherever an
-/// operation takes an identifier, and the bytes of any one of them are this run's.
+/// (`Dimension$Name`, `$Value`). So beside the modelled length and character set, what a client
+/// may rely on is the identity properties the suite
+/// `tests/all/anomaly_detector_id_is_minted.rs` pins: the value is the model's for as long as
+/// the model stands, it names that model and no other wherever an operation takes an identifier,
+/// and the bytes of any one of them are this run's.
 #[must_use]
 pub fn minted_anomaly_detector_id() -> String {
-    ::hex::encode(super::alarm_reads::minted_bytes())
+    ::service_common::uuid_from_random_bytes(super::alarm_reads::minted_bytes())
 }
