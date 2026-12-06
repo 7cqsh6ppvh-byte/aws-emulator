@@ -269,11 +269,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::selected_arns_in(input.auto_scaling_group_arns.as_deref(), &region);
 
         // The filters are the `Filters` vocabulary of this surface, checked once in
-        // [`crate::state::resource_filter_rejection`] so this reader and the export of the
-        // same recommendations accept exactly the same filter sets.
-        if let Some(reason) =
-            crate::state::resource_filter_rejection(input.filters.as_deref().unwrap_or_default())
-        {
+        // [`crate::state::auto_scaling_group_filter_rejection`] so this reader and the export
+        // of the same recommendations accept exactly the same filter sets — the vocabulary the
+        // model declares for the AUTO SCALING GROUP recommendations being filtered.
+        if let Some(reason) = crate::state::auto_scaling_group_filter_rejection(
+            input.filters.as_deref().unwrap_or_default(),
+        ) {
             return Err(invalid_parameter(reason));
         }
 

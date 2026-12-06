@@ -57,6 +57,7 @@
 //! ECS inventory and the utilization published for a service, so the recommendation reader
 //! and the reader of that recommendation's projected metrics cannot disagree about either.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
@@ -139,7 +140,6 @@ use crate::ops::types::{
     ENROLLMENT_FILTER_NAME_VALUES, EXTERNAL_METRICS_SOURCE_VALUES,
     EXTERNAL_METRIC_STATUS_CODE_VALUES, FILTER_NAME_VALUES,
     FINDING_REASON_CODE_VALUES,
-    FINDING_VALUES,
     IDLE_FINDING_VALUES,
     IDLE_RECOMMENDATION_FILTER_NAME_VALUES, IDLE_RECOMMENDATION_RESOURCE_TYPE_VALUES,
     IDLE_VALUES, INFERRED_WORKLOAD_TYPE_VALUES,
@@ -2802,19 +2802,52 @@ pub const FILTER_RECOMMENDATION_SOURCE_TYPE: &str = "RecommendationSourceType";
 /// See [`FILTER_FINDING`].
 pub const FILTER_INFERRED_WORKLOAD_TYPES: &str = "InferredWorkloadTypes";
 
+/// The `RecommendationSourceType` values a `RecommendationSourceType` filter of this surface
+/// admits — "specify `Ec2Instance` or `AutoScalingGroup` if you specify the `name` parameter
+/// as `RecommendationSourceType`" (`Filter$values`).
+///
+/// The two resource types this filter shape filters the recommendations OF ("use this filter
+/// with the `GetAutoScalingGroupRecommendations` and `GetEC2InstanceRecommendations`
+/// actions"), and not the rest of the `RecommendationSourceType` enum: every other group's
+/// recommendations are read through an operation of their own, which takes a filter shape of
+/// its own.
+pub const FILTERED_SOURCE_TYPES: &[&str] =
+    &[SOURCE_TYPE_EC2_INSTANCE, SOURCE_TYPE_AUTO_SCALING_GROUP];
+
+/// [`resource_filter_rejection`] for the Amazon EC2 INSTANCE recommendations of this surface:
+/// the check `GetEC2InstanceRecommendations` and `ExportEC2InstanceRecommendations` apply, so
+/// a reader and the export of the same recommendations admit the same filters.
+pub fn ec2_instance_filter_rejection(filters: &[Filter]) -> Option<String> {
+    resource_filter_rejection(filters, SOURCE_TYPE_EC2_INSTANCE)
+}
+
+/// [`resource_filter_rejection`] for the AUTO SCALING GROUP recommendations of this surface:
+/// the check `GetAutoScalingGroupRecommendations` and `ExportAutoScalingGroupRecommendations`
+/// apply.
+pub fn auto_scaling_group_filter_rejection(filters: &[Filter]) -> Option<String> {
+    resource_filter_rejection(filters, SOURCE_TYPE_AUTO_SCALING_GROUP)
+}
+
 /// Check a `Filters` list — "a filter that returns a more specific list of
 /// recommendations", the filter the EC2 instance and Auto Scaling group surface selects
 /// with — against the vocabulary the model declares for it, returning the reason it is not
 /// valid.
 ///
-/// `name` is a `FilterName` and the values a filter carries are the value set of the member
-/// that name selects on. A name or a value outside those sets is refused rather than
-/// silently matching nothing — the same rule [`rds_filter_rejection`] applies to the
-/// database surface's filters. A value the model declares is well formed even where no
-/// recommendation of the resource type asked about can carry it (an Auto Scaling group
-/// reports no finding reason codes): such a filter selects nothing. Shared by every reader
-/// and export of this surface, so none of them accepts a filter another refuses.
-pub fn resource_filter_rejection(filters: &[Filter]) -> Option<String> {
+/// `name` is a `FilterName` and the values a filter carries are the value set the model
+/// declares for that name ON THE SURFACE BEING FILTERED — `filtered_source_type`, the
+/// `RecommendationSourceType` of the recommendations this call reports or exports. A name or
+/// a value outside those sets is refused rather than silently matching nothing — the same
+/// rule [`rds_filter_rejection`] applies to the database surface's filters. A value the
+/// model declares for the name is well formed even where no recommendation this call can
+/// report carries it (an Auto Scaling group reports no finding reason codes, and no EC2
+/// instance recommendation is of the other filterable resource type): such a filter selects
+/// nothing. Shared by every reader and export of this surface, so none of them accepts a
+/// filter another refuses.
+///
+/// PRIVATE, because only a resource type this filter shape FILTERS ([`FILTERED_SOURCE_TYPES`])
+/// has a vocabulary here at all: the two wrappers above are the whole surface's entry points,
+/// so no caller can ask for the filters of a resource type read through another operation.
+fn resource_filter_rejection(filters: &[Filter], filtered_source_type: &str) -> Option<String> {
     for filter in filters {
         let Some(name) = filter.name.as_deref() else {
             return Some(format!(
@@ -2823,7 +2856,7 @@ pub fn resource_filter_rejection(filters: &[Filter]) -> Option<String> {
                 FILTER_NAME_VALUES.join(", ")
             ));
         };
-        let Some(vocabulary) = resource_filter_vocabulary(name) else {
+        let Some(vocabulary) = resource_filter_vocabulary(name, filtered_source_type) else {
             return Some(format!(
                 "The value supplied for parameter filters is not valid: {name} is not a filter \
                  name, which must be one of [{}].",
@@ -2888,18 +2921,45 @@ pub fn resource_filter_matches(
     values.iter().any(|value| reported.contains(value))
 }
 
-/// The value set a `FilterName` selects on, or `None` for a name the model does not declare.
+/// The values a `FilterName` admits when the recommendations being filtered are those of
+/// `filtered_source_type`, or `None` for a name the model does not declare.
 ///
-/// `FindingReasonCodes` selects on either reason-code vocabulary this surface declares; the
-/// instance one is the superset, so it is what a filter's values are checked against.
-fn resource_filter_vocabulary(name: &str) -> Option<&'static [&'static str]> {
+/// The model declares this per filter name AND per resource type filtered (`Filter$values`),
+/// which is narrower than the whole enum the name selects on:
+///
+/// * `Finding` admits the findings the analysis of THAT resource type reaches —
+///   "`Underprovisioned`, `Overprovisioned`, or `Optimized` … for EC2 instances",
+///   "`Optimized` or `NotOptimized` … for Auto Scaling groups" — read off the one table of
+///   which findings each resource type reports ([`findings_reported_for`]), so the vocabulary
+///   a filter is checked against and the findings a recommendation carries cannot drift
+///   apart.
+/// * `RecommendationSourceType` admits the two resource types this filter shape filters
+///   ([`FILTERED_SOURCE_TYPES`]) whichever of them is being filtered, so the filter is well
+///   formed naming the other one and then selects nothing.
+/// * `InferredWorkloadTypes` and `FindingReasonCodes` are declared once for the whole
+///   surface: the `InferredWorkloadType` value set, and the instance reason codes the member
+///   documentation lists — `FindingReasonCodes` selects on either reason-code vocabulary this
+///   surface declares and the instance one is the superset, so it is what a filter's values
+///   are checked against.
+///
+/// A value set the model declares as such is BORROWED; the `Finding` one is projected out of
+/// the findings table, so it is the one a check owns.
+fn resource_filter_vocabulary(
+    name: &str,
+    filtered_source_type: &str,
+) -> Option<Cow<'static, [&'static str]>> {
     match name {
-        FILTER_FINDING => Some(FINDING_VALUES),
-        FILTER_RECOMMENDATION_SOURCE_TYPE => Some(RECOMMENDATION_SOURCE_TYPE_VALUES),
-        FILTER_INFERRED_WORKLOAD_TYPES => Some(INFERRED_WORKLOAD_TYPE_VALUES),
-        FILTER_FINDING_REASON_CODES => {
-            Some(INSTANCE_RECOMMENDATION_FINDING_REASON_CODE_VALUES)
-        }
+        FILTER_FINDING => Some(Cow::Owned(
+            findings_reported_for(filtered_source_type)
+                .iter()
+                .map(|(stored, _reported)| *stored)
+                .collect(),
+        )),
+        FILTER_RECOMMENDATION_SOURCE_TYPE => Some(Cow::Borrowed(FILTERED_SOURCE_TYPES)),
+        FILTER_INFERRED_WORKLOAD_TYPES => Some(Cow::Borrowed(INFERRED_WORKLOAD_TYPE_VALUES)),
+        FILTER_FINDING_REASON_CODES => Some(Cow::Borrowed(
+            INSTANCE_RECOMMENDATION_FINDING_REASON_CODE_VALUES,
+        )),
         _ => None,
     }
 }

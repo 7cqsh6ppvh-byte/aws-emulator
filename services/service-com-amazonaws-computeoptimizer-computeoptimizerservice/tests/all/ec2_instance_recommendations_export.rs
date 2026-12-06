@@ -378,9 +378,17 @@ async fn every_modelled_filter_name_selects_on_its_own_value_set() {
         ("RecommendationSourceType", "Ec2Instance", "Bicycle"),
         ("InferredWorkloadTypes", "Memcached", "CouchDb"),
         ("FindingReasonCodes", "CPUOverprovisioned", "CPUJustRight"),
-        // A value the model declares but no instance recommendation of this store can carry
-        // is still well formed: the filter simply selects nothing.
-        ("RecommendationSourceType", "SageMakerEndpoint", "Toaster"),
+        // The other resource type this filter name admits is well formed here and selects
+        // nothing; a `RecommendationSourceType` the enum declares and this filter does not is
+        // not a value of the parameter at all.
+        (
+            "RecommendationSourceType",
+            "AutoScalingGroup",
+            "SageMakerEndpoint",
+        ),
+        // A `Finding` valid only when Auto Scaling group results are filtered is not a value
+        // of this filter on the EC2 instance surface.
+        ("Finding", "Optimized", "NotOptimized"),
     ];
 
     for (name, good, bad) in rows {
@@ -537,7 +545,7 @@ async fn an_invalid_export_request_is_refused() {
             "fileFormat": "Csv",
             "fieldsToExport": ["AccountId", "InstanceArn", "Finding", "CurrentInstanceType",
                                "LastRefreshTimestamp"],
-            "filters": [{"name": "Finding", "values": ["Optimized", "NotOptimized"]},
+            "filters": [{"name": "Finding", "values": ["Optimized", "Overprovisioned"]},
                         {"name": "FindingReasonCodes", "values": ["MemoryOverprovisioned"]},
                         {"name": "InferredWorkloadTypes", "values": ["Nginx"]}],
             "recommendationPreferences": {"cpuVendorArchitectures": ["AWS_ARM64"]},

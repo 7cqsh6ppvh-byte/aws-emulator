@@ -1038,9 +1038,9 @@ async fn filters_select_by_the_analysis_they_name() {
             vec![instance_arn(SIZED_UP), instance_arn(ALREADY_RIGHT_SIZED)],
         ),
         (
-            "a Finding nothing in the analysis reaches",
-            json!([{"name": "Finding", "values": ["NotOptimized"]}]),
-            Vec::new(),
+            "the Finding the analysis reached for the instance it would size down",
+            json!([{"name": "Finding", "values": ["Overprovisioned"]}]),
+            vec![instance_arn(SIZED_DOWN)],
         ),
         (
             "one FindingReasonCodes value",
@@ -1068,8 +1068,10 @@ async fn filters_select_by_the_analysis_they_name() {
             all.clone(),
         ),
         (
-            "another RecommendationSourceType",
-            json!([{"name": "RecommendationSourceType", "values": ["EbsVolume"]}]),
+            // The other resource type `Filter$values` admits for this name: well formed, and
+            // no instance recommendation is of it, so the filter selects nothing.
+            "the other RecommendationSourceType this filter admits",
+            json!([{"name": "RecommendationSourceType", "values": ["AutoScalingGroup"]}]),
             Vec::new(),
         ),
         (
@@ -1348,6 +1350,14 @@ async fn an_unhonourable_request_is_refused() {
         (
             "a value outside the Finding vocabulary",
             json!([{"name": "Finding", "values": ["Enormous"]}]),
+        ),
+        (
+            "a Finding value valid only for Auto Scaling group results",
+            json!([{"name": "Finding", "values": ["NotOptimized"]}]),
+        ),
+        (
+            "a RecommendationSourceType outside the two values this filter admits",
+            json!([{"name": "RecommendationSourceType", "values": ["EbsVolume"]}]),
         ),
         ("a filter with no name", json!([{"values": ["Optimized"]}])),
     ] {

@@ -739,11 +739,11 @@ async fn the_requests_filters_select_what_the_reader_selects() {
             json!([{"name": "Finding", "values": ["NotOptimized"]}]),
         ),
         (
-            "a group finding no Auto Scaling group recommendation can carry",
+            "the other group finding the analysis reaches",
             "ExportAutoScalingGroupRecommendations",
             "GetAutoScalingGroupRecommendations",
             "autoScalingGroupRecommendations",
-            json!([{"name": "Finding", "values": ["Underprovisioned"]}]),
+            json!([{"name": "Finding", "values": ["Optimized"]}]),
         ),
         (
             // An `AutoScalingGroupRecommendation` declares no finding reason codes, so this
@@ -776,11 +776,14 @@ async fn the_requests_filters_select_what_the_reader_selects() {
             json!([{"name": "RecommendationSourceType", "values": ["AutoScalingGroup"]}]),
         ),
         (
-            "another resource type",
+            // The other resource type this filter name admits: no Auto Scaling group
+            // recommendation is of it, so the filter selects nothing — for the export as for
+            // the reader.
+            "the other resource type this filter admits",
             "ExportAutoScalingGroupRecommendations",
             "GetAutoScalingGroupRecommendations",
             "autoScalingGroupRecommendations",
-            json!([{"name": "RecommendationSourceType", "values": ["EbsVolume"]}]),
+            json!([{"name": "RecommendationSourceType", "values": ["Ec2Instance"]}]),
         ),
         (
             "a volume finding",

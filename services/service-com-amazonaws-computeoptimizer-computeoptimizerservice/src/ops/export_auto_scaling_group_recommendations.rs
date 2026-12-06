@@ -226,7 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // unmodelled name at the request boundary, so this covers the VALUES a
                 // filter carries and a filter with no name.
                 filters: input.filters,
-                filter_rejection: crate::state::resource_filter_rejection,
+                filter_rejection: crate::state::auto_scaling_group_filter_rejection,
                 destination: &input.s3_destination_config,
                 fields_to_export: input.fields_to_export.as_deref(),
                 exportable_fields: EXPORTABLE_AUTO_SCALING_GROUP_FIELD_VALUES,

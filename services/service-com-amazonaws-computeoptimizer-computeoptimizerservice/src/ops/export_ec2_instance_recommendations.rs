@@ -222,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // boundary, so this covers the VALUES a filter carries and a filter with no
                 // name.
                 filters: input.filters,
-                filter_rejection: crate::state::resource_filter_rejection,
+                filter_rejection: crate::state::ec2_instance_filter_rejection,
                 destination: &input.s3_destination_config,
                 fields_to_export: input.fields_to_export.as_deref(),
                 exportable_fields: EXPORTABLE_INSTANCE_FIELD_VALUES,

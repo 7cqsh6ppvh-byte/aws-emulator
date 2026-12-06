@@ -211,9 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account_id = requested_account_id(&state, input.account_ids.as_deref())?;
         let requested_arns: Vec<String> = input.instance_arns.clone().unwrap_or_default();
         let requested_instances = requested_instance_ids(&requested_arns, &account_id, &region)?;
-        if let Some(reason) =
-            crate::state::resource_filter_rejection(input.filters.as_deref().unwrap_or_default())
-        {
+        if let Some(reason) = crate::state::ec2_instance_filter_rejection(
+            input.filters.as_deref().unwrap_or_default(),
+        ) {
             return Err(invalid_parameter(reason));
         }
         // `cpuVendorArchitectures` selects which candidate instance types are reported:

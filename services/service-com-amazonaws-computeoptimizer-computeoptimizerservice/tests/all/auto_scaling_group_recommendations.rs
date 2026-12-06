@@ -591,8 +591,8 @@ async fn filters_select_by_finding_source_type_and_inferred_workload() {
             vec!["Optimized", "NotOptimized"],
             every_name.clone(),
         ),
-        // An EC2 instance finding: well formed, and no group carries it.
-        ("Finding", vec!["Underprovisioned"], Vec::new()),
+        // An EC2 instance finding is not a value of this filter when Auto Scaling group
+        // results are being filtered, so it is refused below rather than selecting nothing.
         (
             "RecommendationSourceType",
             vec!["AutoScalingGroup"],
@@ -638,6 +638,14 @@ async fn filters_select_by_finding_source_type_and_inferred_workload() {
         (
             "a value outside the filter's vocabulary",
             json!({"name": "Finding", "values": ["Rightsized"]}),
+        ),
+        (
+            "a Finding value valid only for EC2 instance results",
+            json!({"name": "Finding", "values": ["Underprovisioned"]}),
+        ),
+        (
+            "a RecommendationSourceType outside the two values this filter admits",
+            json!({"name": "RecommendationSourceType", "values": ["EbsVolume"]}),
         ),
     ] {
         let (status, body) = call(

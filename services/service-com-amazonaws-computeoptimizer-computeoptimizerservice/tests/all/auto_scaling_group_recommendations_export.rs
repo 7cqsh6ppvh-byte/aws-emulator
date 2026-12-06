@@ -379,9 +379,13 @@ async fn every_modelled_filter_name_selects_on_its_own_value_set() {
             "MemoryOverprovisioned",
             "MemoryJustRight",
         ),
-        // A value the model declares but no Auto Scaling group recommendation can carry is
-        // still well formed: the filter simply selects nothing.
-        ("Finding", "Underprovisioned", "Gigantic"),
+        // The other resource type this filter name admits is well formed here and selects
+        // nothing; a `RecommendationSourceType` the enum declares and this filter does not is
+        // not a value of the parameter at all.
+        ("RecommendationSourceType", "Ec2Instance", "EbsVolume"),
+        // A `Finding` valid only when EC2 instance results are filtered is not a value of
+        // this filter on the Auto Scaling group surface.
+        ("Finding", "Optimized", "Underprovisioned"),
     ];
 
     for (name, good, bad) in rows {
