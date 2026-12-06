@@ -204,6 +204,13 @@ pub mod routing;
 /// measured only once both of its ends are found on the network.
 pub mod route_network;
 
+/// The ROAD NETWORK a route is calculated over: the roads it is built of, which of
+/// them a journey between two positions travels, and what travelling them costs.
+/// Beside this module because the roads are the service's, not one operation's: the
+/// matrix of routes and a single route travel the same network, and both of a route's
+/// measurements are read off the way it takes through it.
+pub mod road_graph;
+
 
 /// Epoch milliseconds. Amazon Location renders every timestamp in ISO 8601
 /// `YYYY-MM-DDThh:mm:ss.sssZ` (see the `CreateTime`/`SampleTime` member docs in the

@@ -8,11 +8,17 @@
 //! handler echoed back.
 //!
 //! The tables span the classes the rules generalise over — the shape of the matrix
-//! (how many departure and destination positions a request lists), the arcs whose
-//! length is known analytically, both measurement systems, every modelled travel
+//! (how many departure and destination positions a request lists), the journeys whose
+//! road length is known analytically, both measurement systems, every modelled travel
 //! mode against every documented data provider, and each way a request can be
 //! refused. The request in the issue report (a matrix asked of a calculator that was
 //! deleted) is one row of the refusal table.
+//!
+//! A route is travel ALONG ROADS, and the network those roads belong to carries no
+//! diagonal (`src/state/road_graph.rs`), so a journey along ONE axis is measured by the
+//! arc it runs along and one that spans both axes is measured by the sum of its two
+//! runs. Both are computed here from the radius and the angles, never from the service's
+//! own arithmetic.
 
 use std::f64::consts::PI;
 
@@ -32,10 +38,17 @@ const MEAN_EARTH_RADIUS_KM: f64 = 6_371.008_8;
 const KM_PER_MILE: f64 = 1.609344;
 
 /// The length in kilometres of a great-circle arc spanning `degrees` of central
-/// angle: the arc a route's `Distance` is, computed from the radius and the angle
-/// rather than from the service's own code.
+/// angle: the length of a run of road that runs along a meridian, computed from the
+/// radius and the angle rather than from the service's own code.
 fn arc_km(degrees: f64) -> f64 {
     MEAN_EARTH_RADIUS_KM * degrees * PI / 180.0
+}
+
+/// The length in kilometres of a run along the parallel at `latitude` spanning
+/// `degrees` of longitude: the parallel's own arc, which closes up away from the
+/// equator by the cosine of the latitude it runs at.
+fn parallel_km(latitude: f64, degrees: f64) -> f64 {
+    arc_km(degrees) * latitude.to_radians().cos()
 }
 
 /// How closely a reported distance has to match the arc computed here: a thousandth
@@ -287,23 +300,40 @@ async fn the_same_route_is_stated_in_the_unit_the_request_asked_for() {
     let router = emulator();
     create_calculator(&router, "units", "Here").await;
 
-    // One arc per row, each a central angle known analytically: a degree of latitude
-    // and a degree of longitude at the small end, a fifth of a great circle along a
-    // meridian, a quarter of one along the equator, and two antipodal positions (half
-    // of one). Both ends of every row are on land the network covers — the Sahara and
-    // the Egyptian desert on the 25°E meridian, the Congo basin on the equator,
-    // Borneo 90° east of it, and Beijing with its antipode in the Argentine interior —
-    // so each row is a route that is measured rather than a cell that reports an
-    // error.
+    // One journey per row, each with a road length known analytically: a degree of
+    // latitude and a degree of longitude at the small end, a fifth of a great circle
+    // along a meridian, a quarter of one along the equator, and two antipodal positions.
+    // The first four run along ONE axis, so the roads that carry them run along the arc
+    // itself; the antipodal pair spans both axes, so its roads are a run along a
+    // parallel plus a run along a meridian — the network carries no diagonal. Both ends
+    // of every row are on land the network covers — the Sahara and the Egyptian desert
+    // on the 25°E meridian, the Congo basin on the equator, Borneo 90° east of it, and
+    // Beijing with its antipode in the Argentine interior — so each row is a route that
+    // is measured rather than a cell that reports an error.
     let rows: &[(&str, [f64; 2], [f64; 2], f64)] = &[
-        ("one degree of latitude", [25.0, 20.0], [25.0, 21.0], 1.0),
-        ("one degree of longitude", [20.0, 0.0], [21.0, 0.0], 1.0),
-        ("a fifth of a great circle", [25.0, 5.0], [25.0, 25.0], 20.0),
-        ("a quarter of a great circle", [20.0, 0.0], [110.0, 0.0], 90.0),
-        ("antipodal", [116.4, 39.9], [-63.6, -39.9], 180.0),
+        ("one degree of latitude", [25.0, 20.0], [25.0, 21.0], arc_km(1.0)),
+        (
+            "one degree of longitude",
+            [20.0, 0.0],
+            [21.0, 0.0],
+            parallel_km(0.0, 1.0),
+        ),
+        ("a fifth of a great circle", [25.0, 5.0], [25.0, 25.0], arc_km(20.0)),
+        (
+            "a quarter of a great circle",
+            [20.0, 0.0],
+            [110.0, 0.0],
+            parallel_km(0.0, 90.0),
+        ),
+        (
+            "antipodal",
+            [116.4, 39.9],
+            [-63.6, -39.9],
+            parallel_km(39.9, 180.0) + arc_km(79.8),
+        ),
     ];
 
-    for (case, from, to, degrees) in rows {
+    for (case, from, to, expected_km) in rows {
         for (unit, km_per_unit) in [("Kilometers", 1.0), ("Miles", KM_PER_MILE)] {
             let case = format!("{case} in {unit}");
             let mut body = positions(&[*from], &[*to]);
@@ -326,7 +356,7 @@ async fn the_same_route_is_stated_in_the_unit_the_request_asked_for() {
             assert_close(
                 &case,
                 number(&cell(&served, 0, 0), "Distance"),
-                arc_km(*degrees) / km_per_unit,
+                expected_km / km_per_unit,
             );
         }
     }

@@ -10,14 +10,18 @@
 //! calculates one at, are [`crate::state::routing`]'s; this is the only file to touch
 //! for this operation.
 //!
-//! The emulator holds no road geometry, so the positions a route is calculated from
-//! are the positions the request named: where the model documents the snapped
-//! positions as "the list of departure/origin positions used for calculation of the
-//! RouteMatrix", that is what those members report, and no coordinate is moved to a
-//! road. WHETHER each position is on the route network at all is
-//! [`crate::state::route_network`]'s: a pair with an end the network does not reach
-//! is reported as that cell's own `Error` instead of being measured, and the
-//! summary's `ErrorCount` is how many cells that is.
+//! The emulator holds no road geometry of a provider's own, so the positions a route is
+//! calculated from are the positions the request named: where the model documents the
+//! snapped positions as "the list of departure/origin positions used for calculation of
+//! the RouteMatrix", that is what those members report. WHETHER each position is on the
+//! route network at all is [`crate::state::route_network`]'s: a pair with an end the
+//! network does not reach is reported as that cell's own `Error` instead of being
+//! measured, and the summary's `ErrorCount` is how many cells that is. A pair it does
+//! reach is MEASURED over the road network ([`crate::state::road_graph`], reached through
+//! [`crate::state::routing`]): both members of the cell are the way the route takes
+//! through it — the length of those roads and what travelling them takes — and the travel
+//! time goes on the wire as the whole number of seconds it is
+//! ([`crate::ops::types::duration_seconds_wire`]).
 //!
 //! ## Shape of an operation
 //!
@@ -236,7 +240,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for CalculateRouteMatrix<Eng>
 {
     type Input = CalculateRouteMatrixInput;
-    type Output = CalculateRouteMatrixOutput;
+    // The modelled output, served through the wrapper that writes a travel time as the
+    // whole number of seconds it is (`super::types::duration_seconds_wire`), which is
+    // the number this service answers one with.
+    type Output = WholeSecondDurations<CalculateRouteMatrixOutput>;
     type Error = CalculateRouteMatrixError;
 
     const NAME: &'static str = "CalculateRouteMatrix";
@@ -438,7 +445,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .unwrap_or(i32::MAX);
         let snapped = routing::reports_snapped_positions(&data_source);
 
-        Ok(CalculateRouteMatrixOutput {
+        Ok(WholeSecondDurations(CalculateRouteMatrixOutput {
             route_matrix,
             // The positions the matrix was calculated from, reported for the one
             // provider whose read documents them.
@@ -450,7 +457,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 error_count,
                 distance_unit,
             },
-        })
+        }))
     }
 }
 

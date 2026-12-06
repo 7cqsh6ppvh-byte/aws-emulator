@@ -43,6 +43,7 @@ pub mod describe_place_index_types;
 pub mod describe_route_calculator_types;
 pub mod describe_tracker_types;
 pub mod disassociate_tracker_consumer_types;
+pub mod duration_seconds_wire;
 pub mod forecast_geofence_events_types;
 pub mod get_device_position_history_types;
 pub mod get_device_position_types;
@@ -138,6 +139,8 @@ pub use describe_route_calculator_types::*;
 pub use describe_tracker_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_tracker_consumer_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use duration_seconds_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use forecast_geofence_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

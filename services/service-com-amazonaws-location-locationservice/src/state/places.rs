@@ -98,7 +98,12 @@ const MAX_QUERY_TERMS: usize = 200;
 
 /// The mean radius of the Earth in metres (IUGG mean radius, 6 371 008.8 m), which
 /// the great-circle arc a `Distance` reports is measured on.
-const EARTH_RADIUS_METRES: f64 = 6_371_008.8;
+///
+/// Shared with [`super::road_graph`], which measures the length of a road of its grid
+/// on the same sphere: a road that runs along a parallel or a meridian is measured
+/// from the radius rather than from the arc between its ends, so a route's roads and a
+/// great-circle arc are the same ground measured the same way.
+pub const EARTH_RADIUS_METRES: f64 = 6_371_008.8;
 
 /// The `[west, south, east, north]` box a `BoundingBox` carries, or the reason it
 /// is not a box of WGS 84 corners.
