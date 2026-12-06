@@ -39,6 +39,29 @@ Actual (emulator):
 
 The hex function-url ids, the ports and the nonce are per-run values; the defect is the shape of the announced authority (<id>.lambda-url.<region>.localhost) and the fact that it is neither resolvable nor the port the emulator serves.
 
+## Resolution
+
+FIXED. `state::function_url::announced_function_url` composes the published value on an address
+this emulator is REACHED at — the `host:port` of the listener opened for that one URL, else the
+emulator's own endpoint the create reached, else the port the process is served on — with the
+url id behind the reserved data-plane marker the plane claims it at
+(`state::function_url::local_endpoint_url`): `https://<host:port>/_aws/lambda-url/<url-id>/`. No
+synthesized `<id>.lambda-url.<region>.<zone>` name is announced any more: the core admits as its
+own only the interface it bound (`vendor/server/src/listener_guard.rs:164`, the `Host` allowlist
+of `vendor/server/src/listeners.rs:114`), and nothing on the machine resolves such a name, so it
+was an endpoint no client could reach. `published_function_url` resolves an announced AUTHORITY
+only where that authority identifies the URL by itself
+(`state::function_url::identifying_announced_authority`), so announcing on the shared endpoint
+claims no other traffic arriving at the front door.
+
+Both replay keys report `fixed`. The rule is pinned by
+`tests/all/function_url_published_address_leads_back.rs`,
+`tests/all/function_url_announced_endpoint.rs`, `tests/all/function_url_announced_host_identity.rs`
+and `tests/all/function_url_config.rs`, and — over a real socket, dialling the published address
+on the port it names — by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/function_url_published_endpoint_is_dialable.rs`,
+beside a unit test over the announced-address composition and its round trip back to the url id.
+
 ## Steps to Reproduce
 1. Create an execution role and a Lambda function (python handler returning a 200 with a marker body).
 2. Call CreateFunctionUrlConfig on the function (AuthType NONE for the allowed-methods check, AWS_IAM for the OAC check) and read FunctionUrl from the response (GetFunctionUrlConfig returns the same value).

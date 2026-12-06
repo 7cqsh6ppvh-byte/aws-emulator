@@ -245,12 +245,19 @@ fn url_id_of(case: &str, url: &str) -> String {
             )
         });
     // The ADDRESS is one this emulator answers on: a `host:port` the core bound, never a name
-    // this process composed in a zone no resolver here leads back to it.
+    // this process composed in a zone no resolver here leads back to it — the core admits as
+    // its own only the interface it bound.
     assert!(
         authority
             .rsplit_once(':')
             .is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()),
         "case {case:?}: expected the host:port this emulator is reached at, got {url:?}"
+    );
+    assert!(
+        ::emulator_server::is_loopback_host(
+            ::service_common::data_plane_addressing::host_only(authority)
+        ),
+        "case {case:?}: expected an authority this emulator answers at, got {url:?}"
     );
     let id = path
         .strip_prefix(&format!("/{URL_PATH_PREFIX}/"))

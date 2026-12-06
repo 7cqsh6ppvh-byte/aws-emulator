@@ -324,10 +324,12 @@ fn announced_parts(announced: &str) -> (String, String) {
 /// Assert `announced` is the address this emulator published for this function URL, and
 /// answer the authority and the base path a client fetches it at.
 ///
-/// The ADDRESS is one this emulator is reached at: a `host:port` the core bound, never a host
-/// under one of AWS's zones and never a name composed for the resource, which nothing on this
-/// machine resolves. The IDENTITY of the URL is in the PATH, behind the reserved data-plane
-/// marker, and the path a client appends is what follows it.
+/// The ADDRESS is one this emulator is reached at: a `host:port` the core bound — an authority
+/// the core itself admits as its own (`emulator_server::is_loopback_host`, the `Host` allowlist
+/// of every listener it opens) — never a host under one of AWS's zones and never a name
+/// composed for the resource, which nothing on this machine resolves. The IDENTITY of the URL
+/// is in the PATH, behind the reserved data-plane marker, and the path a client appends is what
+/// follows it.
 fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, String) {
     let case = row.case;
     assert!(
@@ -346,6 +348,11 @@ fn assert_announced(row: &Row, reporter: &str, announced: &str) -> (String, Stri
         !host.ends_with("on.aws") && !host.ends_with("amazonaws.com"),
         "case {case:?}: {reporter} must not announce an AWS host no client of this \
          emulator resolves, got {announced:?}"
+    );
+    assert!(
+        ::emulator_server::is_loopback_host(&host),
+        "case {case:?}: {reporter} must announce an authority this emulator answers at, got \
+         {announced:?}"
     );
     assert!(
         authority.rsplit_once(':').is_some_and(|(host, port)| {

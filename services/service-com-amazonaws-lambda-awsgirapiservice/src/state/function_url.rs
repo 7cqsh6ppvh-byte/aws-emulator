@@ -212,9 +212,9 @@ pub fn function_url_endpoint_host(region: &str, url_id: &str) -> String {
 ///   on that port, the one address this process answers on, so a URL minted by an
 ///   in-process call of another service announces an address its caller can reach too;
 /// * a request that addressed one of AWS's own hosts on an emulator served on no port at
-///   all comes from a client that resolves them, so the URL is announced as
-///   [`super::function_url()`] mints it — the form `FunctionUrlConfig$FunctionUrl`
-///   documents, in the zone AWS serves.
+///   all comes from a client that resolves them, and this process answers at no address of
+///   its own, so the URL is announced as [`super::function_url()`] mints it — the form
+///   `FunctionUrlConfig$FunctionUrl` documents, in the zone AWS serves.
 ///
 /// Every announced form stays inside the model's 40..100 `FunctionUrl` length constraint. The
 /// marked path and the 32-character url id are 50 characters of it on their own, so the
@@ -724,6 +724,87 @@ pub fn function_url_iso8601(at: ::std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: the value announced for a function URL on an address this emulator is reached at
+    /// carries the url id behind the reserved marker, READS BACK as that same function URL's
+    /// own root, and clears the member's 40-character floor whatever address it sits on — while
+    /// an address long enough to pass the ceiling is what makes `announced_function_url` answer
+    /// the documented form instead, which fits the bounds too.
+    ///
+    /// The rows span what the composition generalises over: the emulator's own loopback literal
+    /// with a port, the loopback NAME, a bracketed IPv6 literal, an address naming no port at
+    /// all, an operator's own endpoint name, and — written against [`FUNCTION_URL_MAX_LEN`],
+    /// the ceiling `smithy_query(query="shape", shape="FunctionUrl")` states — an authority of
+    /// exactly the length that fits and one octet past it.
+    #[test]
+    fn an_announced_function_url_is_composed_on_an_address_this_process_answers_at() {
+        let url_id = "0123456789abcdef0123456789abcdef";
+        // The longest authority the ceiling admits with this url id, and one octet more: the
+        // announced value is the scheme, the authority, the marked path and the id.
+        let fitting = format!("{}:8443", "a".repeat(37));
+        let overlong = format!("{}:8443", "a".repeat(38));
+        // (case, the address this emulator is reached at, whether the value fits the ceiling)
+        let rows: &[(&str, &str, bool)] = &[
+            ("the emulator's own loopback literal", "127.0.0.1:9297", true),
+            ("the same endpoint by its loopback NAME", "localhost:39355", true),
+            ("a bracketed IPv6 loopback literal", "[::1]:39355", true),
+            ("an address naming no port at all", "127.0.0.1", true),
+            ("an operator's own endpoint name", "emulator.ops.example.internal:8443", true),
+            ("an authority of the longest length that fits", &fitting, true),
+            ("an authority one octet too long", &overlong, false),
+        ];
+        for (case, reached_at, fits) in rows {
+            let announced = local_endpoint_url(reached_at, url_id);
+            assert_eq!(
+                announced,
+                format!(
+                    "https://{reached_at}/{namespace}/{FUNCTION_URL_LABEL}/{url_id}/",
+                    namespace =
+                        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
+                ),
+                "case {case:?}: expected the url id behind the reserved marker, got \
+                 {announced:?}"
+            );
+            assert!(
+                announced.len() >= 40,
+                "case {case:?}: the announced value must clear the modelled floor of 40, got \
+                 {} in {announced:?}",
+                announced.len()
+            );
+            assert_eq!(
+                announced.len() <= FUNCTION_URL_MAX_LEN,
+                *fits,
+                "case {case:?}: expected fits={fits} against the modelled ceiling of \
+                 {FUNCTION_URL_MAX_LEN}, got {} in {announced:?}",
+                announced.len()
+            );
+            // The value an address past the ceiling is announced as instead, which the member's
+            // own bounds admit as well.
+            let documented = function_url(DEFAULT_REGION, url_id);
+            assert!(
+                documented.len() >= 40 && documented.len() <= FUNCTION_URL_MAX_LEN,
+                "case {case:?}: the documented form must fit the modelled bounds, got \
+                 {documented:?}"
+            );
+            // It reads back as this function URL: the whole point of announcing an address
+            // this plane claims rather than a name of its own.
+            let (authority, path) = announced
+                .strip_prefix("https://")
+                .and_then(|rest| rest.find('/').map(|at| (&rest[..at], &rest[at..])))
+                .unwrap_or_else(|| panic!("case {case:?}: {announced:?} names no address"));
+            let addressed = AddressedFunctionUrl {
+                host: Some(authority.to_string()),
+                path,
+            };
+            let read = named_endpoint(&addressed);
+            assert_eq!(
+                read.map(|named| (named.url_id, named.request_path)),
+                Some((url_id, "/")),
+                "case {case:?}: the announced value must read back as this URL's own root, \
+                 got {announced:?}"
+            );
+        }
+    }
 
     /// A function URL's instant renders in the designator form the member's own profile
     /// admits, at the fractional-second width the recorded answers of the member are
