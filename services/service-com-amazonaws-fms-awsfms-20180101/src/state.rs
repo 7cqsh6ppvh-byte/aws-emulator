@@ -1502,6 +1502,10 @@ pub struct ComAmazonawsFmsAwsfms20180101State {
     /// `ListThirdPartyFirewallFirewallPolicies` reports what is here for the
     /// vendor the request names, and never a policy it made up.
     ///
+    /// One vendor's range exists because this administrator is a tenant
+    /// administrator of that vendor, so tearing the association down takes it
+    /// ([`Self::start_third_party_firewall_offboarding`]).
+    ///
     /// The organisation's DISCOVERABLE RESOURCES are deliberately not a field
     /// beside this one: Firewall Manager discovers them from the services that
     /// own them, so [`discovered_resources`] reads those services' stores
@@ -2670,6 +2674,50 @@ impl ComAmazonawsFmsAwsfms20180101State {
                 .retain(|_, attack| attack.policy_id != policy_id);
         }
         Some(removed)
+    }
+
+    /// Tear the association with the third-party firewall vendor
+    /// `third_party_firewall` names down, and answer the association's status
+    /// once the teardown has started — or `None` when this organisation has no
+    /// association to that vendor, in which case nothing is removed at all.
+    ///
+    /// Two things go in a teardown, the same split [`Self::delete_policy`]
+    /// makes:
+    ///
+    /// * the ASSOCIATION itself, which goes `OFFBOARDING` now and reaches
+    ///   `OFFBOARD_COMPLETE` when the clock makes it due
+    ///   ([`ThirdPartyFirewallRecord::start_offboarding`]);
+    /// * the objects that exist in the vendor's tenant BECAUSE this
+    ///   administrator was a tenant administrator of it — the firewall policies
+    ///   of that tenant ([`Self::third_party_firewall_policies`]) — which the
+    ///   vendor deletes when the disassociation is called, so none of them
+    ///   survives into a later designation of the same vendor.
+    ///
+    /// Each inventory record names the vendor whose tenant holds it, so the
+    /// selection is made from the RECORD rather than from the shape of its key
+    /// (again as [`Self::delete_policy`] does) and tearing one vendor down can
+    /// never reach another vendor's tenant.
+    ///
+    /// An association RECORD is what the teardown acts on, so the tenant is
+    /// emptied whenever one exists, whatever status it holds — a record whose
+    /// teardown already completed is emptied again, which removes nothing it
+    /// still had. Only a vendor with no association at all is left alone
+    /// entirely.
+    ///
+    /// The status answered is the CLOCK-derived one
+    /// ([`ThirdPartyFirewallRecord::status_at`]), so the teardown's answer
+    /// cannot disagree with what a reader of the same association sees.
+    pub fn start_third_party_firewall_offboarding(
+        &mut self,
+        third_party_firewall: &str,
+        now: SystemTime,
+    ) -> Option<String> {
+        let record = self.third_party_firewalls.get_mut(third_party_firewall)?;
+        record.start_offboarding(now);
+        let status = record.status_at(now).to_string();
+        self.third_party_firewall_policies
+            .retain(|_, policy| policy.third_party_firewall != third_party_firewall);
+        Some(status)
     }
 }
 

@@ -52,6 +52,19 @@ mod clock_derived_association_status;
 /// The operation under test, spelled once.
 const OPERATION: &str = "AssociateThirdPartyFirewall";
 
+// What a teardown of the same association takes with it, in its own file under
+// this suite's directory.
+//
+// Declared HERE, from the suite that owns the designation/teardown pair it
+// builds on, rather than as a suite of its own: a suite file directly under
+// `tests/all/` has to be declared in `tests/all.rs`, and that is the one file of
+// this crate a fix may not touch. A directory under `tests/all/` with no
+// `mod.rs` is declared by its parent module instead, which is what this
+// `#[path]` item does — the module path, the test names and the
+// `use crate::<sibling>` imports are the same either way.
+#[path = "third_party_firewall_association/vendor_tenant_teardown.rs"]
+mod vendor_tenant_teardown;
+
 /// A second Region, to assert the designation is organisation-scoped rather than
 /// per-Region, and that the gate's refusal does not depend on which Region the
 /// request addresses.

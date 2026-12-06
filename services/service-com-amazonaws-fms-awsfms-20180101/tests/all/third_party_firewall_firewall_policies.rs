@@ -86,7 +86,10 @@ fn other_vendor() -> &'static str {
 /// The vendor catalog: the model's own `ThirdPartyFirewall` enum, as
 /// `ops::types::THIRD_PARTY_FIREWALL_VALUES` lists it — so every vendor the
 /// model declares is covered, not only the one the issue cited.
-fn vendors() -> &'static [&'static str] {
+///
+/// `pub(crate)` so a sibling suite in this test target ranges over this one
+/// catalog lookup rather than a second copy of it.
+pub(crate) fn vendors() -> &'static [&'static str] {
     THIRD_PARTY_FIREWALL_VALUES
 }
 
@@ -132,7 +135,10 @@ fn policy_name(vendor: &str, policy_id: &str) -> String {
 ///
 /// `settles_to` / `settles_at` carry the transition the clock owes, so a test can
 /// place an association before or after its own due instant.
-fn seed_association(
+///
+/// `pub(crate)` so a sibling suite in this test target seeds an association
+/// through this one seeder rather than a second copy of it.
+pub(crate) fn seed_association(
     store: &mut state::ComAmazonawsFmsAwsfms20180101State,
     vendor: &str,
     status: &str,
@@ -151,7 +157,10 @@ fn seed_association(
 }
 
 /// Seed one firewall policy into a vendor's tenant inventory.
-fn seed_policy(
+///
+/// `pub(crate)` so a sibling suite in this test target seeds a tenant through
+/// this one seeder rather than a second copy of it.
+pub(crate) fn seed_policy(
     store: &mut state::ComAmazonawsFmsAwsfms20180101State,
     vendor: &str,
     policy_id: &str,

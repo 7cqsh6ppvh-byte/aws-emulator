@@ -9,6 +9,13 @@
 //! [`crate::state::ASSOCIATION_SETTLE`] later — a caller that reads the status
 //! immediately still sees `OFFBOARDING`.
 //!
+//! The teardown also takes the objects that exist in the vendor's tenant
+//! BECAUSE this administrator was a tenant administrator of it: the vendor
+//! deletes the firewalls associated with the account when the disassociation is
+//! called, so that tenant's firewall policies go with the association
+//! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::start_third_party_firewall_offboarding`]),
+//! and a later designation of the same vendor serves none of them.
+//!
 //! Administrator-gated, like every organisation-scoped Firewall Manager
 //! operation: a caller that is not the Firewall Manager default administrator of
 //! this account/Region is refused by [`crate::state::require_administrator`]
@@ -183,12 +190,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             now,
         )?;
 
-        let Some(record) = store
-            .third_party_firewalls
-            .get_mut(&input.third_party_firewall)
+        let Some(status) =
+            store.start_third_party_firewall_offboarding(&input.third_party_firewall, now)
         else {
             // No association to this vendor: nothing to tear down, which
-            // `NOT_EXIST` reports.
+            // `NOT_EXIST` reports — and nothing of the vendor's tenant is
+            // deleted, because no association of this administrator to it was
+            // torn down.
             return Ok(DisassociateThirdPartyFirewallOutput {
                 third_party_firewall_status: Some(
                     crate::state::THIRD_PARTY_FIREWALL_NOT_EXIST.to_string(),
@@ -198,9 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The teardown starts from the status the CLOCK says is current, so a
         // teardown already under way is not restarted; the answer is that same
         // clock-derived status.
-        record.start_offboarding(now);
         Ok(DisassociateThirdPartyFirewallOutput {
-            third_party_firewall_status: Some(record.status_at(now).to_string()),
+            third_party_firewall_status: Some(status),
         })
     }
 }
