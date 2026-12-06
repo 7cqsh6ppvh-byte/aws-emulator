@@ -227,6 +227,16 @@ pub(super) const API_GLOBALS_SECTION: &str = "Api";
 pub(super) const EVENT_PATH_PROPERTY: &str = "Path";
 pub(super) const EVENT_METHOD_PROPERTY: &str = "Method";
 
+/// What an API event states about the INTEGRATION generated for it: the payload format the
+/// function behind the route is handed (`PayloadFormatVersion`, an `HttpApi` event's, which
+/// "specifies the format of the payload sent to an HTTP API Lambda integration") and how long
+/// that integration waits for the function's answer (`TimeoutInMillis`, "custom timeout
+/// between 50 and 29,000 milliseconds"). Both are properties of the integration the event
+/// becomes rather than of the route, so they travel on the integration the generated
+/// definition writes ([`path_item`]).
+pub(super) const EVENT_PAYLOAD_FORMAT_VERSION_PROPERTY: &str = "PayloadFormatVersion";
+pub(super) const EVENT_TIMEOUT_PROPERTY: &str = "TimeoutInMillis";
+
 /// The section a function declares the event sources that trigger it in.
 pub(super) const EVENTS_PROPERTY: &str = "Events";
 
@@ -831,6 +841,13 @@ struct ApiEvent {
     /// says about its own authorization, which is the method's rather than the api's
     /// ([`auth::event_requirement`]).
     auth: Option<Value>,
+    /// `PayloadFormatVersion`, as the event states it: the payload format the integration
+    /// generated for this event hands the function. Only an `HttpApi` event's integration
+    /// carries one.
+    payload_format_version: Option<Value>,
+    /// `TimeoutInMillis`, as the event states it: how long the integration generated for
+    /// this event waits for the function's answer.
+    timeout_in_millis: Option<Value>,
 }
 
 impl ApiEvent {
@@ -903,6 +920,16 @@ fn api_events(
                 method: method.to_ascii_lowercase(),
                 stage,
                 auth: event_properties.get(auth::AUTH_PROPERTY).cloned(),
+                // A property written as `null` states nothing, so it reads as one the event
+                // left out and the integration's own default stands.
+                payload_format_version: event_properties
+                    .get(EVENT_PAYLOAD_FORMAT_VERSION_PROPERTY)
+                    .filter(|version| !version.is_null())
+                    .cloned(),
+                timeout_in_millis: event_properties
+                    .get(EVENT_TIMEOUT_PROPERTY)
+                    .filter(|timeout| !timeout.is_null())
+                    .cloned(),
             });
         }
     }
@@ -2161,11 +2188,7 @@ fn api_definition_paths(events: &[ApiEvent], api: &str, rest: bool) -> Map<Strin
         .iter()
         .filter(|event| event.rest == rest && event.api == api)
     {
-        let mut item = if rest {
-            rest_path_item(&event.function)
-        } else {
-            http_path_item(&event.function)
-        };
+        let mut item = path_item(event);
         // What the EVENT says about its own authorization is what the METHOD it becomes
         // states, so the api's default covers this method only where the event stated
         // nothing of its own ([`auth::event_requirement`]). A REST api's authorization is
@@ -2347,30 +2370,50 @@ fn method_key(method: &str) -> String {
     }
 }
 
-/// One REST path item: the Lambda proxy integration that routes the method to the function.
-fn rest_path_item(function: &str) -> Value {
-    json!({
-        "responses": {},
-        "x-amazon-apigateway-integration": {
-            "httpMethod": "POST",
-            "type": "aws_proxy",
-            "uri": { "Fn::Sub": lambda_integration_uri(function) },
-        },
-    })
-}
+/// The extension a path item declares the integration behind its method in.
+const INTEGRATION_EXTENSION: &str = "x-amazon-apigateway-integration";
 
-/// One HTTP API path item: the same proxy integration, with the payload format version an
-/// HTTP API's integration carries.
-fn http_path_item(function: &str) -> Value {
-    json!({
-        "responses": {},
-        "x-amazon-apigateway-integration": {
-            "httpMethod": "POST",
-            "type": "aws_proxy",
-            "payloadFormatVersion": "2.0",
-            "uri": { "Fn::Sub": lambda_integration_uri(function) },
-        },
-    })
+/// The `payloadFormatVersion` the integration generated for an `HttpApi` event that states
+/// none carries: "PayloadFormatVersion … Default: 2.0".
+const DEFAULT_PAYLOAD_FORMAT_VERSION: &str = "2.0";
+
+/// One path item of a generated definition: the Lambda proxy integration that routes the
+/// method to the function the event was declared on, carrying what that EVENT states about
+/// the integration itself.
+///
+/// An HTTP API's integration carries the payload format the function is handed
+/// (`Integration$PayloadFormatVersion`), which the event states or which defaults to
+/// [`DEFAULT_PAYLOAD_FORMAT_VERSION`]; a REST API's integration has no such member, so none
+/// is written for one. `TimeoutInMillis`, which both API types' integrations carry, is
+/// written exactly when the event states it — an integration the event says nothing about
+/// the timeout of is created with the timeout API Gateway defaults it to.
+///
+/// A stated value travels as the event WROTE it, so one written as an expression
+/// (a `Ref` to a parameter) is resolved when the definition is, not here.
+fn path_item(event: &ApiEvent) -> Value {
+    let mut integration = Map::new();
+    integration.insert("httpMethod".to_string(), json!("POST"));
+    integration.insert("type".to_string(), json!("aws_proxy"));
+    if !event.rest {
+        integration.insert(
+            "payloadFormatVersion".to_string(),
+            event
+                .payload_format_version
+                .clone()
+                .unwrap_or_else(|| json!(DEFAULT_PAYLOAD_FORMAT_VERSION)),
+        );
+    }
+    integration.insert(
+        "uri".to_string(),
+        json!({ "Fn::Sub": lambda_integration_uri(&event.function) }),
+    );
+    if let Some(timeout) = &event.timeout_in_millis {
+        integration.insert("timeoutInMillis".to_string(), timeout.clone());
+    }
+    let mut item = Map::new();
+    item.insert("responses".to_string(), json!({}));
+    item.insert(INTEGRATION_EXTENSION.to_string(), Value::Object(integration));
+    Value::Object(item)
 }
 
 /// The integration URI a Lambda proxy integration carries: the API Gateway path that
