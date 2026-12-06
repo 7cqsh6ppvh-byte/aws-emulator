@@ -370,8 +370,10 @@ async fn successive_updates_accumulate_on_one_record() {
             at(&updated.body, "/overrides")
         );
 
-        // The members `UpdateThemeData` does not carry at all never move, however many
-        // updates have been applied.
+        // The members that identify the record never move, however many updates have
+        // been applied: `UpdateThemeData` does not carry `appId`, `environmentName`,
+        // `tags` or `createdAt` at all, and the `id` it does carry only ever restates
+        // the one the `@httpLabel` names.
         for (member, expected) in [
             ("/appId", json!(APP_ID)),
             ("/environmentName", json!(ENVIRONMENT)),

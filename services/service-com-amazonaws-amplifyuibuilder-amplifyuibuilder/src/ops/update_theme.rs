@@ -271,9 +271,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `UpdateThemeData$values` is `@required`, so every update carries the list
         // the theme is to hold and it replaces what was stored. `name` and
         // `overrides` are optional: one the request carries replaces what was
-        // stored, one it leaves out keeps it. `appId`, `environmentName`, `id`,
+        // stored, one it leaves out keeps it. `UpdateThemeData` declares an `id`
+        // too, but it is never merged for a different reason: the cross-check at
+        // the top of this handler already refused a payload `id` that disagrees
+        // with the `@httpLabel`, so the only one that reaches here is the id this
+        // theme is already stored under. That check is what keeps the member from
+        // renumbering a theme — drop it and a disagreeing `updatedTheme.id` would
+        // be accepted and ignored instead of refused. `appId`, `environmentName`,
         // `tags` and `createdAt` are not `UpdateThemeData` members at all, so they
-        // never move.
+        // never move either.
         theme.values = patch.values;
         if let Some(name) = patch.name {
             theme.name = name;

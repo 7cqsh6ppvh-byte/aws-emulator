@@ -323,9 +323,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every `UpdateComponentData` member is optional: one the request carries
-        // replaces what was stored, one it leaves out keeps it. `appId`,
-        // `environmentName`, `id` and `createdAt` identify the record and are not
-        // `UpdateComponentData` members at all, so they never move.
+        // replaces what was stored, one it leaves out keeps it. `id` is one of
+        // those members, but it is never merged for a different reason: the
+        // cross-check at the top of this handler already refused a payload `id`
+        // that disagrees with the `@httpLabel`, so the only one that reaches here
+        // is the id this component is already stored under. That check is what
+        // keeps the member from renumbering a component — drop it and a
+        // disagreeing `updatedComponent.id` would be accepted and ignored instead
+        // of refused. `appId`, `environmentName` and `createdAt` identify the
+        // record and are not `UpdateComponentData` members at all, so they never
+        // move.
         if let Some(name) = patch.name {
             component.name = name;
         }

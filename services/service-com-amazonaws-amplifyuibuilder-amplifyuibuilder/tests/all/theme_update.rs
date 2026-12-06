@@ -333,8 +333,9 @@ async fn update_theme_merges_the_patch_into_the_stored_theme() {
             at(&updated.body, "/overrides")
         );
 
-        // The members that identify the record are not `UpdateThemeData` members at all,
-        // so an update never moves them — `tags` among them.
+        // The members that identify the record never move: `appId`, `environmentName`,
+        // `createdAt` and `tags` are not `UpdateThemeData` members at all, and the `id`
+        // it does declare only ever restates the one the `@httpLabel` names.
         for member in ["/id", "/appId", "/environmentName", "/createdAt", "/tags"] {
             assert_eq!(
                 at(&updated.body, member),
