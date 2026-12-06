@@ -13,8 +13,8 @@
 //! `ResourceNotFoundException` the operation models.
 //!
 //! The tables span what the rule generalises over: how many components a registration
-//! declares (0, 1, 2, and the 5 the model's `ComponentInfoList` admits at most), which
-//! `ComponentType`s they are (over the model's own catalogue, not one cited type), whether
+//! declares (0, 1, 2, and the 5 the model's `ComponentInfoList` admits at most), the `Sid`s
+//! the declarations carry across the modelled `SID` class, whether
 //! a declaration repeats another, how many applications the Region holds, the Region the
 //! call is signed for, and the page size.
 //!
@@ -25,10 +25,10 @@
 //! believed when a later `ListComponents` / `GetApplication` call reports it back.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES;
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    conditionally_required_members, ConditionalMember, MAX_COMPONENTS_PER_APPLICATION,
-    MAX_COMPONENTS_PER_REGION, MAX_DECLARED_COMPONENTS, MAX_PAGE_SIZE,
+    conditionally_required_members, ConditionalMember, DECLARABLE_COMPONENT_TYPE_VALUES,
+    MAX_COMPONENTS_PER_APPLICATION, MAX_COMPONENTS_PER_REGION, MAX_DECLARED_COMPONENTS,
+    MAX_PAGE_SIZE,
 };
 
 use crate::application_lifecycle::{
@@ -274,9 +274,8 @@ struct Case {
 }
 
 /// The rows: 0, 1, 2 and the model's maximum of 5 declared components, both application
-/// types, repeated declarations, and `ComponentType`s taken from the model's own
-/// catalogue (`COMPONENT_TYPE_VALUES`) rather than from one cited type — including the
-/// entries at the end of it, which no issue cites.
+/// types, repeated declarations, and `Sid`s spanning the modelled `^[A-Z][A-Z0-9]{2}$`
+/// class rather than one cited System ID.
 const CASES: &[Case] = &[
     // Nothing declared: the only component is the SAP HANA component the System ID of a
     // HANA registration names, the emulator discovering nothing of its own.
@@ -290,28 +289,28 @@ const CASES: &[Case] = &[
     Case {
         id: "A",
         app_type: "SAP_ABAP",
-        declared: &[("ASCS", "PRD")],
+        declared: &[("WD", "PRD")],
         tags: &[],
     },
     // Three declarations of two components: the first two agree on SID and type, so they
-    // describe ONE component, and the third shares the SID with another type.
+    // describe ONE component, and the third names another SAP system.
     Case {
         id: "hana_99",
         app_type: "HANA",
-        declared: &[("HANA", "HDB"), ("HANA", "HDB"), ("HANA_NODE", "HDB")],
+        declared: &[("WD", "HDB"), ("WD", "HDB"), ("WD", "HD2")],
         tags: &[("env", "prod"), ("owner", "sap-team")],
     },
-    // The largest `ComponentsInfo` the model admits, over five of the catalogue's types,
-    // with a SID at the other end of the `^[A-Z][A-Z0-9]{2}$` class.
+    // The largest `ComponentsInfo` the model admits, with SIDs at the other end of the
+    // `^[A-Z][A-Z0-9]{2}$` class.
     Case {
         id: "abap.prod_01",
         app_type: "SAP_ABAP",
         declared: &[
-            ("ABAP", "ZZ9"),
-            ("DIALOG", "ZZ9"),
-            ("ERS", "ZZ9"),
+            ("WD", "ZZ5"),
+            ("WD", "ZZ6"),
+            ("WD", "ZZ7"),
+            ("WD", "ZZ8"),
             ("WD", "ZZ9"),
-            ("WEBDISP", "ZZ9"),
         ],
         tags: &[],
     },
@@ -465,7 +464,7 @@ async fn the_listing_is_scoped_to_the_named_application_and_to_its_region() {
         OTHER_REGION,
         shared.id,
         shared.app_type,
-        &[("HANA", "QAS")],
+        &[("WD", "QAS")],
         &[],
     )
     .await;
@@ -521,7 +520,7 @@ async fn the_listing_is_scoped_to_the_named_application_and_to_its_region() {
     );
     assert_eq!(
         listed(&reply),
-        vec![expected_summary(OTHER_REGION, shared.id, "HANA", "QAS")],
+        vec![expected_summary(OTHER_REGION, shared.id, "WD", "QAS")],
         "case {OTHER_REGION:?}: expected only this Region's component, got {reply:?}"
     );
 
@@ -663,8 +662,9 @@ async fn a_token_of_another_listing_is_refused_rather_than_resumed_from() {
 /// nothing was stored, not which check fired.
 #[tokio::test]
 async fn a_registration_declaring_more_components_than_allowed_is_refused() {
-    // Declarations at the bound, and one and three past it. Types come from the model's
-    // own catalogue, cycled so each entry names a distinct component.
+    // Declarations at the bound, and one and three past it. Each entry carries the one
+    // `ComponentType` the declaring member accepts and a System ID of its own, so each
+    // names a distinct component.
     for count in [
         MAX_COMPONENTS_PER_REGISTRATION,
         MAX_COMPONENTS_PER_REGISTRATION + 1,
@@ -672,13 +672,10 @@ async fn a_registration_declaring_more_components_than_allowed_is_refused() {
     ] {
         let emulator = Emulator::new();
         let id = "bound-case";
-        let declared: Vec<(&str, &str)> = (0..count)
-            .map(|index| {
-                (
-                    COMPONENT_TYPE_VALUES[index % COMPONENT_TYPE_VALUES.len()],
-                    "PRD",
-                )
-            })
+        let sids: Vec<String> = (0..count).map(|index| format!("P{index:02}")).collect();
+        let declared: Vec<(&str, &str)> = sids
+            .iter()
+            .map(|sid| (DECLARABLE_COMPONENT_TYPE_VALUES[0], sid.as_str()))
             .collect();
         let reply = emulator
             .send_in_region(
@@ -746,14 +743,14 @@ async fn paging_walks_every_component_exactly_once() {
     let mut expected_all: Vec<Summary> = Vec::new();
     for (index, count) in PAGING_SHAPE.iter().enumerate() {
         let id = paging_id(index);
-        // Types taken from the model's own catalogue, so a type added to it widens these
-        // rows without this test changing.
-        let declared: Vec<(&str, &str)> = COMPONENT_TYPE_VALUES
+        // One component per System ID of its own, so each entry of a page is a distinct
+        // component and the types are the ones the declaring member accepts.
+        let sids: Vec<String> = (0..*count)
+            .map(|entry| format!("S{index}{entry}"))
+            .collect();
+        let declared: Vec<(&str, &str)> = sids
             .iter()
-            .cycle()
-            .skip(index)
-            .take(*count)
-            .map(|component_type| (*component_type, "PRD"))
+            .map(|sid| (DECLARABLE_COMPONENT_TYPE_VALUES[0], sid.as_str()))
             .collect();
         assert!(
             *count <= MAX_COMPONENTS_PER_REGISTRATION,
@@ -866,11 +863,11 @@ const MAX_APPLICATION_ID_LENGTH: usize = 60;
 /// database listing.
 const ORDERING_APP_TYPE: &str = "HANA";
 
-/// What each ordering row declares, as `(ComponentType, Sid)` pairs from the model's own
-/// `ComponentType` catalogue: two components whose DECLARATION order is the reverse of
-/// their `ComponentId` order (`<Sid>-<ComponentType>`), so the order the listing reports
-/// cannot have come from the order the registration declared them in.
-const ORDERING_DECLARED: &[(&str, &str)] = &[("HANA_NODE", "ZZ9"), ("ABAP", "AAA")];
+/// What each ordering row declares, as `(ComponentType, Sid)` pairs: two components whose
+/// DECLARATION order is the reverse of their `ComponentId` order (`<Sid>-<ComponentType>`),
+/// so the order the listing reports cannot have come from the order the registration
+/// declared them in.
+const ORDERING_DECLARED: &[(&str, &str)] = &[("WD", "ZZ9"), ("WD", "AAA")];
 
 /// Pairs of `ApplicationId`s in the order a listing must report them, spanning what the
 /// ordering rule generalises over: the character the longer id of a prefix pair continues

@@ -33,7 +33,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES;
+use service_com_amazonaws_ssmsap_ssmsap::state::DECLARABLE_COMPONENT_TYPE_VALUES;
 
 use crate::application_lifecycle::{valid_registration, Emulator, Reply, REGION};
 use crate::validation_message_rendering::message;
@@ -126,10 +126,10 @@ const REGISTERED: &[Registration] = &[
 /// is accepted with, with one `ApplicationCredential` per database name it asks for and
 /// one `ComponentsInfo` entry per component it declares.
 ///
-/// Each declaration carries a `ComponentType` from the model's own catalogue
-/// (`service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES`), its own
-/// `Sid` inside the modelled `^[A-Z][A-Z0-9]{2}$` and its own `Ec2InstanceId` inside the
-/// modelled `^i-[\w\d]{17}$`.
+/// Each declaration carries a `ComponentType` the declaring member accepts
+/// (`service_com_amazonaws_ssmsap_ssmsap::state::DECLARABLE_COMPONENT_TYPE_VALUES`), its
+/// own `Sid` inside the modelled `^[A-Z][A-Z0-9]{2}$` and its own `Ec2InstanceId` inside
+/// the modelled `^i-[\w\d]{17}$`.
 fn registration_body(registration: &Registration) -> Value {
     let mut body = valid_registration(registration.id, "HANA");
     let object = body.as_object_mut().expect("the body is a JSON object");
@@ -155,8 +155,8 @@ fn registration_body(registration: &Registration) -> Value {
             Value::Array(
                 (0..registration.declared_components)
                     .map(|index| {
-                        let component_type =
-                            COMPONENT_TYPE_VALUES[index % COMPONENT_TYPE_VALUES.len()];
+                        let component_type = DECLARABLE_COMPONENT_TYPE_VALUES
+                            [index % DECLARABLE_COMPONENT_TYPE_VALUES.len()];
                         json!({
                             "ComponentType": component_type,
                             "Sid": format!("C{index:02}"),

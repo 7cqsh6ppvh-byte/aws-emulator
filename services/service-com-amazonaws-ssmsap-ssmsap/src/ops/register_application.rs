@@ -216,18 +216,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(RegisterApplicationErrorModeled::ValidationException)?;
 
-        // The other enum values this registration STORES, re-stated against the model's
-        // own catalogues through that same one place and, like the type above, before any
-        // state is written: the `CredentialType` of every credential it declares, which is
-        // written into the application with the credentials themselves
-        // (`crate::state::credential_types_within_catalogue`), and the `ComponentType` of
-        // every component it describes, which is stored with that component and reported
-        // by every later read of it (`crate::state::component_types_within_catalogue`).
+        // The other enum values this registration STORES, re-stated against the value set
+        // the model gives each of those MEMBERS through that same one place and, like the
+        // type above, before any state is written: the `CredentialType` of every
+        // credential it declares, which is written into the application with the
+        // credentials themselves (`crate::state::credential_types_within_catalogue`), and
+        // the `ComponentType` of every component it describes, which is stored with that
+        // component and reported by every later read of it. A declaration's
+        // `ComponentType` is the one member here whose own documentation admits LESS than
+        // the enum shape it targets — that shape is shared with the read shapes, which
+        // report the type of every component the service discovers — so what a
+        // declaration may carry is the documented set and not the shape's catalogue
+        // (`crate::state::component_types_declarable`).
         crate::state::credential_types_within_catalogue(
             input.credentials.as_deref().unwrap_or_default(),
         )
         .map_err(RegisterApplicationErrorModeled::ValidationException)?;
-        crate::state::component_types_within_catalogue(
+        crate::state::component_types_declarable(
             input.components_info.as_deref().unwrap_or_default(),
         )
         .map_err(RegisterApplicationErrorModeled::ValidationException)?;

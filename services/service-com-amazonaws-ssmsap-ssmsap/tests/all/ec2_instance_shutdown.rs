@@ -58,6 +58,17 @@ pub(crate) fn settle_wait() -> Duration {
     TRANSITION_SPAN + Duration::from_millis(400)
 }
 
+/// How long a condition the emulator's clock owes is given to come about. Generous on
+/// purpose: it bounds a poll loop, so a slow host costs the loop another turn rather than
+/// the test its verdict.
+///
+/// `pub(crate)` because the suite that reads what the operation REPORTS for those
+/// resources (`tests/all/operation_event_resources.rs`) polls the same clock.
+pub(crate) const SETTLE_BUDGET: Duration = Duration::from_secs(30);
+
+/// How long a poll loop waits between looks.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
 /// Systems Manager for SAP and EC2 over one shared engine.
 ///
 /// The SAP half is the harness every suite of this target drives
@@ -188,7 +199,11 @@ impl Emulator {
 }
 
 /// The `RegisterApplication` body for a HANA application running on `instance`, with one
-/// declared component per `(ComponentType, Ec2InstanceId)` pair in `components`.
+/// declared component per `(Sid, Ec2InstanceId)` pair in `components`.
+///
+/// Every declaration carries the one `ComponentType` `ComponentInfo$ComponentType`
+/// accepts, so the components of one registration are told apart by the SAP system they
+/// belong to.
 ///
 /// Built on the registration builder every suite of this target shares, so the members a
 /// HANA registration conditionally requires are the ones that builder supplies.
@@ -199,12 +214,10 @@ pub(crate) fn registration(id: &str, instance: &str, components: &[(&str, &str)]
         body["ComponentsInfo"] = Value::Array(
             components
                 .iter()
-                .map(|(component_type, ec2_instance_id)| {
+                .map(|(sid, ec2_instance_id)| {
                     json!({
-                        "ComponentType": component_type,
-                        // The `Sid` of the registration the shared builder writes, so a
-                        // component belongs to this application's own SAP system.
-                        "Sid": "HDB",
+                        "ComponentType": "WD",
+                        "Sid": sid,
                         "Ec2InstanceId": ec2_instance_id,
                     })
                 })
@@ -236,6 +249,69 @@ async fn operation_status(emulator: &Emulator, operation_id: &str) -> String {
         .to_string()
 }
 
+/// Look for the `Application$Status` of `id` to become `expected`, until it does or
+/// [`SETTLE_BUDGET`] has passed: the change is one the emulator's clock owes, so the test
+/// looks again rather than waiting a fixed time.
+async fn await_application_status(emulator: &Emulator, case: &str, id: &str, expected: &str) {
+    let deadline = Instant::now() + SETTLE_BUDGET;
+    loop {
+        let status = application_status(emulator, id).await;
+        if status == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: expected the application {id} to reach {expected}, it is {status}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look for the `Operation$Status` of `operation_id` to become `expected`, until it does
+/// or [`SETTLE_BUDGET`] has passed.
+async fn await_operation_status(
+    emulator: &Emulator,
+    case: &str,
+    operation_id: &str,
+    expected: &str,
+) {
+    let deadline = Instant::now() + SETTLE_BUDGET;
+    loop {
+        let status = operation_status(emulator, operation_id).await;
+        if status == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: expected the operation {operation_id} to reach {expected}, it is \
+             {status}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Look for every one of `ids` to reach the `InstanceState$Name` `expected`, until they
+/// all do or [`SETTLE_BUDGET`] has passed, and answer the states then reported.
+async fn await_instance_states(
+    emulator: &Emulator,
+    case: &str,
+    ids: &[String],
+    expected: &str,
+) -> BTreeMap<String, String> {
+    let deadline = Instant::now() + SETTLE_BUDGET;
+    loop {
+        let states = emulator.instance_states(ids).await;
+        if states.values().all(|state| state == expected) {
+            return states;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: expected every instance {expected}, got {states:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Register `id` on `instance` with `components` and wait until it is `ACTIVATED`.
 pub(crate) async fn register_activated(
     emulator: &Emulator,
@@ -249,12 +325,7 @@ pub(crate) async fn register_activated(
             registration(id, instance, components),
         )
         .await;
-    tokio::time::sleep(settle_wait()).await;
-    let status = application_status(emulator, id).await;
-    assert_eq!(
-        status, "ACTIVATED",
-        "setup {id}: a settled registration is ACTIVATED, got {status}"
-    );
+    await_application_status(emulator, "setup", id, "ACTIVATED").await;
 }
 
 /// Stop `id`, carrying `IncludeEc2InstanceShutdown` exactly when `flag` is `Some`, and
@@ -277,8 +348,8 @@ struct Row {
     /// The application id the row registers.
     id: &'static str,
     /// Components declared on instances of their OWN, each launched for this row: one
-    /// `ComponentType` per entry.
-    component_types: &'static [&'static str],
+    /// SAP system id per entry.
+    component_sids: &'static [&'static str],
     /// A component declared on the SAME instance the SAP system runs on, so one
     /// registration names that id twice.
     repeats_instance: bool,
@@ -299,35 +370,35 @@ async fn the_flag_shuts_down_the_instances_the_registration_associated() {
     let rows: &[Row] = &[
         Row {
             id: "one-instance",
-            component_types: &[],
+            component_sids: &[],
             repeats_instance: false,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "three-instances",
-            component_types: &["WD", "ASCS"],
+            component_sids: &["WD1", "AS1"],
             repeats_instance: false,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "instance-named-twice",
-            component_types: &[],
+            component_sids: &[],
             repeats_instance: true,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "flag-false",
-            component_types: &["ERS"],
+            component_sids: &["ER1"],
             repeats_instance: false,
             flag: Some(false),
             shuts_down: false,
         },
         Row {
             id: "flag-omitted",
-            component_types: &[],
+            component_sids: &[],
             repeats_instance: false,
             flag: None,
             shuts_down: false,
@@ -341,17 +412,17 @@ async fn the_flag_shuts_down_the_instances_the_registration_associated() {
     for row in rows {
         let case = format!("{row:?}");
         let launched = emulator
-            .launch_running(1 + i32::try_from(row.component_types.len()).expect("a small count"))
+            .launch_running(1 + i32::try_from(row.component_sids.len()).expect("a small count"))
             .await;
         let system_instance = launched[0].clone();
         let mut components: Vec<(&str, &str)> = row
-            .component_types
+            .component_sids
             .iter()
             .zip(launched.iter().skip(1))
-            .map(|(component_type, instance)| (*component_type, instance.as_str()))
+            .map(|(sid, instance)| (*sid, instance.as_str()))
             .collect();
         if row.repeats_instance {
-            components.push(("WD", system_instance.as_str()));
+            components.push(("RPT", system_instance.as_str()));
         }
         register_activated(&emulator, row.id, &system_instance, &components).await;
 
@@ -377,21 +448,18 @@ async fn the_flag_shuts_down_the_instances_the_registration_associated() {
             "case {case}: expected every instance {expected_during}, got {during:?}"
         );
 
-        tokio::time::sleep(settle_wait()).await;
+        // The clock brings the stop to its terminal status: the test looks again until
+        // the application is there rather than waiting a fixed time.
+        await_application_status(&emulator, &case, row.id, "STOPPED").await;
 
-        let settled_application = application_status(&emulator, row.id).await;
-        assert_eq!(
-            settled_application, "STOPPED",
-            "case {case}: the application must be STOPPED, got {settled_application}"
-        );
         // The record the call filed is unchanged by the shutdown: this service reports
         // the work it did on its own resource.
-        let settled_operation = operation_status(&emulator, &operation_id).await;
-        assert_eq!(
-            settled_operation, "SUCCESS",
-            "case {case}: the stop's operation must be SUCCESS, got {settled_operation}"
-        );
-        let after = emulator.instance_states(&launched).await;
+        await_operation_status(&emulator, &case, &operation_id, "SUCCESS").await;
+        let after = if row.shuts_down {
+            await_instance_states(&emulator, &case, &launched, "stopped").await
+        } else {
+            emulator.instance_states(&launched).await
+        };
         let expected_after = if row.shuts_down { "stopped" } else { "running" };
         assert!(
             after.values().all(|state| state == expected_after),
@@ -424,7 +492,7 @@ async fn an_instance_ec2_does_not_hold_does_not_hold_back_the_others() {
         &emulator,
         id,
         &system_instance,
-        &[("WD", UNHELD_INSTANCE)],
+        &[("WD1", UNHELD_INSTANCE)],
     )
     .await;
 
@@ -437,18 +505,13 @@ async fn an_instance_ec2_does_not_hold_does_not_hold_back_the_others() {
         "case {case}: the instance EC2 does hold must be stopping, got {during:?}"
     );
 
-    tokio::time::sleep(settle_wait()).await;
-    let status = application_status(&emulator, id).await;
-    assert_eq!(
-        status, "STOPPED",
-        "case {case}: the application's own stop stands, got {status}"
-    );
+    await_application_status(&emulator, case, id, "STOPPED").await;
     let operation = operation_status(&emulator, &operation_id).await;
     assert_eq!(
         operation, "SUCCESS",
         "case {case}: the stop's operation must be SUCCESS, got {operation}"
     );
-    let after = emulator.instance_states(&held).await;
+    let after = await_instance_states(&emulator, case, &held, "stopped").await;
     assert_eq!(
         after.get(&system_instance).map(String::as_str),
         Some("stopped"),
@@ -465,7 +528,7 @@ async fn an_instance_ec2_does_not_hold_does_not_hold_back_the_others() {
         Some("stopped"),
         "case {case}: an instance already stopped stays stopped, got {repeated:?}"
     );
-    tokio::time::sleep(settle_wait()).await;
+    await_operation_status(&emulator, case, &again, "SUCCESS").await;
     let operation = operation_status(&emulator, &again).await;
     assert_eq!(
         operation, "SUCCESS",

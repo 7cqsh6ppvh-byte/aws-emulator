@@ -52,9 +52,8 @@ struct Case {
     /// `@length(min: 1, max: 1)`).
     instance: &'static str,
     /// The `ComponentsInfo` entries, as (`ComponentType`, `Sid`, `Ec2InstanceId`); the
-    /// types come from the model's own `ComponentType` catalogue
-    /// (`smithy_query(query="shape", shape="ComponentType")`: HANA, HANA_NODE, ABAP, ASCS,
-    /// DIALOG, WEBDISP, WD, ERS).
+    /// type is the one `ComponentInfo$ComponentType`'s own documentation accepts
+    /// (`smithy_query(query="shape", shape="ComponentInfo")`: "Accepted value is WD").
     components_info: &'static [(&'static str, &'static str, &'static str)],
     /// The `ComponentId`s the settled application must report, in order: one per described
     /// component, plus the SAP HANA component of the SAP system the `Sid` names when
@@ -91,7 +90,7 @@ const CASES: &[Case] = &[
         components_info: &[],
         expected_components: &["PRD-HANA"],
     },
-    // A registration that described ONE component of another type of its own system: the
+    // A registration that described ONE component of its own system: the
     // described component and the derived one are both reported.
     Case {
         name: "a HANA registration describing one component of its own system",
@@ -101,21 +100,24 @@ const CASES: &[Case] = &[
         sid: "QAS",
         sap_instance_number: "02",
         instance: "i-0123456789abcdef0",
-        components_info: &[("HANA_NODE", "QAS", "i-0123456789abcdef1")],
-        expected_components: &["QAS-HANA_NODE", "QAS-HANA"],
+        components_info: &[("WD", "QAS", "i-0123456789abcdef1")],
+        expected_components: &["QAS-WD", "QAS-HANA"],
     },
-    // A registration that described the very component the System ID names: one component,
-    // not two, so the derivation adds nothing a registration already described.
+    // A registration that described the SAME component twice: one component, not two, so
+    // what a registration described once it describes once.
     Case {
-        name: "a HANA registration describing the component its System ID names",
+        name: "a HANA registration describing one component twice",
         region: "us-east-1",
         application_id: "hdb-declared",
         application_type: "HANA",
         sid: "DEC",
         sap_instance_number: "03",
         instance: "i-0123456789abcdef0",
-        components_info: &[("HANA", "DEC", "i-0123456789abcdef2")],
-        expected_components: &["DEC-HANA"],
+        components_info: &[
+            ("WD", "DEC", "i-0123456789abcdef2"),
+            ("WD", "DEC", "i-0123456789abcdef9"),
+        ],
+        expected_components: &["DEC-WD", "DEC-HANA"],
     },
     // The other application type, describing nothing. The component derived for either
     // type is the SAP HANA component of the SAP system the registration's own `Sid` names
@@ -147,17 +149,17 @@ const CASES: &[Case] = &[
         sap_instance_number: "42",
         instance: "i-0123456789abcdef8",
         components_info: &[
-            ("ABAP", "ZZ9", "i-0123456789abcdef3"),
-            ("ASCS", "ZZ9", "i-0123456789abcdef4"),
-            ("ERS", "ZZ9", "i-0123456789abcdef5"),
-            ("DIALOG", "ZZ9", "i-0123456789abcdef6"),
+            ("WD", "ZZ1", "i-0123456789abcdef3"),
+            ("WD", "ZZ2", "i-0123456789abcdef4"),
+            ("WD", "ZZ3", "i-0123456789abcdef5"),
+            ("WD", "ZZ4", "i-0123456789abcdef6"),
             ("WD", "ZZ9", "i-0123456789abcdef7"),
         ],
         expected_components: &[
-            "ZZ9-ABAP",
-            "ZZ9-ASCS",
-            "ZZ9-ERS",
-            "ZZ9-DIALOG",
+            "ZZ1-WD",
+            "ZZ2-WD",
+            "ZZ3-WD",
+            "ZZ4-WD",
             "ZZ9-WD",
             "ZZ9-HANA",
         ],

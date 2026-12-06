@@ -174,7 +174,7 @@ fn rule_cases() -> Vec<RuleCase> {
                     },
                 ],
                 "ComponentsInfo": [{
-                    "ComponentType": "HANA",
+                    "ComponentType": "WD",
                     "Sid": "HDB",
                     "Ec2InstanceId": REGISTERED_INSTANCE,
                 }],
@@ -237,7 +237,7 @@ fn rule_cases() -> Vec<RuleCase> {
                     "SecretId": "sap/hdb/system",
                 }],
                 "ComponentsInfo": [{
-                    "ComponentType": "HANA",
+                    "ComponentType": "WD",
                     "Sid": "ABC",
                     "Ec2InstanceId": ANOTHER_INSTANCE,
                 }],
@@ -411,7 +411,7 @@ fn rule_cases() -> Vec<RuleCase> {
                 "ApplicationType": "SAP_ABAP",
                 "Instances": [REGISTERED_INSTANCE],
                 "ComponentsInfo": [{
-                    "ComponentType": "ABAP",
+                    "ComponentType": "WD",
                     "Sid": "ABC",
                     "Ec2InstanceId": REGISTERED_INSTANCE,
                 }],
@@ -471,7 +471,7 @@ fn rule_cases() -> Vec<RuleCase> {
                 "SapInstanceNumber": "00",
                 "Credentials": widest_credential_list(),
                 "ComponentsInfo": [{
-                    "ComponentType": "HANA",
+                    "ComponentType": "WD",
                     "Sid": "HDB",
                     "Ec2InstanceId": REGISTERED_INSTANCE,
                 }],

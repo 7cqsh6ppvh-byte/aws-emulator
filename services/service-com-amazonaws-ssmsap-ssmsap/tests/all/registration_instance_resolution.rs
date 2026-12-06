@@ -36,10 +36,14 @@
 //! mounted beside this service at all, since what this service can CONCLUDE about an
 //! instance is only what that owner answered.
 
+use std::time::Instant;
+
 use serde_json::{json, Value};
 
 use crate::application_lifecycle::{settle, valid_registration};
-use crate::ec2_instance_shutdown::{registration, settle_wait, Emulator};
+use crate::ec2_instance_shutdown::{
+    registration, settle_wait, Emulator, POLL_INTERVAL, SETTLE_BUDGET,
+};
 
 /// Instance ids the owner of an instance holds nothing for, spanning the answers it has
 /// for one.
@@ -191,7 +195,7 @@ async fn a_component_on_an_instance_the_owner_holds_nothing_for_is_stored_too() 
                 registration(
                     &application_id,
                     &system_instance,
-                    &[("WD", instance_id)],
+                    &[("WD1", instance_id)],
                 ),
             )
             .await;
@@ -212,25 +216,34 @@ async fn a_component_on_an_instance_the_owner_holds_nothing_for_is_stored_too() 
         );
 
         // The component is one of the application's own once the discovery the
-        // registration runs has produced it, reported by the listing that walks them.
-        tokio::time::sleep(settle_wait()).await;
-        let components = emulator
-            .ssm_sap(
-                "/list-components",
-                json!({"ApplicationId": &application_id}),
-            )
-            .await;
-        let listed = components
-            .get("Components")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            listed
+        // registration runs has produced it, reported by the listing that walks them: the
+        // test looks again for that component rather than waiting a fixed time.
+        let deadline = Instant::now() + SETTLE_BUDGET;
+        loop {
+            let components = emulator
+                .ssm_sap(
+                    "/list-components",
+                    json!({"ApplicationId": &application_id}),
+                )
+                .await;
+            let listed = components
+                .get("Components")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if listed
                 .iter()
-                .any(|component| component.get("ComponentId") == Some(&json!("HDB-WD"))),
-            "case {case:?}: expected the declared component to be listed, got {components}"
-        );
+                .any(|component| component.get("ComponentId") == Some(&json!("WD1-WD")))
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected the declared component to be listed, got \
+                 {components}"
+            );
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
     }
 }
 

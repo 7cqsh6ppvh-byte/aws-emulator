@@ -20,7 +20,8 @@
 //! reported for it.
 //!
 //! The table spans what that rule generalises over: component count (0, 1, 2, and the 5
-//! the model's `ComponentInfoList` admits), component type, whether the component's
+//! the model's `ComponentInfoList` admits), the type a declaration may carry, whether the
+//! component's
 //! System ID is the application's own, repeated declarations of one component,
 //! application type, and how many databases the registration gave the component.
 
@@ -30,6 +31,7 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
     COMPONENT_STATUS_VALUES, COMPONENT_TYPE_VALUES,
 };
+use service_com_amazonaws_ssmsap_ssmsap::state::DECLARABLE_COMPONENT_TYPE_VALUES;
 
 use crate::application_lifecycle::{settle, tag_pairs, Emulator, Reply, REGION};
 use crate::validation_message_rendering::{message, VALIDATION_EXCEPTION};
@@ -185,25 +187,36 @@ const CASES: &[Case] = &[
             databases: &["HDB"],
         }],
     },
-    // One HANA component, which is the component the registration's databases belong to.
+    // One declared component of the application's own SAP system, beside the SAP HANA
+    // component its System ID names, which its databases belong to.
     Case {
-        name: "one HANA component owning two databases",
+        name: "one declared component beside the HANA component owning two databases",
         application_id: "HDB-TEST",
         application_type: "HANA",
         sid: Some("HDB"),
         sap_instance_number: Some("00"),
-        components_info: &[("HANA", "HDB", "i-0123456789abcdef0")],
+        components_info: &[("WD", "HDB", "i-0123456789abcdef0")],
         database_names: &["HDB", "SYSTEMDB"],
         tags: &[("env", "dev")],
-        expected: &[Expected {
-            component_id: "HDB-HANA",
-            component_type: "HANA",
-            sid: "HDB",
-            ec2_instance_id: "i-0123456789abcdef0",
-            system_number: Some("00"),
-            // In `DatabaseId` order, which is the order the databases are held in.
-            databases: &["HDB", "SYSTEMDB"],
-        }],
+        expected: &[
+            Expected {
+                component_id: "HDB-WD",
+                component_type: "WD",
+                sid: "HDB",
+                ec2_instance_id: "i-0123456789abcdef0",
+                system_number: Some("00"),
+                databases: &[],
+            },
+            Expected {
+                component_id: "HDB-HANA",
+                component_type: "HANA",
+                sid: "HDB",
+                ec2_instance_id: "i-0123456789abcdef0",
+                system_number: Some("00"),
+                // In `DatabaseId` order, which is the order the databases are held in.
+                databases: &["HDB", "SYSTEMDB"],
+            },
+        ],
     },
     // Two components, one of them declared under a System ID that is not the
     // application's, beside the SAP HANA component of the application's own SAP system,
@@ -215,15 +228,15 @@ const CASES: &[Case] = &[
         sid: Some("PRD"),
         sap_instance_number: Some("01"),
         components_info: &[
-            ("ASCS", "PRD", "i-00000000000000001"),
+            ("WD", "PRD", "i-00000000000000001"),
             ("WD", "QAS", "i-00000000000000002"),
         ],
         database_names: &["PRD"],
         tags: &[("owner", "sap-team"), ("tier", "1")],
         expected: &[
             Expected {
-                component_id: "PRD-ASCS",
-                component_type: "ASCS",
+                component_id: "PRD-WD",
+                component_type: "WD",
                 sid: "PRD",
                 ec2_instance_id: "i-00000000000000001",
                 system_number: Some("01"),
@@ -258,28 +271,36 @@ const CASES: &[Case] = &[
         sid: Some("HDB"),
         sap_instance_number: Some("99"),
         components_info: &[
-            ("HANA", "HDB", "i-00000000000000003"),
-            ("HANA", "HDB", "i-00000000000000004"),
-            ("HANA_NODE", "HDB", "i-00000000000000005"),
+            ("WD", "HDB", "i-00000000000000003"),
+            ("WD", "HDB", "i-00000000000000004"),
+            ("WD", "HD2", "i-00000000000000005"),
         ],
         database_names: &["HDB", "HDB"],
         tags: &[],
         expected: &[
             Expected {
-                component_id: "HDB-HANA",
-                component_type: "HANA",
+                component_id: "HDB-WD",
+                component_type: "WD",
                 sid: "HDB",
                 ec2_instance_id: "i-00000000000000003",
                 system_number: Some("99"),
-                databases: &["HDB"],
+                databases: &[],
             },
             Expected {
-                component_id: "HDB-HANA_NODE",
-                component_type: "HANA_NODE",
-                sid: "HDB",
+                component_id: "HD2-WD",
+                component_type: "WD",
+                sid: "HD2",
                 ec2_instance_id: "i-00000000000000005",
-                system_number: Some("99"),
+                system_number: None,
                 databases: &[],
+            },
+            Expected {
+                component_id: "HDB-HANA",
+                component_type: "HANA",
+                sid: "HDB",
+                ec2_instance_id: "i-0123456789abcdef0",
+                system_number: Some("99"),
+                databases: &["HDB"],
             },
         ],
     },
@@ -294,37 +315,37 @@ const CASES: &[Case] = &[
         sid: Some("ABC"),
         sap_instance_number: Some("42"),
         components_info: &[
-            ("ABAP", "ABC", "i-00000000000000006"),
-            ("ASCS", "ABC", "i-00000000000000007"),
-            ("ERS", "ABC", "i-00000000000000008"),
+            ("WD", "AB1", "i-00000000000000006"),
+            ("WD", "AB2", "i-00000000000000007"),
+            ("WD", "AB3", "i-00000000000000008"),
             ("WD", "ABC", "i-00000000000000009"),
-            ("WEBDISP", "ABC", "i-00000000000000010"),
+            ("WD", "AB4", "i-00000000000000010"),
         ],
         database_names: &[],
         tags: &[],
         expected: &[
             Expected {
-                component_id: "ABC-ABAP",
-                component_type: "ABAP",
-                sid: "ABC",
+                component_id: "AB1-WD",
+                component_type: "WD",
+                sid: "AB1",
                 ec2_instance_id: "i-00000000000000006",
-                system_number: Some("42"),
+                system_number: None,
                 databases: &[],
             },
             Expected {
-                component_id: "ABC-ASCS",
-                component_type: "ASCS",
-                sid: "ABC",
+                component_id: "AB2-WD",
+                component_type: "WD",
+                sid: "AB2",
                 ec2_instance_id: "i-00000000000000007",
-                system_number: Some("42"),
+                system_number: None,
                 databases: &[],
             },
             Expected {
-                component_id: "ABC-ERS",
-                component_type: "ERS",
-                sid: "ABC",
+                component_id: "AB3-WD",
+                component_type: "WD",
+                sid: "AB3",
                 ec2_instance_id: "i-00000000000000008",
-                system_number: Some("42"),
+                system_number: None,
                 databases: &[],
             },
             Expected {
@@ -336,11 +357,11 @@ const CASES: &[Case] = &[
                 databases: &[],
             },
             Expected {
-                component_id: "ABC-WEBDISP",
-                component_type: "WEBDISP",
-                sid: "ABC",
+                component_id: "AB4-WD",
+                component_type: "WD",
+                sid: "AB4",
                 ec2_instance_id: "i-00000000000000010",
-                system_number: Some("42"),
+                system_number: None,
                 databases: &[],
             },
             Expected {
@@ -542,10 +563,11 @@ async fn get_component_reports_every_component_a_registration_declared() {
 }
 
 #[tokio::test]
-async fn every_modelled_component_type_is_readable_as_a_component() {
-    // The catalogue is the model's own `ComponentType` enum
+async fn a_declared_component_is_readable_only_where_the_member_accepts_its_type() {
+    // The rows are the model's own `ComponentType` enum
     // (`smithy_query(query="shape", shape="ComponentType")`), so a type added to the
-    // model is covered here without this test changing.
+    // model is covered here without this test changing; what a DECLARATION may carry is
+    // the set `ComponentInfo$ComponentType`'s own documentation admits.
     for component_type in COMPONENT_TYPE_VALUES {
         let emulator = Emulator::new();
         let case = Case {
@@ -571,6 +593,22 @@ async fn every_modelled_component_type_is_readable_as_a_component() {
                 }]),
             );
         let registered = emulator.send("/register-application", body).await;
+        let id = format!("ABC-{component_type}");
+        if !DECLARABLE_COMPONENT_TYPE_VALUES.contains(component_type) {
+            assert_eq!(
+                registered.status, 400,
+                "case {component_type:?}: a type the declaring member does not accept is \
+                 refused, got {registered:?}"
+            );
+            settle().await;
+            let reply = get_component(&emulator, case.application_id, &id).await;
+            assert_ne!(
+                reply.status, 200,
+                "case {component_type:?}: a refused declaration leaves no component to \
+                 read, got {reply:?}"
+            );
+            continue;
+        }
         assert_eq!(
             registered.status, 200,
             "case {component_type:?}: expected 200 from RegisterApplication, got {registered:?}"
@@ -579,7 +617,6 @@ async fn every_modelled_component_type_is_readable_as_a_component() {
         // registration runs has produced it.
         settle().await;
 
-        let id = format!("ABC-{component_type}");
         let reply = get_component(&emulator, case.application_id, &id).await;
         assert_eq!(
             reply.status, 200,
@@ -711,7 +748,7 @@ async fn a_reference_naming_no_component_is_refused() {
         Refusal {
             label: "another application's component",
             application_id: "HDB-TEST",
-            component_id: "PRD-ASCS",
+            component_id: "PRD-WD",
             region: REGION,
         },
         Refusal {

@@ -22,8 +22,8 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
     APPLICATION_TYPE_VALUES, COMPONENT_TYPE_VALUES, FILTER_OPERATOR_VALUES,
 };
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    conditionally_required_members, ConditionalMember, FILTER_NAMES, MAX_PAGE_SIZE,
-    TRANSITION_SPAN,
+    conditionally_required_members, ConditionalMember, DECLARABLE_COMPONENT_TYPE_VALUES,
+    FILTER_NAMES, MAX_PAGE_SIZE, TRANSITION_SPAN,
 };
 use service_com_amazonaws_ssmsap_ssmsap::EmulatedService;
 use smithy_server_runtime::{
@@ -657,7 +657,7 @@ const REGISTER_CASES: &[RegisterCase] = &[
         app_type: "HANA",
         sid: Some("PRD"),
         sap_instance_number: Some("01"),
-        components_info: &[("ASCS", "PRD", "i-00000000000000001")],
+        components_info: &[("WD", "PRD", "i-00000000000000001")],
         tags: &[("env", "prod"), ("owner", "sap-team"), ("tier", "1")],
         database_arn: Some("arn:aws:rds:us-east-1:000000000000:db:sap-prd"),
         credentials: &[("PRD", "ADMIN", "sap/prd/admin")],
@@ -669,9 +669,9 @@ const REGISTER_CASES: &[RegisterCase] = &[
         sid: Some("HDB"),
         sap_instance_number: Some("99"),
         components_info: &[
-            ("HANA", "HDB", "i-00000000000000002"),
-            ("HANA", "HDB", "i-00000000000000003"),
-            ("HANA_NODE", "HDB", "i-00000000000000004"),
+            ("WD", "HDB", "i-00000000000000002"),
+            ("WD", "HDB", "i-00000000000000003"),
+            ("WD", "WD2", "i-00000000000000004"),
         ],
         tags: &[],
         database_arn: None,
@@ -693,11 +693,11 @@ const REGISTER_CASES: &[RegisterCase] = &[
         sid: Some("ABC"),
         sap_instance_number: Some("42"),
         components_info: &[
-            ("ABAP", "ABC", "i-00000000000000005"),
-            ("ASCS", "ABC", "i-00000000000000006"),
-            ("ERS", "ABC", "i-00000000000000007"),
+            ("WD", "AB1", "i-00000000000000005"),
+            ("WD", "AB2", "i-00000000000000006"),
+            ("WD", "AB3", "i-00000000000000007"),
             ("WD", "ABC", "i-00000000000000008"),
-            ("WEBDISP", "ABC", "i-00000000000000009"),
+            ("WD", "AB4", "i-00000000000000009"),
         ],
         tags: &[("k", "v")],
         database_arn: None,
@@ -951,9 +951,12 @@ async fn every_modelled_application_type_registers() {
 }
 
 #[tokio::test]
-async fn every_modelled_component_type_registers_as_a_component_id() {
-    // The catalogue is the model's own `ComponentType` enum. `WEBDISP`, which the
-    // issue never cites, is one row like any other.
+async fn a_declared_component_type_becomes_a_component_id_only_where_the_member_accepts_it() {
+    // The rows are the model's own `ComponentType` enum; what a DECLARATION may carry is
+    // the set `ComponentInfo$ComponentType`'s own documentation admits
+    // (`DECLARABLE_COMPONENT_TYPE_VALUES`), which is narrower than that enum because the
+    // enum also reports the type of every component the service discovers. `WEBDISP`,
+    // which the issue never cites, is one row like any other.
     for component_type in COMPONENT_TYPE_VALUES {
         let emulator = Emulator::new();
         let reply = emulator
@@ -968,6 +971,30 @@ async fn every_modelled_component_type_registers_as_a_component_id() {
                 }],
             }))
             .await;
+        if !DECLARABLE_COMPONENT_TYPE_VALUES.contains(component_type) {
+            assert_eq!(
+                reply.status, 400,
+                "case {component_type:?}: a type the member does not accept is refused, \
+                 got {reply:?}"
+            );
+            assert_eq!(
+                reply.code(),
+                "ValidationException",
+                "case {component_type:?}: expected ValidationException, got {reply:?}"
+            );
+            settle().await;
+            let fetched = emulator
+                .get_application(json!({"ApplicationId": "comp-app"}))
+                .await;
+            // `GetApplication` models no `ResourceNotFoundException`, so a reference to an
+            // application nothing registered is refused as a 400.
+            assert_eq!(
+                fetched.status, 400,
+                "case {component_type:?}: a refused registration stores no application, \
+                 got {fetched:?}"
+            );
+            continue;
+        }
         assert_eq!(
             reply.status, 200,
             "case {component_type:?}: expected 200 from RegisterApplication, got {reply:?}"

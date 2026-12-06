@@ -161,14 +161,14 @@ fn credential_list(credentials: &[(&str, &str)]) -> Value {
 /// The rows: one registration each.
 const CASES: &[Case] = &[
     // The smallest HANA registration: one database, named by one credential, belonging to
-    // the HANA component the registration declared.
+    // the SAP HANA component of the registration's own SAP system.
     Case {
         name: "one database named by one credential",
         application_id: "HDB-TEST",
         application_type: "HANA",
         sid: Some("HDB"),
         sap_instance_number: Some("00"),
-        components_info: &[("HANA", "HDB", "i-0123456789abcdef0")],
+        components_info: &[("WD", "HDB", "i-0123456789abcdef0")],
         credentials: &[("HDB", "sap/hdb/admin")],
         database_arn: None,
         expected: &[Expected {
@@ -189,7 +189,7 @@ const CASES: &[Case] = &[
         application_type: "HANA",
         sid: Some("PRD"),
         sap_instance_number: Some("01"),
-        components_info: &[("HANA", "PRD", "i-00000000000000001")],
+        components_info: &[("WD", "PRD", "i-00000000000000001")],
         credentials: &[
             ("TNT2", "sap/prd/tnt2"),
             ("SYSTEMDB", "sap/prd/system"),
@@ -235,7 +235,7 @@ const CASES: &[Case] = &[
         application_type: "HANA",
         sid: Some("TWO"),
         sap_instance_number: Some("02"),
-        components_info: &[("HANA", "TWO", "i-00000000000000002")],
+        components_info: &[("WD", "TWO", "i-00000000000000002")],
         credentials: &[("TNT1", "sap/two/first"), ("TNT1", "sap/two/second")],
         database_arn: None,
         expected: &[Expected {
@@ -302,7 +302,7 @@ const CASES: &[Case] = &[
         application_type: "HANA",
         sid: Some("MIX"),
         sap_instance_number: Some("04"),
-        components_info: &[("HANA", "MIX", "i-00000000000000004")],
+        components_info: &[("WD", "MIX", "i-00000000000000004")],
         credentials: &[("AAA", "sap/mix/aaa"), ("TNT7", "sap/mix/tnt7")],
         database_arn: Some("arn:aws:rds:us-east-1:000000000000:db:AAA"),
         expected: &[
@@ -703,7 +703,7 @@ async fn the_status_of_a_database_follows_the_dbms_it_lives_in() {
         application_type: "HANA",
         sid: Some("STA"),
         sap_instance_number: Some("05"),
-        components_info: &[("HANA", "STA", "i-00000000000000005")],
+        components_info: &[("WD", "STA", "i-00000000000000005")],
         credentials: &[("SYSTEMDB", "sap/sta/system")],
         database_arn: None,
         expected: &[],
@@ -950,7 +950,7 @@ async fn a_database_reports_its_own_tags_and_reading_it_changes_nothing() {
         application_type: "HANA",
         sid: Some("TAG"),
         sap_instance_number: Some("06"),
-        components_info: &[("HANA", "TAG", "i-00000000000000006")],
+        components_info: &[("WD", "TAG", "i-00000000000000006")],
         credentials: &[("HDB", "sap/tag/hdb"), ("SYSTEMDB", "sap/tag/system")],
         database_arn: None,
         expected: &[],

@@ -115,7 +115,7 @@ fn cases() -> Vec<Case> {
             application_type: "SAP_ABAP",
             extras: vec![(
                 "ComponentsInfo",
-                json!([{"ComponentType": "HANA", "Sid": "ABC", "Ec2InstanceId": "i-0123456789abcdef0"}]),
+                json!([{"ComponentType": "WD", "Sid": "ABC", "Ec2InstanceId": "i-0123456789abcdef0"}]),
             )],
         },
         Case {

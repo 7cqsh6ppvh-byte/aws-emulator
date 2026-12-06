@@ -25,8 +25,9 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES;
-use service_com_amazonaws_ssmsap_ssmsap::state::MAX_DECLARED_COMPONENTS;
+use service_com_amazonaws_ssmsap_ssmsap::state::{
+    DECLARABLE_COMPONENT_TYPE_VALUES, MAX_DECLARED_COMPONENTS,
+};
 
 use crate::application_lifecycle::{rendered, settle, tag_pairs, Emulator, Reply};
 
@@ -153,7 +154,7 @@ fn rows() -> Vec<Row> {
             ),
             components: Some(vec![
                 component("WD", "PRD", LONG_INSTANCE),
-                component("ASCS", "PRD", SHORT_INSTANCE),
+                component("WD", "AS1", SHORT_INSTANCE),
             ]),
         },
         // The list members carried EMPTY rather than omitted: the call asked for nothing
@@ -169,8 +170,8 @@ fn rows() -> Vec<Row> {
             components: Some(Vec::new()),
         },
         // The most components one `ComponentsInfo` may declare
-        // (`ComponentInfoList` is `@length(min: 0, max: 5)`), each of a type the model's
-        // own `ComponentType` catalogue names.
+        // (`ComponentInfoList` is `@length(min: 0, max: 5)`), each of the type that member
+        // accepts and of an SAP system of its own.
         Row {
             case: "ABAP-MAX-COMPONENTS",
             application_type: "SAP_ABAP",
@@ -180,10 +181,21 @@ fn rows() -> Vec<Row> {
             credentials: None,
             database_arn: None,
             components: Some(
-                COMPONENT_TYPE_VALUES
-                    .iter()
-                    .take(MAX_DECLARED_COMPONENTS)
-                    .map(|component_type| component(component_type, "DEV", LONG_INSTANCE))
+                (0..MAX_DECLARED_COMPONENTS)
+                    .map(|index| {
+                        component(
+                            DECLARABLE_COMPONENT_TYPE_VALUES
+                                [index % DECLARABLE_COMPONENT_TYPE_VALUES.len()],
+                            match index {
+                                0 => "DEV",
+                                1 => "DE1",
+                                2 => "DE2",
+                                3 => "DE3",
+                                _ => "DE4",
+                            },
+                            LONG_INSTANCE,
+                        )
+                    })
                     .collect(),
             ),
         },

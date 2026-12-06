@@ -187,8 +187,8 @@ async fn assert_stopped_before_discovery(emulator: &Emulator, case: &str, id: &s
 struct Row {
     /// The application id the row registers.
     id: &'static str,
-    /// Components declared on instances of their OWN, one `ComponentType` per entry.
-    component_types: &'static [&'static str],
+    /// Components declared on instances of their OWN, one SAP system id per entry.
+    component_sids: &'static [&'static str],
     /// Whether a component is declared on the SAME instance the SAP system runs on, so
     /// one registration names that id twice.
     repeats_instance: bool,
@@ -205,42 +205,42 @@ async fn the_flag_reaches_the_declared_instances_before_discovery_completes() {
     let rows: &[Row] = &[
         Row {
             id: "pre-one-instance",
-            component_types: &[],
+            component_sids: &[],
             repeats_instance: false,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "pre-two-instances",
-            component_types: &["WD"],
+            component_sids: &["WD1"],
             repeats_instance: false,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "pre-four-instances",
-            component_types: &["WD", "ASCS", "ERS"],
+            component_sids: &["WD1", "AS1", "ER1"],
             repeats_instance: false,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "pre-instance-named-twice",
-            component_types: &[],
+            component_sids: &[],
             repeats_instance: true,
             flag: Some(true),
             shuts_down: true,
         },
         Row {
             id: "pre-flag-false",
-            component_types: &["WD"],
+            component_sids: &["WD1"],
             repeats_instance: false,
             flag: Some(false),
             shuts_down: false,
         },
         Row {
             id: "pre-flag-omitted",
-            component_types: &["WD"],
+            component_sids: &["WD1"],
             repeats_instance: false,
             flag: None,
             shuts_down: false,
@@ -254,17 +254,17 @@ async fn the_flag_reaches_the_declared_instances_before_discovery_completes() {
     for row in rows {
         let case = format!("{row:?}");
         let launched = emulator
-            .launch_running(1 + i32::try_from(row.component_types.len()).expect("a small count"))
+            .launch_running(1 + i32::try_from(row.component_sids.len()).expect("a small count"))
             .await;
         let system_instance = launched[0].clone();
         let mut components: Vec<(&str, &str)> = row
-            .component_types
+            .component_sids
             .iter()
             .zip(launched.iter().skip(1))
-            .map(|(component_type, instance)| (*component_type, instance.as_str()))
+            .map(|(sid, instance)| (*sid, instance.as_str()))
             .collect();
         if row.repeats_instance {
-            components.push(("WD", system_instance.as_str()));
+            components.push(("RPT", system_instance.as_str()));
         }
 
         // Registered and stopped straight away: no wait, so the registration this stop is
@@ -325,7 +325,7 @@ async fn the_same_instances_are_reached_before_and_after_discovery_completes() {
     let emulator = Emulator::new();
     // Two identical registrations, each on its own instances: one SAP system instance and
     // one declared component instance.
-    let declared_components: &[&str] = &["WD"];
+    let declared_component_sids: &[&str] = &["WD1"];
 
     let mut reached: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for case in ["while the registration runs", "once it has settled"] {
@@ -335,10 +335,10 @@ async fn the_same_instances_are_reached_before_and_after_discovery_completes() {
         } else {
             "stopped-late"
         };
-        let components: Vec<(&str, &str)> = declared_components
+        let components: Vec<(&str, &str)> = declared_component_sids
             .iter()
             .zip(launched.iter().skip(1))
-            .map(|(component_type, instance)| (*component_type, instance.as_str()))
+            .map(|(sid, instance)| (*sid, instance.as_str()))
             .collect();
         register(&emulator, id, &launched[0], &components).await;
 

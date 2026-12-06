@@ -47,15 +47,16 @@ use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
     ApplicationCredential, BackintConfig, ComponentInfo, PutResourcePermissionInput,
     RegisterApplicationInput, StartConfigurationChecksInput, StopApplicationInput,
     UpdateApplicationSettingsInput, APPLICATION_TYPE_VALUES, BACKINT_MODE_VALUES,
-    COMPONENT_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES, CONNECTED_ENTITY_TYPE_VALUES,
-    CREDENTIAL_TYPE_VALUES, PERMISSION_ACTION_TYPE_VALUES,
+    CONFIGURATION_CHECK_TYPE_VALUES, CONNECTED_ENTITY_TYPE_VALUES, CREDENTIAL_TYPE_VALUES,
+    PERMISSION_ACTION_TYPE_VALUES,
 };
 use service_com_amazonaws_ssmsap_ssmsap::ops::update_application_settings::{
     UpdateApplicationSettings, UpdateApplicationSettingsErrorModeled,
 };
 use service_com_amazonaws_ssmsap_ssmsap::scaffolded::Scaffolded;
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    permission_policy_action, APPLICATION_STATUS_ACTIVATED, OPERATION_TYPE_REGISTER_APPLICATION,
+    permission_policy_action, APPLICATION_STATUS_ACTIVATED, DECLARABLE_COMPONENT_TYPE_VALUES,
+    OPERATION_TYPE_REGISTER_APPLICATION,
 };
 use smithy_server_runtime::{Operation, OperationError};
 
@@ -224,7 +225,10 @@ fn rows() -> Vec<Row> {
         Row {
             operation: "RegisterApplication",
             member: "ComponentType",
-            catalogue: COMPONENT_TYPE_VALUES,
+            // What a DECLARATION may carry is the set `ComponentInfo$ComponentType`'s own
+            // documentation admits, which is narrower than the enum shape that member
+            // targets.
+            catalogue: DECLARABLE_COMPONENT_TYPE_VALUES,
             drive: drive_register_component_type,
         },
         Row {

@@ -25,7 +25,9 @@
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::COMPONENT_TYPE_VALUES;
-use service_com_amazonaws_ssmsap_ssmsap::state::MAX_DECLARED_COMPONENTS;
+use service_com_amazonaws_ssmsap_ssmsap::state::{
+    DECLARABLE_COMPONENT_TYPE_VALUES, MAX_DECLARED_COMPONENTS,
+};
 
 use crate::application_lifecycle::{settle, string_list, valid_registration, Emulator, Reply};
 use crate::validation_message_rendering::VALIDATION_EXCEPTION;
@@ -50,7 +52,8 @@ struct Case {
 }
 
 /// The rows: 0, 1, 2 and the model's maximum of 5 declared components, over both
-/// application types, with `ComponentType`s taken from the model's own catalogue.
+/// application types, with the `Sid`s the declarations carry spanning the modelled `SID`
+/// form.
 const CASES: &[Case] = &[
     Case {
         name: "a HANA registration declaring nothing",
@@ -62,23 +65,23 @@ const CASES: &[Case] = &[
         name: "an ABAP registration declaring one component",
         application_id: "discovery-one",
         application_type: "SAP_ABAP",
-        declared: &[("ASCS", "PRD")],
+        declared: &[("WD", "PRD")],
     },
     Case {
         name: "a HANA registration declaring two components",
         application_id: "discovery-two",
         application_type: "HANA",
-        declared: &[("HANA_NODE", "HDB"), ("WEBDISP", "WD1")],
+        declared: &[("WD", "HDB"), ("WD", "WD1")],
     },
     Case {
         name: "an ABAP registration declaring the five the model admits",
         application_id: "discovery-five",
         application_type: "SAP_ABAP",
         declared: &[
-            ("ABAP", "AB1"),
-            ("ASCS", "AS1"),
-            ("DIALOG", "DI1"),
-            ("ERS", "ER1"),
+            ("WD", "AB1"),
+            ("WD", "AS1"),
+            ("WD", "DI1"),
+            ("WD", "ER1"),
             ("WD", "WD1"),
         ],
     },
@@ -425,11 +428,12 @@ async fn discovered_components_end_with_their_application() {
     );
 }
 
-/// RULE: the rule holds over the model's whole `ComponentType` catalogue, not the types
-/// one row happens to name: whichever type a registration declares, that component is
-/// absent while discovery runs and present once it has completed.
+/// RULE: the rule holds over the model's whole `ComponentType` catalogue, not the type one
+/// row happens to name: a type the declaring member accepts is absent while discovery runs
+/// and present once it has completed, and a type that member does not accept registers
+/// nothing at all, so no discovery of it ever runs.
 #[tokio::test]
-async fn every_modelled_component_type_is_discovered_rather_than_declared() {
+async fn a_declared_component_is_discovered_rather_than_declared_whatever_the_modelled_type() {
     for component_type in COMPONENT_TYPE_VALUES {
         let emulator = Emulator::new();
         let application_id = "discovery-by-type";
@@ -447,6 +451,21 @@ async fn every_modelled_component_type_is_discovered_rather_than_declared() {
         let registered = emulator
             .send_in_region(REGION, "/register-application", body)
             .await;
+        if !DECLARABLE_COMPONENT_TYPE_VALUES.contains(component_type) {
+            assert_eq!(
+                registered.status, 400,
+                "case {component_type:?}: a type the declaring member does not accept is \
+                 refused, got {registered:?}"
+            );
+            settle().await;
+            let after = list(&emulator, application_id).await;
+            assert_eq!(
+                after.status, 404,
+                "case {component_type:?}: a refused registration leaves no application to \
+                 discover components for, got {after:?}"
+            );
+            continue;
+        }
         assert_eq!(
             registered.status, 200,
             "case {component_type:?}: expected 200 from RegisterApplication, got \

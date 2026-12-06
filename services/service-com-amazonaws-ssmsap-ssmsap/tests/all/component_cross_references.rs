@@ -19,9 +19,9 @@
 //!
 //! The table spans what the rule generalises over: application type, whether the
 //! registration named a System ID at all, how many components it declared (0, 1, 2 and
-//! the 5 the model's `ComponentInfoList` admits), whether a declaration describes the SAP
-//! HANA component of the application's own SAP system or of another, `ComponentType`s
-//! taken from the model's own catalogue, and whether the databases were named by
+//! the 5 the model's `ComponentInfoList` admits), whether a declaration describes a
+//! component of the application's own SAP system or of another, whether one component is
+//! declared twice, and whether the databases were named by
 //! credential, by `DatabaseArn` or not at all.
 
 use std::collections::BTreeSet;
@@ -141,52 +141,52 @@ const CASES: &[Case] = &[
         expected_database_component: Some("HDB-HANA"),
         expected_databases: &["HDB", "SYSTEMDB"],
     },
-    // The same component, DECLARED: one declaration of it and the System ID describing it
-    // are one component, declared on the instance the declaration named.
+    // A declared component of the application's OWN SAP system, beside the SAP HANA
+    // component its System ID describes: one declaration and the derived component.
     Case {
-        name: "a HANA registration that also declared its own HANA component",
+        name: "a HANA registration that also declared a component of its own system",
         application_id: "hdb-declared",
         application_type: "HANA",
         sid: Some("PRD"),
         sap_instance_number: Some("01"),
-        components_info: &[("HANA", "PRD", "i-00000000000000001")],
+        components_info: &[("WD", "PRD", "i-00000000000000001")],
         database_names: &["SYSTEMDB"],
         database_arn: None,
-        expected_components: &["PRD-HANA"],
+        expected_components: &["PRD-WD", "PRD-HANA"],
         expected_database_component: Some("PRD-HANA"),
         expected_databases: &["SYSTEMDB"],
     },
-    // Declarations of OTHER types of the same SAP system, beside the SAP HANA component
-    // nothing declared.
+    // The same component declared TWICE: a component is identified by the System ID and
+    // the type it was declared with, so two such entries are one component.
     Case {
-        name: "a HANA registration declaring other component types of its own system",
+        name: "a HANA registration declaring one component twice",
         application_id: "hdb-nodes",
         application_type: "HANA",
         sid: Some("QAS"),
         sap_instance_number: Some("02"),
         components_info: &[
-            ("HANA_NODE", "QAS", "i-00000000000000002"),
-            ("ASCS", "QAS", "i-00000000000000003"),
+            ("WD", "QAS", "i-00000000000000002"),
+            ("WD", "QAS", "i-00000000000000003"),
         ],
         database_names: &["TNT1"],
         database_arn: None,
-        expected_components: &["QAS-HANA_NODE", "QAS-ASCS", "QAS-HANA"],
+        expected_components: &["QAS-WD", "QAS-HANA"],
         expected_database_component: Some("QAS-HANA"),
         expected_databases: &["TNT1"],
     },
-    // A declared SAP HANA component of ANOTHER SAP system: it is a component of this
-    // application, but the databases belong to the component of the application's OWN
-    // system, which its System ID describes.
+    // A declared component of ANOTHER SAP system: it is a component of this application,
+    // but the databases belong to the component of the application's OWN system, which
+    // its System ID describes.
     Case {
-        name: "a HANA component declared under another System ID",
+        name: "a component declared under another System ID",
         application_id: "hdb-foreign-component",
         application_type: "HANA",
         sid: Some("HDB"),
         sap_instance_number: Some("03"),
-        components_info: &[("HANA", "OTH", "i-00000000000000004")],
+        components_info: &[("WD", "OTH", "i-00000000000000004")],
         database_names: &["HDB"],
         database_arn: None,
-        expected_components: &["OTH-HANA", "HDB-HANA"],
+        expected_components: &["OTH-WD", "HDB-HANA"],
         expected_database_component: Some("HDB-HANA"),
         expected_databases: &["HDB"],
     },
@@ -231,20 +231,20 @@ const CASES: &[Case] = &[
         sid: Some("ZZ9"),
         sap_instance_number: Some("42"),
         components_info: &[
-            ("ABAP", "ZZ9", "i-00000000000000006"),
-            ("ASCS", "ZZ9", "i-00000000000000007"),
-            ("ERS", "ZZ9", "i-00000000000000008"),
-            ("DIALOG", "ZZ9", "i-00000000000000009"),
-            ("WEBDISP", "ZZ9", "i-00000000000000010"),
+            ("WD", "ZZ1", "i-00000000000000006"),
+            ("WD", "ZZ2", "i-00000000000000007"),
+            ("WD", "ZZ3", "i-00000000000000008"),
+            ("WD", "ZZ4", "i-00000000000000009"),
+            ("WD", "ZZ9", "i-00000000000000010"),
         ],
         database_names: &["TNT7"],
         database_arn: None,
         expected_components: &[
-            "ZZ9-ABAP",
-            "ZZ9-ASCS",
-            "ZZ9-ERS",
-            "ZZ9-DIALOG",
-            "ZZ9-WEBDISP",
+            "ZZ1-WD",
+            "ZZ2-WD",
+            "ZZ3-WD",
+            "ZZ4-WD",
+            "ZZ9-WD",
             "ZZ9-HANA",
         ],
         expected_database_component: Some("ZZ9-HANA"),

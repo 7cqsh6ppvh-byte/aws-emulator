@@ -32,9 +32,8 @@
 //! holds, which is what a listing that accepted it would silently report nothing for.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
-    COMPONENT_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES,
-};
+use service_com_amazonaws_ssmsap_ssmsap::ops::types::CONFIGURATION_CHECK_TYPE_VALUES;
+use service_com_amazonaws_ssmsap_ssmsap::state::DECLARABLE_COMPONENT_TYPE_VALUES;
 
 use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply, REGION};
 use crate::configuration_checks::{started, string_field};
@@ -184,8 +183,9 @@ async fn walk(
 /// every listing scoped to ONE application holds more than one item and therefore hands
 /// out a token at `MaxResults` 1.
 ///
-/// The component types come from the model's own `ComponentType` catalogue, and each
-/// declaration gets its own `Ec2InstanceId` (inside the modelled `^i-[\w\d]{17}$`).
+/// Each declaration carries the one `ComponentType` `ComponentInfo$ComponentType` accepts
+/// and a System ID of its own, and gets its own `Ec2InstanceId` (inside the modelled
+/// `^i-[\w\d]{17}$`).
 ///
 /// `pub(crate)` so the suite pinning what a token may be SPELLED as
 /// (`tests/all/page_token_spelling.rs`) registers the applications its rows page over
@@ -202,7 +202,8 @@ pub(crate) fn registration(id: &str) -> Value {
                 .into_iter()
                 .map(|(sid, index)| {
                     json!({
-                        "ComponentType": COMPONENT_TYPE_VALUES[index % COMPONENT_TYPE_VALUES.len()],
+                        "ComponentType": DECLARABLE_COMPONENT_TYPE_VALUES
+                            [index % DECLARABLE_COMPONENT_TYPE_VALUES.len()],
                         "Sid": sid,
                         "Ec2InstanceId": format!("i-{index:017}"),
                     })

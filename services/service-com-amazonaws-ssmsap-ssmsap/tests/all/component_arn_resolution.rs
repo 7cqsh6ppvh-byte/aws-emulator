@@ -19,8 +19,8 @@
 //! `tests/all/untag_resource.rs`, `tests/all/resource_permissions.rs`) span the
 //! application and the database. The rows differ along what the rule generalises over:
 //! how many components a registration describes, how it describes them (declared in
-//! `ComponentsInfo`, derived from the registration's own `Sid`, or both for the same
-//! component), which `ComponentType`s they are, the tag count, key form across the
+//! `ComponentsInfo`, derived from the registration's own `Sid`, or the same component
+//! declared twice), the tag count, key form across the
 //! modelled `TagKey` class and value length at a modelled bound, and the ways a
 //! component ARN can name nothing (a component never described, a component of an
 //! application never registered, another Region, a deregistered application).
@@ -263,8 +263,8 @@ impl Case {
     }
 }
 
-/// The rows: component count, how the registration describes each component, the
-/// `ComponentType`s, and the tag set attached through the component's own ARN.
+/// The rows: component count, how the registration describes each component, the `Sid`s
+/// the declarations carry, and the tag set attached through the component's own ARN.
 fn cases() -> Vec<Case> {
     vec![
         // The component the registration's own System ID describes, and nothing else:
@@ -280,27 +280,27 @@ fn cases() -> Vec<Case> {
         Case {
             name: "one declared component beside the derived one",
             application_id: "comp-arn-declared",
-            declared: &[("ABAP", "AB1")],
+            declared: &[("WD", "AB1")],
             tags: pairs(&[("env", "prod"), ("owner", "sap-team"), ("tier", "1")]),
         },
-        // Three declared components spanning more of the modelled `ComponentType`
-        // catalogue, each tagged with keys drawn from the whole modelled `TagKey` class.
+        // Three declared components spanning three System IDs, each tagged with keys
+        // drawn from the whole modelled `TagKey` class.
         Case {
-            name: "three declared components of three types",
+            name: "three declared components of three SAP systems",
             application_id: "comp-arn-many",
-            declared: &[("ASCS", "AS1"), ("ERS", "ER1"), ("WEBDISP", "WD1")],
+            declared: &[("WD", "AS1"), ("WD", "ER1"), ("WD", "WD1")],
             tags: TAG_KEY_FORMS
                 .iter()
                 .enumerate()
                 .map(|(index, key)| ((*key).to_string(), format!("value-{index}")))
                 .collect(),
         },
-        // A declaration OF the component the registration's own `Sid` already describes:
-        // one component, described twice, so its ARN resolves once.
+        // The SAME component declared twice: one component, described twice, so its ARN
+        // resolves once.
         Case {
-            name: "the derived component declared explicitly",
+            name: "one component declared twice",
             application_id: "comp-arn-redeclared",
-            declared: &[("HANA", "HDB")],
+            declared: &[("WD", "HDB"), ("WD", "HDB")],
             tags: vec![
                 ("shortest".to_string(), "x".to_string()),
                 ("longest".to_string(), "v".repeat(TAG_VALUE_MAX_LENGTH)),
@@ -428,7 +428,7 @@ async fn a_component_holds_its_own_tag_set() {
     register(
         &emulator,
         "siblings",
-        registration_declaring("comp-arn-siblings", &[("ASCS", "AS1"), ("ERS", "ER1")]),
+        registration_declaring("comp-arn-siblings", &[("WD", "AS1"), ("WD", "ER1")]),
     )
     .await;
     settle().await;
@@ -483,7 +483,7 @@ async fn a_component_arn_is_no_resource_permission_target() {
     register(
         &emulator,
         "a permission target",
-        registration_declaring("comp-arn-perm", &[("WEBDISP", "WD1")]),
+        registration_declaring("comp-arn-perm", &[("WD", "WD1")]),
     )
     .await;
     settle().await;
@@ -545,7 +545,7 @@ async fn a_component_arn_naming_nothing_here_is_refused_as_not_found() {
     register(
         &emulator,
         "a registered application",
-        registration_declaring("comp-arn-present", &[("ASCS", "AS1")]),
+        registration_declaring("comp-arn-present", &[("WD", "AS1")]),
     )
     .await;
     register(
@@ -599,12 +599,12 @@ async fn a_component_arn_naming_nothing_here_is_refused_as_not_found() {
         (
             "a component read at another regional endpoint",
             OTHER_REGION,
-            component_arn(REGION, "comp-arn-present", "AS1-ASCS"),
+            component_arn(REGION, "comp-arn-present", "AS1-WD"),
         ),
         (
             "a component ARN carrying another Region",
             REGION,
-            component_arn(OTHER_REGION, "comp-arn-present", "AS1-ASCS"),
+            component_arn(OTHER_REGION, "comp-arn-present", "AS1-WD"),
         ),
     ];
 
@@ -639,7 +639,7 @@ async fn a_component_arn_naming_nothing_here_is_refused_as_not_found() {
 
     // The component that DOES resolve is served at the Region it was registered in, so
     // the refusals above are about what the ARN names and not about the route.
-    let present = component_arn(REGION, "comp-arn-present", "AS1-ASCS");
+    let present = component_arn(REGION, "comp-arn-present", "AS1-WD");
     let held = tags_held(&emulator, "a component that resolves", &present).await;
     assert!(
         held.is_empty(),

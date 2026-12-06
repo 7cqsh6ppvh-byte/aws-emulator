@@ -14,7 +14,9 @@
 //! (`RegisterApplication$ApplicationType` and `UpdateApplicationSettings$Backint$BackintMode`):
 //! `ApplicationCredential$CredentialType` (stored by `RegisterApplication$Credentials` and
 //! by `UpdateApplicationSettings$CredentialsToAddOrUpdate`/`$CredentialsToRemove`),
-//! `ComponentInfo$ComponentType` (stored by `RegisterApplication$ComponentsInfo`),
+//! `ComponentInfo$ComponentType` (stored by `RegisterApplication$ComponentsInfo`, whose
+//! accepted set is the one that MEMBER documents rather than the whole enum shape it
+//! targets — see `tests/all/declared_component_type_member_rule.rs`),
 //! `PutResourcePermission$ActionType` (stored as the action a grant is held under) and
 //! `StartConfigurationChecks$ConfigurationCheckIds` (stored with the operation record each
 //! started run files).
@@ -31,12 +33,12 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_ssmsap_ssmsap::ops::types::{
-    ApplicationCredential, ComponentInfo, ValidationException, COMPONENT_TYPE_VALUES,
-    CONFIGURATION_CHECK_TYPE_VALUES, CREDENTIAL_TYPE_VALUES, PERMISSION_ACTION_TYPE_VALUES,
+    ApplicationCredential, ComponentInfo, ValidationException, CONFIGURATION_CHECK_TYPE_VALUES,
+    CREDENTIAL_TYPE_VALUES, PERMISSION_ACTION_TYPE_VALUES,
 };
 use service_com_amazonaws_ssmsap_ssmsap::state::{
-    component_types_within_catalogue, credential_types_within_catalogue, permission_policy_action,
-    value_within_catalogue, values_within_catalogue,
+    component_types_declarable, credential_types_within_catalogue, permission_policy_action,
+    value_within_catalogue, values_within_catalogue, DECLARABLE_COMPONENT_TYPE_VALUES,
 };
 
 use crate::application_lifecycle::{
@@ -84,7 +86,11 @@ fn members() -> Vec<Member> {
         },
         Member {
             name: "ComponentType",
-            catalogue: COMPONENT_TYPE_VALUES,
+            // The set `ComponentInfo$ComponentType`'s own documentation admits, which is
+            // narrower than the enum shape that member targets — the shape is shared with
+            // the read shapes, which report the type of every component the service
+            // discovers.
+            catalogue: DECLARABLE_COMPONENT_TYPE_VALUES,
             check: check_component_types,
         },
         Member {
@@ -123,7 +129,7 @@ fn check_component_types(values: &[String]) -> Result<(), ValidationException> {
             ec2_instance_id: INSTANCE.to_string(),
         })
         .collect();
-    component_types_within_catalogue(&components)
+    component_types_declarable(&components)
 }
 
 /// The check a grant makes, over the ONE action type it is held under — so a row carrying
@@ -420,8 +426,8 @@ async fn every_catalogued_value_is_served_and_read_back() {
 
     // `ComponentType`, through RegisterApplication: the model admits at most five
     // `ComponentsInfo` entries (`ComponentInfoList` is `@length(min: 0, max: 5)`), so the
-    // catalogue is declared across as many registrations as that takes.
-    for (chunk, component_types) in COMPONENT_TYPE_VALUES.chunks(5).enumerate() {
+    // set that member accepts is declared across as many registrations as that takes.
+    for (chunk, component_types) in DECLARABLE_COMPONENT_TYPE_VALUES.chunks(5).enumerate() {
         let application_id = format!("catalogued-components-{chunk}");
         let case = format!("ComponentsInfo {component_types:?}");
         let registered = emulator
@@ -444,9 +450,14 @@ async fn every_catalogued_value_is_served_and_read_back() {
             );
         }
         for listed in &listed {
+            // The components of the application are the ones declared plus the SAP HANA
+            // component of its own SAP system, which no declaration carries.
             assert!(
-                COMPONENT_TYPE_VALUES.contains(&listed.as_str()),
-                "case {case:?}: ComponentType {listed:?} is not one of {COMPONENT_TYPE_VALUES:?}"
+                DECLARABLE_COMPONENT_TYPE_VALUES.contains(&listed.as_str())
+                    || listed == "HANA",
+                "case {case:?}: ComponentType {listed:?} is neither declarable \
+                 ({DECLARABLE_COMPONENT_TYPE_VALUES:?}) nor the HANA component of the \
+                 registration's own SAP system"
             );
         }
     }

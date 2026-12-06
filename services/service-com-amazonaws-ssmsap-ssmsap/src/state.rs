@@ -175,7 +175,7 @@ use crate::ops::types::{
     ConfigurationCheckOperation, ConflictException, Database, DatabaseSummary, Filter,
     InternalServerException, Operation, OperationEvent, Resource, ResourceNotFoundException,
     RuleResult, RuleStatusCounts, SubCheckResult, ValidationException,
-    APPLICATION_TYPE_VALUES, COMPONENT_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES,
+    APPLICATION_TYPE_VALUES, CONFIGURATION_CHECK_TYPE_VALUES,
     CREDENTIAL_TYPE_VALUES, FILTER_OPERATOR_VALUES, RULE_RESULT_STATUS_VALUES,
 };
 
@@ -324,6 +324,27 @@ pub const OPERATION_EVENT_STATUS_FAILED: &str = "FAILED";
 /// model's `ComponentType` values (see [`crate::ops::types::COMPONENT_TYPE_VALUES`]).
 pub const COMPONENT_TYPE_HANA: &str = "HANA";
 
+/// `ComponentType` of the Web Dispatcher component an SAP application is attached to.
+/// One of the model's `ComponentType` values (see
+/// [`crate::ops::types::COMPONENT_TYPE_VALUES`]).
+pub const COMPONENT_TYPE_WD: &str = "WD";
+
+/// The `ComponentType` values a registration may DECLARE a component with.
+///
+/// `ComponentInfo$ComponentType` targets the service's shared `ComponentType` enum —
+/// the same shape reports the type of every component a read returns
+/// (`Component$ComponentType`, `ComponentSummary$ComponentType`), so the shape admits
+/// every type a component can BE — but the member's own documentation admits a narrower
+/// set than that shape: `WD`
+/// (`smithy_query(query="shape", shape="ComponentInfo")`, member `ComponentType`:
+/// "Accepted value is WD"), which is what `ComponentsInfo` is for — "component details
+/// to which the SAP ABAP application is attached, such as Web Dispatcher". Everything
+/// else about an application's landscape is the service's discovery to find, not a
+/// declaration's to carry. So what a declaration may carry is checked against THIS set
+/// and not against the shape's whole catalogue
+/// ([`component_types_declarable`]).
+pub const DECLARABLE_COMPONENT_TYPE_VALUES: &[&str] = &[COMPONENT_TYPE_WD];
+
 /// `ComponentStatus` of a component of an application that is up. One of the model's
 /// `ComponentStatus` values (see [`crate::ops::types::COMPONENT_STATUS_VALUES`]).
 pub const COMPONENT_STATUS_RUNNING: &str = "RUNNING";
@@ -440,7 +461,7 @@ pub const MAX_DECLARED_COMPONENTS: usize = 5;
 
 /// How many components ONE registered application holds: the ones its `ComponentsInfo`
 /// declared, plus the one SAP HANA component the registration's own `Sid` identifies
-/// ([`registered_components`]) when no declaration already describes it.
+/// ([`registered_components`]).
 pub const MAX_COMPONENTS_PER_APPLICATION: usize = MAX_DECLARED_COMPONENTS + 1;
 
 /// How many components one Region can hold, derived from the two ceilings that bound
@@ -3158,7 +3179,7 @@ pub fn component_id(sid: &str, component_type: &str) -> String {
 
 /// The components of an application its registration DESCRIBES: the ones its
 /// `components_info` declared, followed by the SAP HANA component of the SAP system `sid`
-/// names when nothing declared that one already.
+/// names.
 ///
 /// This is the landscape the service's discovery of the application has to find, not what
 /// the application already has: a described component becomes a component of the
@@ -3166,7 +3187,8 @@ pub fn component_id(sid: &str, component_type: &str) -> String {
 /// ([`StoredApplication::components`]). A registration describes a component in EITHER of
 /// two places:
 ///
-/// * each `ComponentsInfo` entry describes one component: the type it runs, the System ID
+/// * each `ComponentsInfo` entry describes one component: the type it runs
+///   ([`DECLARABLE_COMPONENT_TYPE_VALUES`], the set that member accepts), the System ID
 ///   of the SAP system it belongs to, and the EC2 instance it runs on.
 /// * naming a `Sid` describes the SAP system of the application itself, whose SAP HANA
 ///   component is identified by that System ID and that type ([`component_id`]) — the
@@ -3175,9 +3197,10 @@ pub fn component_id(sid: &str, component_type: &str) -> String {
 ///   there being exactly one (`InstanceList` is `@length(min: 1, max: 1)`), so a
 ///   registration that named no System ID or no instance describes no such component.
 ///
-/// A component is identified by its id, so a declaration of the component the `Sid`
-/// already describes is that ONE component, declared: the declaration comes first and
-/// keeps the EC2 instance it was declared on. The result therefore holds at most
+/// A component is identified by its id, so TWO descriptions of one id are one component:
+/// the first of them, which keeps the EC2 instance it was described on. That ONE rule is
+/// applied to every description, whichever of the two places it came from. The result
+/// therefore holds at most
 /// [`MAX_COMPONENTS_PER_APPLICATION`] components, and every `ComponentId` a response
 /// reports for this application resolves to one of them.
 pub fn registered_components(
@@ -3599,20 +3622,25 @@ pub fn credential_types_within_catalogue(
     Ok(())
 }
 
-/// Refuse a component declaration carrying a `ComponentType` outside the model's own
-/// catalogue for it ([`crate::ops::types::COMPONENT_TYPE_VALUES`]).
+/// Refuse a component declaration carrying a `ComponentType` the member it was declared
+/// in does not accept ([`DECLARABLE_COMPONENT_TYPE_VALUES`]).
 ///
-/// The type a registration declares a component with is STORED with the component
+/// A member is checked against the value set the model documents for THAT member, which
+/// for one whose documentation narrows the enum shape it targets is narrower than the
+/// shape's catalogue: `ComponentInfo$ComponentType` targets the shared `ComponentType`
+/// enum, because that shape also reports the type of every component a read returns, and
+/// documents a single accepted value for what a declaration may carry. The type a
+/// registration declares a component with is STORED with the component
 /// ([`registered_components`]) and reported back by every read of it
 /// (`Component$ComponentType`, `ComponentSummary$ComponentType`), so the registration
-/// re-states the catalogue for it before writing anything.
-pub fn component_types_within_catalogue(
+/// applies the set before writing anything.
+pub fn component_types_declarable(
     components_info: &[ComponentInfo],
 ) -> Result<(), ValidationException> {
     for component in components_info {
         value_within_catalogue(
             "ComponentType",
-            COMPONENT_TYPE_VALUES,
+            DECLARABLE_COMPONENT_TYPE_VALUES,
             &component.component_type,
         )?;
     }

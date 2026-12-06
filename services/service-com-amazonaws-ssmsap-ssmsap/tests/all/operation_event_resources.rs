@@ -25,6 +25,8 @@
 //! work beside one that accepted it — which is the row that pins a milestone to the
 //! outcome the work had rather than to the fact it was asked for.
 
+use std::time::Instant;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_ssmsap_ssmsap::state::{
     OPERATION_EVENT_RESOURCE_TYPE_APPLICATION, OPERATION_EVENT_RESOURCE_TYPE_EC2_INSTANCE,
@@ -34,7 +36,7 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
 
 use crate::application_lifecycle::REGION;
 use crate::ec2_instance_shutdown::{
-    register_activated, settle_wait, stop, Emulator, UNHELD_INSTANCE,
+    register_activated, stop, Emulator, POLL_INTERVAL, SETTLE_BUDGET, UNHELD_INSTANCE,
 };
 
 /// The `OperationEvents` `ListOperationEvents` reports for `operation_id`, in the order
@@ -61,6 +63,32 @@ fn field(event: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
+}
+
+/// Look for the operation `operation_id` to report its OWN terminal milestone, until it
+/// does or [`SETTLE_BUDGET`] has passed, and answer the events reported then.
+///
+/// The milestone list is append-only — the operation's `IN_PROGRESS` start stays in it —
+/// so what says the work is done is the operation's own milestone leaving `IN_PROGRESS`.
+/// That is the change the emulator's clock owes, so the test looks again for it rather
+/// than waiting a fixed time.
+async fn await_settled_events(emulator: &Emulator, case: &str, operation_id: &str) -> Vec<Value> {
+    let deadline = Instant::now() + SETTLE_BUDGET;
+    loop {
+        let reported = events(emulator, operation_id).await;
+        if reported.iter().any(|event| {
+            resource_field(event, "ResourceType") == OPERATION_EVENT_RESOURCE_TYPE_APPLICATION
+                && field(event, "Status") != OPERATION_EVENT_STATUS_IN_PROGRESS
+        }) {
+            return reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: expected the operation {operation_id} to report its own terminal \
+             milestone, got {reported:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// A member of one event's `Resource`, treating JSON `null` as absent.
@@ -102,7 +130,8 @@ fn expected_instance_arn(instance_id: &str) -> String {
 struct Row {
     /// The application id the row registers.
     id: &'static str,
-    /// How many components the registration declares, each on an instance of its own.
+    /// The SAP system id of each component the registration declares, each on an instance
+    /// of its own.
     components: &'static [&'static str],
     /// Whether a component is declared on the SAME instance the SAP system runs on, so
     /// one registration names that instance twice.
@@ -144,7 +173,7 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
         },
         Row {
             id: "three-instances",
-            components: &["WD", "ASCS"],
+            components: &["WD1", "AS1"],
             repeats_instance: false,
             system_instance_unheld: false,
             flag: Some(true),
@@ -160,7 +189,7 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
         },
         Row {
             id: "flag-false",
-            components: &["ERS"],
+            components: &["ER1"],
             repeats_instance: false,
             system_instance_unheld: false,
             flag: Some(false),
@@ -185,10 +214,10 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
             .components
             .iter()
             .zip(launched.iter().skip(1))
-            .map(|(component_type, instance)| (*component_type, instance.as_str()))
+            .map(|(sid, instance)| (*sid, instance.as_str()))
             .collect();
         if row.repeats_instance {
-            components.push(("WD", system_instance.as_str()));
+            components.push(("RPT", system_instance.as_str()));
         }
         register_activated(&emulator, row.id, &system_instance, &components).await;
 
@@ -251,11 +280,9 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
             "case {case}: a running operation has reached no terminal milestone yet, got {running:?}"
         );
 
-        tokio::time::sleep(settle_wait()).await;
-
         // Once the clock has brought the stop to its terminal status, the work asked of
         // each instance is done — and the operation's own terminal milestone is last.
-        let settled = events(&emulator, &operation_id).await;
+        let settled = await_settled_events(&emulator, &case, &operation_id).await;
         assert_eq!(
             settled.len(),
             2 + row.expected_milestones,
@@ -308,13 +335,12 @@ async fn a_refused_resource_reports_a_failed_milestone() {
         &emulator,
         id,
         &system_instance,
-        &[("WD", UNHELD_INSTANCE)],
+        &[("WD1", UNHELD_INSTANCE)],
     )
     .await;
 
     let operation_id = stop(&emulator, id, Some(true)).await;
-    tokio::time::sleep(settle_wait()).await;
-    let settled = events(&emulator, &operation_id).await;
+    let settled = await_settled_events(&emulator, case, &operation_id).await;
     let instances = instance_events(&settled);
     assert_eq!(
         instances.len(),
@@ -367,9 +393,9 @@ async fn filters_narrow_to_a_resource_kind_and_to_one_resource() {
     let emulator = Emulator::new();
     let launched = emulator.launch_running(2).await;
     let id = "filtered-milestones";
-    register_activated(&emulator, id, &launched[0], &[("WD", launched[1].as_str())]).await;
+    register_activated(&emulator, id, &launched[0], &[("WD1", launched[1].as_str())]).await;
     let operation_id = stop(&emulator, id, Some(true)).await;
-    tokio::time::sleep(settle_wait()).await;
+    await_settled_events(&emulator, "filtered milestones", &operation_id).await;
 
     // Rows: each resource type a milestone of this operation reports — the two instances
     // the stop reached, and the application's own start and completion — and one instance
