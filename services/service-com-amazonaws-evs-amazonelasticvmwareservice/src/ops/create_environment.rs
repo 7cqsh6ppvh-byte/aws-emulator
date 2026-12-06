@@ -634,7 +634,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         }
-        if state.vpc_is_in_use(&region, &input.vpc_id) {
+        // Whether the VPC the request names already carries a deployed environment. That
+        // same fact is what says whether there is a VPC THIS environment could be deployed
+        // into at all, which is what the gate further down asks.
+        let vpc_carries_another_environment = state.vpc_is_in_use(&region, &input.vpc_id);
+        if vpc_carries_another_environment {
             failures.push(crate::state::field_failure(
                 "vpcId",
                 "is already used by another deployed Amazon EVS environment, which Amazon EVS \
@@ -687,14 +691,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // secondary CIDR block" (`InitialVlans$hcx` doc), which is why each planned block
         // carries whether it is public.
         //
-        // Judged only when there IS a VPC this environment can be deployed into: a
-        // `vpcId` already refused (it names no VPC, or it carries another environment)
-        // leaves nothing to place the blocks in, so the refusal names only the VPC —
-        // exactly as an unresolved VPC leaves no VPC to judge the service access subnet
-        // against. And only for the members no clause above already refuses, so one
-        // member draws one clause.
-        let vpc_refused = failures.iter().any(|failure| failure.name == "vpcId");
-        if !vpc_refused {
+        // Judged only when there IS a VPC this environment can be deployed into, which is
+        // a fact about the VPC and not about which member some other clause of this
+        // refusal happens to name: a `vpcId` the account holds no VPC for leaves nothing
+        // to read at all (each of the three checks answers that for itself, from the same
+        // store, and reports nothing — [`crate::state::ec2_resources::invalid_vpc_clause`]
+        // is the clause for it), and a VPC that already carries a deployed environment is
+        // no VPC this one can be placed in, so the blocks, groups and list would be judged
+        // against the resources of THAT environment rather than against anything this
+        // request could provision. Every OTHER refusal of `vpcId` — a VPC whose subnets
+        // span more than one Availability Zone, say — still leaves the VPC, its CIDR
+        // blocks, its subnets, its security groups and its network ACLs in the store for
+        // these three to read, so their clauses are reported BESIDE it and the caller
+        // corrects every member in one round trip, as above.
+        //
+        // And only for the members no clause above already refuses, so one member draws
+        // one clause.
+        if !vpc_carries_another_environment {
             let placeable: Vec<crate::state::ec2_resources::VlanSubnetRequest<'_>> = {
                 let refused: std::collections::BTreeSet<&str> =
                     failures.iter().map(|failure| failure.name.as_str()).collect();
