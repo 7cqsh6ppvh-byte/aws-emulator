@@ -8,7 +8,9 @@
 //!
 //! The AMI is resolved against the images the calling account can see
 //! ([`crate::state::require_visible_image`]), the destination bucket's name against Amazon
-//! S3's published naming rules ([`crate::state::s3_bucket_name_is_well_formed`]), and the task
+//! S3's published naming rules ([`crate::state::s3_bucket_name_is_well_formed`]), the service
+//! role the export writes under against the account's IAM records
+//! ([`crate::state::unusable_vm_import_service_role`]), and the task
 //! AWS hands back is `active`: finishing it writes an object of ANOTHER service and mints
 //! nothing a later read has to agree on, so its status is a fact of the clock alone and is
 //! derived on every read rather than written.
@@ -178,14 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE, ExportImageTaskRecord, MAX_CLIENT_TOKEN_CHARS,
             MAX_STORED_BYTES, MAX_STORED_EXPORT_IMAGE_TASKS, TRANSITION_DELAY,
             export_image_task_payload_bytes, invalid_s3_bucket_name, missing_parameter,
-            require_service_state, require_visible_image, resource_count_exceeded,
-            s3_bucket_name_is_well_formed, tags_from_specifications,
+            request_region, require_service_state, require_visible_image,
+            resource_count_exceeded, s3_bucket_name_is_well_formed, tags_from_specifications,
+            unusable_vm_import_service_role,
         };
 
-        // `ctx` carries request metadata only; the AMI, the format and the S3 destination are
-        // each named by the request, and an export image task carries no Region member of its
-        // own. The store is reached through the engine held on `self`.
-        let _ = ctx;
+        // An export image task carries no Region member of its own (the AMI, the format and the
+        // S3 destination are each named by the request), so the Region of the request is read
+        // only to address the account's IAM records below. The store is reached through the
+        // engine held on `self`.
+        let region = request_region(ctx.parts());
 
         // The three `@required` members are modelled `clientOptional`, so a request that left
         // one out reaches this handler as an empty value rather than being refused at the
@@ -260,6 +264,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             EXPORT_IMAGE_TASK_TAGGABLE_RESOURCE,
             Self::NAME,
         )?;
+
+        // "The name of the role that grants VM Import/Export permission to export images to
+        // your Amazon S3 bucket. If this parameter is not specified, the default role is named
+        // 'vmimport'" (`ExportImageRequest$RoleName`): the export WRITES the image into that
+        // bucket under that role, so a role the account cannot hand VM Import/Export is one no
+        // export could ever run under and the call is refused before a task exists. The same
+        // resolution the two imports take, which refuses only on what IAM ANSWERED and stays
+        // silent when there is no IAM to ask.
+        if let Some(refusal) =
+            unusable_vm_import_service_role(ctx, &region, input.role_name.as_deref()).await
+        {
+            return Err(refusal);
+        }
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();

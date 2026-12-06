@@ -5,6 +5,9 @@
 //! in [`crate::state`] as the modelled `ImportSnapshotTask` `DescribeImportSnapshotTasks`
 //! reports, and answers it back out of the store. The task is `active`, and the clock — not
 //! a caller — converts the disk into an EBS snapshot of this account and completes the task.
+//! The import runs under the account's VM Import/Export service role, so a request whose
+//! `RoleName` names no role this account can hand that service is refused before a task exists
+//! ([`crate::state::unusable_vm_import_service_role`]).
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -159,14 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             IMPORT_SNAPSHOT_TASK_TAGGABLE_RESOURCE, IMPORT_TASK_STATE_ACTIVE,
             ImportSnapshotTaskSpec, MAX_CLIENT_TOKEN_CHARS, MAX_KMS_KEY_ID_CHARS,
             MAX_STORED_BYTES, MAX_STORED_IMPORT_SNAPSHOT_TASKS,
-            import_snapshot_task_payload_bytes, require_service_state, resource_count_exceeded,
-            tags_from_specifications,
+            import_snapshot_task_payload_bytes, request_region, require_service_state,
+            resource_count_exceeded, tags_from_specifications, unusable_vm_import_service_role,
         };
 
-        // `ctx` carries request metadata only; an import task names no Region (it carries no
-        // ARN and no zone), so this operation reads none of it. The store is reached through
-        // the engine held on `self`.
-        let _ = ctx;
+        // An import task names no Region of its own (it carries no ARN and no zone), so the
+        // Region of the request is read only to address the account's IAM records below. The
+        // store is reached through the engine held on `self`.
+        let region = request_region(ctx.parts());
 
         // "If a KmsKeyId is specified, the Encrypted flag must also be set"
         // (`ImportSnapshotRequest$KmsKeyId`).
@@ -257,10 +260,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The name of the role to use when not using the default role, 'vmimport'"
-        // (`ImportSnapshotRequest$RoleName`): nothing in the response reports the role, and
-        // this emulator reads no S3 object, so the member names no fact of the task — the
-        // same reason `ImportImage` reads none of it either.
-        let _ = input.role_name.as_deref();
+        // (`ImportSnapshotRequest$RoleName`): the import reads the caller's disk image out of
+        // Amazon S3 UNDER that role, so a role the account cannot hand VM Import/Export is one
+        // no import could ever run under and the call is refused before a task exists. Asked
+        // through the crate's ONE resolution of that question, which refuses only on what IAM
+        // ANSWERED and stays silent when there is no IAM to ask. Asked BEFORE the store is
+        // touched: nothing is created for a request that cannot run.
+        if let Some(refusal) =
+            unusable_vm_import_service_role(ctx, &region, input.role_name.as_deref()).await
+        {
+            return Err(refusal);
+        }
 
         // "The size of the uploaded disk image, in GiB" (`ClientData$UploadSize`) is the one
         // member of the client data that states a fact of the disk, and "the size of the disk

@@ -507,6 +507,38 @@ pub async fn role_is_held_through(
     )
 }
 
+/// Whether IAM ANSWERED that the role this account holds under the NAME `role_name` is one
+/// `service_principal` cannot assume: this account holds no role under that name, or the trust
+/// policy the role carries does not admit that principal.
+///
+/// The question [`role_is_unassumable`] answers, for a request that names the role by NAME
+/// rather than by ARN. An API takes that form where the role is a SERVICE role of the calling
+/// account with a documented default name (VM Import/Export's `RoleName`, whose default is
+/// `vmimport`): there is no ARN to read an account out of, and the name always names a role of
+/// the account whose request it is. The `GetRole` hop and the trust-policy reading are the ones
+/// every reading here shares, so the two spellings of one question cannot be answered
+/// differently.
+///
+/// `false` — do not refuse — for an EMPTY name, which names no role to ask IAM about, and for
+/// every answer that is NOT IAM reporting the role absent or reporting a trust document that
+/// withholds the principal: an answer this emulator could not read, and an emulator with no IAM
+/// mounted to ask. A refusal has to be grounded in what IAM said.
+pub async fn named_role_is_unassumable(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    role_name: &str,
+    service_principal: &str,
+) -> bool {
+    if role_name.is_empty() {
+        return false;
+    }
+    match role_answer(ctx.callback(), region, role_name).await {
+        RoleAnswer::Held(document) => trust_withholds(document.as_deref(), service_principal),
+        RoleAnswer::Absent => true,
+        RoleAnswer::Unknown => false,
+    }
+}
+
 /// Whether the trust document IAM reported for a role it HOLDS withholds `service_principal`:
 /// the ONE reading of a stored trust document both readings above take, so a role IAM
 /// answered about is judged the same way whichever of them asked.

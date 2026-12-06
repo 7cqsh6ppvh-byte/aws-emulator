@@ -4,7 +4,10 @@
 //! IMPLEMENTED: starts an import image task from the request's disk containers, stores it
 //! in [`crate::state`] as the modelled `ImportImageTask` `DescribeImportImageTasks`
 //! reports, and answers it back out of the store. The task is `active`, and the clock —
-//! not a caller — completes it with the AMI the import creates. This is the ONLY file to
+//! not a caller — completes it with the AMI the import creates. The import runs under the
+//! account's VM Import/Export service role, so a request whose `RoleName` names no role this
+//! account can hand that service is refused before a task exists
+//! ([`crate::state::unusable_vm_import_service_role`]). This is the ONLY file to
 //! touch for this operation.
 //!
 //! ## Shape of an operation
@@ -209,12 +212,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_CLIENT_TOKEN_CHARS, MAX_IMPORT_DISK_CONTAINERS,
             MAX_IMPORT_LICENSE_SPECIFICATIONS, MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES,
             MAX_STORED_IMPORT_IMAGE_TASKS, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY,
+            request_region, unusable_vm_import_service_role,
         };
 
-        // `ctx` carries request metadata only; an import task names no Region (it carries
-        // no ARN and no zone), so this operation reads none of it. The store is reached
-        // through the engine held on `self`.
-        let _ = ctx;
+        // An import task names no Region of its own (it carries no ARN and no zone), so the
+        // Region of the request is read only to address the account's IAM records below. The
+        // store is reached through the engine held on `self`.
+        let region = request_region(ctx.parts());
 
         // Each of the three values below is a closed catalog the model's own member
         // documentation publishes, and the model declares no enum for any of them, so the
@@ -436,9 +440,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
 
         // "The name of the role to use when not using the default role, 'vmimport'"
-        // (`ImportImageRequest$RoleName`): nothing in the response reports the role, and
-        // this emulator reads no S3 object, so the member names no fact of the task.
-        let _ = input.role_name.as_deref();
+        // (`ImportImageRequest$RoleName`): the import reads the caller's disk images out of
+        // Amazon S3 UNDER that role, so a role the account cannot hand VM Import/Export is one
+        // no import could ever run under and the call is refused before a task exists. The same
+        // resolution `ImportSnapshot` and `ExportImage` take, which refuses only on what IAM
+        // ANSWERED and stays silent when there is no IAM to ask.
+        if let Some(refusal) =
+            unusable_vm_import_service_role(ctx, &region, input.role_name.as_deref()).await
+        {
+            return Err(refusal);
+        }
 
         let specifications = input.license_specifications.as_deref().unwrap_or_default();
         // The same unbounded-list reason as `DiskContainers`: every entry is retained on the

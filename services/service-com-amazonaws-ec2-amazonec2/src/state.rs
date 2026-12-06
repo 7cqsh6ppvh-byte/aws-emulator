@@ -2366,6 +2366,14 @@ pub use snapshot_create_volume_permissions::*;
 pub mod acm_certificates;
 pub use acm_certificates::*;
 
+/// The VM Import/Export service role an import or export task runs under, as the operations
+/// that take a `RoleName` resolve it: a role is IAM's resource, so this ASKS that service over
+/// the emulator's in-process callback instead of keeping a second copy of which roles exist. In
+/// a module of its own, re-exported so a handler reaches it as `crate::state::<item>` like every
+/// other primitive here.
+pub mod vm_import_service_role;
+pub use vm_import_service_role::*;
+
 /// The resource groups a Capacity Reservation has been added to, as
 /// `GetGroupsForCapacityReservation` reports them: a resource group is Resource Groups'
 /// resource and the membership is that service's to report, so this ASKS it over the
