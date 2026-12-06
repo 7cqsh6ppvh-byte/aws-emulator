@@ -541,6 +541,22 @@ pub fn documented_error_message(code: &str) -> Option<&'static str> {
         .map(|(_, message)| *message)
 }
 
+/// The `<Message>` an error document carrying `code` goes out with for the bucket a request
+/// ADDRESSED.
+///
+/// Amazon S3 is served by two surfaces — the general purpose endpoint and the Zonal
+/// (directory-bucket) ones — and for a few conditions each words the one wire code its own
+/// way: there the sentence is the one the surface the addressed bucket belongs to words
+/// ([`crate::state::surface_worded_message`], the one place that choice is made, which the
+/// handlers answering such a code through the unmodelled channel read too). Every other code
+/// is worded the same way on both and reads its one documented sentence
+/// ([`documented_error_message`]). A request that addressed no bucket at all is answered by
+/// the general purpose surface.
+#[must_use]
+pub fn addressed_error_message(code: &str, bucket: Option<&str>) -> Option<&'static str> {
+    crate::state::surface_worded_message(code, bucket).or_else(|| documented_error_message(code))
+}
+
 /// The wire error codes a refusal of which MUST name the bucket it is about
 /// ([`Scaffolded::naming_bucket`]).
 ///
@@ -2418,38 +2434,20 @@ impl<E: OperationError> SerializableStruct for Scaffolded<E> {
         // The request-scoped notes are spent HERE, at the top, whether or not this refusal
         // ends up using them: a refusal that names its own resource, and one whose code is
         // not bucket- or object-scoped, must not leave a note behind for a later response on
-        // this thread to name itself by. Taking them first is also what keeps the `Naming`
-        // arm's recursive call from writing a second `<BucketName>` — the notes are already
-        // gone by the time the wrapped refusal is serialized.
+        // this thread to name itself by. A wrapped refusal is serialized through
+        // [`Scaffolded::serialize_refusal`], which writes no member from a note at all, so a
+        // `Naming` document cannot carry a second `<BucketName>`.
         let addressed = crate::state::addressed_bucket::addressed();
         let addressed_object = crate::state::addressed_bucket::addressed_object();
         let addressed_upload = crate::state::addressed_bucket::addressed_upload();
-        match self {
-            Self::NotImplemented(e) => e.serialize_members(s)?,
-            Self::ValidationException(e) => e.serialize_members(s)?,
-            Self::Unmodeled(e) => e.serialize_members(s)?,
-            Self::Modeled(e) => {
-                if !models_its_own_message(e.variant_schema()) {
-                    // The sentence the SURFACE the request addressed words this code with:
-                    // a directory-bucket name is served by the Zonal endpoints, whose error
-                    // document words a few conditions differently from the general purpose
-                    // one ([`crate::state::surface_worded_message`]). Every other code is
-                    // worded the same way on both, and falls through to the one documented
-                    // sentence.
-                    let code = e.shape_name();
-                    let worded = crate::state::surface_worded_message(code, addressed.as_deref())
-                        .or_else(|| documented_error_message(code));
-                    if let Some(message) = worded {
-                        s.write_string(&DOCUMENTED_MESSAGE, message)?;
-                    }
-                }
-                e.as_serializable().serialize_members(s)?;
-            }
-            Self::Naming(refusal, detail) => {
-                refusal.serialize_members(s)?;
-                detail.serialize_into(s)?;
-                return Ok(());
-            }
+        // The SURFACE that is answering, resolved from that same address while it is in hand
+        // and carried into a wrapped refusal, whose notes are already spent by the time it is
+        // serialized.
+        self.serialize_refusal(s, addressed.as_deref())?;
+        if let Self::Naming(..) = self {
+            // The resource this document is about is the wrapper's own detail, already
+            // written: the notes taken above are spent rather than read.
+            return Ok(());
         }
         if let Some(bucket) = addressed.filter(|_| names_its_bucket(self.shape_name())) {
             s.write_string(&BUCKET_NAME, bucket.as_str())?;
@@ -2464,6 +2462,42 @@ impl<E: OperationError> SerializableStruct for Scaffolded<E> {
             s.write_string(&UPLOAD_ID, upload_id.as_str())?;
         }
         Ok(())
+    }
+}
+
+impl<E: OperationError> Scaffolded<E> {
+    /// The members of the REFUSAL itself — its `<Message>` and whatever its own shape
+    /// declares — with the bucket the request addressed handed in, and with nothing written
+    /// from a request-scoped note.
+    ///
+    /// `addressed` is that bucket, which is what chooses the sentence for a code the two
+    /// SURFACES word differently ([`addressed_error_message`]). It is passed in rather than
+    /// read here because the note it comes from is spent once per response, by
+    /// [`SerializableStruct::serialize_members`] above: a refusal wrapped in a document that
+    /// names a resource ([`Scaffolded::naming`]) is serialized through here afterwards, and
+    /// would otherwise find the note gone and word itself for the wrong surface.
+    fn serialize_refusal(
+        &self,
+        s: &mut dyn ShapeSerializer,
+        addressed: Option<&str>,
+    ) -> Result<(), SerdeError> {
+        match self {
+            Self::NotImplemented(e) => e.serialize_members(s),
+            Self::ValidationException(e) => e.serialize_members(s),
+            Self::Unmodeled(e) => e.serialize_members(s),
+            Self::Modeled(e) => {
+                if !models_its_own_message(e.variant_schema()) {
+                    if let Some(message) = addressed_error_message(e.shape_name(), addressed) {
+                        s.write_string(&DOCUMENTED_MESSAGE, message)?;
+                    }
+                }
+                e.as_serializable().serialize_members(s)
+            }
+            Self::Naming(refusal, detail) => {
+                refusal.serialize_refusal(s, addressed)?;
+                detail.serialize_into(s)
+            }
+        }
     }
 }
 

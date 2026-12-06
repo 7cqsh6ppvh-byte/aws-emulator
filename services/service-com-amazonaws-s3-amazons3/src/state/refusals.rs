@@ -25,13 +25,10 @@ pub const NO_SUCH_BUCKET_MESSAGE: &str = "The specified bucket does not exist";
 pub const DIRECTORY_BUCKET_NO_SUCH_BUCKET_MESSAGE: &str = "The specified bucket does not exist.";
 
 /// The sentence a bucket named `bucket` that this emulator does not hold is refused with: the
-/// one the SURFACE that name belongs to words.
+/// one the SURFACE that name belongs to words ([`surface_worded_message`]).
 ///
-/// WHICH surface a name belongs to is read off the name itself, which is also what every SDK
-/// resolves the endpoint from: a name shaped `<base>--<zone-id>--x-s3` names a directory
-/// bucket ([`directory_bucket_zone`]) and no other name can be served by a Zonal or
-/// `s3express-control` endpoint at all. The ONE place that choice is made, so every operation
-/// that answers this code about a name nothing holds words it the same way.
+/// The ONE place that choice is made for this code, so every operation that answers it about a
+/// name nothing holds words it the same way.
 pub fn no_such_bucket_message(bucket: &str) -> &'static str {
     surface_worded_message(NO_SUCH_BUCKET_CODE, Some(bucket)).unwrap_or(NO_SUCH_BUCKET_MESSAGE)
 }
@@ -104,6 +101,7 @@ pub fn surface_worded_message(code: &str, bucket: Option<&str>) -> Option<&'stat
         .find(|(candidate, _)| *candidate == code)
         .map(|(_, message)| *message)
 }
+
 /// "The specified key does not exist." — what a read of an object no bucket holds
 /// answers with.
 pub const NO_SUCH_KEY_CODE: &str = "NoSuchKey";

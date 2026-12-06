@@ -428,14 +428,18 @@ const RECORDED_BUCKET_MEMBER: &str = "bucketName";
 ///    this model declares no `message` member of its own (see
 ///    [`crate::scaffolded::DOCUMENTED_ERROR_MESSAGES`], the catalog this service's error
 ///    channel writes the `<Message>` of such a refusal from), so the error channel alone
-///    carries no sentence for one — the record reads it from that same catalog, which is what
-///    makes a delivered record's message the one the client received. A refusal that words its
+///    carries no sentence for one — the record reads it from that same catalog, for the kind of
+///    bucket the call addressed ([`crate::scaffolded::addressed_error_message`], since a few
+///    codes are worded by each of S3's two SURFACES in its own way), which is what makes
+///    a delivered record's message the one the client received. A refusal that words its
 ///    OWN sentence (an authorization denial naming the principal, the action and the resource)
 ///    keeps it.
 pub(super) fn this_services_record(mut call: ServedApiCall) -> ServedApiCall {
+    let mut bucket: Option<String> = None;
     if let Some(parameters) = call.request_parameters.as_object_mut() {
-        if let Some(bucket) = parameters.remove(&recorded_member_name(BUCKET_MEMBER)) {
-            parameters.insert(RECORDED_BUCKET_MEMBER.to_string(), bucket);
+        if let Some(named) = parameters.remove(&recorded_member_name(BUCKET_MEMBER)) {
+            bucket = named.as_str().map(ToString::to_string);
+            parameters.insert(RECORDED_BUCKET_MEMBER.to_string(), named);
         }
     }
     if let Some(code) = call.error_code.as_deref() {
@@ -443,7 +447,8 @@ pub(super) fn this_services_record(mut call: ServedApiCall) -> ServedApiCall {
         // is the record saying nothing about why the call failed.
         if call.error_message.as_deref() == Some(code) {
             call.error_message =
-                crate::scaffolded::documented_error_message(code).map(ToString::to_string);
+                crate::scaffolded::addressed_error_message(code, bucket.as_deref())
+                    .map(ToString::to_string);
         }
     }
     call
@@ -943,13 +948,19 @@ mod tests {
     /// answered with.
     ///
     /// The rows differ along the outcome (served, a refusal whose shape carries no message of
-    /// its own, a refusal that words its own sentence) and along what the parameters hold.
+    /// its own, a refusal that words its own sentence), along the CALL the record is of (a read
+    /// and a state-changing one), along which endpoint served the addressed bucket — a code the
+    /// two word differently is recorded in the words its caller was answered in — and along
+    /// what the parameters hold.
     #[test]
     fn a_record_of_this_service_names_its_bucket_and_the_message_the_caller_got() {
-        /// One row: the case, the code and message the error channel reported, the parameters
-        /// the recorder rendered, and the document and message the record carries.
+        /// One row: the case, the call the record is of and whether it only read, the code and
+        /// message the error channel reported, the parameters the recorder rendered, and the
+        /// document and message the record carries.
         type Row = (
             &'static str,
+            &'static str,
+            bool,
             Option<&'static str>,
             Option<&'static str>,
             ::serde_json::Value,
@@ -959,6 +970,8 @@ mod tests {
         let rows: Vec<Row> = vec![
             (
                 "a served read",
+                "GetObject",
+                true,
                 None,
                 None,
                 ::serde_json::json!({"bucket": "ledger", "key": "held.csv"}),
@@ -967,6 +980,8 @@ mod tests {
             ),
             (
                 "a read of a key the bucket does not hold",
+                "GetObject",
+                true,
                 Some("NoSuchKey"),
                 Some("NoSuchKey"),
                 ::serde_json::json!({"bucket": "ledger", "key": "absent.csv"}),
@@ -975,6 +990,8 @@ mod tests {
             ),
             (
                 "a read refused by a resource policy, which words its own sentence",
+                "GetObject",
+                true,
                 Some("AccessDenied"),
                 Some(
                     "User: arn:aws:sts::000000000000:assumed-role/reader/session is not \
@@ -991,8 +1008,41 @@ mod tests {
                      resource-based policy",
                 ),
             ),
+            // A STATE-CHANGING call refused on an upload id that reaches no upload in
+            // progress, once per endpoint: the sentence the record carries is the one that
+            // endpoint answered its caller with.
+            (
+                "an abort refused on a general purpose bucket",
+                "AbortMultipartUpload",
+                false,
+                Some("NoSuchUpload"),
+                Some("NoSuchUpload"),
+                ::serde_json::json!({"bucket": "ledger", "key": "part.csv"}),
+                ::serde_json::json!({"bucketName": "ledger", "key": "part.csv"}),
+                Some(
+                    "The specified upload does not exist. The upload ID may be invalid, or \
+                     the upload may have been aborted or completed.",
+                ),
+            ),
+            (
+                "an abort refused on a directory bucket",
+                "AbortMultipartUpload",
+                false,
+                Some("NoSuchUpload"),
+                Some("NoSuchUpload"),
+                ::serde_json::json!({"bucket": "ledger--usw2-az1--x-s3", "key": "part.csv"}),
+                ::serde_json::json!({
+                    "bucketName": "ledger--usw2-az1--x-s3", "key": "part.csv"
+                }),
+                Some(
+                    "The specified multipart upload does not exist. The upload ID might be \
+                     invalid, or the multipart upload might have been aborted or completed.",
+                ),
+            ),
             (
                 "a refusal whose code this service publishes no sentence for",
+                "GetObject",
+                true,
                 Some("SomethingUnpublished"),
                 Some("SomethingUnpublished"),
                 ::serde_json::json!({"bucket": "ledger"}),
@@ -1001,6 +1051,8 @@ mod tests {
             ),
             (
                 "a call whose parameters were not recorded at all",
+                "GetObject",
+                true,
                 None,
                 None,
                 ::serde_json::Value::Null,
@@ -1008,12 +1060,14 @@ mod tests {
                 None,
             ),
         ];
-        for (case, code, message, rendered, expected, expected_message) in rows {
+        for (case, event_name, read_only, code, message, rendered, expected, expected_message) in
+            rows
+        {
             let recorded = this_services_record(ServedApiCall {
-                event_name: "GetObject".to_string(),
+                event_name: event_name.to_string(),
                 event_source: EVENT_SOURCE.to_string(),
                 aws_region: "us-east-1".to_string(),
-                read_only: true,
+                read_only,
                 access_key_id: None,
                 user_name: None,
                 principal_type: "Unknown".to_string(),
