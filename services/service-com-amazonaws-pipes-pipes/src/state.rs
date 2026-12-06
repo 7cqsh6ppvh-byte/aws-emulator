@@ -326,13 +326,34 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
 /// One refused request as request validation states it: how many clauses, then the
 /// clause. The writes below refuse one tag at a time, so one clause is stated.
 ///
-/// The result is the bare SENTENCE, and it is the whole value of the refusal's `message`
-/// member: the single-member `{"message": "…"}` body a client reads it out of is the error
-/// frame the protocol's serializer writes once around that member — which also escapes
-/// whatever the sentence needs escaped — so nothing here renders a document of its own or
-/// rewrites a quote, and the sentence reaches a client exactly as it is worded.
+/// The sentence travels inside [`validation_document`], because the layer that reports a
+/// constraint violation on the tagging path hands the sentence on as a document of its own
+/// rather than as prose.
 fn one_validation_error(clause: String) -> String {
-    format!("1 validation error detected: {clause}")
+    validation_document(&format!("1 validation error detected: {clause}"))
+}
+
+/// The request-validation report `sentence` as the tagging layer passes it on: a document
+/// with ONE member, `message`, carrying that sentence.
+///
+/// Recorded behaviour for the refusals the layer in front of the tagging operations words
+/// from a constraint violation: the whole value of such a refusal's own `message` member is
+/// this document, and inside it every apostrophe the sentence quotes a value and a member
+/// name with is backslash-escaped by that layer's own renderer, on top of the escaping a
+/// JSON string needs — so a client reads `\'` where the sentence states `'`. The one space
+/// after the member's colon is the same renderer's.
+///
+/// The escaping is this layer's, not a general rule: it is what the recorded refusals of
+/// THESE operations carry (a refusal rendered without it is not the recorded one), while the
+/// tagging layer that fronts another service of this emulator passes the same kind of report
+/// on with its apostrophes plain. So it is rendered here, for this service's own refusals,
+/// rather than in the wording this tree shares between services.
+fn validation_document(sentence: &str) -> String {
+    // The sentence as a JSON string first, so whatever it echoes from the request is
+    // escaped as a JSON string requires; the apostrophe escaping is the layer's own and
+    // goes on top of it.
+    let quoted = ::serde_json::Value::String(sentence.to_string()).to_string();
+    format!("{{\"message\": {}}}", quoted.replace('\'', "\\'"))
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -356,9 +377,10 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — and that sentence is the whole message ([`one_validation_error`]). The
-/// character-set and reserved-prefix rules are not modelled constraints and no
-/// validation sentence states them: each is the documented rule itself, stated bare.
+/// model — and that sentence travels as the document the layer passes a constraint report
+/// on in ([`one_validation_error`]). The character-set and reserved-prefix rules are not
+/// modelled constraints and no validation sentence states them: each is the documented
+/// rule itself, stated bare, because no report is being passed on.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {
     match violation {
         TagViolation::KeyLength => one_validation_error(format!(
@@ -377,7 +399,7 @@ pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> S
 }
 
 /// The message the tagging layer refuses a tag KEY named for REMOVAL with when it is
-/// outside `TagKey`'s bound: the same sentence as [`tag_refusal`], with the key list as
+/// outside `TagKey`'s bound: the same report as [`tag_refusal`], with the key list as
 /// the value request validation echoes for a list member.
 ///
 /// `key` is interpolated as given: a key named for removal travels as a list ELEMENT,

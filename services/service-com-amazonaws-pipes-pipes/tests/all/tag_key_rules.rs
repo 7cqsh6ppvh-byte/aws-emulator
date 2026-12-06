@@ -24,9 +24,10 @@
 //! refusals the SERVICE itself states (how many tags a pipe may carry, which
 //! `tests/all/pipe_tagging.rs` pins). Each row below also spells out the message the
 //! broken rule is stated by, independently of the handler that built it: a broken
-//! `@length` is the request-validation sentence itself, and a rule the model expresses
-//! nowhere is the documented sentence itself — each the bare sentence, as
-//! `tests/all/tagging_refusal_wording.rs` owns that rule.
+//! `@length` is the request-validation sentence, carried in the single-member document that
+//! layer passes a validation report on in, and a rule the model expresses nowhere is the
+//! documented sentence itself, bare, as `tests/all/tagging_refusal_wording.rs` owns that
+//! rule.
 //!
 //! Every assertion goes through `MultiServiceRouter::dispatch`, reusing the harness
 //! `pipe_lifecycle` owns and the tagging helpers `pipe_tagging` owns, and every refused
@@ -90,28 +91,37 @@ enum Broken {
 impl Broken {
     /// The message this refusal carries for a write whose tags arrived on `member`.
     ///
-    /// A broken `@length` is stated as request validation states one — the bare sentence,
-    /// which is the whole value of the refusal's `message` member
-    /// (`tagging_refusal_wording` owns that rule); a rule the model expresses nowhere is
-    /// the documented sentence itself, stated just as bare.
+    /// A broken `@length` is stated as request validation states one, and that sentence
+    /// travels inside the single-member document the tagging layer passes a validation
+    /// report on in, apostrophes escaped (`tagging_refusal_wording` owns that rule); a rule
+    /// the model expresses nowhere is the documented sentence itself, stated bare.
     fn message(&self, member: &str) -> String {
         match self {
-            Self::KeyBound(shown) => format!(
+            Self::KeyBound(shown) => validation_document(&format!(
                 "1 validation error detected: Value '{shown}' at '{member}' failed to \
                  satisfy constraint: Map keys must satisfy constraint: [Member must have \
                  length less than or equal to {MAX_TAG_KEY_LEN}, Member must have length \
                  greater than or equal to {MIN_TAG_KEY_LEN}]"
-            ),
-            Self::ValueBound(shown) => format!(
+            )),
+            Self::ValueBound(shown) => validation_document(&format!(
                 "1 validation error detected: Value '{shown}' at '{CREATE_TAGS}' failed to \
                  satisfy constraint: Map value must satisfy constraint: [Member must have \
                  length less than or equal to {MAX_TAG_VALUE_LEN}, Member must have length \
                  greater than or equal to {MIN_TAG_VALUE_LEN}]"
-            ),
+            )),
             Self::ReservedPrefix => RESERVED_PREFIX_SENTENCE.to_string(),
             Self::CharacterSet => CHARACTER_SET_SENTENCE.to_string(),
         }
     }
+}
+
+/// A validation `sentence` as the tagging layer passes its report on: the layer's own
+/// single-member document, with the sentence written as a JSON string and every apostrophe
+/// it quotes a value or a member name with backslash-escaped on top of that
+/// (`tagging_refusal_wording` owns that rule and spells one such message out whole).
+pub(crate) fn validation_document(sentence: &str) -> String {
+    let quoted = Value::String(sentence.to_string()).to_string();
+    format!("{{\"message\": {}}}", quoted.replace('\'', "\\'"))
 }
 
 /// The tags of a request as a validation sentence echoes the member's value: every entry
@@ -426,10 +436,10 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
         (400, TAG_RULE_CODE),
         "TagResource must refuse an over-long key with 400 {TAG_RULE_CODE}, got {refused:?}"
     );
-    // The sentence is the message member's own value, so the apostrophes it quotes the
-    // member name with are plain apostrophes.
+    // The sentence travels inside the layer's document, which escapes the apostrophes it
+    // quotes the member name with.
     assert!(
-        refused.message().contains(&format!("at '{ADDED_TAGS}'")),
+        refused.message().contains(&format!("at \\'{ADDED_TAGS}\\'")),
         "TagResource's refusal must name its own validation member, got {refused:?}"
     );
     assert_eq!(
@@ -453,7 +463,7 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
     assert!(
         refused_create
             .message()
-            .contains(&format!("at '{CREATE_TAGS}'")),
+            .contains(&format!("at \\'{CREATE_TAGS}\\'")),
         "CreatePipe's refusal must name its own member, got {refused_create:?}"
     );
 

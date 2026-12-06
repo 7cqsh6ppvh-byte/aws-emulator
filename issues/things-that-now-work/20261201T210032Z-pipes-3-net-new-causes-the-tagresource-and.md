@@ -111,3 +111,37 @@ Cause 3 — UpdatePipe DesiredState halt/resume:
 11. UpdatePipe(Name=<p>, RoleArn=<role>, DesiredState="STOPPED"); poll DescribePipe until CurrentState == STOPPED and assert DesiredState == "STOPPED"; re-poll across a short hold window asserting CurrentState stays STOPPED.
 12. SendMessage(Qsrc, Body="held-<hex>"); drain Qdst over a bounded window and assert that body never appears; poll GetQueueAttributes(Qsrc, [ApproximateNumberOfMessages]) until it reads 1.
 13. UpdatePipe(Name=<p>, RoleArn=<role>, DesiredState="RUNNING"); poll DescribePipe until CurrentState == RUNNING and DesiredState == "RUNNING"; long-poll Qdst until the held body is delivered verbatim. Observed: the run is cut off at the 60 s cap before any of steps 10–13 reach a verdict.
+
+## Resolution
+
+Causes 1 and 2 were one defect in one place. The tagging layer that fronts the ARN-addressed
+tagging operations does not answer a constraint report as prose: it passes the report on inside a
+document of its own, `{"message": "<sentence>"}`, with the apostrophes the sentence quotes a value
+and a member name with backslash-escaped inside it, and THAT document — not the bare sentence — is
+the whole value of the refusal's `message` member. The pipes crate built the sentence and returned
+it as the message (`one_validation_error` in `services/service-com-amazonaws-pipes-pipes/src/state.rs`),
+so the framing and the escaping were missing. Every "N validation error detected" sentence this
+crate words now goes through one new `validation_document`, which is the only place that framing
+lives: it reaches `TagResource`'s `addedTags`, `UntagResource`'s `removedTagKeys` and `CreatePipe`'s
+`tags`, whether the handler or the front-door seam in `src/service.rs` is what caught the tag. The
+rules the model expresses nowhere — the reserved `aws:` prefix, the documented tag character set —
+have no report to pass on and keep their documented sentence, bare. Both replay keys are green.
+
+Cause 3 asked for no behaviour this emulator lacks. Every state the check waits for is produced,
+and promptly: driven exactly as "Steps to Reproduce" asks — on the emulator a client STARTS, the
+built binary with request authentication on and every call signed over TLS — the pipe reaches
+RUNNING, the control message is delivered byte for byte, `UpdatePipe(DesiredState=STOPPED)`
+settles on `CurrentState` STOPPED and holds there, a record sent afterwards reaches no target and
+stays counted in the source's `ApproximateNumberOfMessages`, and `UpdatePipe(DesiredState=RUNNING)`
+delivers exactly that record, after which the source is drained. That is pinned by
+`core/router/tests/all/pipes_desired_state_toggle_on_a_started_emulator.rs`, which runs the whole
+sequence in about fourteen seconds, and in process by
+`services/service-com-amazonaws-pipes-pipes/tests/all/pipe_desired_state.rs` over a table of
+batching parameters and backlog sizes. What stays red is the recorded unit's key
+(`_receive_all#19|Timeout`): as this filing's predecessor
+(`20261130T231051Z-pipes-updatepipe-desiredstate-stopped-then-running-on-a.md`) measured, the check
+spends about 85 s inside its own unconditional windows — a re-read of `CurrentState` across the stop
+and a drain window that proves a record is NOT delivered — and the harness kills it at 60 s with no
+frame, so none of its five assertions is ever evaluated. No server answer shortens a window that is
+waiting to see nothing, so no emulator change turns that key green. A later reader should not take
+the key as evidence about the data plane.
