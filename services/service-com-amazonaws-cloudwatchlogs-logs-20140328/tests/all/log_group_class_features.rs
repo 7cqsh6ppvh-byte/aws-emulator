@@ -22,28 +22,34 @@ use serde_json::{json, Value};
 use crate::harness::Logs;
 
 /// The log group classes the model names. Source: the `LogGroupClass` enum
-/// (`DELIVERY` | `INFREQUENT_ACCESS` | `STANDARD`).
-const LOG_GROUP_CLASSES: [&str; 3] = ["DELIVERY", "INFREQUENT_ACCESS", "STANDARD"];
+/// (`DELIVERY` | `ESSENTIALS` | `INFREQUENT_ACCESS` | `STANDARD`).
+///
+/// `pub(crate)` with the three constants below: the suite about what a filter's destination
+/// RECEIVES per class (`crate::subscription_filter_log_class_delivery`) is judged against the
+/// same class list and the same refusal, so this target states each once.
+pub(crate) const LOG_GROUP_CLASSES: [&str; 4] =
+    ["DELIVERY", "ESSENTIALS", "INFREQUENT_ACCESS", "STANDARD"];
 
 /// The one class that supports every feature. Source: `CreateLogGroup$logGroupClass` — "The
 /// `Standard` log class supports all CloudWatch Logs features."
-const FULL_FEATURE_CLASS: &str = "STANDARD";
+pub(crate) const FULL_FEATURE_CLASS: &str = "STANDARD";
 
 /// The class reserved for the logs AWS itself delivers — "use the `Delivery` log class only
 /// for delivering Lambda logs to store in Amazon S3 or Amazon Data Firehose"
 /// (`CreateLogGroup$logGroupClass`) — which therefore takes no log stream or batch a customer
 /// writes.
-const VENDED_DELIVERY_CLASS: &str = "DELIVERY";
+pub(crate) const VENDED_DELIVERY_CLASS: &str = "DELIVERY";
 
 /// The error code a call asking for a feature the class does not support is refused with:
 /// `ValidationException`, the service's refusal of a request it cannot perform, as the
 /// recorded refusal of a metric filter put and of a subscription filter put on an Infrequent
 /// Access log group both carry it.
-const CLASS_REFUSAL_CODE: &str = "ValidationException";
+pub(crate) const CLASS_REFUSAL_CODE: &str = "ValidationException";
 
 /// The whole sentence that refusal carries: fixed text for the class, carrying nothing of the
 /// request. Stated here independently of the crate under test.
-const CLASS_REFUSAL_MESSAGE: &str = "This operation is only supported on the Standard log class.";
+pub(crate) const CLASS_REFUSAL_MESSAGE: &str =
+    "This operation is only supported on the Standard log class.";
 
 /// One feature a log group carries, and the calls that configure and read it.
 struct Feature {

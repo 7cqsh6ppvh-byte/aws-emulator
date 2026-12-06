@@ -35,11 +35,15 @@ const VENDED_DELIVERY_RETENTION_IN_DAYS: i64 = 2;
 
 /// The error code a customer write into such a group is refused with: a parameter of the
 /// request — the log group it names — is one this call cannot be made against.
-const REFUSAL_CODE: &str = "InvalidParameterException";
+///
+/// `pub(crate)` with the sentence below: the suite about what a filter's destination receives
+/// per log group class (`crate::subscription_filter_log_class_delivery`) asserts the same
+/// refusal where its vended-delivery row has no batch to ingest, so this target states it once.
+pub(crate) const REFUSAL_CODE: &str = "InvalidParameterException";
 
 /// The whole sentence that refusal carries: fixed text for the class, carrying nothing of the
 /// request. Stated here independently of the crate under test.
-const REFUSAL_MESSAGE: &str = "This operation is only supported for AWS Services";
+pub(crate) const REFUSAL_MESSAGE: &str = "This operation is only supported for AWS Services";
 
 /// Create the log group `group` in `class` (the default where none is given).
 async fn create_group(logs: &Logs, group: &str, class: Option<&str>) {

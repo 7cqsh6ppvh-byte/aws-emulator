@@ -137,7 +137,11 @@ fn form_encode(value: &str) -> String {
 
 /// A trust policy with one statement naming `services` (a JSON string or array), `action` and
 /// `effect`, plus `condition` when the grant carries one.
-fn trust(effect: &str, action: &str, services: &str, condition: &str) -> String {
+///
+/// `pub(crate)` because the suite about what a filter's destination receives per log group class
+/// (`crate::subscription_filter_log_class_delivery`) writes the same document for the role its
+/// deliveries are made under: one spelling of a service trust document in this target.
+pub(crate) fn trust(effect: &str, action: &str, services: &str, condition: &str) -> String {
     let clause = if condition.is_empty() {
         String::new()
     } else {

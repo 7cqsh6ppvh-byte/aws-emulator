@@ -105,6 +105,19 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
+        Self::mounted(false)
+    }
+
+    /// The same three services with the IAM service mounted BESIDE them, for a suite whose
+    /// rule is about the delivery ROLE itself: the trust document and the permissions this
+    /// service reads are then the ones IAM stored, written through IAM's own API
+    /// ([`Emulator::iam`]). Mounted only where a suite asks for it, because IAM reporting that
+    /// it holds no such role is itself an answer about a configuration's role.
+    pub(crate) fn with_iam() -> Self {
+        Self::mounted(true)
+    }
+
+    fn mounted(with_iam: bool) -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signing is not the subject here, so requests are unauthenticated; the credential
@@ -120,12 +133,55 @@ impl Emulator {
                 &engine,
             )),
         );
+        if with_iam {
+            router.register_service(
+                service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                    Arc::clone(&engine),
+                ),
+            );
+        }
         router.register_service(
             service_com_amazonaws_cloudwatch_graniteserviceversion20100801::EmulatedService::new(
                 engine,
             ),
         );
         Self { router }
+    }
+
+    /// One `awsQuery` IAM action that must succeed — how a suite on an [`Emulator::with_iam`]
+    /// router writes the role a delivery is made under, through IAM's own API.
+    ///
+    /// The parameters are percent-encoded with this target's one reading of that encoding
+    /// ([`crate::delivery_identity_authorization::form_encode`]), so a policy document's braces
+    /// and quotes survive the form body.
+    pub(crate) async fn iam(&self, case: &str, action: &str, parameters: &[(&str, String)]) {
+        let mut body = format!("Action={action}&Version=2010-05-08");
+        for (name, value) in parameters {
+            body.push('&');
+            body.push_str(name);
+            body.push('=');
+            body.push_str(&crate::delivery_identity_authorization::form_encode(value));
+        }
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("https://iam.amazonaws.com/")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/iam/aws4_request, \
+                     SignedHeaders=host, Signature=0123456789abcdef"
+                ),
+            )
+            .body(bytes::Bytes::from(body))
+            .expect("a well-formed awsQuery request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case {case}: the IAM {action} setup call must succeed, got {status} {text}"
+        );
     }
 
     /// One awsJson1_1 call, signed for [`REGION`] under `service`'s own scope.
@@ -247,6 +303,19 @@ impl Emulator {
         self.envelopes(case, stream, CONTROL_MESSAGE).await
     }
 
+    /// Every envelope the stream holds, in the shard's own order: each record's partition key
+    /// and the document its gzip frame decodes to, whatever its `messageType` says it is.
+    ///
+    /// `pub(crate)` for a suite whose rule is about what is NOT on a destination as much as
+    /// what is: the absence of a delivery is a statement about every record the stream holds.
+    pub(crate) async fn every_envelope(&self, case: &str, stream: &str) -> Vec<(String, Value)> {
+        self.shard_records(case, stream)
+            .await
+            .into_iter()
+            .map(|(key, framed)| (key, gunzip_json(case, &framed)))
+            .collect()
+    }
+
     /// Every envelope on the stream whose `messageType` is `message_type`.
     async fn envelopes(
         &self,
@@ -254,10 +323,9 @@ impl Emulator {
         stream: &str,
         message_type: &str,
     ) -> Vec<(String, Value)> {
-        self.shard_records(case, stream)
+        self.every_envelope(case, stream)
             .await
             .into_iter()
-            .map(|(key, framed)| (key, gunzip_json(case, &framed)))
             .filter(|(_, envelope)| envelope["messageType"] == json!(message_type))
             .collect()
     }
