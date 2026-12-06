@@ -137,6 +137,39 @@ pub const FHIR_VERSION_VALUES: &[&str] = &["R4"];
 /// Document Architecture (C-CDA) or Comma-separated values (CSV)".
 pub const SOURCE_FORMAT_VALUES: &[&str] = &["CCDA", "CSV"];
 
+/// The `enum` the registry schema of `AWS::Bedrock::Blueprint` states for the KIND of content a
+/// blueprint extracts from, in the order that schema states them — which is the order a refusal
+/// lists the set back in.
+///
+/// These are the values of Amazon Bedrock Data Automation's own `Type` (`smithy_query(
+/// query="shape", shape="Type", model_path="services/\
+/// service-com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice/\
+/// smithy-model/\
+/// com-amazonaws-bedrockdataautomation-amazonbedrockkeystonebuildtimeservice.json")`), the enum
+/// `CreateBlueprint$type` targets and the one member of a blueprint that decides which modality
+/// its schema is read against, in that enum's declaration order.
+pub const BEDROCK_BLUEPRINT_TYPE_VALUES: &[&str] = &["DOCUMENT", "IMAGE", "AUDIO", "VIDEO"];
+
+/// The `enum` the registry schemas of `AWS::Bedrock::Blueprint` and
+/// `AWS::Bedrock::DataAutomationProject` state for the STAGE the resource is created in, in the
+/// order those schemas state them.
+///
+/// These are the values of that service's own `BlueprintStage` ("Stage of the Blueprint") and
+/// `DataAutomationProjectStage` ("Stage of the Project"), which `CreateBlueprint$blueprintStage`
+/// and `CreateDataAutomationProject$projectStage` target: a resource is drafted in the
+/// development stage and promoted to the live one, and both enums declare exactly the pair
+/// below, in this order.
+pub const BEDROCK_DATA_AUTOMATION_STAGE_VALUES: &[&str] = &["DEVELOPMENT", "LIVE"];
+
+/// The `enum` the registry schema of `AWS::Bedrock::DataAutomationProject` states for the KIND
+/// of inference a project is invoked for, in the order that schema states them.
+///
+/// These are the values of that service's own `DataAutomationProjectType` ("Type of the
+/// DataAutomationProject"), the enum `CreateDataAutomationProject$projectType` targets, whose
+/// declaration order is the one below — the asynchronous kind being the member that enum
+/// defaults to.
+pub const BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES: &[&str] = &["ASYNC", "SYNC"];
+
 /// The `enum` the registry schema of `AWS::Bedrock::Flow` states for the KIND of each node of
 /// a flow's definition, in the order that schema states them.
 ///
@@ -206,7 +239,12 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// states the OPTED-IN value alone ([`ARC_OBSERVER_NOTIFICATION_STATUS_VALUES`]), and the
 /// `ZonalAutoshiftStatus` of an `AWS::ARCZonalShift::ZonalAutoshiftConfiguration`, whose
 /// schema states both ([`ARC_ZONAL_AUTOSHIFT_STATUS_VALUES`]) — each a property of the
-/// resource itself.
+/// resource itself. The last four are the Amazon Bedrock Data Automation group, each a property
+/// of the resource itself: the `Type` of an `AWS::Bedrock::Blueprint`
+/// ([`BEDROCK_BLUEPRINT_TYPE_VALUES`]), that blueprint's `BlueprintStage` and the
+/// `ProjectStage` of an `AWS::Bedrock::DataAutomationProject`
+/// ([`BEDROCK_DATA_AUTOMATION_STAGE_VALUES`], the one set both schemas state), and that
+/// project's `ProjectType` ([`BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES`]).
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -361,6 +399,33 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
             crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
         property: &["ZonalAutoshiftStatus"],
         values: ARC_ZONAL_AUTOSHIFT_STATUS_VALUES,
+    },
+    // The Amazon Bedrock Data Automation group: the KIND of content an `AWS::Bedrock::Blueprint`
+    // extracts from, the stage that blueprint and an `AWS::Bedrock::DataAutomationProject` are
+    // each created in, and the kind of inference that project is invoked for. A value outside
+    // any of those sets is one no handler of its type could be given, so the schema validation
+    // refuses it before anything is asked of Amazon Bedrock Data Automation — which is what
+    // rolls the stack back rather than leaving a blueprint or a project that service would have
+    // refused.
+    EnumProperty {
+        resource_type: crate::state::template::BEDROCK_BLUEPRINT,
+        property: &["Type"],
+        values: BEDROCK_BLUEPRINT_TYPE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::BEDROCK_BLUEPRINT,
+        property: &["BlueprintStage"],
+        values: BEDROCK_DATA_AUTOMATION_STAGE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::BEDROCK_DATA_AUTOMATION_PROJECT,
+        property: &["ProjectStage"],
+        values: BEDROCK_DATA_AUTOMATION_STAGE_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::BEDROCK_DATA_AUTOMATION_PROJECT,
+        property: &["ProjectType"],
+        values: BEDROCK_DATA_AUTOMATION_PROJECT_TYPE_VALUES,
     },
 ];
 
@@ -564,6 +629,11 @@ mod tests {
 
     /// The type whose row the table below judges inside the ELEMENTS of a nested list.
     const FLOW: &str = crate::state::template::BEDROCK_FLOW;
+
+    /// The two Amazon Bedrock Data Automation types the table below holds to their schemas'
+    /// sets.
+    const BLUEPRINT: &str = crate::state::template::BEDROCK_BLUEPRINT;
+    const PROJECT: &str = crate::state::template::BEDROCK_DATA_AUTOMATION_PROJECT;
 
     /// One row of the table: the case, the type declared, its property document, and the
     /// `(catalogue chain, pointer under the property document, value)` the stage must report —
@@ -819,6 +889,71 @@ mod tests {
                     "Definition/Nodes/Type",
                     "BogusType",
                 )),
+            ),
+            // The Amazon Bedrock Data Automation rows: a property of the resource itself, over
+            // each of the four sets those two types' schemas state.
+            (
+                "a blueprint whose kind of content the schema does not state",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": "SPREADSHEET", "Schema": "{}"}),
+                Some((&["Type"], "Type", "SPREADSHEET")),
+            ),
+            (
+                "a blueprint kind differing from one the schema states only in case",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": "document", "Schema": "{}"}),
+                Some((&["Type"], "Type", "document")),
+            ),
+            (
+                // Values the set admits that the report leading here did not cite.
+                "a blueprint of the last kind the schema states",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": "VIDEO", "Schema": "{}"}),
+                None,
+            ),
+            (
+                "a blueprint of a kind the schema states, in a stage it states",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": "AUDIO", "BlueprintStage": "DEVELOPMENT",
+                       "Schema": "{}"}),
+                None,
+            ),
+            (
+                "a blueprint in a stage the schema does not state",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": "IMAGE", "BlueprintStage": "DRAFT",
+                       "Schema": "{}"}),
+                Some((&["BlueprintStage"], "BlueprintStage", "DRAFT")),
+            ),
+            (
+                "a blueprint stating no kind at all",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Schema": "{}"}),
+                None,
+            ),
+            (
+                "a blueprint whose kind has not landed yet",
+                BLUEPRINT,
+                json!({"BlueprintName": "B", "Type": {"Ref": "Kind"}, "Schema": "{}"}),
+                None,
+            ),
+            (
+                "a project in a stage the schema does not state",
+                PROJECT,
+                json!({"ProjectName": "P", "ProjectStage": "PRODUCTION"}),
+                Some((&["ProjectStage"], "ProjectStage", "PRODUCTION")),
+            ),
+            (
+                "a project of a kind of inference the schema does not state",
+                PROJECT,
+                json!({"ProjectName": "P", "ProjectType": "BATCH"}),
+                Some((&["ProjectType"], "ProjectType", "BATCH")),
+            ),
+            (
+                "a project in a stage and of a kind the schema states",
+                PROJECT,
+                json!({"ProjectName": "P", "ProjectStage": "LIVE", "ProjectType": "SYNC"}),
+                None,
             ),
         ];
         for (case, resource_type, properties, reported) in rows {

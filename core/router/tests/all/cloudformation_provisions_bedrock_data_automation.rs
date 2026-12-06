@@ -4,8 +4,9 @@
 //! `AWS::Bedrock::DataAutomationProject` or an `AWS::Bedrock::DataAutomationLibrary` deploys:
 //! each resource is created in Amazon Bedrock Data Automation's build-time plane, the stack
 //! publishes the ARN that service minted, deleting the stack takes the resource away — and a
-//! blueprint whose declared `Type` is outside the documented value set fails the resource with
-//! that service's own refusal and rolls the stack back.
+//! blueprint whose declared `Type` is outside the documented value set, submitted with the
+//! pre-deployment validations off, fails the resource with that service's own refusal and rolls
+//! the stack back.
 //!
 //! The rules under test, one per table:
 //!
@@ -30,7 +31,11 @@
 //! 3. **A resource whose create the owning service REFUSED carries no physical resource id at
 //!    all, and the stack rolls back with that service's own refusal as the resource's failure
 //!    reason** — nothing minted one, so the stack reports none rather than the stand-in the
-//!    naming rules computed, and nothing was created.
+//!    naming rules computed, and nothing was created. That table states `DisableValidation`,
+//!    which is what leaves a value outside the type's schema to the deployment: with the
+//!    pre-deployment stage ON, CloudFormation refuses it before any provider is invoked, and
+//!    `cloudformation_bedrock_data_automation_property_validation.rs` is the suite that pins
+//!    that side of the switch.
 //!
 //! Two crates have to agree for either to hold (CloudFormation submits the template and makes
 //! the calls, Amazon Bedrock Data Automation serves them), so the suite lives here: a
@@ -100,7 +105,7 @@ const SCHEMA_TEXT: &str = r#"{"class":"invoice","description":"An invoice"}"#;
 
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -127,7 +132,7 @@ fn authorization(service: &str) -> String {
 }
 
 /// Call one CloudFormation action over its awsQuery wire.
-async fn cloudformation(
+pub(crate) async fn cloudformation(
     router: &MultiServiceRouter,
     action: &str,
     members: &[(&str, &str)],
@@ -199,7 +204,7 @@ fn urlencoded(value: &str) -> String {
 /// Which of the three types a declared resource is, which decides the collection its reads are
 /// bound under, the member its read answers it in and the ARN form it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Blueprint,
     Project,
     Library,
@@ -238,7 +243,11 @@ impl Kind {
 /// The resource Amazon Bedrock Data Automation holds under `arn`, or `None` where it holds
 /// none. Every read of the three is bound to `POST` on the resource's own URI, so the request
 /// carries an empty document.
-async fn read_resource(router: &MultiServiceRouter, kind: Kind, arn: &str) -> Option<Value> {
+pub(crate) async fn read_resource(
+    router: &MultiServiceRouter,
+    kind: Kind,
+    arn: &str,
+) -> Option<Value> {
     let (status, answered) = bedrock_data_automation(
         router,
         "POST",
@@ -253,7 +262,7 @@ async fn read_resource(router: &MultiServiceRouter, kind: Kind, arn: &str) -> Op
 }
 
 /// Every blueprint that service holds, as `ListBlueprints` reports them.
-async fn list_blueprints(router: &MultiServiceRouter) -> Vec<Value> {
+pub(crate) async fn list_blueprints(router: &MultiServiceRouter) -> Vec<Value> {
     let (_, answered) =
         bedrock_data_automation(router, "POST", "/blueprints/", Some(&json!({}))).await;
     answered
@@ -285,7 +294,10 @@ fn is_resource_arn(kind: Kind, arn: &str) -> bool {
 /// The `DescribeStacks` answer once the stack rests in a status that is not in progress — or
 /// once it is GONE, which a delete leaves it — or the last one read when the deadline passes.
 /// Waits for the CONDITION, looking again until the stack has settled.
-async fn settled_stack(router: &MultiServiceRouter, stack_name: &str) -> (u16, String) {
+pub(crate) async fn settled_stack(
+    router: &MultiServiceRouter,
+    stack_name: &str,
+) -> (u16, String) {
     let deadline = Instant::now() + SETTLE_DEADLINE;
     loop {
         let (status, body) =
@@ -889,7 +901,7 @@ async fn a_change_the_owning_update_cannot_carry_is_reported_as_not_applied() {
 
 #[tokio::test]
 async fn a_blueprint_type_outside_the_value_set_rolls_the_stack_back() {
-    let case = "a blueprint whose Type is outside the documented value set";
+    let case = "a blueprint whose Type is outside the documented value set, deployed unvalidated";
     let router = build_router();
     let stack = "bda-blueprint-invalid-type";
     let template = json!({
@@ -908,7 +920,37 @@ async fn a_blueprint_type_outside_the_value_set_rolls_the_stack_back() {
     })
     .to_string();
 
-    let body = create_and_settle(&router, case, stack, &template).await;
+    // `DisableValidation` turns the PRE-DEPLOYMENT property validation off, which is what
+    // defers this declaration to the deployment: with that stage on, CloudFormation refuses the
+    // value against the type's schema before any provider is invoked, and the diagnosis is the
+    // operation's validation event instead (that boundary is
+    // `cloudformation_bedrock_data_automation_property_validation.rs`). What this case is about
+    // is the OTHER side of the switch: the refusal the owning service itself answers, reported
+    // on the resource.
+    let (status, created) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", stack),
+            ("TemplateBody", &template),
+            ("DisableValidation", "true"),
+        ],
+    )
+    .await;
+    assert!(
+        !created.contains(UNRECOGNIZED_TYPES),
+        "case {case:?}: expected the Bedrock Data Automation types to be types a template may \
+         declare, got {created}"
+    );
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {created}"
+    );
+    let (status, body) = settled_stack(&router, stack).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body {body}"
+    );
     assert_eq!(
         opt_element(&body, "StackStatus").as_deref(),
         Some("ROLLBACK_COMPLETE"),
