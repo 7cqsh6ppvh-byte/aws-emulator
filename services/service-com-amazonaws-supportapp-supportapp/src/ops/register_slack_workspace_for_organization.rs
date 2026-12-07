@@ -9,25 +9,17 @@
 //! channel configuration in it is a `ConflictException`.
 //!
 //! The call acts on a workspace that ALREADY exists for this API, so the workspace the
-//! request identifies is looked up ahead of the registry write — but the role the
-//! caller's organization gives it is read first, because that role decides WHICH
-//! precondition the call has to meet. A Slack workspace reaches this API through the
-//! interactive flow in the Amazon Web Services Support Center console — "Sign in to the
-//! Amazon Web Services Support Center and authorize the Slack workspaces where you want
-//! your organization to have access to", after which this API "authorize[s] each Slack
-//! workspace for the organization" — and no operation of this API performs that flow, so
-//! the authorizations it left are state no call writes
-//! ([`crate::state::CONSOLE_AUTHORIZED_SLACK_WORKSPACES`]). That manual step is the step
-//! the model places on the account that registers a workspace FOR THE ORGANIZATION, so
-//! for a caller the model asks to take it a `teamId` absent from those authorizations
-//! names no workspace this call can act on and is the modelled
-//! `ResourceNotFoundException`
-//! ([`crate::state::ComAmazonawsSupportappSupportappState::unauthorized_workspace_not_found`]);
-//! nothing is registered. A MEMBER account is exempt — "Member accounts don't need to
-//! authorize the Slack workspace manually through the Amazon Web Services Support
-//! Center" — so that lookup is not its precondition at all: its call is decided by
-//! whether the management account has registered the workspace for the organization (see
-//! below).
+//! request identifies is looked up ahead of the registry write. A Slack workspace reaches
+//! this API through the interactive flow in the Amazon Web Services Support Center console
+//! — "Sign in to the Amazon Web Services Support Center and authorize the Slack workspaces
+//! where you want your organization to have access to", after which this API
+//! "authorize[s] each Slack workspace for the organization" — and no operation of this API
+//! performs that flow, so the authorizations it left are state no call writes
+//! ([`crate::state::CONSOLE_AUTHORIZED_SLACK_WORKSPACES`]). WHOSE precondition that lookup
+//! is, and what a `teamId` those authorizations do not hold is answered with, is stated
+//! once — where the rule lives, beside the authorizations it reads:
+//! [`crate::state::ComAmazonawsSupportappSupportappState::unauthorized_workspace_not_found`].
+//! The refusal registers nothing.
 //!
 //! This is also an Organizations-scoped call — "To call this API, your account must be part
 //! of an organization in Organizations" — so the account's membership is settled before
@@ -267,12 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // An Organizations-scoped call, so the role the caller's organization gives it is
-        // read FIRST — with no guard of this service's own store held — because that role
-        // decides WHICH precondition the call has to meet: the manual Support Center
-        // console step is the step the model places on the account that registers a
-        // workspace for the organization, and it exempts a member account from it. A store
-        // that cannot be read at all is this service's own server error, not a conflict the
-        // caller can resolve.
+        // read here, out of another service's store and with no guard of this service's
+        // own store held — which is the only reason it is read ahead of the lookup below,
+        // not because it decides anything about that lookup. What the role does decide is
+        // further down. A store that cannot be read at all is this service's own server
+        // error, not a conflict the caller can resolve.
         let account_type = crate::state::caller_account_type(&*self.engine).map_err(|_| {
             RegisterSlackWorkspaceForOrganizationErrorModeled::InternalServerException(
                 InternalServerException {
@@ -281,20 +272,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The workspace the request IDENTIFIES is looked up before any further
-        // precondition on the calling account, exactly as the operations that act on a
-        // stored Slack channel configuration do, and for EVERY caller: a Slack workspace
-        // exists for this API once the Support Center console's interactive flow has
-        // authorized it, so a `teamId` no console authorization recorded names nothing this
-        // call can act on, whatever role the organization gives the caller, and is the
-        // modelled `ResourceNotFoundException`. "Member accounts don't need to authorize
-        // the Slack workspace manually through the Amazon Web Services Support Center" is
-        // satisfied by the authorizations being the ORGANIZATION's rather than each
-        // account's — a member account takes no console step of its own — and not by the
-        // existence of the workspace going unchecked for it: the conflict below is what a
-        // member account's call earns for a workspace that DOES exist and that the
-        // management account has not registered yet. The guard is dropped before anything
-        // else is read.
+        // The workspace the request IDENTIFIES, looked up through the rule that owns it —
+        // `ComAmazonawsSupportappSupportappState::unauthorized_workspace_not_found` in
+        // `crate::state`, which states whose precondition it is and why: a `teamId` no
+        // console authorization recorded is the modelled `ResourceNotFoundException`, and
+        // the refusal registers nothing. The conflict below is what a member account's
+        // call earns for a workspace that DOES exist and that the management account has
+        // not registered yet. The guard is dropped before anything else is read.
         let not_found = {
             let store = state.lock();
             store.unauthorized_workspace_not_found(&input.team_id)
