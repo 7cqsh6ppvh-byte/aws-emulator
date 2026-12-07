@@ -38,6 +38,13 @@
 //! every lifecycle point at once, at the APPLICATION level rather than the environment's,
 //! and its rows differ along the configuration document the profile's `LAMBDA` validator
 //! judges.
+//!
+//! Every wait here is on the CONDITION the invocation makes true, re-read until it holds,
+//! and the declared minutes a row's stage is paced over are reached by moving the instant
+//! the deployment started BACK — driving the clock the stage is owed by
+//! ([`bring_the_schedule_forward`]) — so the strategies keep the window and bake time they
+//! declare, nothing waits those minutes out, and no assertion is about how long anything
+//! took.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -46,9 +53,11 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_appconfig_amazonappconfig::state;
+
 use crate::appconfig_workflow::{
-    create_application, create_environment, create_profile, is_modelled_id,
-    TERMINAL_DEPLOYMENT_STATES,
+    bring_the_schedule_forward, create_application, create_environment, create_profile,
+    is_modelled_id, TERMINAL_DEPLOYMENT_STATES,
 };
 use crate::configuration_profile_validators::{
     assert_bad_request, deployment_numbers, emulator as appconfig_and_lambda, given_profile,
@@ -67,7 +76,7 @@ use crate::resource_tags::arn;
 /// of the workspace on one machine, so no outcome may depend on how fast the host is. A
 /// deployment that has not reached its stage by here is one nothing is moving, which is the
 /// defect these rows pin.
-const REACHED_BY: Duration = Duration::from_secs(120);
+const REACHED_BY: Duration = Duration::from_secs(60);
 
 /// How often the deployment under observation is read while waiting for that.
 ///
@@ -78,6 +87,10 @@ const LOOK: Duration = Duration::from_millis(25);
 /// The rollout window every row's strategy declares, in minutes: enough that the deployment
 /// is paced by stages AFTER the call that started it, rather than being complete the moment
 /// it is asked for.
+///
+/// It keeps that declared value in the record and in the pacing — a row reaches a stage of
+/// it by driving the clock the stage is owed by ([`brought_forward`]), never by shortening
+/// the window the caller asked for.
 const ROLLOUT_MINUTES: i32 = 1;
 
 /// The configuration document every deployment below rolls out, and the media type it is
@@ -231,6 +244,42 @@ async fn observations(router: &MultiServiceRouter, queue_url: &str) -> Vec<Value
     }
 }
 
+/// The whole span a row's strategy declares: the rollout window it paces its growth over
+/// plus the final bake time it monitors afterwards, which are the minutes the deployment's
+/// own record reports and the ones its remaining stages fall due across.
+fn declared_schedule(bake_minutes: i32) -> Duration {
+    state::rollout_window(ROLLOUT_MINUTES) + state::bake_duration(bake_minutes)
+}
+
+/// Bring `by` of a started deployment's own schedule forward: the record is re-dated as
+/// though it had been started that much earlier, so the stages it still owes fall due now
+/// instead of in the declared minutes.
+///
+/// Nothing here moves a state, logs an event or invokes anything: the transitions stay the
+/// service's own, performed by the next read of the deployment or by its own clock, which is
+/// what these rows are about. Zero asks for nothing, which is a row whose stage is already
+/// due when its deployment starts.
+fn brought_forward(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    application: &str,
+    environment: &str,
+    number: i32,
+    by: Duration,
+) {
+    if by.is_zero() {
+        return;
+    }
+    bring_the_schedule_forward(
+        engine,
+        case,
+        application,
+        environment,
+        i64::from(number),
+        by,
+    );
+}
+
 /// One wait: the deployment being watched, where the runs of its action targets are seen, and
 /// what ends the wait.
 struct Watch<'wait> {
@@ -239,6 +288,13 @@ struct Watch<'wait> {
     application: &'wait str,
     environment: &'wait str,
     number: i32,
+    /// The engine the deployment's own record is held in, so the stages the row is NOT
+    /// watching for can be driven rather than waited out ([`brought_forward`]).
+    engine: &'wait Arc<engine::InMemoryEngine>,
+    /// The whole span the row's strategy declares ([`declared_schedule`]): what is brought
+    /// forward once everything the row watches for has happened and the deployment is still
+    /// short of the state the wait ends at.
+    declared: Duration,
     /// The queue the action targets' handlers write to.
     queue_url: &'wait str,
     /// The `State` values the wait ends at.
@@ -267,12 +323,19 @@ struct Watch<'wait> {
 /// the read that reports a deployment terminal is the read that owes the last stage's
 /// invocations, so a caller watching for them looks again rather than concluding from one
 /// answer.
+///
+/// Once everything the row watches for HAS happened, the stages between there and the state
+/// the wait ends at are the declared minutes the caller asked AppConfig to pace the
+/// deployment over, and the clock they are owed by is driven rather than waited out
+/// ([`brought_forward`]) — the stages themselves stay the service's own.
 async fn watched(router: &MultiServiceRouter, watch: &Watch<'_>) -> (Value, Vec<Value>) {
     let Watch {
         case,
         application,
         environment,
         number,
+        engine,
+        declared,
         queue_url,
         until,
         required,
@@ -280,6 +343,10 @@ async fn watched(router: &MultiServiceRouter, watch: &Watch<'_>) -> (Value, Vec<
     } = *watch;
     let deadline = Instant::now() + REACHED_BY;
     let mut seen: Vec<Value> = Vec::new();
+    // Whether the stages this row is not watching for have already been driven. ONCE: one
+    // application of the declared span leaves every stage still owed in the past, so applying
+    // it again would carry the deployment past the state the wait ends at.
+    let mut driven = false;
     loop {
         let read = get_deployment(router, application, environment, number).await;
         assert_eq!(
@@ -311,6 +378,15 @@ async fn watched(router: &MultiServiceRouter, watch: &Watch<'_>) -> (Value, Vec<
         });
         if until.contains(&state.as_str()) && awaited.is_empty() && recorded {
             return (document, seen);
+        }
+        if !driven && awaited.is_empty() && recorded {
+            // Everything this row watches for has happened and the deployment is still short
+            // of the state the wait ends at, so what is left between here and there is the
+            // declared minutes the caller asked AppConfig to pace it over: the clock those
+            // stages are owed by is driven instead of waited out, and the stages themselves
+            // stay the service's.
+            brought_forward(engine, case, application, environment, number, declared);
+            driven = true;
         }
         assert!(
             Instant::now() < deadline,
@@ -373,6 +449,11 @@ struct Point {
     /// The final bake time the row's strategy declares, in minutes: a bake stage happens only
     /// for a strategy that declares one.
     bake_minutes: i32,
+    /// How much of the deployment's own schedule the row brings forward before it starts
+    /// watching, so the stage it is about falls due at once ([`brought_forward`]): the
+    /// declared span that stage sits behind, and nothing at all for a stage a deployment
+    /// reaches on its own the moment it starts.
+    brought_forward: Duration,
     /// The states the row waits for the deployment to report.
     until: &'static [&'static str],
     /// Whether the association binds the resource the deployment runs on.
@@ -405,6 +486,8 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "OnDeploymentStart",
             owed_by: Some("DEPLOYMENT_STARTED"),
             bake_minutes: 0,
+            // The stage a deployment starts at is reached by the call that started it.
+            brought_forward: Duration::ZERO,
             until: TERMINAL_DEPLOYMENT_STATES,
             bound: true,
         },
@@ -414,6 +497,9 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "OnDeploymentStep",
             owed_by: Some("PERCENTAGE_UPDATED"),
             bake_minutes: 0,
+            // A growth interval of a rollout that reaches every target in one step falls due
+            // at the end of the window the strategy paces it over.
+            brought_forward: state::rollout_window(ROLLOUT_MINUTES),
             until: TERMINAL_DEPLOYMENT_STATES,
             bound: true,
         },
@@ -423,6 +509,10 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "OnDeploymentBaking",
             owed_by: Some("BAKE_TIME_STARTED"),
             bake_minutes: 1,
+            // The bake opens once the rollout has reached every target, i.e. at the end of
+            // the declared window; the bake's own minutes are still ahead of the deployment
+            // here, which is what holds it in `BAKING`.
+            brought_forward: state::rollout_window(ROLLOUT_MINUTES),
             until: &[BAKING],
             bound: true,
         },
@@ -432,6 +522,9 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "OnDeploymentComplete",
             owed_by: Some("DEPLOYMENT_COMPLETED"),
             bake_minutes: 0,
+            // A deployment completes at the end of its rollout window plus the bake it
+            // declares, which for this row is none.
+            brought_forward: declared_schedule(0),
             until: TERMINAL_DEPLOYMENT_STATES,
             bound: true,
         },
@@ -441,6 +534,11 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "AtDeploymentTick",
             owed_by: None,
             bake_minutes: 0,
+            // A tick is owed by the interval AppConfig paces an in-flight rollout with
+            // rather than by a stage, so the first one falls due one interval in
+            // (`state::extension_actions::tick_interval`) — and the rollout is still in
+            // flight there, which is what a tick is asked about.
+            brought_forward: state::extension_actions::tick_interval(),
             until: TERMINAL_DEPLOYMENT_STATES,
             bound: true,
         },
@@ -450,6 +548,9 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
             event_type: "OnDeploymentStart",
             owed_by: Some("DEPLOYMENT_STARTED"),
             bake_minutes: 0,
+            // This row watches for no invocation at all, so it goes straight to the end of
+            // the whole lifecycle: every stage of it has happened and bound nothing.
+            brought_forward: declared_schedule(0),
             until: TERMINAL_DEPLOYMENT_STATES,
             bound: false,
         },
@@ -523,6 +624,16 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
         // And a bound row whose stage logs the invocation waits for that record too; an
         // unbound row waits for none, because the rule says nothing is invoked for it.
         let logging = if row.bound { row.owed_by } else { None };
+        // The stage this row is about falls due the declared minutes into the deployment's
+        // schedule, so the clock it is owed by is driven to there rather than waited out.
+        brought_forward(
+            &engine,
+            case,
+            &application,
+            &environment,
+            number,
+            row.brought_forward,
+        );
         let (document, seen) = watched(
             &router,
             &Watch {
@@ -530,6 +641,8 @@ async fn each_lifecycle_action_point_runs_the_function_its_uri_names() {
                 application: &application,
                 environment: &environment,
                 number,
+                engine: &engine,
+                declared: declared_schedule(row.bake_minutes),
                 queue_url: &queue_url,
                 until: row.until,
                 required,
@@ -830,6 +943,17 @@ async fn a_validator_refusal_runs_no_lifecycle_action_point() {
             .as_i64()
             .unwrap_or_else(|| panic!("case {case:?}: the deployment answered no number"))
             as i32;
+        // The completion this row watches for falls due at the end of the window the
+        // strategy paces the rollout over, so the clock it is owed by is driven to there
+        // rather than waited out; the stages themselves stay the service's own.
+        brought_forward(
+            &engine,
+            case,
+            &application,
+            &environment,
+            accepted_number,
+            declared_schedule(0),
+        );
         let (document, seen) = watched(
             &router,
             &Watch {
@@ -837,6 +961,8 @@ async fn a_validator_refusal_runs_no_lifecycle_action_point() {
                 application: &application,
                 environment: &environment,
                 number: accepted_number,
+                engine: &engine,
+                declared: declared_schedule(0),
                 queue_url: &queue_url,
                 until: TERMINAL_DEPLOYMENT_STATES,
                 required: &LET_THROUGH_POINTS,
