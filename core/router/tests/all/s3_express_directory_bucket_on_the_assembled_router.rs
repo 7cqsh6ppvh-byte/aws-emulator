@@ -191,7 +191,7 @@ async fn a_directory_bucket_created_on_the_assembled_router_serves_its_zonal_cal
                 region: "us-west-2",
                 host: "s3.us-west-2.amazonaws.com",
             },
-            "usw2-az2",
+            "usw2-az4",
         ),
         (
             "a loopback endpoint signed for s3express",

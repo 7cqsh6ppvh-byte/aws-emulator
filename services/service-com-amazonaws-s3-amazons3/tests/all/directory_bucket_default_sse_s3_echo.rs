@@ -130,19 +130,19 @@ async fn every_answer_about_an_unconfigured_buckets_object_reports_sse_s3() {
 
     let rows: [Row; 4] = [
         (
-            "a directory bucket in an Availability Zone of us-east-1",
+            "a directory bucket in one Availability Zone of the endpoint's Region",
             Kind::Directory("use1-az4"),
             "ssedefault-east--use1-az4--x-s3",
         ),
         (
-            "a directory bucket in an Availability Zone of us-west-2",
-            Kind::Directory("usw2-az2"),
-            "ssedefault-west--usw2-az2--x-s3",
+            "a directory bucket in another Availability Zone of that Region",
+            Kind::Directory("use1-az5"),
+            "ssedefault-west--use1-az5--x-s3",
         ),
         (
-            "a directory bucket in an Availability Zone of eu-west-1",
-            Kind::Directory("euw1-az1"),
-            "ssedefault-ireland--euw1-az1--x-s3",
+            "a directory bucket in a third Availability Zone of that Region",
+            Kind::Directory("use1-az6"),
+            "ssedefault-ireland--use1-az6--x-s3",
         ),
         (
             "a general purpose bucket",

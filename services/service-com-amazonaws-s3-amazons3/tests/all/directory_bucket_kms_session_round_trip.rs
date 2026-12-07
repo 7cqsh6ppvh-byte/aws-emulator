@@ -135,19 +135,19 @@ async fn a_kms_session_on_a_directory_bucket_protects_the_objects_it_round_trips
     let (key_id, key_arn) =
         created_key(&router, "the customer managed key these sessions name").await;
 
-    // Three Availability Zones of the Region these requests are signed for: a directory
-    // bucket's name carries the Zone ID of the zone it is placed in
-    // (`<base>--<zone-id>--x-s3`, Amazon S3 User Guide, *Directory bucket naming rules*), so
-    // varying the zone varies the bucket's own name too. Zone ids no row above cites.
+    // Three Availability Zones of the Region these requests are signed for, each one S3
+    // Express One Zone is offered in: a directory bucket's name carries the Zone ID of the
+    // zone it is placed in (`<base>--<zone-id>--x-s3`, Amazon S3 User Guide, *Directory bucket
+    // naming rules*), so varying the zone varies the bucket's own name too.
     let rows: [Row; 3] = [
         Row {
             case: "one Availability Zone, the session naming the key ARN",
-            zone_id: "use1-az1",
+            zone_id: "use1-az4",
             by_arn: true,
         },
         Row {
             case: "another Availability Zone, the session naming the bare key id",
-            zone_id: "use1-az2",
+            zone_id: "use1-az6",
             by_arn: false,
         },
         Row {

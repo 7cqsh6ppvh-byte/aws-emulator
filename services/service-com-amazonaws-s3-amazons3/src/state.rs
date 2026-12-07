@@ -4619,11 +4619,13 @@ const DIRECTORY_BUCKET_SEPARATOR: &str = "--";
 /// directory bucket's.
 ///
 /// The rule is the published naming rule above, read in one place so the create that places
-/// a bucket in a zone and anything that later asks which zone a name claims agree.
+/// a bucket in a zone and anything that later asks which zone a name claims agree: the shape
+/// itself is [`directory_bucket_name_parts`], and what this adds is that a name with no base
+/// before the zone claims no zone — a bucket exists under no such name, since the create that
+/// would have placed it is refused for its name.
 pub fn directory_bucket_zone(name: &str) -> Option<&str> {
-    let base = name.strip_suffix(DIRECTORY_BUCKET_SUFFIX)?;
-    let (stem, zone_id) = base.rsplit_once(DIRECTORY_BUCKET_SEPARATOR)?;
-    (!stem.is_empty() && !zone_id.is_empty()).then_some(zone_id)
+    let (base, zone_id) = directory_bucket_name_parts(name)?;
+    (!base.is_empty()).then_some(zone_id)
 }
 
 /// The ARN of the directory bucket `bucket` in `region`: `CreateBucket` reports one for a
@@ -4791,6 +4793,8 @@ mod document_schema;
 // The continuation token every listing of a bucket's id-addressed configurations pages
 // with, and the reading of a token a caller hands back.
 mod configuration_tokens;
+// Which zone a DIRECTORY bucket can be placed in, and what its name may be.
+mod directory_bucket_zones;
 // The grammar the tag set a write delivers in the `x-amz-tagging` header has to be in.
 mod inline_tagging;
 // What a bucket's stored lifecycle configuration is, and which ones S3 admits.
@@ -4868,6 +4872,7 @@ pub use analytics_document::*;
 pub use bucket::*;
 pub use document_schema::*;
 pub use configuration_tokens::*;
+pub use directory_bucket_zones::*;
 pub use inline_tagging::*;
 pub use lifecycle::*;
 pub use lifecycle_directory_bucket::*;

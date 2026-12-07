@@ -246,9 +246,9 @@ async fn the_two_account_listings_partition_the_account_by_bucket_kind() {
         ),
         (
             "another Availability Zone's bucket",
-            "expart-b--usw2-az2--x-s3",
+            "expart-b--usw2-az3--x-s3",
             "AvailabilityZone",
-            "usw2-az2",
+            "usw2-az3",
             "SingleAvailabilityZone",
         ),
         (
@@ -500,7 +500,7 @@ async fn each_listing_reports_its_own_kind_of_bucket() {
     let rows: [(&str, &str, Option<&str>); 5] = [
         ("a directory bucket in use1-az4", "dirlist-a--use1-az4--x-s3", Some("use1-az4")),
         ("a directory bucket in use1-az5", "dirlist-b--use1-az5--x-s3", Some("use1-az5")),
-        ("a directory bucket in usw2-az1", "dirlist-c--usw2-az1--x-s3", Some("usw2-az1")),
+        ("a directory bucket in use1-az6", "dirlist-c--use1-az6--x-s3", Some("use1-az6")),
         ("a general purpose bucket", "dirlist-general-purpose", None),
         ("another general purpose bucket", "dirlist-plain-bucket", None),
     ];
@@ -595,7 +595,10 @@ async fn each_listing_reports_its_own_kind_of_bucket() {
 #[tokio::test]
 async fn paging_the_directory_bucket_listing_reports_every_bucket_once() {
     let router = router();
-    let zones = ["use1-az4", "use1-az5", "usw2-az1", "usw2-az2"];
+    // The zones of the Region these requests are signed for, each one S3 Express One Zone is
+    // offered in: a directory bucket is placed in a zone of the endpoint's own Region, so the
+    // fourth bucket is another bucket of the first zone rather than a zone of another Region.
+    let zones = ["use1-az4", "use1-az5", "use1-az6", "use1-az4"];
     let names: Vec<String> = zones
         .iter()
         .enumerate()

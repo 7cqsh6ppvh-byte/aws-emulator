@@ -233,12 +233,14 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
         ),
         (
             // A Local Zone id carries the zone's own name before the AZ suffix, which the
-            // `--`-separated bucket name still reads as one segment.
+            // `--`-separated bucket name still reads as one segment. A Local Zone OF the
+            // Region this harness's requests are signed for, since a directory bucket is
+            // placed in a zone of the endpoint's own Region.
             "a Local Zone bucket",
-            "zonal--usw2-lax1-az1--x-s3",
+            "zonal--use1-atl1-az1--x-s3",
             directory_configuration(
                 Some("LocalZone"),
-                Some("usw2-lax1-az1"),
+                Some("use1-atl1-az1"),
                 Some("SingleLocalZone"),
                 Some("Directory"),
             ),
@@ -262,6 +264,10 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
             "InvalidRequest",
         ),
         (
+            // The suffix is what decides which surface serves the create, so a document
+            // placing a directory bucket under a name without it is a body the general
+            // purpose surface publishes no schema for. The suite
+            // [`super::directory_bucket_zone_placement`] holds the table of that rule.
             "a name without the directory-bucket suffix",
             "no-suffix--use1-az4",
             directory_configuration(
@@ -271,7 +277,7 @@ async fn a_directory_bucket_is_placed_in_the_zone_its_location_names() {
                 Some("Directory"),
             ),
             400,
-            "InvalidBucketName",
+            "MalformedXML",
         ),
         (
             "a directory bucket that names no zone",

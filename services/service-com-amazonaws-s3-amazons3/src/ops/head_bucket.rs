@@ -281,6 +281,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The zone a DIRECTORY bucket is placed in, and the kind of zone it is: "for
+        // directory buckets, the Zone ID of the Availability Zone or the Local Zone where the
+        // bucket is created" (`BucketLocationName`) and "the type of location where the bucket
+        // is created" (`BucketLocationType`), each documented as supported by directory
+        // buckets alone.
+        //
+        // Read off the placement the CREATE recorded with the bucket
+        // ([`crate::state::DirectoryBucketPlacement`]) rather than re-derived here, so the
+        // zone this reports is the zone the bucket was placed in — the one its name states and
+        // the one its Zonal endpoint serves — and a general purpose bucket, which carries no
+        // placement, reports neither member.
+        let placement = bucket.directory_placement();
+
         Ok(HeadBucketOutput {
             bucket_region: Some(bucket.region.clone()),
             // Whether the name the request used was an ACCESS POINT's rather than this
@@ -312,11 +325,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // cannot name it to another service, which is the whole of what this member is
             // for.
             bucket_arn: Some(bucket.arn(&input.bucket)),
-            // The remaining two members are documented as directory-bucket only
-            // (`BucketLocationName`, `BucketLocationType`), and this emulator holds
-            // general purpose buckets, so neither is reported.
-            bucket_location_name: None,
-            bucket_location_type: None,
+            // See the placement bound above.
+            bucket_location_name: placement.map(|placement| placement.zone_id.clone()),
+            bucket_location_type: placement.map(|placement| placement.location_type.clone()),
         })
     }
 }

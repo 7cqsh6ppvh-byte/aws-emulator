@@ -801,15 +801,16 @@ async fn a_part_read_is_not_served_for_a_directory_bucket() {
     // for … S3 directory buckets" (`GetPart`'s own documentation), so the call is refused for
     // the bucket's KIND — whatever the rest of the address says, and whether or not that
     // bucket has an upload in progress. A directory bucket is one created in a zone:
-    // "the location type is Availability Zone or Local Zone" (`LocationInfo`).
-    let bucket = "multipart-part-read--usw2-az1--x-s3";
+    // "the location type is Availability Zone or Local Zone" (`LocationInfo`), of the Region
+    // whose endpoint the create reached.
+    let bucket = "multipart-part-read--use1-az4--x-s3";
     let created = send(
         &router,
         "PUT",
         &format!("/{bucket}"),
         &[("content-type", "application/xml")],
         "<CreateBucketConfiguration><Location><Type>AvailabilityZone</Type>\
-         <Name>usw2-az1</Name></Location><Bucket><Type>Directory</Type>\
+         <Name>use1-az4</Name></Location><Bucket><Type>Directory</Type>\
          <DataRedundancy>SingleAvailabilityZone</DataRedundancy></Bucket>\
          </CreateBucketConfiguration>"
             .as_bytes()

@@ -382,12 +382,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented("CreateBucket"));
         };
 
+        // WHICH endpoint the request reached is what decides where a bucket can be placed at
+        // all: an endpoint for ONE Region can only create a bucket in that Region, while the
+        // global endpoint serves a create for any of them ("if you send your CreateBucket
+        // request to the s3.amazonaws.com global endpoint, the request goes to the us-east-1
+        // Region … even if the location constraint in the request specifies another Region
+        // where the bucket is to be created", this operation's own documentation). The Region
+        // of a regional endpoint is the one the request was signed for.
+        let endpoint_region = crate::state::request_region(ctx.parts());
+        let region_specific_endpoint = !crate::state::addressed_global_endpoint(ctx.parts());
+
         // The CONFIGURATION this create carries, and the kind of bucket it asks for: a
         // `CreateBucketConfiguration$Bucket` of type `Directory` asks for a DIRECTORY
-        // bucket, which is placed in ONE zone (`CreateBucketConfiguration$Location`) rather
-        // than in a Region, and which the API serves a different surface on.
+        // bucket, which is placed in ONE zone (`CreateBucketConfiguration$Location`) of the
+        // endpoint's Region rather than in a Region, and which the API serves a different
+        // surface on.
         let configuration = input.create_bucket_configuration.as_ref();
-        let placement = directory_placement(&input.bucket, configuration)?;
+        let placement = directory_placement(&input.bucket, &endpoint_region, configuration)?;
 
         // The NAME a general purpose bucket comes into being under has to be one S3 can
         // CREATE a bucket under: every sentence of the published general purpose bucket
@@ -485,17 +496,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             true => constraint,
             false => constraint.or(rejected_constraint.as_deref()),
         };
-
-        // WHICH endpoint the request reached is what decides whether the constraint it
-        // names can be served at all: an endpoint for ONE Region can only create a bucket
-        // in that Region, while the global endpoint serves a create for any of them ("if
-        // you send your CreateBucket request to the s3.amazonaws.com global endpoint, the
-        // request goes to the us-east-1 Region … even if the location constraint in the
-        // request specifies another Region where the bucket is to be created", this
-        // operation's own documentation). The Region of a regional endpoint is the one the
-        // request was signed for.
-        let endpoint_region = crate::state::request_region(ctx.parts());
-        let region_specific_endpoint = !crate::state::addressed_global_endpoint(ctx.parts());
 
         // A create that names NO constraint can only mean the one Region the unspecified
         // constraint stands for: "If you don't specify a Region, the bucket is created in
@@ -905,10 +905,15 @@ fn invalid_bucket_namespace(bucket: &str, named_account: &str) -> CreateBucketEr
 /// where the bucket will be created" (`LocationInfo`) — so a create that asks for a
 /// directory bucket has to name the zone, and the name it asks for has to be a directory
 /// bucket's: `<base>--<zone-id>--x-s3`, naming that same zone (Amazon S3 User Guide,
-/// *Directory bucket naming rules*). Both are settled here, before the bucket is recorded,
-/// so a refused create leaves nothing behind.
+/// *Directory bucket naming rules*). The zone has to be one of `endpoint_region`'s that the
+/// storage class is offered in, since "for directory buckets, you must make requests for this
+/// API operation to the Regional endpoint" (this operation's own documentation) and a
+/// Region's endpoint places a bucket in that Region alone
+/// ([`crate::state::express_one_zone_kind`]). All of it is settled here, before the bucket is
+/// recorded, so a refused create leaves nothing behind.
 fn directory_placement(
     bucket: &str,
+    endpoint_region: &str,
     configuration: Option<&CreateBucketConfiguration>,
 ) -> Result<Option<crate::state::DirectoryBucketPlacement>, CreateBucketError> {
     let asks_for_directory = configuration
@@ -946,33 +951,72 @@ fn directory_placement(
     // reads the zonal endpoint out of, so a name that names another zone — or that is not
     // shaped like a directory bucket's at all — describes no bucket this create could place.
     //
-    // WHICH refusal depends on which of the two the request got wrong, because the two tell
-    // the caller to change different halves of it:
+    // WHICH refusal depends on which part of the request is at fault, because each tells the
+    // caller to change a different one:
     //
-    // * a name that is not a directory bucket's at all ([`crate::state::directory_bucket_zone`]
-    //   reads none out of it) is a name S3 can hold no directory bucket under, which is the
-    //   name refusal ([`invalid_bucket_name`]);
-    // * a name that IS one and carries ANOTHER zone than the `Location` names is a well-formed
-    //   name placed in the wrong zone: the two statements of the zone disagree, and what S3
-    //   reports is the `Location` configuration's own `Name`
-    //   ([`invalid_location_name`]) — a client branching on "the name is malformed" against
-    //   "the name and the location disagree" reads the two apart from the code.
-    match crate::state::directory_bucket_zone(bucket) {
-        Some(named) if named == zone_id => {}
-        Some(_) => return Err(invalid_location_name()),
-        None => return Err(invalid_bucket_name(bucket)),
+    // * the SUFFIX is what decides which surface a create is served by — a name ending in
+    //   `--x-s3` addresses the S3 Express One Zone surface and no other name does
+    //   ([`crate::state::DIRECTORY_BUCKET_SUFFIX`]) — so a document placing a directory
+    //   bucket under a name outside that surface is a body the general purpose surface
+    //   publishes no schema for, which is what `MalformedXML` reports
+    //   ([`not_a_directory_bucket_create`], the same refusal the mirror case earns: a
+    //   directory bucket's name with no document placing it);
+    // * a name ON that surface outside the published directory-bucket naming rules
+    //   ([`crate::state::directory_bucket_name_is_well_formed`]) — a base name outside the
+    //   character class or ending in a hyphen, a name over the published length, a name
+    //   stating no zone id, or one stating a zone S3 Express One Zone is not offered in
+    //   ([`crate::state::express_one_zone_kind`]) or a zone of another Region than the
+    //   endpoint the request reached — is a name S3 can hold no bucket under,
+    //   which is the name refusal ([`invalid_bucket_name`]);
+    // * a well-formed name carrying ANOTHER zone than the `Location` names is a statement of
+    //   the placement that disagrees with the name's, and what S3 reports is the `Location`
+    //   configuration's own `Name` ([`invalid_location_name`]) — a client branching on "the
+    //   name is malformed" against "the name and the location disagree" reads the two apart
+    //   from the code.
+    if !bucket.ends_with(crate::state::DIRECTORY_BUCKET_SUFFIX) {
+        return Err(not_a_directory_bucket_create());
+    }
+    if !crate::state::directory_bucket_name_is_well_formed(bucket) {
+        return Err(invalid_bucket_name(bucket));
+    }
+    let Some((_, named_zone)) = crate::state::directory_bucket_name_parts(bucket) else {
+        return Err(invalid_bucket_name(bucket));
+    };
+    let Some(zone_kind) = crate::state::express_one_zone_kind(endpoint_region, named_zone) else {
+        return Err(invalid_bucket_name(bucket));
+    };
+    if named_zone != zone_id {
+        return Err(invalid_location_name());
     }
 
     // The redundancy: the value the create named, or the one its location type implies.
     // `BucketInfo$DataRedundancy` is an enum too, so a value outside its two is already
-    // refused; a value that names the OTHER kind of zone than the location does would
-    // describe a bucket kept in a zone it is not placed in, which is not a configuration S3
-    // can carry out.
+    // refused; what is left to judge is whether the value states the redundancy the ZONE the
+    // bucket is placed in has.
+    //
+    // The zone itself is what settles that: "the number of Zone (Availability Zone or Local
+    // Zone) that's used for redundancy for the bucket" (`BucketInfo$DataRedundancy`) is the
+    // one zone the bucket is placed in, and a zone id states which KIND of zone that is
+    // ([`crate::state::zone_id_kind`]). So a request whose redundancy names the other kind —
+    // whether it named the value itself or its location type implied one for a zone of the
+    // other kind — describes a bucket kept in a zone it is not placed in, which is not a
+    // configuration S3 can carry out, and the member at fault is that `DataRedundancy`
+    // ([`invalid_data_redundancy`]).
     let data_redundancy = configuration
         .and_then(|configuration| configuration.bucket.as_ref())
         .and_then(|info| info.data_redundancy.as_deref())
         .unwrap_or_else(|| crate::state::implied_data_redundancy(location_type));
-    if data_redundancy != crate::state::implied_data_redundancy(location_type) {
+    if data_redundancy != crate::state::implied_data_redundancy(zone_kind) {
+        return Err(invalid_data_redundancy());
+    }
+
+    // And the LOCATION TYPE has to name the kind of zone the id beside it states, for the same
+    // reason: "the location type is Availability Zone or Local Zone" (`LocationInfo`) is a
+    // statement about the very zone that `Name` names, so a type naming the other kind
+    // describes a placement in no zone at all — a combination S3 cannot carry out
+    // ([`invalid_request`]). Judged after the redundancy, which is the member a request that
+    // named no redundancy at all got wrong: the location type is what implied it.
+    if location_type != zone_kind {
         return Err(invalid_request());
     }
 
@@ -1017,6 +1061,27 @@ fn invalid_location_name() -> CreateBucketError {
         crate::state::INVALID_REQUEST_CODE,
         crate::state::INVALID_REQUEST_STATUS,
         "Invalid Name value for Location configuration.",
+    )
+}
+
+/// The refusal S3 answers a create whose `CreateBucketConfiguration` states a redundancy the
+/// zone it places the bucket in does not have: `InvalidRequest` (400) with the sentence that
+/// names the member at fault — the `Bucket` configuration's `DataRedundancy`.
+///
+/// Recorded behaviour: this is the code and the sentence a create whose `LocalZone` location
+/// named an Availability Zone is refused with, which is a request that named no
+/// `DataRedundancy` at all — the location type implied one, and the implied value is what the
+/// zone the request named does not have. The sentence is fixed text in full, with neither the
+/// value sent nor the value the zone implies in it, and what makes it actionable is which
+/// member it names, worded the way the sibling member's refusal is
+/// ([`invalid_location_name`]). `CreateBucket` models only the two name-in-use errors
+/// (`smithy_query(query="operation",operation="CreateBucket")`), so the refusal goes out
+/// through the unmodelled channel.
+fn invalid_data_redundancy() -> CreateBucketError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::INVALID_REQUEST_CODE,
+        crate::state::INVALID_REQUEST_STATUS,
+        "Invalid Data Redundancy value for Bucket configuration.",
     )
 }
 

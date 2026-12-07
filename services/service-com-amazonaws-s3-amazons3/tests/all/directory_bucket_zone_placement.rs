@@ -14,10 +14,13 @@
 //!   name is well formed and it is the PLACEMENT the request states twice over, so the refusal
 //!   names the location configuration: HTTP 400 `InvalidRequest` with "Invalid Name value for
 //!   Location configuration.";
-//! * the name is not a directory bucket's at all — no `--x-s3` suffix, or no zone segment
-//!   before it — so there is no second statement of the zone to disagree with and what S3 can
-//!   hold no directory bucket under is the NAME: HTTP 400 `InvalidBucketName` with the
-//!   sentence that code publishes, naming the rejected name in `<BucketName>`.
+//! * the name carries the `--x-s3` suffix but states no zone before it, so S3 can hold no
+//!   directory bucket under it: HTTP 400 `InvalidBucketName` with the sentence that code
+//!   publishes, naming the rejected name in `<BucketName>`;
+//! * the name does not carry the suffix at all, so it addresses the general purpose surface
+//!   rather than the S3 Express One Zone one, and a body placing a directory bucket is one
+//!   that surface publishes no schema for: HTTP 400 `MalformedXML` with the sentence that code
+//!   publishes.
 //!
 //! A client branching on `InvalidRequest` against `InvalidBucketName` reads "the name is in
 //! the wrong zone" apart from "the name is malformed", and retry logic keyed on one does not
@@ -47,6 +50,13 @@ const INVALID_BUCKET_NAME: &str = "InvalidBucketName";
 /// See [`INVALID_BUCKET_NAME`].
 const INVALID_BUCKET_NAME_MESSAGE: &str = "The specified bucket is not valid.";
 
+/// The code S3 answers a body that does not validate against the schema published for the
+/// surface the request addressed, and the sentence its published error list states for it.
+const MALFORMED_XML: &str = "MalformedXML";
+/// See [`MALFORMED_XML`].
+const MALFORMED_XML_MESSAGE: &str =
+    "The XML you provided was not well-formed or did not validate against our published schema";
+
 /// One row: the case, the name the create asks for, the location type and zone id its
 /// configuration names, and the refusal it earns (`None` for a create that is served).
 type Row = (
@@ -72,17 +82,19 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
             None,
         ),
         (
+            // A Local Zone OF the endpoint's Region: a directory bucket is placed in a zone
+            // of the Region whose endpoint the create reached.
             "a Local Zone whose name states the same zone",
-            "placed--usw2-lax1-az1--x-s3",
+            "placed--use1-atl1-az1--x-s3",
             "LocalZone",
-            "usw2-lax1-az1",
+            "use1-atl1-az1",
             None,
         ),
         (
             "a name carrying another zone of the same Region",
-            "other-zone--usw2-az3--x-s3",
+            "other-zone--use1-az5--x-s3",
             "AvailabilityZone",
-            "usw2-az1",
+            "use1-az4",
             Some((INVALID_REQUEST, INVALID_LOCATION_NAME_MESSAGE)),
         ),
         (
@@ -94,9 +106,9 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
         ),
         (
             "a Local Zone name carrying another Local Zone",
-            "other-local--usw2-lax1-az1--x-s3",
+            "other-local--use1-atl1-az1--x-s3",
             "LocalZone",
-            "usw2-lax1-az2",
+            "use1-bos1-az1",
             Some((INVALID_REQUEST, INVALID_LOCATION_NAME_MESSAGE)),
         ),
         (
@@ -104,9 +116,9 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
             // carries no upper-case letter at all, so a location naming the same zone in
             // another case states a zone the name does not.
             "a location naming the same zone in another case",
-            "cased--usw2-az1--x-s3",
+            "cased--use1-az4--x-s3",
             "AvailabilityZone",
-            "USW2-AZ1",
+            "USE1-AZ4",
             Some((INVALID_REQUEST, INVALID_LOCATION_NAME_MESSAGE)),
         ),
         (
@@ -114,7 +126,7 @@ async fn a_directory_bucket_name_states_the_zone_its_location_names() {
             "unsuffixed--use1-az4",
             "AvailabilityZone",
             "use1-az4",
-            Some((INVALID_BUCKET_NAME, INVALID_BUCKET_NAME_MESSAGE)),
+            Some((MALFORMED_XML, MALFORMED_XML_MESSAGE)),
         ),
         (
             "a name whose suffix is there but states no zone",

@@ -78,6 +78,47 @@ fn split_zone(zone: &str) -> Option<(&str, &str)> {
         .then_some((region, letter))
 }
 
+/// A Region's ZONE-ID prefix: its leading component, then every further component
+/// abbreviated by [`abbreviate_region_component`] — `us-east-1` -> `use1`,
+/// `ap-northeast-2` -> `apne2`, `us-gov-west-1` -> `usgw1`.
+///
+/// The form is the one AWS publishes for a zone id: "the ID of the Availability Zone (for
+/// example, `use1-az1`)", whose first component names the Region the zone is in. A service
+/// that reports or judges a zone id therefore reads the Region out of it the same way,
+/// wherever it does so.
+///
+/// One service still carries its own copy of this reading, written before this module held it
+/// and pinned by its own suite: `service-com-amazonaws-ec2-amazonec2`
+/// (`state::zone_id_prefix`, with the same components and the same abbreviations). It is to be
+/// MIGRATED onto this module rather than copied again.
+pub fn zone_id_prefix(region: &str) -> String {
+    let parts: Vec<&str> = region.split('-').filter(|part| !part.is_empty()).collect();
+    let Some((first, rest)) = parts.split_first() else {
+        return region.replace('-', "");
+    };
+    let mut prefix = String::from(*first);
+    for part in rest {
+        prefix.push_str(&abbreviate_region_component(part));
+    }
+    prefix
+}
+
+/// One component of a Region name as it appears in a zone id: a number is kept whole, a
+/// compound cardinal direction keeps one letter per direction (`northeast` -> `ne`), and
+/// anything else keeps its first character.
+fn abbreviate_region_component(part: &str) -> String {
+    if part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return part.to_string();
+    }
+    match part {
+        "northeast" => "ne".to_string(),
+        "northwest" => "nw".to_string(),
+        "southeast" => "se".to_string(),
+        "southwest" => "sw".to_string(),
+        other => other.chars().take(1).collect(),
+    }
+}
+
 /// The zone LETTERS of `region`: its own entry when [`ZONE_LETTERS`] carries one, else
 /// [`DEFAULT_ZONE_LETTERS`].
 pub fn zone_letters(region: &str) -> &'static [&'static str] {
@@ -199,6 +240,35 @@ mod tests {
             assert_eq!(
                 group, *expected,
                 "case {region}: expected zone group {expected}, got {group}"
+            );
+        }
+    }
+
+    /// A Region's zone-id prefix is its leading component followed by one abbreviation per
+    /// further component: the rule, not a table of Regions.
+    #[test]
+    fn a_regions_zone_id_prefix_abbreviates_its_components() {
+        // Rows differ along the shape of the Region name: a plain cardinal direction, a
+        // compound one, a four-part name outside the commercial partition, a Region in
+        // another partition, and a value that is not a Region name at all.
+        let cases: &[(&str, &str)] = &[
+            ("us-east-1", "use1"),
+            ("us-east-2", "use2"),
+            ("us-west-2", "usw2"),
+            ("eu-west-1", "euw1"),
+            ("eu-central-1", "euc1"),
+            ("ap-northeast-2", "apne2"),
+            ("ap-southeast-4", "apse4"),
+            ("ap-south-1", "aps1"),
+            ("us-gov-west-1", "usgw1"),
+            ("cn-north-1", "cnn1"),
+            ("", ""),
+        ];
+        for (region, expected) in cases {
+            let prefix = zone_id_prefix(region);
+            assert_eq!(
+                prefix, *expected,
+                "case {region:?}: expected the zone-id prefix {expected:?}, got {prefix:?}"
             );
         }
     }
