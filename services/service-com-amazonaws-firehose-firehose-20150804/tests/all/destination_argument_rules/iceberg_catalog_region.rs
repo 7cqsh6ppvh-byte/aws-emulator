@@ -437,9 +437,10 @@ fn update_rows() -> Vec<UpdateRow> {
 
 /// RULE: an Iceberg-to-Iceberg `UpdateDestination` merges what it carries over the stored
 /// configuration, answers HTTP 200 with an empty body and advances the stream's `VersionId` while
-/// the stream stays `ACTIVE`; the version id guards that merge, so the same request sent again
-/// names a version the stream has left behind and is refused with
-/// `ConcurrentModificationException`, the destination keeping what the accepted update wrote.
+/// the stream stays `ACTIVE`; the version id guards that MERGE, so the same request sent again —
+/// whose merge leaves the destination exactly as it is — is served the same empty output and
+/// moves nothing, while an update at that left-behind version that would really change the
+/// destination is refused with `ConcurrentModificationException`.
 #[tokio::test]
 async fn a_corrective_iceberg_update_is_merged_and_its_version_id_guards_the_merge() {
     let emulator = catalog_with_two_tables().await;
@@ -534,11 +535,57 @@ async fn a_corrective_iceberg_update_is_merged_and_its_version_id_guards_the_mer
             row.case
         );
 
-        // The SAME request again names the version the stream has left behind.
-        let (status, refused) = emulator.firehose("UpdateDestination", request).await;
+        // The SAME request again names the version the stream has left behind — and its merge
+        // leaves the destination exactly as the accepted one wrote it. A merge that changes
+        // nothing conflicts with nothing, so it is answered the same empty output and moves
+        // neither the destination nor the version: a caller repeating an update it already
+        // made is asking for the configuration that already holds.
+        let (status, repeated) = emulator
+            .firehose("UpdateDestination", request.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the repeated update to merge nothing and be served, got \
+             {status} with {repeated:?}",
+            row.case
+        );
+        assert_eq!(
+            repeated,
+            json!({}),
+            "case {:?}: expected the empty output document, got {repeated:?}",
+            row.case
+        );
+        let after_repeat = emulator
+            .firehose_ok(
+                "DescribeDeliveryStream",
+                json!({ "DeliveryStreamName": stream }),
+            )
+            .await;
+        let still = at(&after_repeat, "DeliveryStreamDescription/VersionId")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_eq!(
+            still, want,
+            "case {:?}: a repeated update mints no version, expected {want:?}, got {still:?}",
+            row.case
+        );
+        assert_eq!(
+            reported_tables(&after_repeat),
+            expected,
+            "case {:?}: a repeated update changes nothing, expected {expected:?}",
+            row.case
+        );
+
+        // An update at that SAME left-behind version that would really change the destination
+        // is the conflicting merge the version id guards against.
+        let mut conflicting = request.clone();
+        conflicting["IcebergDestinationUpdate"]["BufferingHints"] =
+            json!({ "SizeInMBs": 9, "IntervalInSeconds": 180 });
+        let (status, refused) = emulator.firehose("UpdateDestination", conflicting).await;
         assert_eq!(
             status, 400,
-            "case {:?}: expected the repeated update to be refused, got {status} with \
+            "case {:?}: expected the conflicting update to be refused, got {status} with \
              {refused:?}",
             row.case
         );
@@ -549,13 +596,13 @@ async fn a_corrective_iceberg_update_is_merged_and_its_version_id_guards_the_mer
             row.case
         );
         let message = error_message(&refused);
-        let want = format!(
+        let stated = format!(
             "Cannot update firehose: {stream} since the current version id: {want} and \
              specified version id: {version} do not match"
         );
         assert_eq!(
-            message, want,
-            "case {:?}: expected {want:?}, got {message:?}",
+            message, stated,
+            "case {:?}: expected {stated:?}, got {message:?}",
             row.case
         );
         let reported = reported_tables(
@@ -568,7 +615,7 @@ async fn a_corrective_iceberg_update_is_merged_and_its_version_id_guards_the_mer
         );
         assert_eq!(
             reported, expected,
-            "case {:?}: the refused repeat must change nothing, expected {expected:?}, got \
+            "case {:?}: the refused update must change nothing, expected {expected:?}, got \
              {reported:?}",
             row.case
         );

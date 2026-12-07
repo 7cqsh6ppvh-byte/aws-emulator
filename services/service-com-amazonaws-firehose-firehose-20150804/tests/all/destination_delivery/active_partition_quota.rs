@@ -187,45 +187,14 @@ async fn await_active(emulator: &Emulator, stream: &str) {
     }
 }
 
-/// `(VersionId, DestinationId)` of a stream's sole destination.
-async fn version_and_destination(emulator: &Emulator, stream: &str) -> (String, String) {
-    let description = emulator
-        .firehose_ok(
-            "DescribeDeliveryStream",
-            json!({ "DeliveryStreamName": stream }),
-        )
-        .await["DeliveryStreamDescription"]
-        .clone();
-    let version = description["VersionId"].as_str().unwrap_or_default();
-    let destination_id = description["Destinations"][0]["DestinationId"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        !version.is_empty() && !destination_id.is_empty(),
-        "describe {stream}: expected a version and a destination id, got {description:?}"
-    );
-    (version.to_string(), destination_id.to_string())
-}
-
-/// Make the stream's held buffer due, by updating its destination to the shortest buffering
-/// interval `IntervalInSeconds` admits. Everything else the destination configures is
-/// retained: "If any of the parameters are not specified in the call, the existing values are
-/// retained" (`UpdateDestination`).
-async fn flush_now(emulator: &Emulator, stream: &str) {
-    let (version, destination_id) = version_and_destination(emulator, stream).await;
-    emulator
-        .firehose_ok(
-            "UpdateDestination",
-            json!({
-                "DeliveryStreamName": stream,
-                "CurrentDeliveryStreamVersionId": version,
-                "DestinationId": destination_id,
-                "ExtendedS3DestinationUpdate": {
-                    "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
-                },
-            }),
-        )
-        .await;
+/// Make every held buffer of this case due.
+///
+/// Dynamic partitioning raises both buffering hints to floors of its own — `SizeInMBs` to 64
+/// and `IntervalInSeconds` to 60 seconds — so the destination of a partitioned stream cannot
+/// be updated to a shorter interval at all: the case winds the buffers' own clock past the
+/// interval they ask for instead, which is the same flush a minute later would have written.
+fn flush_now(emulator: &Emulator) {
+    emulator.bring_partitioned_buffers_due();
 }
 
 /// The partition directory a delivered key sits in — `slot=<value>` out of
@@ -317,9 +286,9 @@ async fn the_partitions_past_the_active_partition_quota_go_to_the_error_output()
         );
     }
 
-    for (_, stream, _) in &legs {
-        flush_now(&emulator, stream).await;
-    }
+    // Every leg's buffer is held by the interval its partitioned destination asks for, so the
+    // case brings them all due at once rather than waiting that interval out.
+    flush_now(&emulator);
 
     for (bucket, _, row) in &legs {
         let wanted = row.delivered_partitions();

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{NaiveDateTime, Timelike};
 use serde_json::{json, Value};
 
-use crate::delivery_stream_lifecycle::{PAST_THE_TRANSITION, ROLE_ARN};
-use crate::destination_delivery::Emulator;
+use crate::delivery_stream_lifecycle::ROLE_ARN;
+use crate::destination_delivery::{partitioned_buffering, Emulator};
 
 /// How long a delivery is waited for before a case fails: far longer than the emulator's
 /// own delivery window, so a slow machine does not fail a case the clock would have served.
@@ -325,7 +325,7 @@ async fn a_custom_time_zone_moves_the_error_output_prefix_of_the_same_destinatio
                 "{stream}-err/!{{firehose:error-output-type}}/\
                  d=!{{timestamp:yyyy-MM-dd}}/h=!{{timestamp:HH}}/m=!{{timestamp:mm}}/"
             ),
-            "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+            "BufferingHints": partitioned_buffering(),
             "CompressionFormat": "UNCOMPRESSED",
             "DynamicPartitioningConfiguration": { "Enabled": true },
             "ProcessingConfiguration": {
@@ -361,7 +361,11 @@ async fn a_custom_time_zone_moves_the_error_output_prefix_of_the_same_destinatio
             offset: row.offset,
         });
     }
-    tokio::time::sleep(PAST_THE_TRANSITION).await;
+    // Each stream is CREATING on return and the clock settles it, so the case looks for the
+    // status that takes a put rather than waiting out a span.
+    for leg in &legs {
+        emulator.await_active(&leg.stream).await;
+    }
 
     let put_at = SystemTime::now();
     for leg in &legs {
@@ -372,6 +376,9 @@ async fn a_custom_time_zone_moves_the_error_output_prefix_of_the_same_destinatio
             leg.case
         );
     }
+    // Every destination here partitions dynamically, so each asks for the buffering interval
+    // that requires; the case drives those buffers' clock rather than waiting the minute out.
+    emulator.bring_partitioned_buffers_due();
 
     for leg in &legs {
         let key = first_delivered_key(&emulator, &leg.case, bucket, &leg.leg).await;

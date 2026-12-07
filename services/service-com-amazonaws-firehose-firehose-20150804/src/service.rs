@@ -1087,6 +1087,37 @@ pub fn prefix_constraint_message(constraint: String) -> String {
     format!("The supplied prefix(es) do not satisfy the following constraint: {constraint}")
 }
 
+/// A destination that partitions its objects dynamically out of a buffer below the floor
+/// dynamic partitioning raises that buffering hint to: the member the request carried the
+/// hint at, and the quantity it has to reach (`crate::state::destination_rules`).
+///
+/// The quantity carries its UNIT where the member's own name does not state it — a size is
+/// named in MiBs by `BufferingHints.SizeInMBs` itself, an interval's seconds are stated in
+/// the sentence — so one sentence words the whole family.
+///
+/// The fixed text names the feature that raises the floor, so a caller is told which of the
+/// two members it has to change and what the combination needs of it.
+pub fn dynamic_partitioning_floor_message(member: &str, floor: &str) -> String {
+    format!("{member} must be at least {floor} when Dynamic Partitioning is enabled.")
+}
+
+/// A destination that converts its records to Parquet or ORC while asking Firehose to
+/// compress the delivered object as well (`crate::state::destination_rules`).
+///
+/// Wholly fixed text: the fault is the COMBINATION the configuration asked for rather than
+/// the format it named, so the sentence states the one format a converted object is
+/// delivered in.
+///
+/// The recorded refusal CONTINUES past this sentence, with a clause saying where a converted
+/// object's own compression is configured instead, and the replay this emulator is checked
+/// against renders a recorded message only up to a fixed budget — which cuts that clause off
+/// mid-sentence. What is stated here is therefore the part of the refusal that IS observed,
+/// word for word; the remainder is left unsaid rather than invented, and the step that
+/// carries it stays open.
+pub const CONVERSION_COMPRESSION_MESSAGE: &str =
+    "The S3 destination's compression format must be set to UNCOMPRESSED when data format \
+     conversion is enabled.";
+
 /// A put that resolved no stream. Same rule as [`not_found_message`] — the account, not
 /// the probed name — in the wording the data plane uses.
 pub fn put_not_found_message() -> String {

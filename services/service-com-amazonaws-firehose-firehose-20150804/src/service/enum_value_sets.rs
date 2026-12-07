@@ -101,16 +101,47 @@ const BUILT_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[(
     COMPRESSION_FORMAT_BUILT_ORDER,
 )];
 
+/// The listing a refusal of this service states for `DeliveryStreamType`: the order the model
+/// DECLARES its values in (`smithy_query(query="shape", shape="DeliveryStreamType")` ->
+/// `DirectPut`, `KinesisStreamAsSource`, `MSKAsSource`, `DatabaseAsSource`).
+///
+/// Published outright rather than derived, because the derivation above cannot reach it: the
+/// four values fall in four DISTINCT buckets of the table it walks, so the order they were
+/// pushed in cannot move one of them, and the listing it derives is not the one this type's
+/// refusal states. The value set and its order are the type's, not a request's.
+const DELIVERY_STREAM_TYPE_STATED_ORDER: &[&str] = &[
+    "DirectPut",
+    "KinesisStreamAsSource",
+    "MSKAsSource",
+    "DatabaseAsSource",
+];
+
+/// Every enumerated type whose stated listing this service PUBLISHES rather than derives:
+/// the values as the model declares them, and the listing a refusal states.
+///
+/// Applied AFTER the derivation, so a published listing is the one stated and the derivation
+/// decides every type that has no row here. A row is found by the value set the violation
+/// carries, matched as a SET, so it covers every member of every operation targeting that
+/// type.
+const STATED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> = &[(
+    crate::ops::types::shared_types::DELIVERY_STREAM_TYPE_VALUES,
+    DELIVERY_STREAM_TYPE_STATED_ORDER,
+)];
+
 /// `violation` with an enumerated type's value set stated the way this service states it:
 /// the type's own set ([`BUILT_ENUM_VALUE_SETS`]) in place of the order the schema presented
 /// it in, listed bucket by bucket of the table holding it
-/// ([`::service_common::validation_message::in_hashed_enum_order`]).
+/// ([`::service_common::validation_message::in_hashed_enum_order`]) — and then, for a type
+/// whose listing this service publishes outright ([`STATED_ENUM_VALUE_SETS`]), that listing.
 ///
 /// Only the values move: the member path, the subject, the echoed value and the
 /// requirement's wording all keep coming from the one place that writes them, and every
 /// other violation class comes back untouched.
 pub(super) fn as_this_service_states(violation: &Violation) -> Violation {
-    in_hashed_enum_order(&in_stated_enum_order(violation, BUILT_ENUM_VALUE_SETS))
+    in_stated_enum_order(
+        &in_hashed_enum_order(&in_stated_enum_order(violation, BUILT_ENUM_VALUE_SETS)),
+        STATED_ENUM_VALUE_SETS,
+    )
 }
 
 #[cfg(test)]

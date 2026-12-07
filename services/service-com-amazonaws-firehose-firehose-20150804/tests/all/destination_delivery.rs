@@ -61,6 +61,23 @@ const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
 /// How often the destination is polled while waiting for a delivery.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// How far back the arrival of a dynamically partitioned buffer's records is wound so that
+/// buffer is already DUE — longer than the buffering interval such a destination has to ask
+/// for ([`partitioned_buffering`]), which is the span the wind-back stands in for.
+const PARTITIONED_FLUSH_WIND_BACK: Duration = Duration::from_secs(120);
+
+/// The `BufferingHints` a destination that partitions its objects dynamically has to ask
+/// for.
+///
+/// Dynamic partitioning raises both hints to floors of its own — `SizeInMBs` to 64 and
+/// `IntervalInSeconds` to 60 seconds — above the modelled range of either member, and a
+/// create or update carrying less is refused `InvalidArgumentException`. The suite does not
+/// WAIT that minute out: it winds the buffer's own clock instead
+/// ([`Emulator::bring_partitioned_buffers_due`]).
+pub(crate) fn partitioned_buffering() -> Value {
+    json!({ "SizeInMBs": 64, "IntervalInSeconds": 60 })
+}
+
 /// What a dispatched request answered.
 pub(crate) struct Answer {
     pub(crate) status: u16,
@@ -484,6 +501,45 @@ impl Emulator {
         let mut store = state.lock();
         if let Some(stream) = store.streams.get_mut(stream) {
             stream.delivery_retry_at = None;
+        }
+    }
+
+    /// Bring the buffer of every DYNAMICALLY PARTITIONED stream due, by winding the arrival
+    /// of each record it holds back past the buffering interval such a destination has to
+    /// ask for ([`PARTITIONED_FLUSH_WIND_BACK`]).
+    ///
+    /// Dynamic partitioning raises `BufferingHints$IntervalInSeconds` to a floor of its own
+    /// (60 seconds), so a dynamically partitioned buffer is held for at least a minute and a
+    /// case asserting what the flush WRITES would otherwise be waiting that minute out. This
+    /// drives that clock instead of waiting for it: only the arrival instants move — the
+    /// records, the destination's configuration and the stream's own version are untouched —
+    /// so what the delivery then writes is what the emulator would have written a minute
+    /// later. A stream whose destination does not partition dynamically is left alone, so
+    /// nothing else about this suite's timing changes.
+    pub(crate) fn bring_partitioned_buffers_due(&self) {
+        use service_com_amazonaws_firehose_firehose_20150804::state::DestinationConfigKind;
+
+        let state = self.engine.state::<
+            service_com_amazonaws_firehose_firehose_20150804::ComAmazonawsFirehoseFirehose20150804State,
+        >();
+        let mut store = state.lock();
+        for stream in store.streams.values_mut() {
+            let partitioned = stream.destinations.iter().any(|destination| {
+                matches!(&destination.config, DestinationConfigKind::ExtendedS3(config)
+                    if config
+                        .dynamic_partitioning_configuration
+                        .as_ref()
+                        .is_some_and(|partitioning| partitioning.enabled == Some(true)))
+            });
+            if !partitioned {
+                continue;
+            }
+            for record in &mut stream.records {
+                if let Some(wound_back) = record.received_at.checked_sub(PARTITIONED_FLUSH_WIND_BACK)
+                {
+                    record.received_at = wound_back;
+                }
+            }
         }
     }
 }
@@ -1187,6 +1243,7 @@ async fn dynamic_partitioning_writes_each_partition_under_the_prefix_its_keys_de
         let mut config = s3_destination(&bucket, Some(row.prefix));
         config["ErrorOutputPrefix"] = json!(ERROR_OUTPUT_PREFIX);
         config["DynamicPartitioningConfiguration"] = json!({ "Enabled": true });
+        config["BufferingHints"] = partitioned_buffering();
         config["ProcessingConfiguration"] = json!({
             "Enabled": true,
             "Processors": [{
@@ -1208,6 +1265,9 @@ async fn dynamic_partitioning_writes_each_partition_under_the_prefix_its_keys_de
             .collect();
         let (status, put) = emulator.put_batch(&stream, &records).await;
         assert_eq!(status, 200, "case {:?}: put got {put:?}", row.case);
+        // The destination partitions dynamically, so it asks for the buffering interval that
+        // requires; the case drives that buffer's clock rather than waiting the minute out.
+        emulator.bring_partitioned_buffers_due();
 
         // One object per distinct expected prefix.
         let mut wanted: Vec<&str> = row.records.iter().map(|(_, prefix)| *prefix).collect();
@@ -1417,6 +1477,7 @@ async fn a_hostile_metadata_extraction_program_fails_closed_and_leaves_the_emula
         let mut config = s3_destination(&bucket, Some("h/!{partitionKeyFromQuery:dept}/"));
         config["ErrorOutputPrefix"] = json!(ERROR_OUTPUT_PREFIX);
         config["DynamicPartitioningConfiguration"] = json!({ "Enabled": true });
+        config["BufferingHints"] = partitioned_buffering();
         config["ProcessingConfiguration"] = json!({
             "Enabled": true,
             "Processors": [{
@@ -1435,6 +1496,9 @@ async fn a_hostile_metadata_extraction_program_fails_closed_and_leaves_the_emula
             .put_batch(&stream, std::slice::from_ref(&record))
             .await;
         assert_eq!(status, 200, "case {case:?}: the put is accepted, got {put:?}");
+        // A partitioned destination asks for the buffering interval dynamic partitioning
+        // requires, so the case drives that buffer's clock instead of waiting it out.
+        emulator.bring_partitioned_buffers_due();
 
         // The record is delivered to the ERROR OUTPUT, never under a derived prefix and
         // never dropped: the program produced no partition keys, whatever it tried.
@@ -1496,6 +1560,7 @@ async fn a_program_mentioning_a_definition_without_making_one_still_derives_its_
     let mut config = s3_destination(bucket, Some("d/!{partitionKeyFromQuery:default_dept}/"));
     config["ErrorOutputPrefix"] = json!(ERROR_OUTPUT_PREFIX);
     config["DynamicPartitioningConfiguration"] = json!({ "Enabled": true });
+    config["BufferingHints"] = partitioned_buffering();
     config["ProcessingConfiguration"] = json!({
         "Enabled": true,
         "Processors": [{
@@ -1519,6 +1584,9 @@ async fn a_program_mentioning_a_definition_without_making_one_still_derives_its_
         .put_batch(stream, &[br#"{"dept":"sales"}"#.to_vec()])
         .await;
     assert_eq!(status, 200, "the put got {put:?}");
+    // A partitioned destination asks for the buffering interval dynamic partitioning
+    // requires, so the case drives that buffer's clock instead of waiting it out.
+    emulator.bring_partitioned_buffers_due();
     let keys = emulator
         .delivered_keys("a program mentioning a definition", bucket, 1)
         .await;
@@ -1542,6 +1610,7 @@ async fn a_record_too_large_to_extract_from_goes_to_the_error_output() {
     let mut config = s3_destination(bucket, Some("p/!{partitionKeyFromQuery:dept}/"));
     config["ErrorOutputPrefix"] = json!(ERROR_OUTPUT_PREFIX);
     config["DynamicPartitioningConfiguration"] = json!({ "Enabled": true });
+    config["BufferingHints"] = partitioned_buffering();
     config["ProcessingConfiguration"] = json!({
         "Enabled": true,
         "Processors": [{
@@ -1565,6 +1634,9 @@ async fn a_record_too_large_to_extract_from_goes_to_the_error_output() {
     .into_bytes();
     let (status, put) = emulator.put_batch(stream, &[small, large.clone()]).await;
     assert_eq!(status, 200, "the put got {put:?}");
+    // A partitioned destination asks for the buffering interval dynamic partitioning
+    // requires, so the case drives that buffer's clock instead of waiting it out.
+    emulator.bring_partitioned_buffers_due();
 
     let keys = emulator
         .delivered_keys("a record too large to extract from", bucket, 2)

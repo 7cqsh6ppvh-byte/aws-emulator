@@ -340,6 +340,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_argument(message));
         }
 
+        // And the cross-member rules of the destination itself, for the same reason and at the
+        // same point: a combination of members Firehose has no way to deliver from — a buffer
+        // too small for the objects dynamic partitioning assembles out of it, or an object
+        // both converted and compressed — is an argument fault of THIS call, so nothing is
+        // registered under the name it asked for
+        // (`crate::state::destination_rules`).
+        if let Some(message) = crate::state::destination_rules::unbuildable_destination(&destination)
+        {
+            return Err(invalid_argument(message));
+        }
+
         // `DeliveryStreamType` defaults to `DirectPut`: "Provider applications access the
         // Firehose stream directly."
         let stream_type = input

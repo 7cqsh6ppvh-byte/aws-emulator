@@ -357,7 +357,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Firehose uses CurrentDeliveryStreamVersionId to avoid race conditions and
         // conflicting merges ... the service updates the configuration only if the existing
         // configuration has a version ID that matches."
+        //
+        // What that guard protects is the MERGE: an update stating a version the stream has
+        // moved past was written against a configuration that is no longer in force, so
+        // applying it would merge the caller's parameters into a configuration it never
+        // read. An update whose merge leaves the destination EXACTLY as it already is merges
+        // nothing and can conflict with nothing — a caller repeating a destination update it
+        // has already made (a retried call, a re-run script) is asking for the configuration
+        // that already holds — so it is answered this operation's empty output, with the
+        // stream's configuration and its version id untouched, and only an update that would
+        // really change the destination is refused.
         if !version_matches(&input.current_delivery_stream_version_id, stream.version_id) {
+            if merges_nothing(stream, &input.destination_id, &update) {
+                return Ok(UpdateDestinationOutput {});
+            }
             return Err(
                 UpdateDestinationErrorModeled::ConcurrentModificationException(
                     ConcurrentModificationException {
@@ -413,6 +426,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_argument(message));
         }
+        // And the same cross-member destination rules a created configuration answers, over
+        // the configuration the merge leaves IN FORCE: a buffer the update shrinks below what
+        // the destination's own partitioning needs, or a compression it adds to an object
+        // Firehose converts, is the same argument fault
+        // (`crate::state::destination_rules`).
+        if let Some(message) = crate::state::destination_rules::unbuildable_destination(&updated) {
+            return Err(invalid_argument(message));
+        }
         destination.config = updated;
         // The configuration the update leaves behind is normalised exactly as a created
         // one is: the parameters Firehose fills in itself are materialised against the
@@ -425,6 +446,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(UpdateDestinationOutput {})
     }
+}
+
+/// Whether `update` would leave the destination `destination_id` of `stream` exactly as it
+/// already is — the question the version guard above asks before it refuses.
+///
+/// `false` for an update that names no destination of this stream, and for one whose merge
+/// this operation refuses on its own: neither is an update that merges nothing, and each is
+/// a fault the walk after the guard words for itself.
+fn merges_nothing(
+    stream: &crate::state::DeliveryStream,
+    destination_id: &str,
+    update: &DestinationUpdateKind,
+) -> bool {
+    let Some(destination) = stream
+        .destinations
+        .iter()
+        .find(|destination| destination.destination_id == destination_id)
+    else {
+        return false;
+    };
+    let Ok(mut merged) = applied(&destination.config, update.clone()) else {
+        return false;
+    };
+    // The merge is compared against what is STORED, which a write normalises, so the
+    // candidate is normalised the same way first: a destination is unchanged when what
+    // would be written is what is already there.
+    merged.normalise_processors();
+    !changes_configuration(&destination.config, &merged)
+}
+
+/// Whether `merged` is a different configuration from `current`.
+///
+/// The generated shapes carry no equality of their own, so the two are compared by the
+/// structural rendering every one of them derives: it enumerates every member of both, so
+/// two configurations compare the same exactly when they hold the same members with the
+/// same values. The two renderings are compared and dropped inside this call — neither is
+/// returned, stored or reported anywhere — so a member a destination holds is no more
+/// readable than the store already makes it.
+fn changes_configuration(
+    current: &crate::state::DestinationConfigKind,
+    merged: &crate::state::DestinationConfigKind,
+) -> bool {
+    format!("{current:?}") != format!("{merged:?}")
 }
 
 /// Refuse an input combination the model cannot express, with this operation's own
@@ -754,6 +818,7 @@ fn version_matches(supplied: &str, current: u64) -> bool {
 ///
 /// Boxed per variant for the same reason the stored configurations are: these are large
 /// structures.
+#[derive(Clone)]
 enum DestinationUpdateKind {
     S3(Box<S3DestinationUpdate>),
     ExtendedS3(Box<ExtendedS3DestinationUpdate>),

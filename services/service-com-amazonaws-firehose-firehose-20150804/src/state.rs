@@ -25,6 +25,7 @@ pub mod cloudwatch_logs_pipeline;
 pub mod delivery;
 pub mod destination_change;
 pub mod destination_defaults;
+pub mod destination_rules;
 pub mod iceberg_catalog;
 pub mod kinesis_source;
 pub mod prefix_expression;

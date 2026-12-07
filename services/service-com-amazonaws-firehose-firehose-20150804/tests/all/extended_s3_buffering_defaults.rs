@@ -131,8 +131,9 @@ fn cases() -> Vec<Case> {
             ],
         },
         // A supplied size is the size, whatever Firehose would have applied: here the
-        // smallest size dynamic partitioning admits (AWS floors a partitioned
-        // destination's `SizeInMBs` at 64) under the shortest interval the member admits.
+        // smallest values dynamic partitioning admits (it floors a partitioned
+        // destination's `SizeInMBs` at 64 and its `IntervalInSeconds` at 60 seconds, above
+        // the modelled range of either member).
         Case {
             case: "dynamic partitioning enabled with buffering supplied at the smallest \
                    values it admits",
@@ -140,13 +141,13 @@ fn cases() -> Vec<Case> {
             config: json!({
                 "RoleARN": ROLE_ARN,
                 "BucketARN": BUCKET_ARN,
-                "BufferingHints": { "SizeInMBs": 64, "IntervalInSeconds": 0 },
+                "BufferingHints": { "SizeInMBs": 64, "IntervalInSeconds": 60 },
                 "DynamicPartitioningConfiguration": { "Enabled": true },
                 "ProcessingConfiguration": metadata_extraction(),
             }),
             expected: vec![
                 ("BufferingHints/SizeInMBs", json!(64)),
-                ("BufferingHints/IntervalInSeconds", json!(0)),
+                ("BufferingHints/IntervalInSeconds", json!(60)),
                 (
                     "DynamicPartitioningConfiguration/RetryOptions/DurationInSeconds",
                     json!(300),

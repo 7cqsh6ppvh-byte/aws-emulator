@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use crate::delivery_stream_lifecycle::ROLE_ARN;
-use crate::destination_delivery::Emulator;
+use crate::destination_delivery::{partitioned_buffering, Emulator};
 
 /// How long the error output is waited for before a case fails.
 const DELIVERY_DEADLINE: Duration = Duration::from_secs(10);
@@ -106,6 +106,9 @@ async fn an_error_output_prefix_the_service_can_evaluate_writes_the_error_output
             "case {case:?}: the put must be accepted, got {answered:?}"
         );
     }
+    // Every destination here partitions dynamically, so each asks for the buffering interval
+    // that requires; the case drives those buffers' clock rather than waiting the minute out.
+    emulator.bring_partitioned_buffers_due();
 
     for ((_, leg, case), row) in legs.iter().zip(&rows) {
         let expected = row.expanded.replace("{leg}", leg);
@@ -233,7 +236,7 @@ fn destination(bucket: &str, stream: &str, error_output_prefix: &str) -> serde_j
         "BucketARN": format!("arn:aws:s3:::{bucket}"),
         "Prefix": format!("{stream}/!{{partitionKeyFromLambda:dept}}/"),
         "ErrorOutputPrefix": error_output_prefix,
-        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+        "BufferingHints": partitioned_buffering(),
         "CompressionFormat": "UNCOMPRESSED",
         "DynamicPartitioningConfiguration": { "Enabled": true },
         "ProcessingConfiguration": {

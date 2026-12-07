@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::delivery_stream_lifecycle::ROLE_ARN;
-use crate::destination_delivery::Emulator;
+use crate::destination_delivery::{partitioned_buffering, Emulator};
 // The zip deployment package of the function the transformation case below names, packaged by
 // the sibling transformation suite's own helper rather than a second copy of it.
 use crate::lambda_transform_delivery::package;
@@ -187,7 +187,7 @@ async fn a_de_aggregating_destination_partitions_every_sub_record_of_one_put() {
                         "BucketARN": format!("arn:aws:s3:::{bucket}"),
                         "Prefix": format!("{leg}!{{partitionKeyFromQuery:tenant}}/"),
                         "ErrorOutputPrefix": format!("{leg}err/!{{firehose:error-output-type}}/"),
-                        "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+                        "BufferingHints": partitioned_buffering(),
                         "CompressionFormat": "UNCOMPRESSED",
                         "DynamicPartitioningConfiguration": { "Enabled": true },
                         "ProcessingConfiguration": {
@@ -214,6 +214,9 @@ async fn a_de_aggregating_destination_partitions_every_sub_record_of_one_put() {
             row.case
         );
     }
+    // Every destination here partitions dynamically, so each asks for the buffering interval
+    // that requires; the case drives those buffers' clock rather than waiting the minute out.
+    emulator.bring_partitioned_buffers_due();
 
     for ((_, leg), row) in legs.iter().zip(&rows) {
         let case = row.case;
@@ -476,7 +479,7 @@ async fn a_de_aggregating_destination_hands_each_sub_record_to_the_data_transfor
                     "BucketARN": format!("arn:aws:s3:::{bucket}"),
                     "Prefix": format!("{leg}!{{partitionKeyFromQuery:tenant}}/"),
                     "ErrorOutputPrefix": format!("{leg}err/!{{firehose:error-output-type}}/"),
-                    "BufferingHints": { "SizeInMBs": 1, "IntervalInSeconds": 0 },
+                    "BufferingHints": partitioned_buffering(),
                     "CompressionFormat": "UNCOMPRESSED",
                     "DynamicPartitioningConfiguration": { "Enabled": true },
                     "ProcessingConfiguration": {
@@ -514,6 +517,9 @@ async fn a_de_aggregating_destination_hands_each_sub_record_to_the_data_transfor
     );
 
     let case = "de-aggregation beside a transformation";
+    // The destination partitions dynamically, so it asks for the buffering interval that
+    // requires; the case drives that buffer's clock rather than waiting the minute out.
+    emulator.bring_partitioned_buffers_due();
     let deadline = Instant::now() + DELIVERY_DEADLINE;
     let keys = loop {
         let keys = emulator.keys_under(bucket, leg).await;
