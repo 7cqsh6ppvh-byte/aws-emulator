@@ -7,17 +7,21 @@
 //! activated (the team is `PENDING` with `PENDING_ACTIVATION` — the team DRAFT the
 //! operation's own documentation names) or one that is no longer active (`INACTIVE`),
 //! which is what a change the team was asked for and did not approve leaves behind.
-//! An `ACTIVE` team, and a team already inside a pending deletion window (`DELETING`),
-//! are refused with the modelled `ConflictException` (409), and so is a version the team
-//! is still moving to.
+//! An `ACTIVE` team, and a team whose deletion has been requested (`DELETING`), are
+//! refused with the modelled `ConflictException` (409), and so is a version the team is
+//! still moving to.
 //!
 //! Each refusal states what the caller can do INSTEAD, chosen from the state it is raised
 //! in ([`Remedy`]): it names another operation of this service only where that operation
 //! ACCEPTS the state the refusal reports — `StartActiveApprovalTeamDeletion` for an active
-//! team, `CancelSession` for a change the approvers are still answering — and otherwise
-//! states the transition this service already owes the resource, which is what ends that
-//! state. A refusal that sent the caller to a call refusing them as well would describe a
-//! version no operation of this service can move at all.
+//! team, `CancelSession` for a change or a deletion the approvers are still answering —
+//! and otherwise states the transition this service already owes the resource, which is
+//! what ends that state. A refusal that sent the caller to a call refusing them as well
+//! would describe a version no operation of this service can move at all. A handshake this
+//! service puts to a team's approvers runs in STAGES that the team's own status does not
+//! tell apart, so which stage a refusal was raised at is read off the session that decides
+//! the handshake and off the transitions the stored record owes, never off the status
+//! alone.
 //!
 //! Deleting the version a team was asked to approve leaves the team running on the
 //! version it already had; deleting the version it IS running on takes the team with it,
@@ -200,14 +204,19 @@ impl RefusedVersion {
 /// refusal is raised in.
 ///
 /// A clause names another operation of this service only where that operation ACCEPTS the
-/// state the refusal reports: `CancelSession` ends an update session only while it is
-/// still outstanding ([`crate::state::SessionStatus::is_outstanding`]), and
+/// state the refusal reports: `CancelSession` ends the session a change or a deletion was
+/// put to the team's approvers in only while that session is still outstanding
+/// ([`crate::state::SessionStatus::is_outstanding`]), and
 /// `StartActiveApprovalTeamDeletion` opens a deletion window only for a team that is
 /// `ACTIVE`. Where the named operation would refuse the caller too, the clause states the
 /// transition this service already owes the resource instead — the activation an approved
-/// change is waiting on, the removal a deletion window ends in — because that transition
-/// is what really ends the state, and a refusal pointing at a call that refuses as well
-/// would describe a version no operation of this service can move at all.
+/// change is waiting on, the removal an APPROVED deletion's window ends in — because that
+/// transition is what really ends the state, and a refusal pointing at a call that refuses
+/// as well would describe a version no operation of this service can move at all. A clause
+/// states a transition only where this store really owes one at some instant: both
+/// handshakes this service puts to a team's approvers are answered in two stages, and a
+/// stage that owes nothing earns the clause of the session that is still open rather than
+/// the clause of the stage after it.
 #[derive(Clone, Copy)]
 enum Remedy {
     /// The version the approvers are still ANSWERING: the session that decides it is
@@ -228,8 +237,17 @@ enum Remedy {
     /// The LIVE version of an `ACTIVE` team: the operation that opens the pending deletion
     /// window accepts exactly that status.
     StartTeamDeletion,
-    /// The LIVE version of a team already INSIDE that window: starting the deletion again
-    /// opens no second window, and the removal is owed at the window's end.
+    /// The LIVE version of a team whose requested deletion its approvers are still
+    /// ANSWERING: the pending window runs from their approval
+    /// ([`crate::state::PendingTeamDeletion::removal_due`]), so the team is inside no
+    /// window and no removal is owed at any instant, while the session that decides the
+    /// request is outstanding — so cancelling it is what ends the state, and leaves the
+    /// team `ACTIVE`.
+    AbandonDeletionBySession,
+    /// The LIVE version of a team whose deletion its approvers APPROVED, which is what puts
+    /// it INSIDE the pending window: starting the deletion again opens no second window,
+    /// the session that decided it is terminal so `CancelSession` refuses it, and the
+    /// removal is owed at the window's end.
     AwaitTeamRemoval,
 }
 
@@ -256,9 +274,14 @@ impl Remedy {
             Self::StartTeamDeletion => {
                 "an active team's deletion is started with StartActiveApprovalTeamDeletion"
             }
+            Self::AbandonDeletionBySession => {
+                "a deletion the team's approvers have not approved removes nothing, and is \
+                 abandoned by cancelling its approval session with CancelSession, which \
+                 leaves the team active"
+            }
             Self::AwaitTeamRemoval => {
-                "a team inside its pending deletion window is removed once that window \
-                 completes"
+                "a team inside the pending deletion window its approvers' approval started \
+                 is removed once that window completes"
             }
         }
     }
@@ -355,6 +378,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|update| state.session(&update.update_session_arn))
             .is_some_and(|session| session.status.is_outstanding());
 
+        // WHICH STAGE of the DELETION handshake a team whose removal has been requested is
+        // at, read the same way: the team's status is `DELETING` from the request onwards,
+        // so it does not tell the two stages apart, while the pending window runs from the
+        // team's APPROVAL ([`crate::state::PendingTeamDeletion::removal_due`]). So a
+        // deletion the approvers have not answered puts the team inside no window and owes
+        // a removal at no instant — it is ended by cancelling the session that decides it,
+        // which `CancelSession` accepts exactly while that session is outstanding. A
+        // deletion whose session ended without an approval is no deletion at all: the
+        // clock-owed walk above has already returned that team to `ACTIVE`, so the stage
+        // read here is one of the two a `DELETING` team can be in.
+        let answering_deletion = team
+            .unapproved_deletion()
+            .and_then(|deletion| state.session(&deletion.session_arn))
+            .is_some_and(|session| session.status.is_outstanding());
+
         // The refusal this operation answers a version it may not delete with: the
         // version's own status, the statuses THAT version would have been deleted in, and
         // what the caller can do about it instead.
@@ -435,19 +473,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The version the team is RUNNING on is this operation's to delete when it has
         // never been activated (the team draft) or is no longer active. An active team —
-        // and a team already inside the pending deletion window that
-        // `StartActiveApprovalTeamDeletion` opened — is not deleted here, and is refused
-        // with the statuses this same set names. Only the ACTIVE team is offered that
-        // operation: a team already inside the window is answered with the removal the
-        // window ends in, which is all that call would have reported to it anyway.
+        // and a team whose deletion `StartActiveApprovalTeamDeletion` put to its approvers
+        // — is not deleted here, and is refused with the statuses this same set names. Only
+        // the ACTIVE team is offered that operation; a `DELETING` team is answered at the
+        // stage its deletion handshake has reached: while its approvers are still answering
+        // the request, the session that decides it is what ends the state, and only once
+        // they have approved it is the team inside a window whose end a removal is owed at.
         if !RefusedVersion::Live.deletable().contains(&status) {
             return Err(conflict(
                 RefusedVersion::Live,
                 status.as_wire(),
-                if status == crate::state::TeamStatus::Deleting {
-                    Remedy::AwaitTeamRemoval
-                } else {
-                    Remedy::StartTeamDeletion
+                match status {
+                    crate::state::TeamStatus::Deleting if answering_deletion => {
+                        Remedy::AbandonDeletionBySession
+                    }
+                    crate::state::TeamStatus::Deleting => Remedy::AwaitTeamRemoval,
+                    _ => Remedy::StartTeamDeletion,
                 },
             ));
         }
