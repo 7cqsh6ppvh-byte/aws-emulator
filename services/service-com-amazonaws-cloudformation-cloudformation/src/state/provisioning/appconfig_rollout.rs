@@ -444,6 +444,50 @@ pub(super) fn removal() -> Removal {
     Removal::Gone
 }
 
+/// Bring the tags of the resource the stack already has to the set this deployment gives it.
+///
+/// A DEPLOYMENT is taggable: `StartDeployment$Tags` is the tag map that call takes, and it
+/// applies to the rollout that call starts and to no rollout that already exists — no other
+/// AppConfig call that acts on a deployment carries a tag at all — so the set it is to end up
+/// carrying is reconciled through that service's own `TagResource` and `UntagResource`
+/// ([`super::appconfig_tags`]), against the ARN AppConfig addresses the rollout by.
+///
+/// A hosted configuration VERSION is not taggable: AppConfig stores no tag map for one and its
+/// tagging calls resolve no ARN that names one, so nothing is asked about its tags.
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &std::collections::BTreeSet<String>,
+) -> Result<(), Refusal> {
+    if kind != Kind::Deployment {
+        return Ok(());
+    }
+    // The identity a deployment is recorded under IS the triple that service addresses one by,
+    // which is also the resource portion of its ARN, so a record carrying anything else names
+    // no rollout to reconcile.
+    let Ok((application_id, environment_id, number)) = addressed(resource) else {
+        return Ok(());
+    };
+    let resource_arn = ::emulator_server::emulator_arn(
+        APPCONFIG_SIGNING_NAME,
+        region,
+        &format!("application/{application_id}/environment/{environment_id}/deployment/{number}"),
+    );
+    super::appconfig_tags::reconcile(
+        ctx,
+        region,
+        &resource_arn,
+        declared,
+        propagated,
+        applied_before,
+    )
+    .await
+}
+
 /// Apply a CHANGED declaration to the resource the stack already has.
 ///
 /// `Ok(None)` for both types, which is a change no call can make: a hosted configuration version

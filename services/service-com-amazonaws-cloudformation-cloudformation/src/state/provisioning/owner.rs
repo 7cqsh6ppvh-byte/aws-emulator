@@ -1626,13 +1626,39 @@ impl Owner {
             Self::ApiGatewayRestApi(_) => Ok(()),
             // Neither of these types is taggable, so nothing is asked about their tags.
             Self::ApplicationAutoScaling(_) => Ok(()),
-            // The tags of an AppConfig resource that already exists are reconciled by no arm
-            // here yet ([`Provisioner::retag`]'s own default), so nothing is asked about them.
-            Self::AppConfigResource(_) => Ok(()),
-            // Neither a hosted configuration version nor a deployment that already exists has its
-            // tags reconciled by an arm here yet ([`Provisioner::retag`]'s own default), so
-            // nothing is asked about them.
-            Self::AppConfigRollout(_) => Ok(()),
+            // The tags of an AppConfig resource that already exists ARE reconciled: every `Tags`
+            // member that service takes is on a CREATE, and no call that CHANGES one of these
+            // resources carries a tag at all — so the set each is to end up carrying is
+            // reconciled through AppConfig's own `TagResource` and `UntagResource`, against the
+            // ARN that service addresses the resource by ([`appconfig_resources::retag`]).
+            Self::AppConfigResource(kind) => {
+                appconfig_resources::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
+            // A hosted configuration version is not taggable — AppConfig publishes no call that
+            // carries a tag to one — while a DEPLOYMENT is, and its tags are reconciled through
+            // that same pair, against the ARN of the rollout
+            // ([`appconfig_rollout::retag`]).
+            Self::AppConfigRollout(kind) => {
+                appconfig_rollout::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                )
+                .await
+            }
             // The tags of a GraphQL API that already exists ARE reconciled: `CreateGraphqlApi`'s
             // tag map applies to the API that call creates and to no API that already exists,
             // and `UpdateGraphqlApi` carries no tags at all — so the set the API is to end up

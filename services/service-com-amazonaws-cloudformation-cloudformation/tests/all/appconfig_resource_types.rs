@@ -102,7 +102,8 @@ fn stack_name_for(resource_type: &str) -> String {
 /// under the identifier that service MINTS
 /// (`state::provisioning::appconfig_resources`): each one's physical resource id is the `Id`
 /// that service minted — modelled `^[a-z0-9]{4,7}$` — rather than a name CloudFormation
-/// generated, which `appconfig_estate_provisioning.rs` is the suite for.
+/// generated, which `appconfig_estate_provisioning.rs` and
+/// `appconfig_extension_provisioning.rs` are the suites for.
 const PROVISIONED: &[&str] = &[
     "AWS::AppConfig::Application",
     "AWS::AppConfig::ConfigurationProfile",

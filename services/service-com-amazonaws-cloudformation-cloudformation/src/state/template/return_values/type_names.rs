@@ -2848,6 +2848,7 @@ pub const APPCONFIG_EXPERIMENT_DEFINITION: &str = "AWS::AppConfig::ExperimentDef
 pub const APPCONFIG_EXTENSION: &str = "AWS::AppConfig::Extension";
 pub const APPCONFIG_EXTENSION_ASSOCIATION: &str = "AWS::AppConfig::ExtensionAssociation";
 
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS AppConfig resources a
 /// ROLLOUT is declared with: the configuration content hosted for a profile, and the deployment
 /// of one version of it into an environment

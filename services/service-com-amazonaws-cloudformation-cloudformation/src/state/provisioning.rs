@@ -227,10 +227,18 @@ pub(in crate::state) mod athena_resources;
 /// each takes its identifier from, and the replacement rules the one that is fixed when the
 /// domain is made).
 pub(in crate::state) mod appsync_domain_names;
-/// The four `AWS::AppConfig::*` types a stack declares — the application, its environment,
-/// the configuration profile that reads a configuration and the deployment strategy that
-/// rolls one out: created in AWS AppConfig itself ([`appconfig_resources`]).
+/// The seven `AWS::AppConfig::*` types a stack declares — the application, its environment,
+/// the configuration profile that reads a configuration, the deployment strategy that
+/// rolls one out, the experiment declared over them, the extension that acts at AppConfig's
+/// action points and the association that binds one to a resource: created in AWS AppConfig
+/// itself ([`appconfig_resources`]).
 mod appconfig_resources;
+/// The tag set an `AWS::AppConfig::*` resource that already exists is to end up carrying,
+/// reconciled onto the live resource through that service's own `TagResource`/`UntagResource`
+/// — AppConfig's own surface for the reconciliation [`rest_tag_reconciliation`] makes, asked
+/// for every taggable AppConfig type, since no AppConfig call that CHANGES one of them carries
+/// a tag ([`appconfig_tags`]).
+mod appconfig_tags;
 /// The two `AWS::AppConfig::*` types a ROLLOUT is declared with — the configuration content
 /// hosted for a profile, and the deployment of one version of it into an environment: created in
 /// AWS AppConfig itself ([`appconfig_rollout`]).
@@ -245,9 +253,15 @@ mod appsync_event_and_merged_apis;
 mod appsync_resources;
 /// The tag set an `AWS::AppSync::*` resource that already exists is to end up carrying,
 /// reconciled onto the live resource through that service's own `TagResource`/`UntagResource`
-/// — the ONE reading of that reconciliation for every taggable type of those two modules, since
-/// no AppSync call that CHANGES one of them carries a tag ([`appsync_tags`]).
+/// — AppSync's own surface for the reconciliation [`rest_tag_reconciliation`] makes, asked for
+/// every taggable type of those two modules, since no AppSync call that CHANGES one of them
+/// carries a tag ([`appsync_tags`]).
 mod appsync_tags;
+/// Reconciling the tag set CloudFormation is the source of onto a resource that ALREADY EXISTS,
+/// through the `TagResource`/`UntagResource`/`ListTagsForResource` trio a REST-JSON service
+/// publishes for it — the ONE reading of that reconciliation, which each service's own module
+/// states its surface for ([`rest_tag_reconciliation`]).
+mod rest_tag_reconciliation;
 /// The documents an `AWS::AppSync::*` declaration holds in Amazon S3 rather than in the
 /// template — a resolver's or a function's code, a schema's definition, a mapping template, a
 /// channel namespace's handlers — read from the object the declaration addresses and submitted

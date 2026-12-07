@@ -65,8 +65,15 @@
 //! A declared property none of those calls carries is REFUSED rather than dropped
 //! ([`refuse_unapplied_properties`]): a resource reported created with less than its
 //! declaration asked for is the shallow success these arms exist to avoid.
+//!
+//! ## The tags of a resource that already exists
+//!
+//! Every `Tags` member AppConfig takes is on a CREATE, so the tag set a LATER deployment
+//! states is reconciled onto the live resource through that service's own tagging surface
+//! ([`super::appconfig_tags`]), against the ARN each type is addressed by ([`tag_arn`]) — the
+//! same reconciliation every other re-tagging arm of this crate makes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
@@ -327,7 +334,7 @@ pub(super) async fn create(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    match kind {
+    let mut created = match kind {
         Kind::Application => create_application(ctx, region, resource, propagated).await,
         Kind::Environment => create_environment(ctx, region, resource, propagated).await,
         Kind::ConfigurationProfile => {
@@ -343,6 +350,44 @@ pub(super) async fn create(
         Kind::ExtensionAssociation => {
             create_extension_association(ctx, region, resource, propagated).await
         }
+    }?;
+    arn_of_created(kind, region, resource, &mut created);
+    Ok(created)
+}
+
+/// Report the ARN AppConfig minted for the resource a create just made, under every name the
+/// type publishes its ARN by ([`crate::state::template::arn_attributes`]).
+///
+/// Only two of these creates ANSWER an ARN, and for the resource those answer for it is already
+/// recorded ([`reported_arn`]) — that value wins here, being the one the owning service
+/// reported. The other five publish no call that answers one at all, while the resource still
+/// HAS an ARN in that service's own world: its tagging operations resolve a resource by the
+/// `/`-separated portion built from the ids that service assigned, and refuse one they hold
+/// nothing under. So the ARN reported for those is that same portion ([`appconfig_arn`]), built
+/// from the id the create just answered — which is what makes `Fn::GetAtt Arn` over one of
+/// these resources, and an `Fn::Sub` another declaration builds around it, carry an ARN
+/// AppConfig resolves, rather than the stand-in the naming rules computed from the resource's
+/// NAME, which addresses nothing that service holds.
+fn arn_of_created(kind: Kind, region: &str, resource: &StoredResource, created: &mut Created) {
+    if created.attributes.contains_key("Arn") {
+        return;
+    }
+    let id = created
+        .physical_resource_id
+        .clone()
+        .unwrap_or_else(|| resource.physical_resource_id.clone());
+    let Some(arn) = appconfig_arn(
+        kind,
+        region,
+        &id,
+        &resource.properties,
+        created.attributes.get(VERSION_NUMBER),
+    ) else {
+        return;
+    };
+    for (attribute, value) in crate::state::template::arn_attributes(&resource.resource_type, &arn)
+    {
+        created.attributes.insert(attribute, value);
     }
 }
 
@@ -733,7 +778,9 @@ const LATEST_VERSION_HEADER: &str = "Latest-Version-Number";
 /// environment is answered in the only state AppConfig reports
 /// one ready for deployment in. None of these creates reports a non-terminal state for the
 /// resource to settle out of: a definition nothing has run yet is answered `IDLE`, which is
-/// the state `StartExperimentRun` acts on rather than one it waits out.
+/// the state `StartExperimentRun` acts on rather than one it waits out, and an extension and an
+/// association each exist from the moment their create answers — the extension can be
+/// associated, and an action of an associated extension runs on the next call it is bound to.
 pub(super) fn ready() -> Readiness {
     Readiness::Ready
 }
@@ -895,6 +942,106 @@ pub(super) async fn actual_configuration(
     }
     Ok(Some(Value::Object(held)))
 }
+
+/// Bring the tags of the resource the stack already has to the set this deployment gives it.
+///
+/// Every `Tags` member AppConfig takes is on a CREATE, and none of the update calls above
+/// carries a tag at all, so the set a resource is to end up carrying is reconciled through that
+/// service's own `TagResource` and `UntagResource` ([`super::appconfig_tags`]) — which is also
+/// what tags a resource this deployment ADOPTED, nothing having created it under this stack.
+/// The call is idempotent: a resource whose tags already agree has nothing asked about it.
+///
+/// A resource whose tags that service's tagging calls address by no ARN has none reconciled
+/// ([`tag_arn`]).
+pub(super) async fn retag(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+    applied_before: &BTreeSet<String>,
+) -> Result<(), Refusal> {
+    let Some(resource_arn) = tag_arn(kind, region, resource) else {
+        return Ok(());
+    };
+    super::appconfig_tags::reconcile(
+        ctx,
+        region,
+        &resource_arn,
+        declared,
+        propagated,
+        applied_before,
+    )
+    .await
+}
+
+/// The ARN AppConfig's own tagging calls address the resource by, for the resource a stack
+/// RECORD describes ([`appconfig_arn`]).
+fn tag_arn(kind: Kind, region: &str, resource: &StoredResource) -> Option<String> {
+    appconfig_arn(
+        kind,
+        region,
+        &resource.physical_resource_id,
+        &resource.properties,
+        resource.attributes.get(VERSION_NUMBER),
+    )
+}
+
+/// The ARN AppConfig minted for the resource: that service's own ARN for it, built from the
+/// identifiers it assigned.
+///
+/// An AppConfig ARN's resource portion is the `/`-separated type and id pairs rooted at the
+/// owning application (`application/<id>`, `application/<id>/environment/<id>`,
+/// `application/<id>/configurationprofile/<id>`) or, for a resource that has no owning
+/// application, at the resource type itself (`deploymentstrategy/<id>`,
+/// `extension/<id>/<version>`, `extensionassociation/<id>`) — the ARNs `CreateExtension` and
+/// `CreateExtensionAssociation` answer with being of exactly that form. `properties` is the
+/// resource's own declaration, which names the application a child belongs to, and `version`
+/// the version number an extension's create answered.
+///
+/// It is what the resource's ARN attributes report once the create has answered
+/// ([`arn_of_created`]) and what its tags are reconciled against ([`retag`]).
+///
+/// `None` for an EXPERIMENT DEFINITION: the ARNs AppConfig's tagging operations resolve name
+/// the resources above and a definition is not one of them, so the tags of one are the ones its
+/// own create wrote. `None` too for an extension whose create reported no version number, there
+/// being no version for its ARN to name.
+fn appconfig_arn(
+    kind: Kind,
+    region: &str,
+    id: &str,
+    properties: &Value,
+    version: Option<&String>,
+) -> Option<String> {
+    if id.is_empty() {
+        return None;
+    }
+    let portion = match kind {
+        Kind::Application => format!("application/{id}"),
+        Kind::Environment => format!(
+            "application/{}/environment/{id}",
+            stated(properties, APPLICATION_ID)?
+        ),
+        Kind::ConfigurationProfile => format!(
+            "application/{}/configurationprofile/{id}",
+            stated(properties, APPLICATION_ID)?
+        ),
+        Kind::DeploymentStrategy => format!("deploymentstrategy/{id}"),
+        Kind::Extension => format!("extension/{id}/{}", version?),
+        Kind::ExtensionAssociation => format!("extensionassociation/{id}"),
+        Kind::ExperimentDefinition => return None,
+    };
+    Some(::emulator_server::emulator_arn(
+        APPCONFIG_ARN_NAMESPACE,
+        region,
+        &portion,
+    ))
+}
+
+/// The ARN namespace AWS AppConfig mints its resources under, which is that model's own
+/// `awsService.arnNamespace` and its signing name alike.
+const APPCONFIG_ARN_NAMESPACE: &str = APPCONFIG_SIGNING_NAME;
 
 /// The collection every application of the account lives in, which `CreateApplication` is
 /// bound to.
@@ -1359,14 +1506,19 @@ fn required(
     properties: &Value,
     property: &str,
 ) -> Result<String, Refusal> {
-    match properties
+    stated(properties, property).ok_or_else(|| missing(resource, property))
+}
+
+/// One property the declaration STATES, as the text the member it travels in carries; `None`
+/// for a property the declaration leaves out, which is left off the request rather than sent
+/// empty — so AppConfig's own validation judges the request it would judge for a client's own
+/// call.
+fn stated(properties: &Value, property: &str) -> Option<String> {
+    properties
         .get(property)
         .filter(|value| !value.is_null())
         .map(attribute_text)
-    {
-        Some(value) if !value.is_empty() => Ok(value),
-        _ => Err(missing(resource, property)),
-    }
+        .filter(|value| !value.is_empty())
 }
 
 /// The refusal for a declaration that states none of a property its type requires.
@@ -1965,6 +2117,92 @@ mod tests {
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected cleared_member {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// RULE: the ARN a tag call addresses one of these resources by is AppConfig's own for it —
+    /// the resource portion that service's ARNs name, built out of the identifiers it assigned,
+    /// rooted at the owning application for a child and at the type itself for a resource that
+    /// has none.
+    #[test]
+    fn a_resource_is_tagged_by_the_arn_appconfig_mints_for_it() {
+        const REGION: &str = "us-west-2";
+        // `(case, kind, properties, the version its create reported, the ARN's resource
+        // portion)`, where an empty version is a create that reported none and an empty portion
+        // a resource that tagging surface addresses by no ARN.
+        let cases: &[(&str, Kind, Value, &str, &str)] = &[
+            (
+                "an application",
+                Kind::Application,
+                serde_json::json!({}),
+                "",
+                "application/a-name",
+            ),
+            (
+                "an environment, under its application",
+                Kind::Environment,
+                serde_json::json!({ "ApplicationId": "abc1234" }),
+                "",
+                "application/abc1234/environment/a-name",
+            ),
+            (
+                "a configuration profile, under its application",
+                Kind::ConfigurationProfile,
+                serde_json::json!({ "ApplicationId": "abc1234" }),
+                "",
+                "application/abc1234/configurationprofile/a-name",
+            ),
+            (
+                "a deployment strategy, which has no application",
+                Kind::DeploymentStrategy,
+                serde_json::json!({}),
+                "",
+                "deploymentstrategy/a-name",
+            ),
+            (
+                "an extension, whose ARN names the version its create stored",
+                Kind::Extension,
+                serde_json::json!({}),
+                "3",
+                "extension/a-name/3",
+            ),
+            (
+                "an extension whose create reported no version",
+                Kind::Extension,
+                serde_json::json!({}),
+                "",
+                "",
+            ),
+            (
+                "an extension association",
+                Kind::ExtensionAssociation,
+                serde_json::json!({}),
+                "",
+                "extensionassociation/a-name",
+            ),
+            (
+                "an experiment definition, which that surface addresses by no ARN",
+                Kind::ExperimentDefinition,
+                serde_json::json!({ "ApplicationIdentifier": "abc1234" }),
+                "",
+                "",
+            ),
+        ];
+        for (case, kind, properties, version, portion) in cases {
+            let mut resource = declared(APPCONFIG_APPLICATION, properties.clone());
+            if !version.is_empty() {
+                resource
+                    .attributes
+                    .insert(VERSION_NUMBER.to_string(), (*version).to_string());
+            }
+            let actual = tag_arn(*kind, REGION, &resource);
+            let expected = (!portion.is_empty()).then(|| {
+                ::emulator_server::emulator_arn(APPCONFIG_ARN_NAMESPACE, REGION, portion)
+            });
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the ARN {expected:?}, got {actual:?}"
             );
         }
     }
