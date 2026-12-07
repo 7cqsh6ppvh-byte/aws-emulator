@@ -68,12 +68,17 @@
 //! validation runs.
 //!
 //! A service-owned member of a stored attachment still FOLLOWS the caller-supplied content
-//! an amendment wrote, through the one merge every write of the attachment list goes
+//! the amendments wrote, through the one merge every write of the attachment list goes
 //! through ([`crate::state::merged_file_details`]): `FileName` and `FileType` follow the
-//! `FileURI`, and `CreatedBy`/`CreatedAt` belong to the FILE, so an entry an amendment
-//! points at a file the application does not already carry records the calling principal
+//! `FileURI`, and `CreatedBy`/`CreatedAt` belong to the FILE, so an entry the amendments
+//! point at a file the application does not already carry records the calling principal
 //! and this call's instant, while an entry naming a `FileURI` the application already
 //! carries keeps the principal and instant the call that attached it recorded.
+//!
+//! One request is ONE write of that list, so the merge runs once for the whole request and
+//! judges what the application "already carries" against the list as it stood when the
+//! request ARRIVED, not against the intermediate list the amendments before a given one
+//! produced: however many amendments spell a write, the list it stores is the same one.
 //!
 //! The members the model leaves unconstrained carry this service's own bounds, so no
 //! request and no sequence of requests can grow one record without limit: at least
@@ -595,17 +600,17 @@ fn amendments_length_clause(count: usize) -> Option<String> {
 /// The caller applies amendments to a COPY of the stored application, so a refusal here
 /// leaves the store untouched however many amendments were applied before it.
 ///
-/// `created_by` and `now_millis` are the calling principal and this call's instant, which
-/// an amendment that attaches a file the application does not already carry records on that
-/// entry — the upload facts of an attachment belong to the FILE, so they are written by the
-/// one merge every write of the list goes through
-/// ([`crate::state::merged_file_details`]).
+/// An amendment writes only what a CALLER supplies. The members a stored attachment
+/// derives from that content — `FileName`/`FileType`, and the `CreatedBy`/`CreatedAt` that
+/// record who uploaded a file and when — are written by the one merge every write of the
+/// list goes through ([`crate::state::merged_file_details`]), which the caller runs once
+/// for the whole request against the list as it stood when the request arrived, so the
+/// upload facts of a file follow the FILE rather than what an earlier amendment of the same
+/// request left on the intermediate list.
 fn apply_amendment(
     application: &mut crate::state::BenefitApplication,
     position: usize,
     amendment: &Amendment,
-    created_by: &str,
-    now_millis: i64,
 ) -> Result<(), AmendmentRefusal> {
     let unamendable = || {
         AmendmentRefusal::new(
@@ -718,7 +723,7 @@ fn apply_amendment(
             let count = application.file_details.len();
             let file = application
                 .file_details
-                .get(index)
+                .get_mut(index)
                 .ok_or_else(|| refused_path(element_count_requirement(FIELD_FILE_DETAILS, count)))?;
             let mut supplied = file_input(file);
             match member {
@@ -743,34 +748,17 @@ fn apply_amendment(
             ) {
                 return Err(refused_value(clause));
             }
-            // The stored list follows the caller-supplied content of its entries through
-            // the ONE merge every write of the list goes through
-            // ([`crate::state::merged_file_details`]): `FileName` and `FileType` follow the
-            // URI, exactly as they do for an attachment the create or the update stored
-            // ([`crate::state::file_detail`]), and `CreatedBy`/`CreatedAt` record WHO
-            // uploaded a file and WHEN, so they belong to the FILE — an entry naming a
-            // `FileURI` the application already carries keeps the principal and instant the
-            // call that attached it recorded, and an entry pointed at a file the
-            // application does not already carry records this caller and this instant.
-            let supplied = application
-                .file_details
-                .iter()
-                .enumerate()
-                .map(|(element, stored)| {
-                    if element == index {
-                        supplied.clone()
-                    } else {
-                        file_input(stored)
-                    }
-                })
-                .collect::<Vec<_>>();
-            let merged = crate::state::merged_file_details(
-                &application.file_details,
-                &supplied,
-                created_by,
-                now_millis,
-            );
-            application.file_details = merged;
+            // An amendment writes the CALLER-SUPPLIED content of the entry and nothing
+            // else: the members the stored list derives from it — `FileName` and
+            // `FileType` from the URI, and the `CreatedBy`/`CreatedAt` that record who
+            // uploaded a file and when — are written by the ONE merge every write of the
+            // list goes through ([`crate::state::merged_file_details`]), which the caller
+            // runs ONCE for the whole request, against the list as it stood when the
+            // request arrived. Merging here instead would judge what the application
+            // "already carries" against the intermediate list the amendments before this
+            // one produced.
+            file.file_uri = supplied.file_uri;
+            file.business_use_case = supplied.business_use_case;
         }
         _ => return Err(unamendable()),
     }
@@ -1005,11 +993,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // applied changes nothing at all.
         let mut amended = application.clone();
         for (position, amendment) in input.amendments.iter().enumerate() {
-            if let Err(refusal) = apply_amendment(&mut amended, position, amendment, &principal, now)
-            {
+            if let Err(refusal) = apply_amendment(&mut amended, position, amendment) {
                 return Err(refused(&refusal.member, &refusal.clause));
             }
         }
+
+        // The attachment list this request writes goes through the ONE merge every write of
+        // the list goes through ([`crate::state::merged_file_details`]), ONCE, against the
+        // list as it stood when the request ARRIVED: `FileName` and `FileType` follow the
+        // URI, exactly as they do for an attachment the create or the update stored
+        // ([`crate::state::file_detail`]), and `CreatedBy`/`CreatedAt` record WHO uploaded a
+        // file and WHEN, so they belong to the FILE — an entry naming a `FileURI` the
+        // application already carries keeps the principal and instant the call that attached
+        // it recorded, and an entry pointed at a file the application does not already carry
+        // records this caller and this instant. One request is one write of the list, so how
+        // many amendments it took to spell that write cannot change what it stores: an
+        // intermediate list no caller ever observes is not a state a file was uploaded
+        // against.
+        amended.file_details = crate::state::merged_file_details(
+            &application.file_details,
+            &amended.file_details.iter().map(file_input).collect::<Vec<_>>(),
+            &principal,
+            now,
+        );
 
         // An amendment can nest the details document deeper, so the bound the create and
         // the update enforce on a supplied document is enforced on the amended one too, and
@@ -1051,7 +1057,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // canonical document of the modelled shape
         // ([`crate::state::same_value`]), a stored attachment through its
         // caller-supplied content ([`crate::state::same_file_details`]), which is all an
-        // amendment can change because the rest of the record follows it.
+        // amendment can change because the rest of the record follows it. That comparison
+        // is complete for the attachment list because the merge above is a function of the
+        // list as it arrived and the caller-supplied content this request produced: a
+        // merged list whose content equals the stored one IS the stored one, derived
+        // members and upload facts included, so no write of this list can slip past the
+        // revision — the record's optimistic-concurrency token — unmoved.
         if amended.name != application.name
             || amended.description != application.description
             || amended.benefit_application_details != application.benefit_application_details

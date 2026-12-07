@@ -23,17 +23,20 @@
 //! length bound of the member the path names plus one past it — including this service's
 //! own bound where the model constrains the member not at all.
 //!
-//! The last two tests cover what a stored attachment's SERVICE-OWNED members do once an
+//! The last three tests cover what a stored attachment's SERVICE-OWNED members do once an
 //! amendment wrote the caller-supplied content they follow: `FileName` and `FileType`
 //! follow the `FileURI`, while `CreatedBy` and `CreatedAt` report "the identifier of the
 //! user who uploaded the file" and "the timestamp when the file was uploaded"
 //! (`smithy_query(query="shape",shape="FileDetail")`) and so belong to the FILE rather than
 //! to the request that last wrote the list or to the position the file holds in it — the
 //! rule `tests/all/file_upload_facts.rs` drives on the create and the update paths, driven
-//! here on the amendment. No assertion on an instant depends on how fast the host runs: an
-//! instant a call recorded is pinned to a window bounded below by an instant already stored
-//! and above by the record's own `UpdatedAt`, and a carried instant is compared for
-//! equality with the one the read before the amendment reported.
+//! here on the amendment, for a request carrying one amendment and for a request carrying
+//! several (where the list the merge judges "already carried" against is the list as the
+//! REQUEST found it, not an intermediate one the amendments produced). No assertion on an
+//! instant depends on how fast the host runs: an instant a call recorded is pinned to a
+//! window bounded below by an instant already stored and above by the record's own
+//! `UpdatedAt`, and a carried instant is compared for equality with the one the read before
+//! the amendment reported.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{
@@ -1076,6 +1079,282 @@ async fn an_amendment_records_the_upload_facts_of_the_file_it_attached() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// What one position of the list must report after a request carrying SEVERAL amendments:
+/// its `FileURI`, the `BusinessUseCase` beside it, and the attachment whose recorded upload
+/// facts it carries — `Some(uri)` for a file the application already carried under that URI
+/// WHEN THE REQUEST ARRIVED, whose principal and instant stay exactly as they were, and
+/// `None` for a file it did not carry then, which this request uploaded.
+type AmendedFile = (&'static str, &'static str, Option<&'static str>);
+
+/// One row of the table below: the case, the files the create attaches, the
+/// `(FieldPath, NewValue)` pairs ONE request carries, what every position of the list must
+/// then report, and whether that request changed the stored record at all.
+type MultiRow = (
+    &'static str,
+    Vec<SuppliedFile>,
+    Vec<(&'static str, &'static str)>,
+    Vec<AmendedFile>,
+    bool,
+);
+
+/// One request is ONE write of the attachment list, however many amendments spell it: a
+/// file the application carried when the request arrived and still carries after it keeps
+/// the principal and instant recorded for it, and only a file the application did not carry
+/// then reports the amending caller and this call's instant. The intermediate lists the
+/// amendments between the first and the last produce are nothing a file was uploaded
+/// against, so a URI moved off an entry and back, or moved between entries, is not a new
+/// upload.
+///
+/// And because the revision is the record's optimistic-concurrency token, it moves exactly
+/// when that write changed the record: a request whose net write stores nothing leaves the
+/// whole record — upload facts included — exactly as the read before it reported.
+///
+/// The rows differ along what the rule generalises over: how many amendments one request
+/// carries, how many of them touch the list, which entry each names, which member of it,
+/// whether the net write changes the list at all, and how many attachments the application
+/// holds.
+#[tokio::test]
+async fn one_request_is_one_write_of_the_attachment_list() {
+    let harness = Harness::new();
+    let creator = principal_of(&harness, ACCESS_KEY_ID, "tok-amend-multi-creator").await;
+    let amender = principal_of(&harness, AMENDER_KEY, "tok-amend-multi-amender").await;
+    assert_ne!(
+        creator, amender,
+        "the two callers must report different principals, or the rule is untestable"
+    );
+
+    let rows: Vec<MultiRow> = vec![
+        (
+            "one attachment's URI moved off the file it carries and back again",
+            vec![PLAN],
+            vec![
+                ("FileDetails.0.FileURI", FRESH.0),
+                ("FileDetails.0.FileURI", PLAN.0),
+            ],
+            vec![(PLAN.0, PLAN.1, Some(PLAN.0))],
+            false,
+        ),
+        (
+            "one attachment's use case rewritten and restored",
+            vec![PLAN, EXTRA],
+            vec![
+                ("FileDetails.1.BusinessUseCase", "a corrected use case"),
+                ("FileDetails.1.BusinessUseCase", EXTRA.1),
+            ],
+            vec![
+                (PLAN.0, PLAN.1, Some(PLAN.0)),
+                (EXTRA.0, EXTRA.1, Some(EXTRA.0)),
+            ],
+            false,
+        ),
+        (
+            "two attachments' URIs swapped",
+            vec![PLAN, EXTRA],
+            vec![
+                ("FileDetails.0.FileURI", EXTRA.0),
+                ("FileDetails.1.FileURI", PLAN.0),
+            ],
+            // Both files stay attached, so both keep their own upload facts; the use case
+            // belongs to the ENTRY the amendment wrote, so it stays where it was.
+            vec![
+                (EXTRA.0, PLAN.1, Some(EXTRA.0)),
+                (PLAN.0, EXTRA.1, Some(PLAN.0)),
+            ],
+            true,
+        ),
+        (
+            "one attachment pointed through a second file at a third",
+            vec![PLAN, EXTRA],
+            vec![
+                ("FileDetails.1.FileURI", NOTES.0),
+                ("FileDetails.1.FileURI", FRESH.0),
+            ],
+            vec![(PLAN.0, PLAN.1, Some(PLAN.0)), (FRESH.0, EXTRA.1, None)],
+            true,
+        ),
+        (
+            "two attachments rotated onto each other's files through a third",
+            vec![PLAN, NOTES],
+            vec![
+                ("FileDetails.0.FileURI", FRESH.0),
+                ("FileDetails.1.FileURI", PLAN.0),
+                ("FileDetails.0.FileURI", NOTES.0),
+            ],
+            vec![
+                (NOTES.0, PLAN.1, Some(NOTES.0)),
+                (PLAN.0, NOTES.1, Some(PLAN.0)),
+            ],
+            true,
+        ),
+        (
+            "one attachment replaced while the other is re-described",
+            vec![PLAN, EXTRA],
+            vec![
+                ("FileDetails.0.FileURI", FRESH.0),
+                ("FileDetails.1.BusinessUseCase", "a corrected use case"),
+            ],
+            vec![
+                (FRESH.0, PLAN.1, None),
+                (EXTRA.0, "a corrected use case", Some(EXTRA.0)),
+            ],
+            true,
+        ),
+        (
+            "an amendment outside the list beside one inside it",
+            vec![PLAN],
+            vec![
+                ("Name", "amended-by-two-amendments"),
+                ("FileDetails.0.BusinessUseCase", "a corrected use case"),
+            ],
+            vec![(PLAN.0, "a corrected use case", Some(PLAN.0))],
+            true,
+        ),
+        (
+            "three amendments none of which touches the list",
+            vec![PLAN, EXTRA],
+            vec![
+                ("Name", "amended-elsewhere"),
+                ("Description", "amended elsewhere too"),
+                ("BenefitApplicationDetails.note", "amended elsewhere again"),
+            ],
+            vec![
+                (PLAN.0, PLAN.1, Some(PLAN.0)),
+                (EXTRA.0, EXTRA.1, Some(EXTRA.0)),
+            ],
+            true,
+        ),
+    ];
+
+    for (row, (case, seeded, amendments, expected, changed)) in rows.iter().enumerate() {
+        let id = seed_files(
+            &harness,
+            case,
+            ACCESS_KEY_ID,
+            &format!("tok-amend-multi-seed-{row}"),
+            seeded,
+        )
+        .await;
+        let before = harness.get(case, &id).await;
+        let attached = stored_files(case, &before);
+        let revision = text(case, &before, "Revision");
+        // The instant the application came into existence, which no later write moves, so
+        // it is the earliest instant any upload of this record can carry.
+        let seeded_at = instant(case, &before, "CreatedAt");
+
+        ok_as(
+            &harness,
+            case,
+            AMENDER_KEY,
+            "AmendBenefitApplication",
+            &amend_body(
+                &id,
+                &revision,
+                &format!("tok-amend-multi-{row}"),
+                Value::Array(
+                    amendments
+                        .iter()
+                        .map(|(field_path, new_value)| amendment(field_path, new_value))
+                        .collect(),
+                ),
+            ),
+        )
+        .await;
+
+        let after = harness.get(case, &id).await;
+        let after_updated = instant(case, &after, "UpdatedAt");
+        let stored = stored_files(case, &after);
+        assert_eq!(
+            stored.len(),
+            expected.len(),
+            "case {case:?}: expected {} attachments after the request, got {stored:?}",
+            expected.len()
+        );
+
+        for (index, (uri, use_case, carried)) in expected.iter().enumerate() {
+            let file = &stored[index];
+            assert_eq!(
+                file["FileURI"],
+                json!(uri),
+                "case {case:?}: expected {uri:?} at position {index}, got {file:?}"
+            );
+            assert_eq!(
+                file["BusinessUseCase"],
+                json!(use_case),
+                "case {case:?}: expected the use case {use_case:?} at position {index}, \
+                 got {file:?}"
+            );
+            assert_eq!(
+                file["FileName"],
+                json!(last_segment(uri)),
+                "case {case:?}: expected the file name {:?} at position {index}, got {file:?}",
+                last_segment(uri)
+            );
+
+            let created_by = text(case, file, "CreatedBy");
+            let created_at = instant(case, file, "CreatedAt");
+            match carried {
+                Some(source) => {
+                    // The application carried this file when the request arrived, so its
+                    // upload facts are the ones the create recorded, whatever the
+                    // amendments did to the list on the way there.
+                    let was = attached
+                        .iter()
+                        .find(|stored| stored["FileURI"] == json!(source))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case:?}: {source:?} must have been attached, got \
+                                 {attached:?}"
+                            )
+                        });
+                    let uploaded_at = instant(case, was, "CreatedAt");
+                    assert_eq!(
+                        created_by, creator,
+                        "case {case:?}: position {index} must keep the uploading principal \
+                         {creator:?}, got {created_by:?} in {file:?}"
+                    );
+                    assert_eq!(
+                        created_at, uploaded_at,
+                        "case {case:?}: position {index} must keep the upload instant \
+                         {uploaded_at}, got {created_at} in {file:?}"
+                    );
+                }
+                None => {
+                    // The application did not carry this file, so this request uploaded
+                    // it: the amending principal, at an instant inside the window the
+                    // record's own `UpdatedAt` marks out.
+                    assert_eq!(
+                        created_by, amender,
+                        "case {case:?}: position {index} must record the uploading principal \
+                         {amender:?}, got {created_by:?} in {file:?}"
+                    );
+                    assert!(
+                        (seeded_at..=after_updated).contains(&created_at),
+                        "case {case:?}: position {index} must record an upload instant this \
+                         request made, between {seeded_at} and {after_updated}, got \
+                         {created_at} in {file:?}"
+                    );
+                }
+            }
+        }
+
+        if *changed {
+            assert_ne!(
+                text(case, &after, "Revision"),
+                revision,
+                "case {case:?}: the request changed the record, so the revision must move \
+                 off {revision:?}, got {after:?}"
+            );
+        } else {
+            assert_eq!(
+                after, before,
+                "case {case:?}: the request stored no change, so the whole record — the \
+                 revision and the upload facts included — must be the one the read before \
+                 it reported {before:?}, got {after:?}"
+            );
         }
     }
 }
