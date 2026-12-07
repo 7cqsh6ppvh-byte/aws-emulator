@@ -34,20 +34,20 @@ const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
 /// The app and backend environment a resource is created in. `AppId` is
 /// `@length(min: 1, max: 20)` with pattern `^d[a-z0-9]+$`
 /// (`smithy_query(query="shape",shape="AppId")`).
-const APP_ID: &str = "d1234abcd";
-const ENVIRONMENT: &str = "staging";
+pub(crate) const APP_ID: &str = "d1234abcd";
+pub(crate) const ENVIRONMENT: &str = "staging";
 
 /// The fixed phrase the wrong-scope refusal's message contains. Only the phrase is
 /// pinned: it names no ids, and with no error type on the wire it is what a client
 /// matches on. It is also what `crate::state::WRONG_SCOPE_MESSAGE` holds.
-const WRONG_SCOPE_PHRASE: &str = "does not belong to that app or environment";
+pub(crate) const WRONG_SCOPE_PHRASE: &str = "does not belong to that app or environment";
 
 /// The message a read answers for an id that names no resource at all — the other half of
 /// the rule, and what `crate::state::ITEM_NOT_FOUND_MESSAGE` holds.
-const READ_NOT_FOUND_MESSAGE: &str = "The item specified was not found";
+pub(crate) const READ_NOT_FOUND_MESSAGE: &str = "The item specified was not found";
 
 /// One emulator: a router carrying only this service, over one shared engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -56,20 +56,20 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// What the emulator answered: the HTTP status and the JSON body.
-struct Answer {
-    status: u16,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// The resource id the answer carries, or the empty string.
-    fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
         self.body["id"].as_str().unwrap_or_default().to_string()
     }
 
     /// The `message` the answer carries, in either spelling a JSON error body uses, or
     /// the empty string when it carries none.
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         ["message", "Message"]
             .iter()
             .find_map(|member| self.body[*member].as_str())
@@ -118,7 +118,7 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
 
 /// A resource kind of this service whose reads are addressed by the identifier triple.
 #[derive(Debug, Clone, Copy)]
-enum Kind {
+pub(crate) enum Kind {
     Component,
     Form,
     CodegenJob,
@@ -126,13 +126,22 @@ enum Kind {
 }
 
 impl Kind {
-    /// The kinds the table runs over, in the order their collection URIs are listed in
-    /// this crate's `OPERATIONS.md`.
-    const ALL: [Self; 4] = [Self::Component, Self::Form, Self::CodegenJob, Self::Theme];
+    /// The kinds the table runs over: every kind of this service whose reads the model
+    /// addresses by the identifier triple, each listed exactly once.
+    ///
+    /// What holds of this list is that it is COMPLETE over those kinds — a kind missing
+    /// from it would leave a whole resource's classification unchecked — and that no two
+    /// entries name the same kind. The cases below run each kind independently of the
+    /// others, so the ORDER the kinds are listed in decides no outcome, and it is the
+    /// order the enum above declares them in. The sibling `kind_table_citation` suite
+    /// holds both halves of that: it derives the kinds from this crate's `OPERATIONS.md`
+    /// and drives the classification over the table in two different orders.
+    pub(crate) const ALL: [Self; 4] =
+        [Self::Component, Self::Form, Self::CodegenJob, Self::Theme];
 
     /// The collection element of this kind's REST URIs
     /// (`/app/{appId}/environment/{environmentName}/<collection>/{id}`).
-    fn collection(self) -> &'static str {
+    pub(crate) fn collection(self) -> &'static str {
         match self {
             Self::Component => "components",
             Self::Form => "forms",
@@ -189,7 +198,7 @@ fn member_uri(kind: Kind, app_id: &str, environment: &str, id: &str) -> String {
 
 /// Create (or, for a codegen job, start) one resource of `kind`, and report the id it was
 /// given. Panics when the create is refused, so a case cannot pass on an absent resource.
-async fn create(
+pub(crate) async fn create(
     router: &MultiServiceRouter,
     kind: Kind,
     app_id: &str,
@@ -218,7 +227,7 @@ async fn create(
     id
 }
 
-async fn read(
+pub(crate) async fn read(
     router: &MultiServiceRouter,
     kind: Kind,
     app_id: &str,
