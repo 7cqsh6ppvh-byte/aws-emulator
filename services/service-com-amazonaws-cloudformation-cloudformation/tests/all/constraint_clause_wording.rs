@@ -6,10 +6,11 @@
 //!
 //! 1. **A `@pattern` requirement quotes the EXPRESSION, never the model's wrapping of it.**
 //!    CloudFormation states `Member must satisfy regular expression pattern: <expression>`
-//!    with the expression as it publishes it — without the `^`…`$` pair a model wraps a
-//!    whole-value expression in — so a client comparing the sentence character for character
-//!    matches on every member whose pattern is anchored, which in this service's model is
-//!    every member that has one. The CHECK is the model's pattern as written either way: only
+//!    with the expression as it publishes it — for the shapes below, the model's text without
+//!    the `^`…`$` pair a model wraps a whole-value expression in — so a client comparing the
+//!    sentence character for character matches. The shapes this API publishes WITH that pair
+//!    are the other half of the same rule and are tabled in
+//!    `hook_result_pattern_clauses.rs`. The CHECK is the model's pattern as written either way: only
 //!    the rendering drops the pair, which is why the table spans members whose expressions
 //!    differ in shape (two ARN forms, a three-part extension name ending in an optional
 //!    group, a one-class run, a bounded run, a prefix form of nested alternatives, a

@@ -55,9 +55,10 @@
 //! [`registry_refusal_of_a_public_extension_arn`] — and every other refusal the framework
 //! describes carries the one CODE this service publishes for a refused request
 //! ([`the_services_own_refusal_code`]) over the requirements as this service STATES them
-//! ([`as_the_service_states_them`]): the expression a `@pattern` clause quotes, without the
-//! anchor pair the model wraps a whole-value expression in
-//! ([`pattern_as_the_service_quotes_it`]), and the value set of an enum this service lists
+//! ([`as_the_service_states_them`]): the expression a `@pattern` clause quotes, which is the one
+//! this service PUBLISHES for the member's shape — the model's text less the whole-value anchor
+//! pair for most shapes, and the model's text as declared for the shapes this API publishes with
+//! that pair ([`pattern_as_the_service_quotes_it`]) — and the value set of an enum this service lists
 //! differently from the model's declaration of it — in another order, or over more values
 //! ([`value_set_as_the_service_states_it`]).
 //!
@@ -292,19 +293,50 @@ fn as_the_service_states_them(violations: &[Violation]) -> Vec<Violation> {
     restated
 }
 
-/// The expression a `@pattern` requirement of this service QUOTES: the model's own, less the
-/// anchor pair the model wraps a whole-value expression in
-/// ([`service_common::validation::unanchored`]).
+/// The expression the model declares for the id of ONE recorded Hook invocation result —
+/// `HookInvocationId`'s `@pattern` within `@length(36..36)`
+/// (`smithy_query(query="shape", shape="HookInvocationId")`), the shape
+/// `GetHookResultInput$HookResultId` targets.
 ///
-/// CloudFormation publishes the expression a value is held to without those anchors — its own
-/// handler-worded pattern clauses are stated that way too
+/// Spelled here because it is the KEY [`PATTERNS_PUBLISHED_AS_DECLARED`] names that shape by;
+/// the CHECK is the model's own trait, run by the framework's walk, which this is never read
+/// for.
+const HOOK_INVOCATION_ID_PATTERN: &str =
+    "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$";
+
+/// Every expression this service publishes exactly as the model DECLARES it, anchor pair
+/// included — one entry per such expression.
+///
+/// One API can publish both forms, and which form a shape takes cannot be read off the text
+/// because both are spelled `^…$` in the model: it is reference data about the SHAPE. So the
+/// entries are keyed by the expression, which is what every member targeting that shape carries
+/// — in any operation, whatever binding the value arrived in. Every expression this list does
+/// not name is quoted the way the shared reading quotes it
+/// ([`pattern_as_the_service_quotes_it`]).
+const PATTERNS_PUBLISHED_AS_DECLARED: &[&str] = &[HOOK_INVOCATION_ID_PATTERN];
+
+/// The expression a `@pattern` requirement of this service QUOTES: the one this service
+/// PUBLISHES for the member's shape
+/// ([`service_common::validation::unanchored_unless_published_as_declared`], which owns both
+/// halves of that reading).
+///
+/// For most of this service's shapes that is the model's own text less the anchor pair the model
+/// wraps a whole-value expression in — CloudFormation publishes the expression a value is held
+/// to without those anchors, and its own handler-worded pattern clauses are stated that way too
 /// ([`crate::state::stack_identifier::STACK_IDENTIFIER_PATTERN`],
-/// [`crate::state::resource_scans::RESOURCE_SCAN_ID_PATTERN`]) — so the clause quotes the
-/// expression and not the model's wrapping of it. Only the RENDERING drops them: the check
-/// that admitted or refused the value is the model's pattern as written, run by the
-/// framework's walk.
-fn pattern_as_the_service_quotes_it(pattern: &str) -> String {
-    ::service_common::validation::unanchored(pattern)
+/// [`crate::state::resource_scans::RESOURCE_SCAN_ID_PATTERN`]). For a shape this service
+/// publishes as the model declares it ([`PATTERNS_PUBLISHED_AS_DECLARED`]) the clause quotes
+/// that text verbatim, pair included, and so does an expression that anchors its own BRANCHES
+/// (`ListHookResultsInput$TargetId`), where dropping the two ends would state a requirement of
+/// neither branch.
+///
+/// Only the RENDERING is decided here: the check that admitted or refused the value is the
+/// model's pattern as written, run by the framework's walk.
+pub(crate) fn pattern_as_the_service_quotes_it(pattern: &str) -> String {
+    ::service_common::validation::unanchored_unless_published_as_declared(
+        pattern,
+        PATTERNS_PUBLISHED_AS_DECLARED,
+    )
 }
 
 /// The value set an enum requirement of this service LISTS, when the enum is one

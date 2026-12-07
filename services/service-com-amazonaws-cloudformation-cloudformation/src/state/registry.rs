@@ -1710,13 +1710,14 @@ pub fn is_first_party_publisher_id(publisher_id: &str) -> bool {
 /// [`crate::state::new_publisher_id`] mints one in.
 pub const PUBLISHER_ID_PATTERN: &str = "^[0-9a-zA-Z]{12,40}$";
 
-/// That same form as a pattern CLAUSE quotes it: the expression, without the anchor pair the
-/// model wraps it in, exactly as the request boundary's own clauses of this service quote one
-/// (`crate::service`'s refusal seam). The CHECK is
-/// [`is_modelled_publisher_id`] over the whole value either way; only the rendering drops the
-/// pair.
+/// That same form as a pattern CLAUSE quotes it, read through the ONE rendering this service
+/// quotes an expression with ([`crate::service::pattern_as_the_service_quotes_it`], the request
+/// boundary's own), so a clause this handler words and one the boundary words cannot quote the
+/// same expression differently. For this shape that rendering is the expression without the
+/// anchor pair the model wraps it in. The CHECK is [`is_modelled_publisher_id`] over the whole
+/// value either way; only the rendering drops the pair.
 pub fn stated_publisher_id_pattern() -> String {
-    ::service_common::validation::unanchored(PUBLISHER_ID_PATTERN)
+    crate::service::pattern_as_the_service_quotes_it(PUBLISHER_ID_PATTERN)
 }
 
 /// `PublisherId`'s modelled `@length` minimum.
