@@ -1266,9 +1266,8 @@ const CLUSTER_PAGE_TOKEN_PREFIX: &str = "kafka:clusters:";
 /// One broker node of a provisioned cluster: the DNS name Amazon MSK gives it,
 /// and the placement the service gave it when it joined the cluster.
 /// `ListNodes` reports each node through [`Cluster::to_node_info`], and
-/// `GetBootstrapBrokers` publishes one pair per node — that node's own name at the port of the
-/// socket its access method is served on ([`broker_plane::ClusterEndpoint`]), which every node
-/// of the cluster shares for that method.
+/// `GetBootstrapBrokers` publishes one pair per node — the address this emulator answers that
+/// node's own socket for its access method at ([`broker_plane::ClusterEndpoint`]).
 #[derive(Debug, Clone)]
 pub struct BrokerNode {
     /// 1-based broker id, as it appears in the `b-<id>` DNS label.
@@ -1276,11 +1275,11 @@ pub struct BrokerNode {
     /// `b-<id>.<cluster DNS name>`, the name Amazon MSK gives this node: its own `b-<id>`
     /// label on the one name the cluster's nodes share
     /// ([`broker_plane::addressing::broker_endpoint_host`]), composed under the zone this
-    /// emulator ANSWERS its own names in. It is what `ListNodes` reports, what the DNS of
+    /// emulator ANSWERS its own names in. It is what `ListNodes` reports and what the DNS of
     /// the cluster's client VPC answers with this node's own interface address
-    /// ([`vpc_broker_names`]), and the HOST every bootstrap pair published for this node
-    /// carries — the port of that pair being the one the core bound its access method's socket
-    /// at, which is where the name resolves.
+    /// ([`vpc_broker_names`]). What a BOOTSTRAP string carries for the node is the address
+    /// this process really accepts its connections at, since that string is dialled
+    /// ([`broker_plane::ComAmazonawsKafkaKafkaState::broker_authorities`]).
     pub endpoint_host: String,
     /// The one subnet of `BrokerNodeGroupInfo$ClientSubnets` this broker's
     /// network interface sits in. Stored rather than recomputed per read, so the
@@ -3308,18 +3307,18 @@ pub struct ComAmazonawsKafkaKafkaState {
     /// Monotonic counter feeding each VPC connection's ARN, so each one gets a
     /// distinct identity.
     pub next_vpc_connection_suffix: u64,
-    /// The socket each ACCESS METHOD of each cluster is reached on, keyed by
+    /// The sockets each ACCESS METHOD of each cluster is reached on, keyed by
     /// (cluster ARN, access method), and what
     /// `GetBootstrapBrokers` announces that cluster's brokers at
     /// ([`broker_plane::ClusterEndpoint`]).
-    /// One per ACCESS METHOD, shared by every broker node of the cluster, because Amazon
-    /// MSK publishes one port per method and tells its nodes apart by their hosts — so the
-    /// port a client dials names the method, and every published pair leads back to this
-    /// process. Opened on the first
+    /// ONE socket per BROKER NODE of the method, because an address a client is handed has to
+    /// be one this process accepts connections at and this emulator is reached at one host —
+    /// so the port a client dials names both the method and the node it reaches, and every
+    /// published pair leads back to this process. Opened on the first
     /// bootstrap read of a cluster the registry HOLDS, bounded by
-    /// [`broker_plane::MAX_CLUSTER_ENDPOINTS`] entries, and held for as long as that
+    /// [`broker_plane::MAX_BROKER_SOCKETS`] sockets, and held for as long as that
     /// cluster is in the registry, so an announced address never moves under a client;
-    /// dropped when the cluster is unregistered, which closes the port.
+    /// dropped when the cluster is unregistered, which closes the ports.
     pub cluster_endpoints:
         HashMap<(String, broker_plane::AccessPath), broker_plane::ClusterEndpoint>,
     /// The records each partition of each topic holds, keyed by (cluster ARN, topic

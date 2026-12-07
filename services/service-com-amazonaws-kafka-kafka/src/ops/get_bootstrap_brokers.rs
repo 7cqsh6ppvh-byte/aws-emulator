@@ -9,10 +9,12 @@
 //! NODE the cluster holds, which is what a client that splits the string to size its
 //! connection pool, fan out per broker or pin a replication factor counts — each pair naming
 //! that NODE: Amazon MSK gives every broker node its own `b-<index>` label on the one cluster
-//! DNS name the cluster's nodes share, and tells the nodes apart by that host while sharing ONE
-//! PORT per method across them, the port the core assigned that method's socket. So the pairs
-//! of one string differ in their first label and in nothing else, which is the broker identity
-//! a client, an operator tool and a TLS or SASL handshake read off a bootstrap string.
+//! DNS name the cluster's nodes share and shares one port per method across them, but what a
+//! client does with a pair is DIAL it, and this emulator is reached at ONE host — the
+//! interface the core binds its listeners on. So each broker node owns a SOCKET of its own
+//! here and the pairs of one string differ in their port and in nothing else, each of them
+//! answered as that node; the per-node NAME is what `ListNodes` reports and what the DNS of
+//! the cluster's client VPC answers.
 //! A method the
 //! cluster does not enable has no string at all — a member is populated exactly when
 //! the cluster's encryption-in-transit setting AND its client authentication admit a
@@ -24,8 +26,8 @@
 //! is refused with `BadRequestException` rather than answered with endpoints nothing
 //! serves on.
 //!
-//! The address is a socket the CORE owns, opened per ACCESS METHOD of the cluster on the
-//! first read of its endpoints and kept for as long as the store lives
+//! The address is a socket the CORE owns, opened per BROKER NODE of each ACCESS METHOD of the
+//! cluster on the first read of its endpoints and kept for as long as the store lives
 //! ([`crate::state::broker_plane::ensure_cluster_endpoints`]) — so every later read
 //! answers the same addresses, and the broker behind each of them serves the protocol a
 //! client takes the string to: the SASL exchange the method requires, the topic
@@ -354,16 +356,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The ADDRESSES each access method is announced at lead to the brokers the emulator
-        // ANSWERS Apache Kafka connections as: the core binds a socket per ACCESS METHOD of
-        // the cluster on this emulator's own interface and this service serves the Kafka wire
-        // protocol there as that cluster's brokers ([`crate::state::broker_plane`]), so
-        // a client that takes any pair of a bootstrap string verbatim reaches a broker of
+        // ANSWERS Apache Kafka connections as: the core binds a socket per BROKER NODE of each
+        // ACCESS METHOD of the cluster on this emulator's own interface and this service serves
+        // the Kafka wire protocol there as that node's broker ([`crate::state::broker_plane`]),
+        // so a client that takes any pair of a bootstrap string verbatim reaches a broker of
         // the cluster over the method that pair's port names. A method whose
         // socket could not be opened is reported as a server fault rather than announced
         // as an address nothing serves.
         //
-        // The names in those pairs are the nodes' own, and a node is reached inside the
-        // cluster's VPC at the address of the interface this service created for it there. The
+        // A node is reached inside the cluster's VPC at the address of the interface this
+        // service created for it there. The
         // lookup above materialised the transition the clock owed the cluster — the brokers of
         // a `CREATING` cluster coming up, and the nodes a `BrokerCount` change added — so this
         // places the interfaces those nodes need in the service that OWNS them, for the nodes
@@ -423,8 +425,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // "A string containing one or more hostname:port pairs", comma-separated: one
             // pair per broker node the cluster holds, which is what a client splits the
-            // string into to bootstrap against them, each of them naming that node at the
-            // port this emulator serves the method on.
+            // string into to bootstrap against them, each of them the address this emulator
+            // answers that node on for the method.
             announced.push((path, Some(authorities.join(","))));
         }
         let endpoint = |path: Method| -> Option<String> {

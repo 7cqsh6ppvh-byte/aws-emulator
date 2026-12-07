@@ -1710,11 +1710,11 @@ impl Broker {
     /// asked about.
     ///
     /// Every broker node the cluster holds is reported, each at the pair it is PUBLISHED
-    /// at for this access method — that node's own name on the port the core assigned that
-    /// METHOD's socket, which every node of the cluster is reached over there — so a client
+    /// at for this access method — the address THIS emulator answers that node's connections
+    /// at, which is the node's own socket on the interface the core bound it on — so a client
     /// that sizes its connection pool from the broker list, or re-resolves the cluster from
-    /// its metadata, is told which node each entry is and reaches this emulator's own socket
-    /// for it. Each
+    /// its metadata, is told which node each entry is and dials an address it can really
+    /// reach. Each
     /// partition is placed on as
     /// many of those nodes as the topic's replication factor, starting at the node its
     /// own index falls on, and led by the first of them — the placement Apache Kafka lays
@@ -2214,16 +2214,17 @@ impl Broker {
     /// ([`OFFSETS_TOPIC_PARTITIONS`]), and the node that partition falls on is the one
     /// leading it, as this plane places every partition ([`topic_metadata`]).
     ///
-    /// The coordinator is reported at the address the method the client dialled is
-    /// published at, so the client reaches that broker over the method it is already using
-    /// — every node of the cluster answers that method there. A method whose socket is not
-    /// open yet leaves the answer at no address rather than at one nothing serves.
+    /// The coordinator is reported at the address the method the client dialled publishes THAT
+    /// node at, so the client reaches the node that leads the group over the method it is
+    /// already using. A node whose socket is not open yet, and a method with none at all,
+    /// leaves the answer at no address rather than at one nothing serves.
     fn coordinator_of(&self, key: &str) -> (i32, String) {
         let store = self.state.lock();
         let nodes = store.broker_node_ids(&self.region, &self.cluster_arn);
         let leading = coordinating_node(key, &nodes).unwrap_or(self.node_id);
         let authority = store
-            .broker_authority(&self.region, &self.cluster_arn, self.path)
+            .broker_authority_of_node(&self.region, &self.cluster_arn, self.path, leading)
+            .or_else(|| store.broker_authority(&self.region, &self.cluster_arn, self.path))
             .unwrap_or_default();
         (leading, authority)
     }

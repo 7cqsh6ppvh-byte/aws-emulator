@@ -13,15 +13,15 @@
 //! lifetime hangs off ([`ClusterEndpoint`]) together with the state the protocol
 //! answers from.
 //!
-//! ONE socket per ACCESS METHOD a cluster enables, shared by every broker node of it:
-//! Amazon MSK publishes one PORT per access method and tells its broker nodes apart by the
-//! HOST each of them carries, so the port identifies the method and nothing else. The HOST a
-//! node is published at is that node's own NAME — its `b-<id>` label on the one cluster DNS
-//! name every node of the cluster shares ([`addressing`]) — which is what a bootstrap string
-//! names a pair per node of and what the `Metadata` answer reports each of them at; those
-//! names are composed in a zone that resolves to the interface the core binds on, and they are
-//! answered by the DNS of the cluster's client VPC and by the register of the planes this
-//! emulator serves in process. A
+//! ONE socket per BROKER NODE of each ACCESS METHOD a cluster enables: an address a client is
+//! handed has to be an address THIS process accepts connections at, and this emulator is
+//! reached at one host — the interface the core binds its listeners on — so the PORT is what
+//! tells one node of a method from another. Amazon MSK publishes one port per method and tells
+//! its nodes apart by the HOST each carries; that per-node NAME is still the cluster's own —
+//! its `b-<id>` label on the one cluster DNS name every node shares ([`addressing`]), which is
+//! what `ListNodes` reports and what the DNS of the cluster's client VPC answers — but what a
+//! bootstrap string and a `Metadata` answer carry is the pair the node is really ANSWERED at,
+//! because that is the address a client dials. A
 //! Kafka request frame begins with its length, so its first byte is never the `0x16` a TLS
 //! record opens with: the connection's first byte says whether the client dialled the
 //! encrypted half or the plaintext one ([`::service_common::in_band_tls`]), which is how
@@ -679,99 +679,152 @@ impl AccessPath {
     }
 }
 
-/// The socket a cluster's BROKERS answer one ACCESS METHOD's connections on, and the
-/// address that socket is published at.
+/// The sockets a cluster's BROKERS answer one ACCESS METHOD's connections on, and the
+/// addresses those sockets are published at.
 ///
-/// ONE socket per method, shared by every broker node of the cluster: Amazon MSK publishes
-/// one port per access method and tells its nodes apart by their hosts, so the port names
-/// the method. The record holds that port and the HOST the core bound it on — together the
-/// address a client dials to reach the cluster's brokers over THAT method ([`addressing`]).
+/// ONE socket per BROKER NODE of the method: an address a client is handed has to be an
+/// address THIS process accepts connections at, and this emulator is reached at ONE host —
+/// the interface the core binds its listeners on — so the only part of a published pair
+/// that can tell one node of a method from another is its PORT. Each node therefore owns a
+/// socket of its own, answered as that node ([`broker_of_node`]), and the pairs of one
+/// bootstrap string differ in that port and in nothing else. A port still names one access
+/// method of one cluster, so what a client dials decides both the broker it reaches and the
+/// scheme it is served over.
 ///
-/// The store OWNS the listener: dropping it closes the port and severs every
-/// connection on it, so it must outlive every bootstrap string handed out — which is
+/// The store OWNS the listeners: dropping one closes its port and severs every
+/// connection on it, so they must outlive every bootstrap string handed out — which is
 /// as long as the cluster is in the registry.
 pub struct ClusterEndpoint {
-    /// The port this access method is answered on — the one the core assigned this socket,
-    /// shared by every broker node of the cluster.
-    port: u16,
-    /// The host this socket is dialled at, read off the address the CORE bound it on
-    /// ([`addressing::served_broker_host`]). Kept with the socket, so every later read of
-    /// the cluster's endpoints answers the address a client was already given.
+    /// The host every one of these sockets is dialled at, read off the address the CORE
+    /// bound them on ([`addressing::served_broker_host`]). Kept with the sockets, so every
+    /// later read of the cluster's endpoints answers the address a client was already given.
     host: String,
-    /// Held only to keep the port open; the core owns the socket and its lifetime.
-    _listener: ::emulator_server::ResourceListener,
-    /// The records that make this endpoint reachable at the addresses it is published at by
-    /// a client running in THIS process (`service_common::dialable_data_planes`) — the
-    /// code of a Lambda function attached to the cluster's VPC, which is the one vantage
-    /// point a VPC-only bootstrap address is reachable from. One record per broker node
-    /// published here, beside the socket's own address, each answering as THAT node; dropped
-    /// with the listener, so nothing resolves to a port that is closed.
-    _dialable: Vec<::service_common::dialable_data_planes::OpenedPlanes>,
-    /// WHICH broker nodes those records cover, so a node the cluster grew into — or one whose
-    /// interface was placed after this socket was opened — is given a record of its own on the
-    /// next read instead of resolving to nothing ([`record_missing_nodes`]).
-    dialed: Vec<DialedNode>,
+    /// One socket per broker node of the cluster, in the order they were opened.
+    nodes: Vec<ServedNode>,
 }
 
-/// One broker node the in-process records of an endpoint cover: the node, and the address it
-/// holds in the client VPC where one was recorded for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct DialedNode {
-    /// The broker node's id.
+/// One broker node's own socket of an access method: the node it is answered as, the port
+/// the core assigned it, and the records that make it reachable in process.
+struct ServedNode {
+    /// The broker node's id, which is the node every connection to this socket is answered
+    /// as — the id it reports itself under in `Metadata`.
     id: i32,
-    /// The address of the interface Amazon EC2 created for it, where that interface was
-    /// placed when the record was made, and `None` while the node held none.
+    /// The port the core assigned this node's socket, which is what the pair published for
+    /// the node carries.
+    port: u16,
+    /// The address of the interface Amazon EC2 created for the node, where that interface
+    /// was placed when the records below were made, and `None` while the node held none.
     address: Option<String>,
+    /// Held only to keep the port open; the core owns the socket and its lifetime.
+    _listener: ::emulator_server::ResourceListener,
+    /// The records that make this node reachable at the addresses it is published and named
+    /// at by a client running in THIS process (`service_common::dialable_data_planes`) — the
+    /// code of a Lambda function attached to the cluster's VPC, which is the one vantage
+    /// point a VPC-only bootstrap address is reachable from. The published pair, the node's
+    /// own name and the address of its interface in the client VPC all answer as THIS node;
+    /// dropped with the listener, so nothing resolves to a port that is closed.
+    _dialable: Vec<::service_common::dialable_data_planes::OpenedPlanes>,
 }
 
 /// Written by hand rather than derived: a [`::emulator_server::ResourceListener`] is a
 /// live socket and carries no `Debug`. What is diagnosable about the endpoint is the
-/// address it announced.
+/// addresses it announced.
 impl std::fmt::Debug for ClusterEndpoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ClusterEndpoint")
             .field("host", &self.host)
-            .field("port", &self.port)
+            .field("nodes", &self.authorities())
             .finish()
     }
 }
 
 impl ClusterEndpoint {
-    /// The port the cluster's brokers answer this access method on.
+    /// How many sockets this endpoint holds open: one per broker node it answers for.
     #[must_use]
-    pub fn port(&self) -> u16 {
-        self.port
+    pub fn sockets(&self) -> usize {
+        self.nodes.len()
     }
 
-    /// The `host:port` the cluster's brokers answer this access method on: the address the
-    /// CORE bound this socket at, which is what a client dials to reach them.
+    /// The `host:port` the broker node `id` answers this access method on, or `None` for a
+    /// node this endpoint holds no socket for.
+    #[must_use]
+    pub fn authority_of(&self, id: i32) -> Option<String> {
+        self.nodes.iter().find(|node| node.id == id).map(|node| {
+            ::service_common::data_plane_addressing::host_port_authority(&self.host, node.port)
+        })
+    }
+
+    /// Every `host:port` this endpoint answers, by the node each of them is answered as, in
+    /// node-id order.
+    #[must_use]
+    pub fn authorities(&self) -> Vec<(i32, String)> {
+        let mut published: Vec<(i32, String)> = self
+            .nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.id,
+                    ::service_common::data_plane_addressing::host_port_authority(
+                        &self.host, node.port,
+                    ),
+                )
+            })
+            .collect();
+        published.sort_by_key(|(id, _)| *id);
+        published
+    }
+
+    /// The `host:port` a client that reads ONE address for this method dials: the pair of
+    /// the first broker node it is answered by.
     #[must_use]
     pub fn authority(&self) -> String {
-        ::service_common::data_plane_addressing::host_port_authority(&self.host, self.port)
+        self.authorities()
+            .first()
+            .map(|(_id, authority)| authority.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether this endpoint already answers for the broker node `id` at the interface
+    /// address `address` it holds in the client VPC — so a node the cluster grew into, and a
+    /// node whose interface was placed after its socket was opened, is the one that is given
+    /// what it is missing ([`open_missing_node_sockets`]).
+    fn covers(&self, id: i32, address: Option<&str>) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.id == id && node.address.as_deref() == address)
+    }
+
+    /// The port the broker node `id` is already answered on, for a node this endpoint holds
+    /// a socket for.
+    fn port_of(&self, id: i32) -> Option<u16> {
+        self.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.port)
     }
 }
 
 /// The `host:port` pairs the cluster `cluster_arn` names answers `path` connections on:
-/// ONE PAIR PER BROKER NODE of the cluster, each of them that node's own name at the port
-/// this emulator serves that ACCESS METHOD on.
+/// ONE PAIR PER BROKER NODE of the cluster, each of them an address THIS emulator accepts
+/// that node's Apache Kafka connections at.
 ///
 /// A bootstrap string "contains one or more hostname:port pairs" and "doesn't necessarily
 /// include all of the brokers in the cluster" (`GetBootstrapBrokers`) — what a client
 /// takes from it is WHERE TO BOOTSTRAP, so every pair of it has to lead to a broker this
 /// emulator really answers the Apache Kafka wire protocol as, and there are as many entries as
 /// the cluster holds broker nodes, which is what a client that sizes its connection pool, pins
-/// a replication factor or fans out per broker counts. The HOST is the NODE's own name
-/// ([`ComAmazonawsKafkaKafkaState::broker_authorities`]) and the PORT is the METHOD's, the
-/// same in every pair: Amazon MSK shares one port per method across the cluster's nodes and
-/// separates the nodes by host, so the port a client reads off any pair of a string identifies
-/// the method it reaches and the host which node of the cluster it is addressing.
+/// a replication factor or fans out per broker counts. The HOST is the interface the core
+/// bound the sockets on and the PORT is the NODE's own
+/// ([`ComAmazonawsKafkaKafkaState::broker_authorities`]): this emulator is reached at one
+/// host, so the port is what tells one node of a method from another and what a client dials
+/// to address broker N rather than its sibling.
 ///
-/// The method's socket is opened on the first read of the cluster's endpoints and kept, so
-/// a cluster that GREW since that read publishes its new nodes at the address it already
-/// published — and the in-process records of those nodes are brought up to the cluster's own
-/// node set on every read ([`record_missing_nodes`]), so a node added later, or one whose
-/// interface was placed later, is reachable at its own name too.
+/// A node's socket is opened on the first read of the cluster's endpoints and kept, so every
+/// later read answers the address a client was already given — and a cluster that GREW since
+/// that read, or whose nodes were given their interfaces later, is brought up to its own node
+/// set on the next read ([`open_missing_node_sockets`]), so a node added later is reachable
+/// at a pair of its own too.
 ///
 /// `None` when no socket could be opened — the caller then answers with a modelled
 /// error rather than announcing a broker list with an address nothing serves in it.
@@ -783,33 +836,27 @@ pub async fn ensure_cluster_endpoints<Eng: Send + Sync + 'static>(
     path: AccessPath,
 ) -> Option<Vec<String>> {
     let state = super::service_state(engine)?;
-    // Everything read off the store is read under ONE guard, taken and dropped before
-    // the awaits below: a lock held across an await would make this future non-`Send`.
-    let (open, held, admitted) = {
-        let store = state.lock();
-        (
-            store
-                .cluster_endpoints
-                .contains_key(&(cluster_arn.to_string(), path)),
-            store.cluster_endpoints.len(),
-            // A socket is bound for a cluster this endpoint HOLDS, and for no other ARN:
-            // the key comes from the request, so binding on a name nothing resolves would
-            // let one caller grow the process's port and descriptor use without end.
-            store.cluster_in(region, cluster_arn).is_some(),
-        )
-    };
-    if !admitted || held >= MAX_CLUSTER_ENDPOINTS {
+    // A socket is bound for a cluster this endpoint HOLDS, and for no other ARN: the key
+    // comes from the request, so binding on a name nothing resolves would let one caller
+    // grow the process's port and descriptor use without end. Read under ONE guard, taken
+    // and dropped before the awaits below: a lock held across an await would make this
+    // future non-`Send`.
+    let admitted = state.lock().cluster_in(region, cluster_arn).is_some();
+    if !admitted {
         return None;
     }
-    match open {
-        false => {
-            open_access_method(engine, ctx, region, cluster_arn, path, &state).await?;
-        }
-        // The socket was opened by an earlier read; the cluster's node set may have moved
-        // since, so every node without a record of its own is given one now.
-        true => record_missing_nodes(engine, ctx, region, cluster_arn, path, &state),
-    }
-    // Read with the socket already open, so the addresses answered are ones already being
+    open_missing_node_sockets(
+        engine,
+        ctx,
+        ServedMethod {
+            region,
+            cluster_arn,
+            path,
+        },
+        &state,
+    )
+    .await;
+    // Read with the sockets already open, so the addresses answered are ones already being
     // served when the caller publishes them: one pair per broker node the cluster holds.
     let announced = state
         .lock()
@@ -846,14 +893,33 @@ struct ServedMethod<'a> {
     path: AccessPath,
 }
 
-/// Record ONE broker node as a plane an in-process client may open a connection to: under the
-/// node's own published name, and under the address its interface holds in the client VPC
-/// where EC2 assigned one, both on `port`.
+/// Every address ONE broker node of an endpoint is reachable at, all of them on `port`, the
+/// port of that node's own socket: the `host:port` it is PUBLISHED at, the node's own name,
+/// and the address its interface holds in the client VPC where Amazon EC2 assigned one.
 ///
-/// The address inside the client VPC is one Amazon EC2 assigned the interface this service
-/// created for the node, so it is recorded only where EC2 really answered with one: a client
-/// that resolves the node's name in the VPC is told that address, and dialling it has to reach
-/// this node. The plane negotiates its encryption in band itself ([`wire::ClusterBroker`]),
+/// The published pair first: that is the address a client reads out of the control plane and
+/// dials. The address inside the client VPC is one Amazon EC2 assigned the interface this
+/// service created for the node, so it is listed only where EC2 really answered with one: a
+/// client that resolves the node's name in the VPC is told that address, and dialling it has to
+/// reach this node.
+fn node_authorities(node: &PublishedNode, served_host: &str, port: u16) -> Vec<String> {
+    let pair = |host: &str| ::service_common::data_plane_addressing::host_port_authority(host, port);
+    let mut authorities = vec![pair(served_host)];
+    if !node.host.is_empty() {
+        authorities.push(pair(&node.host));
+    }
+    if let Some(address) = node.address.as_deref() {
+        authorities.push(pair(address));
+    }
+    authorities
+}
+
+/// Record ONE broker node as a plane an in-process client may open a connection to, under each
+/// of the `authorities` it is reachable at ([`node_authorities`]).
+///
+/// "Amazon MSK brokers are only accessible from within the cluster's VPC", so the client that
+/// reads a bootstrap address out of the control plane and dials it is often code this emulator
+/// itself runs. The plane negotiates its encryption in band itself ([`wire::ClusterBroker`]),
 /// reading byte 0 the way it does on the socket, so the record carries no upgrader of its own.
 fn record_node_in_process<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -861,154 +927,186 @@ fn record_node_in_process<Eng: Send + Sync + 'static>(
     served_method: ServedMethod<'_>,
     state: &::engine::ServiceState<ComAmazonawsKafkaKafkaState>,
     planes: &::service_common::dialable_data_planes::DialablePlanes,
-    node: &PublishedNode,
-    port: u16,
+    node_id: i32,
+    authorities: Vec<String>,
 ) -> ::service_common::dialable_data_planes::OpenedPlanes {
-    let mut authorities =
-        vec![::service_common::data_plane_addressing::host_port_authority(&node.host, port)];
-    if let Some(address) = node.address.as_deref() {
-        authorities.push(::service_common::data_plane_addressing::host_port_authority(
-            address, port,
-        ));
-    }
     let served = broker_of_node(
         engine,
         ctx,
         served_method.region,
         served_method.cluster_arn,
         served_method.path,
-        node.id,
+        node_id,
         state,
     );
     let plane = ::service_common::dialable_data_planes::served_in_process(served, None);
     planes.opening(authorities, SIGNING_NAME, &plane)
 }
 
-/// Give every broker node of the cluster `cluster_arn` that has no in-process record of its
-/// own for `path` one now, and nothing else.
+/// Give every broker node of the cluster `cluster_arn` that has no socket of its own for
+/// `path` one now, record a node whose interface address has moved since at the address it
+/// holds now, and touch nothing else.
 ///
-/// The socket of an access method is opened once and kept, so the records made with it cover
-/// the nodes the cluster held THEN: a node the cluster grew into
-/// ([`crate::state::Cluster::apply_broker_count_change`]) and a node whose interface was
-/// placed on a later read ([`crate::state::broker_interfaces`]) would otherwise be published
-/// at a name, and resolved in the VPC to an address, that nothing in this process answers as
-/// that node. This keeps the records level with the cluster's own node set, and makes no
-/// record for a node that already has one at the address it already holds.
-fn record_missing_nodes<Eng: Send + Sync + 'static>(
+/// A node's socket is opened once and kept, so what is published for a node never moves under
+/// a client — and the nodes an endpoint answers for are the ones the cluster held when each of
+/// them was opened: a node the cluster grew into
+/// ([`crate::state::Cluster::apply_broker_count_change`]) would otherwise have no address of
+/// its own at all, and a node whose interface was placed on a later read
+/// ([`crate::state::broker_interfaces`]) would be resolved in the VPC to an address nothing in
+/// this process answers as that node. This brings the endpoint level with the cluster's own
+/// node set and does nothing for a node already answered at the address it holds.
+async fn open_missing_node_sockets<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    cluster_arn: &str,
-    path: AccessPath,
+    served_method: ServedMethod<'_>,
     state: &::engine::ServiceState<ComAmazonawsKafkaKafkaState>,
 ) {
+    let ServedMethod {
+        region,
+        cluster_arn,
+        path,
+    } = served_method;
     let key = (cluster_arn.to_string(), path);
-    // What the endpoint covers, and what the cluster holds, read under ONE guard.
-    let (port, covered, nodes) = {
+    // The nodes this method publishes a pair for, read under ONE guard: the cluster's own
+    // broker nodes, or — for a cluster that holds none, as MSK Serverless does, since it
+    // provisions its brokers itself — the one node its single endpoint is to a client.
+    let wanted: Vec<PublishedNode> = {
         let store = state.lock();
-        let Some(endpoint) = store.cluster_endpoints.get(&key) else {
-            return;
-        };
-        (
-            endpoint.port,
-            endpoint.dialed.clone(),
-            store.published_nodes(region, cluster_arn),
-        )
+        let held = store.published_nodes(region, cluster_arn);
+        match held.is_empty() {
+            false => held,
+            true => vec![PublishedNode {
+                id: BROKER_NODE_ID,
+                host: String::new(),
+                address: None,
+            }],
+        }
     };
-    let missing: Vec<PublishedNode> = nodes
-        .into_iter()
-        .filter(|node| {
-            !covered
-                .iter()
-                .any(|held| held.id == node.id && held.address == node.address)
-        })
-        .collect();
-    if missing.is_empty() {
-        return;
+    for node in &wanted {
+        // What this endpoint already answers for the node, and how many sockets this process
+        // is already holding open, read under ONE guard taken and dropped before the await.
+        let (covered, port_held, sockets_held) = {
+            let store = state.lock();
+            let endpoint = store.cluster_endpoints.get(&key);
+            (
+                endpoint.is_some_and(|held| held.covers(node.id, node.address.as_deref())),
+                endpoint.and_then(|held| held.port_of(node.id)),
+                store.broker_sockets_held(),
+            )
+        };
+        if covered {
+            continue;
+        }
+        match port_held {
+            // The node is answered already and only the address its interface holds in the
+            // client VPC has moved, so it is RECORDED at that address and keeps its socket:
+            // an address a client was already handed never moves.
+            Some(port) => {
+                record_node_at_its_address(engine, ctx, served_method, state, node, port);
+            }
+            // The node has no socket yet. Past the process's ceiling nothing more is opened:
+            // the nodes already answered keep their addresses, and a string that names fewer
+            // than all of a cluster's brokers is what `GetBootstrapBrokers` documents. The
+            // node that goes unpublished is TRACED, so a client holding a short bootstrap
+            // string is not left with a silence to explain.
+            None if sockets_held < MAX_BROKER_SOCKETS => {
+                open_node_socket(engine, ctx, served_method, state, node).await;
+            }
+            None => {
+                ::tracing::warn!(
+                    %cluster_arn,
+                    ?path,
+                    node_id = node.id,
+                    sockets_held,
+                    ceiling = MAX_BROKER_SOCKETS,
+                    "this emulator holds its ceiling of Apache Kafka broker sockets, so this \
+                     cluster's broker node is published at no address of its own"
+                );
+                return;
+            }
+        }
     }
+}
+
+/// Record the broker node `node` of the cluster `cluster_arn` at the address its interface
+/// holds in the client VPC NOW, on the port its socket already answers at, and remember that
+/// address as the one it is recorded under.
+fn record_node_at_its_address<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    served_method: ServedMethod<'_>,
+    state: &::engine::ServiceState<ComAmazonawsKafkaKafkaState>,
+    node: &PublishedNode,
+    port: u16,
+) {
+    let key = (served_method.cluster_arn.to_string(), served_method.path);
     let Some(planes) = ::service_common::dialable_data_planes::DialablePlanes::of(engine) else {
         return;
     };
-    // The records are made with no guard held, as the ones the socket was opened with are.
-    let made: Vec<(DialedNode, ::service_common::dialable_data_planes::OpenedPlanes)> = missing
-        .iter()
-        .map(|node| {
-            (
-                DialedNode {
-                    id: node.id,
-                    address: node.address.clone(),
-                },
-                record_node_in_process(
-                    engine,
-                    ctx,
-                    ServedMethod {
-                        region,
-                        cluster_arn,
-                        path,
-                    },
-                    state,
-                    &planes,
-                    node,
-                    port,
-                ),
-            )
-        })
-        .collect();
+    let served_host = {
+        let store = state.lock();
+        match store.cluster_endpoints.get(&key) {
+            Some(endpoint) => endpoint.host.clone(),
+            None => return,
+        }
+    };
+    // The record is made with no guard held, as the one its socket was opened with was.
+    let record = record_node_in_process(
+        engine,
+        ctx,
+        served_method,
+        state,
+        &planes,
+        node.id,
+        node_authorities(node, &served_host, port),
+    );
     let mut store = state.lock();
     let Some(endpoint) = store.cluster_endpoints.get_mut(&key) else {
         return;
     };
-    for (node, record) in made {
-        // The node is covered at the address it holds now; a record it was covered by before
-        // is kept, because the register replaces an authority's record rather than removing
-        // it, and dropping the older handle would withdraw nothing.
-        endpoint.dialed.retain(|held| held.id != node.id);
-        endpoint.dialed.push(node);
-        endpoint._dialable.push(record);
-    }
+    let Some(served) = endpoint.nodes.iter_mut().find(|held| held.id == node.id) else {
+        return;
+    };
+    served.address = node.address.clone();
+    // A record the node was covered by before is kept, because the register replaces an
+    // authority's record rather than removing it, and dropping the older handle would
+    // withdraw nothing.
+    served._dialable.push(record);
 }
 
-/// Open the socket the brokers of the cluster `cluster_arn` answer `path` connections on,
-/// and record it.
+/// Open the socket the broker node `node` of the cluster `cluster_arn` answers `path`
+/// connections on, and record it.
 ///
 /// `None` when this service was mounted on an engine with no listener surface, when this
-/// emulator already holds [`MAX_CLUSTER_ENDPOINTS`] endpoints, or when the core could not
-/// bind — the caller then answers with a modelled error rather than announcing an address
-/// nothing serves.
+/// emulator already holds [`MAX_BROKER_SOCKETS`] broker sockets, or when the core could not
+/// bind — the caller then publishes only the nodes whose sockets are open rather than an
+/// address nothing serves.
 ///
-/// Idempotent: the first socket opened for an access method is kept, so every
-/// later `GetBootstrapBrokers` answers the same port and a client may key a connection on
-/// it. It is released when the cluster leaves the registry
+/// Idempotent: the first socket opened for a node is kept, so every later
+/// `GetBootstrapBrokers` answers the same port for it and a client may key a connection on
+/// that pair. It is released when the cluster leaves the registry
 /// ([`ComAmazonawsKafkaKafkaState::unregister_cluster`]), which closes the port.
-async fn open_access_method<Eng: Send + Sync + 'static>(
+async fn open_node_socket<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    cluster_arn: &str,
-    path: AccessPath,
+    served_method: ServedMethod<'_>,
     state: &::engine::ServiceState<ComAmazonawsKafkaKafkaState>,
+    node: &PublishedNode,
 ) -> Option<()> {
+    let ServedMethod {
+        region,
+        cluster_arn,
+        path,
+    } = served_method;
     let key = (cluster_arn.to_string(), path);
     let listeners = (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()?
         .listeners();
-    // The node a client that dialled this address lands on: the cluster's first broker
-    // node, since every node of it answers this method at this one socket. Every node of a
-    // cluster here reads and writes the same log, so which one a connection is answered as
-    // decides only the identity it is answered with — the broker id it reports in
-    // `Metadata` and as the coordinator of a group it holds.
-    let node_id = state
-        .lock()
-        .broker_node_ids(region, cluster_arn)
-        .first()
-        .copied()
-        .unwrap_or(BROKER_NODE_ID);
-    // Every broker node of the cluster as it is PUBLISHED: its id, the name it answers at and
-    // the address its interface holds in the client VPC, where Amazon EC2 assigned one. Read
-    // off the record before the socket is opened, so each node's own plane is recorded under
-    // the name the bootstrap string then carries for it.
-    let nodes: Vec<PublishedNode> = state.lock().published_nodes(region, cluster_arn);
-    let served = broker_of_node(engine, ctx, region, cluster_arn, path, node_id, state);
+    // WHICH broker node answers here: this socket is that node's own, so every connection to
+    // it is answered as that node — the id it reports itself under in `Metadata` and as the
+    // coordinator of a group it holds. Every node of a cluster here reads and writes the same
+    // log, so the node a connection lands on decides the identity it is answered with.
+    let served = broker_of_node(engine, ctx, region, cluster_arn, path, node.id, state);
     let listener = listeners
         .tcp_plaintext(::service_common::dialable_data_planes::SharedHandler(
             ::std::sync::Arc::clone(&served),
@@ -1017,72 +1115,68 @@ async fn open_access_method<Eng: Send + Sync + 'static>(
         .ok()?;
     let authority = ::service_common::data_plane_addressing::listener_authority(&listener);
     let port = listener.port();
-    // The host this method's brokers are published at is the one the CORE bound the socket
-    // on, which is the address a client that takes the published pair then dials.
+    // The host this node is published at is the one the CORE bound the socket on, which is the
+    // address a client that takes the published pair then dials.
     let host = addressing::served_broker_host(&authority);
-    // And the SAME brokers answer those addresses for a client running in THIS process, which
-    // is the one vantage point a VPC-only bootstrap address is reachable from: one record per
-    // broker node, under the node's OWN published name and under the address its interface
-    // holds in the client VPC, so a client that took that node's pair — or resolved its name
-    // through the DNS of the VPC — reaches that node rather than another. The planes negotiate
-    // their encryption in band themselves ([`wire::ClusterBroker`]), reading byte 0 the way
-    // they do on the socket, so the records carry no upgrader of their own.
+    // And the SAME broker answers that address for a client running in THIS process, which is
+    // the one vantage point a VPC-only bootstrap address is reachable from: a record under the
+    // pair as published, under the node's OWN name and under the address its interface holds in
+    // the client VPC, so a client that took that node's pair — or resolved its name through the
+    // DNS of the VPC — reaches that node rather than another. The planes negotiate their
+    // encryption in band themselves ([`wire::ClusterBroker`]), reading byte 0 the way they do
+    // on the socket, so the records carry no upgrader of their own.
     let mut dialable: Vec<::service_common::dialable_data_planes::OpenedPlanes> = Vec::new();
-    let mut dialed: Vec<DialedNode> = Vec::new();
     if let Some(planes) = ::service_common::dialable_data_planes::DialablePlanes::of(engine) {
-        for node in &nodes {
-            dialable.push(record_node_in_process(
-                engine,
-                ctx,
-                ServedMethod {
-                    region,
-                    cluster_arn,
-                    path,
-                },
-                state,
-                &planes,
-                node,
-                port,
-            ));
-            dialed.push(DialedNode {
-                id: node.id,
-                address: node.address.clone(),
-            });
-        }
-        // The socket's own address answers as the node a client that dialled it lands on,
-        // which is the cluster's first node.
-        let plane = ::service_common::dialable_data_planes::served_in_process(served, None);
-        dialable.push(planes.opening([authority.clone()], SIGNING_NAME, &plane));
+        dialable.push(record_node_in_process(
+            engine,
+            ctx,
+            served_method,
+            state,
+            &planes,
+            node.id,
+            node_authorities(node, &host, port),
+        ));
     }
 
     let mut store = state.lock();
-    // Another call may have opened one while this was binding; keep the first, so an
-    // announced address never moves under a client. Dropping the loser closes its port.
-    if store.cluster_endpoints.contains_key(&key) {
+    // Another call may have opened one for this node while this was binding; keep the first,
+    // so an announced address never moves under a client. Dropping the loser closes its port.
+    if store
+        .cluster_endpoints
+        .get(&key)
+        .and_then(|endpoint| endpoint.port_of(node.id))
+        .is_some()
+    {
         return Some(());
     }
     // The ceiling is re-read under the write lock, so concurrent calls cannot carry the
-    // registry past it between the check above and this insert.
-    if store.cluster_endpoints.len() >= MAX_CLUSTER_ENDPOINTS {
+    // process past it between the check above and this insert.
+    if store.broker_sockets_held() >= MAX_BROKER_SOCKETS {
         return None;
     }
-    store.cluster_endpoints.insert(
-        key,
-        ClusterEndpoint {
-            port,
+    let node_id = node.id;
+    store
+        .cluster_endpoints
+        .entry(key)
+        .or_insert_with(|| ClusterEndpoint {
             host,
+            nodes: Vec::new(),
+        })
+        .nodes
+        .push(ServedNode {
+            id: node_id,
+            port,
+            address: node.address.clone(),
             _listener: listener,
             _dialable: dialable,
-            dialed,
-        },
-    );
+        });
     ::tracing::info!(
         %cluster_arn,
         %authority,
         ?path,
         node_id,
         port,
-        "opened a cluster's Apache Kafka endpoint for an access method"
+        "opened a broker node's Apache Kafka endpoint for an access method"
     );
     Some(())
 }
@@ -1116,8 +1210,8 @@ fn broker_of_node<Eng: Send + Sync + 'static>(
             path,
             // WHICH broker node of the cluster answers here, which is the node a client
             // reaching this address is talking to: the id it reports itself under in
-            // `Metadata` and as the coordinator of a group it holds. The cluster's
-            // nodes share this method's socket, so this is its first node.
+            // `Metadata` and as the coordinator of a group it holds. Each node of a method
+            // owns a socket of its own, so this is the node that socket is published for.
             node_id,
         },
         state.clone(),
@@ -1134,20 +1228,22 @@ fn broker_of_node<Eng: Send + Sync + 'static>(
     ))
 }
 
-/// The most Apache Kafka endpoints this emulator holds open at once, across every
-/// cluster and access method.
+/// The most Apache Kafka broker sockets this emulator holds open at once, across every
+/// cluster, access method and broker node.
 ///
-/// CHOSEN as a process-safety bound, not an Amazon MSK limit: each endpoint owns a
-/// listening socket and its file descriptor for as long as its cluster is in the
-/// registry, and how many clusters a caller creates is the caller's choice. One is opened
-/// per ACCESS METHOD a cluster enables — shared by every broker node of it — so ONE cluster
-/// can hold up to ten of them, the ten methods at the very most, while a cluster of the
-/// shape an emulator is driven with (one or two methods) holds a couple. The ceiling is
-/// sized for many clusters of the second kind rather than for many of the first: past it
-/// the reader answers a server fault instead of opening more descriptors, which is the bound
-/// doing its job. A process-wide descriptor budget is commonly 1024 in total, so a higher
-/// ceiling here would spend the host's descriptors rather than this emulator's own.
-pub const MAX_CLUSTER_ENDPOINTS: usize = 512;
+/// CHOSEN as a process-safety bound, not an Amazon MSK limit: each socket holds its file
+/// descriptor for as long as its cluster is in the registry, and how many clusters a caller
+/// creates — and how many broker nodes and access methods it gives each of them — is the
+/// caller's choice. One socket is opened per BROKER NODE of each access method a cluster
+/// enables, so a cluster of the shape an emulator is driven with (two nodes, one or two
+/// methods) holds a handful, while the largest cluster the model admits
+/// (`__integerMin1Max15`) enabling every method would hold 150 on its own. Past the ceiling
+/// nothing more is opened: the nodes already answered keep the addresses they were published
+/// at, the node that was skipped is traced, and the string carries the brokers that are
+/// served — which is the bound doing its job. A process-wide descriptor budget is commonly
+/// 1024 in total, so a higher ceiling here would spend the host's descriptors rather than
+/// this emulator's own.
+pub const MAX_BROKER_SOCKETS: usize = 512;
 
 impl ComAmazonawsKafkaKafkaState {
     /// Every broker node the cluster `cluster_arn` PUBLISHES, in the order the record holds
@@ -1190,31 +1286,40 @@ impl ComAmazonawsKafkaKafkaState {
         }
     }
 
+    /// How many Apache Kafka broker sockets this emulator is holding open: one per broker
+    /// node of every access method of every cluster in the registry, which is what the
+    /// process's ceiling is read against ([`MAX_BROKER_SOCKETS`]).
+    fn broker_sockets_held(&self) -> usize {
+        self.cluster_endpoints.values().map(ClusterEndpoint::sockets).sum()
+    }
+
     /// The `host:port` the brokers of the cluster `cluster_arn` are published at for
-    /// `path`: ONE pair per broker node the cluster holds, in node-id order, each of them that
-    /// NODE's own name on the one port this access method is answered at.
+    /// `path`: ONE pair per broker node the cluster holds, in node-id order, each of them the
+    /// address THIS emulator answers that NODE's connections at.
     ///
-    /// A broker node is published by NAME: Amazon MSK gives each node its own `b-<id>` label on
-    /// the one cluster DNS name every node of the cluster shares
-    /// ([`crate::state::BrokerNode::endpoint_host`]), so the pairs of one string differ in that
-    /// first label and in nothing else — which is the broker identity every client and operator
-    /// tool reads off a bootstrap string, the name a TLS or SASL handshake verifies the broker
-    /// against, and the name `ListNodes` reports for the same node. Those names are the ones
-    /// this emulator ANSWERS: the DNS of the cluster's client VPC resolves each of them to the
-    /// address Amazon EC2 assigned that node's interface
-    /// ([`crate::state::vpc_broker_names`]), the register of the planes served in process holds
-    /// a record under each of them ([`record_node_in_process`]), and they are composed in a zone
-    /// that resolves to the interface the core bound this method's socket on
-    /// ([`addressing::announced_zone`]) — so a client that takes a pair verbatim reaches that
-    /// node.
+    /// Amazon MSK publishes a cluster's nodes by NAME — each node's own `b-<id>` label on the
+    /// one cluster DNS name every node shares ([`crate::state::BrokerNode::endpoint_host`]),
+    /// which is what `ListNodes` reports and what the DNS of the cluster's client VPC answers
+    /// ([`crate::state::vpc_broker_names`]) — and shares one port per method across them. What
+    /// a client does with a bootstrap string is DIAL it, though, so every pair of one has to be
+    /// an address this process accepts connections at, and this emulator is reached at ONE host:
+    /// the interface the core binds its listeners on. So the HOST of every pair is that
+    /// interface and the PORT is the NODE's own — the port the core assigned that node's socket
+    /// ([`ClusterEndpoint`]) — and the pairs of one string differ in that port and in nothing
+    /// else. A client reads broker identity off the pair it dialled exactly as it would off a
+    /// per-node name: the socket behind it answers as that node, in `Metadata` and as the
+    /// coordinator of a group it holds.
     ///
-    /// The PORT is the METHOD's and the same in every pair: Amazon MSK shares one port per
-    /// method across the cluster's nodes and tells the nodes apart by their hosts, so what a
-    /// client reads off any pair of a published string is the method it reaches.
+    /// A port names one access method of one cluster, so what a client reads off any pair of a
+    /// published string is still the method it reaches.
     ///
     /// A cluster that holds no broker node of its OWN — MSK Serverless provisions them itself —
-    /// has no per-node name to publish, so the one endpoint it stands behind is published at the
-    /// address the core bound its socket at ([`ClusterEndpoint::authority`]).
+    /// stands behind one endpoint, published at the address the core bound its socket at
+    /// ([`ClusterEndpoint::authority`]).
+    ///
+    /// A node whose socket is not open yet is left out rather than published at an address
+    /// nothing serves: a bootstrap string "doesn't necessarily include all of the brokers in
+    /// the cluster" (`GetBootstrapBrokers`).
     ///
     /// Empty — rather than `None` — for a cluster whose method has no socket open yet: the
     /// cluster is in the registry, it simply publishes nothing so far.
@@ -1234,30 +1339,45 @@ impl ComAmazonawsKafkaKafkaState {
         let Some(endpoint) = self.cluster_endpoints.get(&(cluster_arn.to_string(), path)) else {
             return Some(Vec::new());
         };
-        // One pair per broker node the cluster holds, in node-id order: that node's own name on
-        // the method's one port.
-        let port = endpoint.port();
+        // One pair per broker node the cluster holds, in node-id order: the address that
+        // node's own socket is answered at.
         let mut published: Vec<(i32, String)> = cluster
             .brokers
             .iter()
-            .map(|broker| {
-                (
-                    broker.id,
-                    ::service_common::data_plane_addressing::host_port_authority(
-                        &broker.endpoint_host,
-                        port,
-                    ),
-                )
+            .filter_map(|broker| {
+                endpoint
+                    .authority_of(broker.id)
+                    .map(|authority| (broker.id, authority))
             })
             .collect();
         published.sort_by_key(|(node_id, _)| *node_id);
         if published.is_empty() {
             // The one node a cluster that holds none of its own stands behind
-            // ([`Self::broker_node_ids`]): there is no per-node name for it, so what it
-            // publishes is the address the socket is answered at.
+            // ([`Self::broker_node_ids`]): there is no per-node socket for it, so what it
+            // publishes is the address the endpoint is answered at.
             published.push((BROKER_NODE_ID, endpoint.authority()));
         }
         Some(published)
+    }
+
+    /// The `host:port` the broker node `node_id` of the cluster `cluster_arn` is published at
+    /// for `path` — the pair that node's own socket is answered at
+    /// ([`Self::broker_authorities`]), which is what a client that is sent to THAT node dials.
+    ///
+    /// `None` for a cluster this Region holds no record of, or a node whose socket for the
+    /// method is not open: there is no address to report for either.
+    #[must_use]
+    pub fn broker_authority_of_node(
+        &self,
+        region: &str,
+        cluster_arn: &str,
+        path: AccessPath,
+        node_id: i32,
+    ) -> Option<String> {
+        self.cluster_in(region, cluster_arn)?;
+        self.cluster_endpoints
+            .get(&(cluster_arn.to_string(), path))
+            .and_then(|endpoint| endpoint.authority_of(node_id))
     }
 
     /// The `host:port` a client BOOTSTRAPS the access method `path` of the cluster
@@ -1265,11 +1385,11 @@ impl ComAmazonawsKafkaKafkaState {
     /// method ([`Self::broker_authorities`]), which is the one a client that reads a single
     /// pair dials.
     ///
-    /// One of the cluster's own published pairs rather than the bare address of the method's
-    /// socket, because that is what a client is told to dial: a reader that hands back a
-    /// single address for a method hands back one of the addresses the bootstrap string for
-    /// that method carries. A cluster that holds no broker node of its own publishes the
-    /// address the core bound the socket at, which is then the one address there is to report.
+    /// One of the cluster's own published pairs rather than any other address, because that is
+    /// what a client is told to dial: a reader that hands back a single address for a method
+    /// hands back one of the addresses the bootstrap string for that method carries. A cluster
+    /// that holds no broker node of its own publishes the address the core bound its socket at,
+    /// which is then the one address there is to report.
     ///
     /// `None` for a cluster this Region holds no record of, or an access method whose socket
     /// is not open — there is no address to report for either.

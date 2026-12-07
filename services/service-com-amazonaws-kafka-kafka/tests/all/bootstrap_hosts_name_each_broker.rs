@@ -4,29 +4,32 @@
 //! `MultiServiceRouter` the emulator serves from (the shared harness in
 //! `tests/all/kafka_harness.rs`).
 //!
-//! RULE under test: Amazon MSK publishes a cluster's broker nodes by NAME — each node's own
-//! `b-<index>` label on the ONE cluster DNS name every node of the cluster shares, the name
-//! `ListNodes` reports for that node — and shares one PORT per access method across them, so
-//! every `bootstrapBrokerString*` member carries one `name:port` entry per broker node, the
-//! entries differing in that first label and in nothing else. A client reads broker identity off
-//! those names: it reconnects to the per-broker name the broker metadata hands back, verifies a
-//! TLS or SASL/IAM handshake against it, and derives per-broker health checks, rack mapping and
-//! partition-leader affinity from it — none of which an address literal carries. The boundary is
-//! the cluster kind that holds no broker node of its OWN (MSK Serverless provisions them
-//! itself): it has no per-node name, so it publishes the one endpoint it stands behind.
+//! RULE under test: a bootstrap string is DIALLED, so every pair of it is an address THIS
+//! emulator accepts connections at, and each pair addresses ONE broker node of the cluster.
+//! Amazon MSK publishes its nodes by NAME — each node's own `b-<index>` label on the one
+//! cluster DNS name every node shares, the name `ListNodes` reports — and shares one PORT per
+//! access method across them; this emulator is reached at ONE host, the interface the core
+//! binds its listeners on, so what tells one node of a method from another in a published pair
+//! is its PORT: each node owns a socket of its own, and the broker behind a pair reports itself
+//! as that node. A client reads broker identity off the pair it dialled — it reconnects to the
+//! address the broker metadata hands back for a node, derives per-broker health checks and
+//! partition-leader affinity from it — and the per-node NAME stays what the control plane
+//! reports and what the DNS of the cluster's client VPC answers. The boundary is the cluster
+//! kind that holds no broker node of its OWN (MSK Serverless provisions them itself): it has
+//! one endpoint, so it publishes one pair.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
-//! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
+//! `bootstrap_broker_ports` pins the per-node port, `bootstrap_endpoints_are_served_here` dials
 //! them and `broker_endpoint_names` asserts each pair is held in the register of the planes this
-//! emulator serves — none of them asks whether the HOST of a pair names the broker node it
-//! stands for, which is what every client and operator tool reads off a bootstrap string.
+//! emulator serves — none of them asks WHICH broker node of the cluster each pair stands for,
+//! which is what every client and operator tool reads off a bootstrap string.
 //!
 //! The rows differ along what the rule generalises over: the number of broker nodes a string
-//! carries (one, two, three, and the model's own maximum, where an index label carries two
-//! digits), the number of client subnets they are spread over, the access methods the cluster
-//! publishes (in the clear, over TLS, over each SASL mechanism, and the public, multi-VPC and
-//! dual-stack siblings of those), and the cluster NAME the shared suffix is minted from (short,
-//! hyphenated, and one written in another case).
+//! carries (one, two, three, and the model's own maximum), the number of client subnets they are
+//! spread over, the access methods the cluster publishes (in the clear, over TLS, over each SASL
+//! mechanism, and the public, multi-VPC and dual-stack siblings of those), and the cluster NAME
+//! the shared suffix of the per-node names is minted from (short, hyphenated, and one written in
+//! another case).
 //!
 //! Each published pair is also ANSWERED: the register of the planes this emulator serves in
 //! process holds a record under the pair as published — the vantage point of the client a
@@ -118,8 +121,16 @@ fn rows() -> Vec<Row> {
 }
 
 /// The endpoint name `ListNodes` reports for each broker node of `arn`, by broker id — the
-/// per-node name the control plane holds, which is what a published pair has to carry.
-async fn reported_names(emulator: &Emulator, arn: &str, case: &str) -> BTreeMap<i32, String> {
+/// per-node name the control plane holds for a node, which is the identity the DNS of the
+/// cluster's client VPC answers and no published pair carries.
+///
+/// `pub(crate)` because the suites that read a node's own name share this one reading of it
+/// rather than each keeping a copy.
+pub(crate) async fn reported_names(
+    emulator: &Emulator,
+    arn: &str,
+    case: &str,
+) -> BTreeMap<i32, String> {
     let reply: Reply = emulator
         .call("GET", &format!("/v1/clusters/{}/nodes", pct(arn)), None)
         .await;
@@ -147,12 +158,12 @@ async fn reported_names(emulator: &Emulator, arn: &str, case: &str) -> BTreeMap<
         .collect()
 }
 
-/// RULE: every pair of every bootstrap member names one broker node of the cluster — its own
-/// `b-<index>` label on the one cluster DNS name the nodes share, the very name `ListNodes`
-/// reports for it — one pair per node, every pair on that method's single port, and each of
-/// those names is answered where this emulator answers names.
+/// RULE: every pair of every bootstrap member addresses one broker node of the cluster — at a
+/// port of that node's own, on the interface this emulator answers connections at — one pair per
+/// node, every pair answered as the node it stands for, and the per-node NAME still what
+/// `ListNodes` reports for it.
 #[tokio::test]
-async fn every_published_pair_names_the_broker_node_it_addresses() {
+async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut clusters = Vec::new();
@@ -177,44 +188,62 @@ async fn every_published_pair_names_the_broker_node_it_addresses() {
             "case {case:?}: expected {} to be published, got {members:?}",
             row.awaited
         );
-        // The names the control plane holds for the cluster's nodes, which every member's
-        // pairs have to carry.
+        // The names the control plane holds for the cluster's nodes: each node's own
+        // `b-<index>` label on the one cluster DNS name they share, which is what `ListNodes`
+        // reports and what this emulator answers the node under where it answers names.
         let held = reported_names(&emulator, cluster, case).await;
-        let expected_hosts: BTreeSet<String> = (1..=row.brokers)
+        let labels: BTreeSet<String> = (1..=row.brokers)
             .map(|id| {
-                held.get(&id)
+                let name = held
+                    .get(&id)
                     .cloned()
                     .unwrap_or_else(|| panic!("case {case:?}: ListNodes reported no broker {id}"))
-                    .to_ascii_lowercase()
+                    .to_ascii_lowercase();
+                let (label, suffix) = name.split_once('.').unwrap_or_else(|| {
+                    panic!("case {case:?}: expected broker {id}'s own b-<index> name, got {name:?}")
+                });
+                assert!(
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(&name)
+                        && !::service_common::data_plane_addressing::addresses_an_aws_endpoint(
+                            &name
+                        ),
+                    "case {case:?}: broker {id}'s name must lead back to this emulator and name \
+                     no endpoint of AWS's own, got {name:?}"
+                );
+                assert!(
+                    !suffix.is_empty(),
+                    "case {case:?}: broker {id}'s name must sit under the cluster's own DNS \
+                     name, got {name:?}"
+                );
+                label.to_string()
             })
             .collect();
+        assert_eq!(
+            labels,
+            (1..=row.brokers)
+                .map(|id| format!("b-{id}"))
+                .collect::<BTreeSet<String>>(),
+            "case {case:?}: expected the broker index labels of the cluster's nodes, got \
+             {held:?}"
+        );
 
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // One pair per broker node, and the pairs name the nodes: the index labels of the
-            // cluster's own nodes, each once.
+            // One pair per broker node: what a client that splits the string counts is the
+            // cluster's nodes.
             assert_eq!(
                 pairs.len(),
                 usize::try_from(row.brokers).unwrap_or_default(),
-                "case {probe:?}: expected one name:port pair per broker node, got {pairs:?}"
+                "case {probe:?}: expected one hostname:port pair per broker node, got {pairs:?}"
             );
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             let mut hosts: BTreeSet<String> = BTreeSet::new();
-            let mut labels: BTreeSet<String> = BTreeSet::new();
-            let mut suffixes: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
-                let (label, suffix) = host.split_once('.').unwrap_or_else(|| {
-                    panic!(
-                        "case {probe:?}: expected the broker's own b-<index> name, got {pair:?}"
-                    )
-                });
-                labels.insert(label.to_ascii_lowercase());
-                suffixes.insert(suffix.to_ascii_lowercase());
-                // The name leads back to this emulator, and to no zone of AWS's own.
+                // The pair leads back to this emulator, and to no zone of AWS's own.
                 assert!(
                     ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
-                    "case {probe:?}: expected a name this emulator answers, got {pair:?}"
+                    "case {probe:?}: expected an address this emulator answers, got {pair:?}"
                 );
                 assert!(
                     !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&host),
@@ -243,36 +272,38 @@ async fn every_published_pair_names_the_broker_node_it_addresses() {
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // Compared as SETS, with the pair count pinned above: each of the cluster's index
-            // labels appears, and no two pairs carry the same one.
-            assert_eq!(
-                labels,
-                (1..=row.brokers)
-                    .map(|id| format!("b-{id}"))
-                    .collect::<BTreeSet<String>>(),
-                "case {probe:?}: expected the broker index labels of the cluster's nodes, got \
-                 {pairs:?}"
-            );
-            // ONE cluster DNS name behind every label, and the names are the ones the control
-            // plane reports for those nodes.
-            assert_eq!(
-                suffixes.len(),
-                1,
-                "case {probe:?}: every pair must sit under ONE cluster DNS name, got {suffixes:?}"
-            );
-            assert_eq!(
-                hosts, expected_hosts,
-                "case {probe:?}: expected the names ListNodes reports for the cluster's brokers, \
-                 got {pairs:?}"
-            );
-            // The METHOD's one port, in every pair of its string: Amazon MSK shares one port
-            // per access method across the cluster's broker nodes.
+            // A PORT PER NODE, and one host: this emulator is reached at the interface the
+            // core binds its listeners on, so the pairs of a string differ in their port and
+            // in nothing else — which is what addresses broker N rather than its sibling.
             assert_eq!(
                 ports.len(),
-                1,
-                "case {probe:?}: every pair of one string carries the method's one port, got \
+                usize::try_from(row.brokers).unwrap_or_default(),
+                "case {probe:?}: expected a port of its own for every broker node, got \
                  {ports:?} in {pairs:?}"
             );
+            assert_eq!(
+                hosts.len(),
+                1,
+                "case {probe:?}: every pair must name the one interface this emulator answers \
+                 on, got {hosts:?} in {pairs:?}"
+            );
+            // WHICH node each pair stands for: the string lists the nodes in id order, and the
+            // port of the pair listed for a node is the port that NODE's own name is answered
+            // at in the register of the planes this emulator serves — so the string and the
+            // names the control plane reports agree about the broker behind each port.
+            for (index, pair) in pairs.iter().enumerate() {
+                let id = i32::try_from(index + 1).unwrap_or(1);
+                let (_host, port) = split(pair, &probe);
+                let name = held
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("case {probe:?}: ListNodes reported no broker {id}"));
+                assert!(
+                    planes.dialable(&name, port).is_some(),
+                    "case {probe:?}: the pair {pair:?} listed for broker {id} must be answered \
+                     as that node, which is the node {name:?} resolves to at that port"
+                );
+            }
         }
 
         // And the BROKER agrees: a session opened on a published pair reports the same broker

@@ -390,7 +390,7 @@ async fn every_published_broker_serves_the_clusters_configuration() {
             );
         }
 
-        // Each published pair carries the port the core assigned that access method's
+        // Each published pair carries the port the core assigned that broker node's
         // socket, on the one interface this emulator answers at.
         let mut ports: BTreeSet<u16> = BTreeSet::new();
         for pair in &pairs {
@@ -404,8 +404,8 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         }
         assert_eq!(
             ports.len(),
-            1,
-            "case {case:?}: every broker node of the method answers on its one port, got \
+            pairs.len(),
+            "case {case:?}: every broker node of the method answers on a port of its own, got \
              {ports:?} in {pairs:?}"
         );
     }

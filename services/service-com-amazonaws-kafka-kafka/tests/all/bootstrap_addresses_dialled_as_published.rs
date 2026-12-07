@@ -4,9 +4,9 @@
 //! emulator's own, taken exactly as the control plane wrote it.
 //!
 //! RULE under test: the `host:port` a service publishes for a caller to connect to leads to
-//! the broker it names over THIS emulator — one of the hosts this process is reached at, the
-//! broker node's own name under the zone this emulator announces its names in, never a name of
-//! AWS's own naming and never a name nothing resolves. A client hands the pair it was given to
+//! the broker it addresses over THIS emulator — the interface this process accepts connections
+//! on, at the port the core bound that broker node's socket at, never a name of AWS's own
+//! naming and never a name nothing resolves. A client hands the pair it was given to
 //! its resolver and its socket, so a host that leads anywhere but back here is an address
 //! nothing serves.
 //!
@@ -201,24 +201,29 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
                 negotiated.error_code
             );
         }
-        // No two access METHODS are published at one address: the port a pair carries is
-        // what says which method a client reached. Within one method the pairs differ in their
-        // hosts — one per broker node, which is how Amazon MSK tells its nodes apart — so what
-        // is counted here is the distinct PORTS against the distinct methods published.
+        // No two access METHODS and no two broker NODES are published at one address: the
+        // port a pair carries is what says which method a client reached and which node of
+        // it, since this emulator is reached at one host. So what is counted here is the
+        // distinct PORTS against every pair published.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
             .map(|pair| crate::bootstrap_broker_cardinality::split(pair, case).1)
             .collect();
-        let every_method: BTreeSet<&str> = members
+        // Two members of ONE method publish the same string, so the pairs are counted per
+        // METHOD rather than per member.
+        let every_pair: BTreeSet<(&str, &String)> = members
             .iter()
-            .map(|(member, _)| crate::bootstrap_broker_ports::method_of(member, case))
+            .flat_map(|(member, pairs)| {
+                let method = crate::bootstrap_broker_ports::method_of(member, case);
+                pairs.iter().map(move |pair| (method, pair))
+            })
             .collect();
         assert_eq!(
             every_port.len(),
-            every_method.len(),
-            "case {case:?}: every access method must be published on a port of its own, \
-             got {members:?}"
+            every_pair.len(),
+            "case {case:?}: every broker node of every access method must be published on a \
+             port of its own, got {members:?}"
         );
         for (member, pairs) in &members {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
