@@ -325,12 +325,13 @@ const SHORTEST_MONTH_DAYS: i64 = 28;
 /// is one every month has.
 ///
 /// A monthly schedule that names no occurrence day puts its slot on the same day of the month
-/// the term itself started on, and a day a shorter month does not have is no slot in that month
-/// at all (`state::scheduled_instances`) — so a term starting on the 29th, 30th or 31st holds no
-/// slot in February and the longest a caller then waits for the next slot is more than one
-/// interval. The monthly row below is about the INTERVAL rather than about that skip, so its term
-/// starts on a day no month is short of whatever day of the month the test itself runs on; the
-/// skip is the owning module's own rule, stated where that rule lives.
+/// the term itself started on, and a month too short to hold that day holds its slot on that
+/// month's own last day (`state::scheduled_instances`) — so a term starting on the 29th, 30th or
+/// 31st has its February slot a few days earlier in the month than the day it started on. The
+/// monthly row below is about the INTERVAL rather than about that clamping, so its term starts
+/// on a day no month is short of whatever day of the month the test itself runs on; the clamping
+/// is asserted on its own, over a calendar the row writes, in
+/// [`a_monthly_schedule_comes_round_in_every_month_of_its_interval`].
 fn term_start_on_a_day_every_month_has(now: i64, days_ago: i64) -> i64 {
     let started = now - days_ago * SECONDS_PER_DAY;
     let day = i64::from(utc_day(started).day());
@@ -1370,6 +1371,232 @@ async fn the_report_pages_by_max_results_and_its_token() {
         stored(&engine),
         baseline,
         "none of those requests wrote anything, expected {baseline:?}, got {:?}",
+        stored(&engine)
+    );
+}
+
+/// The instant of a UTC date at an hour, in seconds since the epoch: how the rows below write
+/// the calendar their rule is about instead of measuring one off the clock.
+fn utc_at(year: i32, month: u32, day: u32, hour: u32) -> i64 {
+    ::chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|date| date.and_hms_opt(hour, 0, 0))
+        .map(|at| at.and_utc().timestamp())
+        .unwrap_or_else(|| panic!("{year}-{month}-{day}T{hour} is a UTC instant"))
+}
+
+/// A stored purchase of a monthly schedule, as the store's own writer mints one.
+fn monthly_purchase(
+    engine: &engine::InMemoryEngine,
+    term_start: i64,
+    interval: i32,
+    days: &[i32],
+) -> String {
+    let mut spec = purchase("us-west-2a", LINUX, C4_LARGE);
+    spec.term_start_secs = term_start;
+    spec.purchased_at_secs = term_start - SECONDS_PER_DAY;
+    spec.recurrence = recurrence("Monthly", Some(interval), days, false);
+    spec.slot_duration_in_hours = 6;
+    seed(engine, vec![spec])
+        .pop()
+        .expect("one purchase was stored")
+}
+
+/// The slot a monthly schedule of `interval` months starting at `term_start` comes round on next
+/// after `now`, by chrono's own month arithmetic — which puts a step landing in a month too
+/// short for the day the term started on that month's last day.
+///
+/// The oracle the rows below compare against: the calendar library's answer rather than a
+/// restatement of the service's own walk.
+fn next_monthly_slot(term_start: i64, interval: i32, now: i64) -> i64 {
+    let start = ::chrono::DateTime::from_timestamp(term_start, 0)
+        .expect("an instant inside the representable range")
+        .naive_utc();
+    let step = usize::try_from(interval)
+        .ok()
+        .filter(|step| *step > 0)
+        .expect("a positive interval in months");
+    (0..=12_u32)
+        .step_by(step)
+        .filter_map(|months| start.checked_add_months(::chrono::Months::new(months)))
+        .map(|at| at.and_utc().timestamp())
+        .find(|at| *at > now)
+        .unwrap_or_else(|| panic!("one month of the term comes round after {now}"))
+}
+
+/// RULE: a monthly schedule that names no occurrence day comes round in EVERY interval-th month
+/// of its term, on the day of the month its term started — and a month too short to hold that
+/// day holds the slot on its own last day rather than none at all, which is what the term's
+/// hours are counted from ("the total number of hours for a single instance for the entire
+/// term", counted over the months of the term divided by the interval). A schedule that NAMES
+/// its days keeps the other rule: a named day a month does not have is no slot in that month.
+///
+/// Asserted over the derivation a report reads its timeline from, at the instant each row names,
+/// so the calendar under test is the row's and not the day this suite runs on. The rows differ
+/// along the day the term starts on (one no short month holds, one only February drops, one
+/// February drops in three years of four, one every month has), along the interval, and along
+/// whether the day set is the schedule's own or left to AWS.
+#[test]
+fn a_monthly_schedule_comes_round_in_every_month_of_its_interval() {
+    // (case, the term's start, the interval in months, the days named, the instant read at, the
+    //  slot expected next)
+    type MonthlyRow<'a> = (&'a str, i64, i32, Vec<i32>, i64, i64);
+    let rows: Vec<MonthlyRow<'_>> = vec![
+        (
+            "the 31st read in a thirty-day month",
+            utc_at(2026, 3, 31, 1),
+            1,
+            Vec::new(),
+            utc_at(2026, 4, 10, 0),
+            utc_at(2026, 4, 30, 1),
+        ),
+        (
+            "the 31st read in a leap February",
+            utc_at(2024, 1, 31, 1),
+            1,
+            Vec::new(),
+            utc_at(2024, 2, 5, 0),
+            utc_at(2024, 2, 29, 1),
+        ),
+        (
+            "the 31st read in a common February",
+            utc_at(2026, 1, 31, 1),
+            1,
+            Vec::new(),
+            utc_at(2026, 2, 5, 0),
+            utc_at(2026, 2, 28, 1),
+        ),
+        (
+            "the 30th read in a common February",
+            utc_at(2025, 12, 30, 7),
+            2,
+            Vec::new(),
+            utc_at(2026, 1, 20, 0),
+            utc_at(2026, 2, 28, 7),
+        ),
+        (
+            "every third month from a thirty-one-day month",
+            utc_at(2026, 8, 31, 1),
+            3,
+            Vec::new(),
+            utc_at(2026, 11, 10, 0),
+            utc_at(2026, 11, 30, 1),
+        ),
+        (
+            // No month drops this day, so the slot lands on it whatever month it falls in.
+            "a day every month holds",
+            utc_at(2026, 1, 15, 13),
+            1,
+            Vec::new(),
+            utc_at(2026, 1, 20, 0),
+            utc_at(2026, 2, 15, 13),
+        ),
+        (
+            // The schedule's OWN day: February holds no 31st, so that month holds no slot at
+            // all and the next one is March's.
+            "a named day a month does not have",
+            utc_at(2026, 1, 15, 1),
+            1,
+            vec![31],
+            utc_at(2026, 2, 5, 0),
+            utc_at(2026, 3, 31, 1),
+        ),
+    ];
+
+    for (case, term_start, interval, days, now, expected) in rows {
+        let (_router, engine) = emulator();
+        let id = monthly_purchase(&engine, term_start, interval, &days);
+        let store = engine.state::<Ec2State>();
+        let guard = store.lock();
+        let record = guard
+            .scheduled_instances
+            .get(&id)
+            .expect("the purchase just stored");
+        let (next, previous) = ec2::state::scheduled_instance_slot_boundaries(record, now);
+        assert_eq!(
+            next,
+            Some(expected),
+            "case {case:?}: expected the next slot at {expected} ({}), got {next:?} for a term \
+             starting at {term_start} ({})",
+            iso8601(expected),
+            iso8601(term_start),
+        );
+        // A slot keeps the time of day the term started at, whichever day of the month it lands
+        // on, and the schedule has already run at least once by the instant each row reads at.
+        assert_eq!(
+            (expected - term_start).rem_euclid(SECONDS_PER_DAY),
+            0,
+            "case {case:?}: expected a slot at the term's own time of day, got {expected}"
+        );
+        assert!(
+            previous.is_some_and(|previous| previous > term_start && previous <= expected),
+            "case {case:?}: expected the previous slot's end inside the term and no later than \
+             the next slot, got {previous:?}"
+        );
+    }
+}
+
+/// A term start and an interval whose next monthly slot after `now` falls in a month too short
+/// to hold the day that term started on, with that slot: the latest 31st in the past, read at
+/// the interval that lands its next occurrence in a shorter month.
+///
+/// One always exists whenever this suite runs: five of the twelve months are shorter than 31
+/// days, no three consecutive months are all 31 days long, and an interval of three months or
+/// more puts the first occurrence past `now` for a term that started inside the last ten weeks.
+fn a_clamping_term(now: i64) -> (i64, i32, i64) {
+    let today = utc_day(now);
+    let start = (1..=70)
+        .filter_map(|back| today.checked_sub_days(::chrono::Days::new(back)))
+        .find(|date| date.day() == 31)
+        .and_then(|date| date.and_hms_opt(1, 0, 0))
+        .map(|at| at.and_utc().timestamp())
+        .expect("a thirty-first inside the last seventy days");
+    (3..=9)
+        .map(|interval| (start, interval, next_monthly_slot(start, interval, now)))
+        .find(|(_, _, slot)| utc_day(*slot).day() != 31)
+        .expect("one interval of three to nine months lands in a month without a thirty-first")
+}
+
+/// RULE, end to end: the timeline a report carries for a monthly schedule naming no day puts the
+/// next slot in the next month of its interval — on that month's last day where it is too short
+/// to hold the day the term started on, rather than skipping the month and reporting a slot an
+/// interval later.
+#[tokio::test]
+async fn a_short_month_reports_its_slot_on_its_last_day() {
+    let (router, engine) = emulator();
+    let case = "a term starting on a day the next month of its interval does not have";
+    let (term_start, interval, expected) = a_clamping_term(now_secs());
+    let id = monthly_purchase(&engine, term_start, interval, &[]);
+    let baseline = stored(&engine);
+
+    let body = served(&router, case, REGION, &vec![p("ScheduledInstanceId.1", id.clone())]).await;
+    let instance = reported(case, &body)
+        .into_iter()
+        .find(|instance| instance.scheduled_instance_id == id)
+        .unwrap_or_else(|| panic!("case {case:?}: expected the purchase reported: {body}"));
+    assert_eq!(
+        instant(instance.next_slot_start_time.as_ref()),
+        Some(expected),
+        "case {case:?}: expected the next slot at {} for a term starting at {}, got {instance:?}",
+        iso8601(expected),
+        iso8601(term_start),
+    );
+    // The month that slot falls in really is one without the term's own day of month: it holds
+    // the slot on its LAST day.
+    let day = utc_day(expected);
+    let tomorrow = day + ::chrono::Days::new(1);
+    assert_eq!(
+        tomorrow.month(),
+        (day.month() % 12) + 1,
+        "case {case:?}: expected the slot on the last day of its month, got {day}"
+    );
+    assert_ne!(
+        day.day(), 31,
+        "case {case:?}: expected a month too short for the term's own day of month, got {day}"
+    );
+    assert_eq!(
+        stored(&engine),
+        baseline,
+        "that read wrote nothing, expected {baseline:?}, got {:?}",
         stored(&engine)
     );
 }

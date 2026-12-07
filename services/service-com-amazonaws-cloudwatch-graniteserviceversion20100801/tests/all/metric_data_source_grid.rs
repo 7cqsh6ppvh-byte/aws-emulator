@@ -16,9 +16,14 @@
 //!
 //! The rows differ along what the rule generalises over: WHERE the connector's points sit
 //! relative to the grid (exactly on it, finer than it, before the range, at and past its end,
-//! half a period off every slot, twice on one slot) and the GRANULARITY the query asks at (one
-//! set of points read at the period it was produced at and at a coarser one), so the expected
-//! series of each row follows from the rule rather than from one recorded answer.
+//! half a period off every slot, half a period off ONE slot with the rest on it, a quarter of a
+//! period off a later slot, twice on one slot) and the GRANULARITY the query asks at (one set of
+//! points read at the period it was produced at and at two coarser ones), so the expected series
+//! of each row follows from the rule rather than from one recorded answer.
+//!
+//! A row whose answer is only PARTLY off the grid is the one a client notices: the slots it hit
+//! are reported, the instant between two of them is not, and the single note about the dropping
+//! arrives beside the points that survived.
 
 use std::io::Write as _;
 
@@ -71,6 +76,10 @@ def lambda_handler(event, context):
         stamps = [start - period, start, end, end + period]
     elif mode == "half-a-period-off":
         stamps = [start + period // 2 + index * period for index in range(3)]
+    elif mode == "one-point-between-slots":
+        stamps = [start, start + period // 2, start + period, start + 2 * period]
+    elif mode == "a-quarter-off-a-later-slot":
+        stamps = [start, start + period + period // 4, start + 2 * period]
     elif mode == "twice-on-one-slot":
         stamps = [start, start, start + period]
     elif mode == "out-of-order-repeat":
@@ -189,8 +198,9 @@ struct Row {
 }
 
 /// The rows. Between them: points exactly on the grid, points finer than it read at their own
-/// granularity and at a coarser one, points outside the range on both sides, points half a
-/// period off every slot, two points for one slot, and a slot repeated out of order.
+/// granularity and at two coarser ones, points outside the range on both sides, points half a
+/// period off every slot, an answer only PARTLY off the grid read at two offsets, two points for
+/// one slot, and a slot repeated out of order.
 const ROWS: &[Row] = &[
     Row {
         case: "points exactly on the grid",
@@ -248,6 +258,36 @@ const ROWS: &[Row] = &[
         period: 60.0,
         slots: 5.0,
         expected: &[],
+        dropped: true,
+    },
+    Row {
+        // The answer of the class a client reads through a dashboard or an alarm: three points
+        // ON the grid and one instant between the first two. The slots are reported, the
+        // instant between them is not, and ONE note says points were dropped.
+        case: "one point between the first two slots, the rest on the grid",
+        mode: "one-point-between-slots",
+        period: 300.0,
+        slots: 3.0,
+        expected: &[(0.0, 0.1), (300.0, 0.3), (600.0, 0.4)],
+        dropped: true,
+    },
+    Row {
+        // How FAR off a slot an instant sits does not change that it is no slot of the grid.
+        case: "a point a quarter of a period past a later slot",
+        mode: "a-quarter-off-a-later-slot",
+        period: 60.0,
+        slots: 4.0,
+        expected: &[(0.0, 0.1), (120.0, 0.3)],
+        dropped: true,
+    },
+    Row {
+        // A third granularity over the same answer: the coarser the grid, the fewer of the
+        // connector's points are datapoints of it.
+        case: "minute-spaced points read at ten minutes",
+        mode: "every-minute",
+        period: 600.0,
+        slots: 2.0,
+        expected: &[(0.0, 0.1), (600.0, 1.1)],
         dropped: true,
     },
     Row {
