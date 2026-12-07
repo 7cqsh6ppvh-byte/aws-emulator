@@ -351,6 +351,20 @@ pub fn no_stack_named_message(stack_name: &str) -> String {
     format!("No stack named {stack_name} exists.")
 }
 
+/// The sentence a provisioning refuses a name that is already taken by the STACK a
+/// pending change would stand up with: nothing has been provisioned under the name yet,
+/// so the collision is the stack-name collision CloudFormation reports rather than a
+/// duplicate provisioned product. All of it is fixed text except the name the
+/// provisioning asked for, which is the only variable part.
+///
+/// Worded here rather than inside the one operation that reports it today
+/// (`ProvisionProduct`), beside the sentence a read of a missing stack refuses with
+/// ([`no_stack_named_message`]): both are the stack lookup behind a provisioned product
+/// speaking, so the two templates stay side by side.
+pub fn stack_already_exists_message(stack_name: &str) -> String {
+    format!("A stack named {stack_name} already exists.")
+}
+
 /// The sentence the END-USER product VIEW read refuses an `Id` that resolves no visible
 /// product view with: it names the member the request addressed the view by and echoes
 /// the value it carried, which is the only variable part.

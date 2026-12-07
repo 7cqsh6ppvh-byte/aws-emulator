@@ -340,12 +340,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `ProvisionedProductName` "must be unique for the Amazon Web Services account
         // and cannot be updated after the product is provisioned", so a name this
-        // account already holds is a duplicate rather than a second provisioning under
-        // that name.
-        if state
-            .provisioned_product_by_name(&input.provisioned_product_name, now)
-            .is_some()
+        // account already holds is refused rather than provisioned a second time — and
+        // WHICH of the two things holds it is what the refusal reports.
+        if let Some(held) = state.provisioned_product_by_name(&input.provisioned_product_name, now)
         {
+            // A name nothing has been provisioned under yet — one a PLAN only reserved,
+            // which is what [`crate::state::PROVISIONED_PRODUCT_STATUS_PLAN_IN_PROGRESS`]
+            // says: "the plan operations were performed to provision a new product, but
+            // resources have not yet been created" — is held by the STACK that pending
+            // change would stand up, not by a provisioned product. So the refusal is the
+            // stack-name collision it is, which this operation reports through the
+            // parameter error it models rather than as a duplicate resource; the
+            // reservation is released when the plan is deleted, and the identical
+            // provisioning then succeeds.
+            if state.provisioned_product_status(held, now)
+                == crate::state::PROVISIONED_PRODUCT_STATUS_PLAN_IN_PROGRESS
+            {
+                return Err(invalid_parameters(
+                    crate::state::stack_already_exists_message(&input.provisioned_product_name),
+                ));
+            }
+            // A name a provisioned product really holds is a duplicate of that resource.
             return Err(ProvisionProductErrorModeled::DuplicateResourceException(
                 DuplicateResourceException {
                     message: Some(format!(
