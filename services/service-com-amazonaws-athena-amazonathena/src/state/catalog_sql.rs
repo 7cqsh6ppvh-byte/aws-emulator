@@ -1134,6 +1134,10 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     // SQL, so the two spans are measured separately rather than reported
                     // as one.
                     let planning_time = started.elapsed();
+                    // What this run materialises is this run's: it is dropped again when
+                    // the statement is over, so one query's rows do not occupy the engine
+                    // database every later query in it runs in.
+                    let _materialised = query_engine::Materialised::of(handle, &prepared.objects);
                     let mut completion = query_engine::run_over(
                         handle,
                         &prepared.objects,
@@ -1189,6 +1193,7 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     // way: its relations are resolved first and the engine is handed SQL
                     // that names the rows they were materialised as.
                     let planning_time = started.elapsed();
+                    let _materialised = query_engine::Materialised::of(handle, &prepared.objects);
                     let mut completion = query_engine::run_over(
                         handle,
                         &prepared.objects,
@@ -1246,6 +1251,9 @@ pub fn execute<Eng: Send + Sync + 'static>(
                     // The statement runs over the target's materialised rows exactly as a
                     // read of them runs, and is measured the same way.
                     let planning_time = started.elapsed();
+                    // Dropped once the write-back below has read what the statement left
+                    // the table holding, which is the last thing that reads those rows.
+                    let _materialised = query_engine::Materialised::of(handle, &prepared.objects);
                     let mut completion = query_engine::run_over(
                         handle,
                         &prepared.objects,

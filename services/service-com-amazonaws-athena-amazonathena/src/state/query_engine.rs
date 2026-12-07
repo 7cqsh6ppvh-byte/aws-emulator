@@ -808,6 +808,55 @@ pub enum LocalObject {
     },
 }
 
+/// The objects ONE statement had materialised in an engine database, dropped again when
+/// this guard is.
+///
+/// A materialised object is SCRATCH: the rows a statement reads are the objects at its
+/// table's location, read again for every run ([`materialise`] replaces the table rather
+/// than keeping it), so nothing a run leaves behind is ever read as data. Leaving them
+/// behind is not free, though — an engine database is held per catalog and database name and
+/// outlives the statement that opened it, so one statement's rows would occupy that database
+/// for every later statement in it, and the database a query runs in is bounded
+/// ([`MAX_DATABASE_PAGES`]). So what one query materialised is bounded BY that query: this
+/// guard drops it, and the pages it took are free for the next one. A statement an earlier
+/// run defined in the engine itself is untouched — only the names this run materialised are
+/// dropped, which are the names it had replaced on the way in.
+///
+/// Held by the caller that materialised the objects, so it is released after everything that
+/// reads them — the write-back of a statement that CHANGED a materialised table reads it
+/// again ([`held_rows`]) — and however that caller returns.
+pub struct Materialised<'r> {
+    /// The database the objects were materialised in.
+    handle: &'r DatabaseHandle,
+    /// The names they were materialised under.
+    names: Vec<String>,
+}
+
+impl<'r> Materialised<'r> {
+    /// The guard for `objects`, as a run in `handle`'s database materialised them.
+    pub fn of(handle: &'r DatabaseHandle, objects: &[LocalObject]) -> Self {
+        let names = objects
+            .iter()
+            .map(|object| match object {
+                LocalObject::Table(table) | LocalObject::Filtered { table, .. } => {
+                    table.name.clone()
+                }
+                LocalObject::View { name, .. } => name.clone(),
+            })
+            .collect();
+        Self { handle, names }
+    }
+}
+
+impl Drop for Materialised<'_> {
+    fn drop(&mut self) {
+        let database = self.handle.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in &self.names {
+            drop_object(&database.connection, &quoted_name(name));
+        }
+    }
+}
+
 /// One table a statement reads, as the engine holds it.
 #[derive(Debug, Clone)]
 pub struct LocalTable {
@@ -1150,10 +1199,7 @@ fn materialise(
             LocalObject::View { name, .. } => name,
         };
         let quoted = quoted_name(name);
-        // The name may hold either kind of object from an earlier run, and dropping the
-        // wrong kind is the engine's own error rather than this one's, so both are tried.
-        let _ = connection.execute_batch(&format!("DROP VIEW IF EXISTS {quoted};"));
-        let _ = connection.execute_batch(&format!("DROP TABLE IF EXISTS {quoted};"));
+        drop_object(connection, &quoted);
         match object {
             LocalObject::Table(table) => define_table(connection, &quoted, table)?,
             LocalObject::Filtered {
@@ -1201,6 +1247,17 @@ fn materialise(
         }
     }
     Ok(())
+}
+
+/// Take whatever the already-quoted name `quoted` holds out of this database.
+///
+/// The one place a materialised object is dropped, so the IN and OUT sides of a
+/// materialisation cannot drift apart ([`materialise`] on the way in, [`Materialised`] on the
+/// way out). The name may hold either kind of object, and dropping the wrong kind is the
+/// engine's own error rather than this one's, so both are tried.
+fn drop_object(connection: &rusqlite::Connection, quoted: &str) {
+    let _ = connection.execute_batch(&format!("DROP VIEW IF EXISTS {quoted};"));
+    let _ = connection.execute_batch(&format!("DROP TABLE IF EXISTS {quoted};"));
 }
 
 /// Define `table` under the already-quoted name `quoted` and insert every row it holds.

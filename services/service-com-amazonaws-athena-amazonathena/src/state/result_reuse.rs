@@ -17,13 +17,22 @@
 //! * WHICH submissions may be answered that way ([`reuse_window`]): the ones whose
 //!   configuration enables reuse, for the age it names;
 //! * WHICH earlier execution answers one ([`ComAmazonawsAthenaAmazonathenaState::reusable_result`]):
-//!   the most recent execution of the SAME query that succeeded inside the window.
+//!   the most recent execution of the SAME query whose RESULT was produced inside the window.
 //!
 //! A reused execution SCANNED nothing: its answer came out of results that were already
 //! there, which is why its statistics report no data scanned and no rows read rather than
 //! the earlier run's. The rows it serves are the earlier run's own — a result reused inside
 //! the window is served whether or not the data under the query has changed since, which is
 //! exactly what a client that enables reuse is asking for.
+//!
+//! What the window is measured against is therefore the age of the RESULT — "the maximum age
+//! of a previous query result" — and a result is as old as the RUN that produced it: an
+//! execution answered out of one computed nothing of its own, so serving those rows again
+//! does not make them any younger (`result_produced_at`). A result therefore leaves
+//! the window a given age states once that age has passed since the run that produced it,
+//! however many submissions were answered out of it in between, and the submission that
+//! finds nothing inside the window runs the statement and produces a fresh result of its
+//! own.
 //!
 //! Reuse never widens what a caller may read: what a statement may read is decided per
 //! caller — the Data Catalog's permissions and Lake Formation's grants are resolved for the
@@ -103,7 +112,8 @@ impl ComAmazonawsAthenaAmazonathenaState {
     /// The most recent qualifying execution answers, because the freshest result inside the
     /// window is the one a rerun of the query would have produced most recently. An
     /// execution qualifies when it is the SAME query ([`ReuseRequest`]), it SUCCEEDED, it
-    /// produced a result set to serve, and it completed no longer than `max_age` ago.
+    /// produced a result set to serve, and the RESULT it holds was produced no longer than
+    /// `max_age` ago (`Self::result_produced_at`).
     ///
     /// Only a statement whose result is a RESULT SET is answered this way: a statement that
     /// defines or changes something — the classes Athena calls DDL and UTILITY — is
@@ -152,7 +162,7 @@ impl ComAmazonawsAthenaAmazonathenaState {
     }
 
     /// Whether `record` is a previous result that answers `request` at `now`: the same
-    /// query, succeeded, and completed no earlier than `oldest_completion`.
+    /// query, succeeded, and holding a result produced no earlier than `oldest_completion`.
     fn answers(
         &self,
         record: &QueryExecutionRecord,
@@ -168,9 +178,40 @@ impl ComAmazonawsAthenaAmazonathenaState {
             && record.context.catalog == request.context.catalog
             && record.execution_parameters == request.execution_parameters
             && record.state_at(now) == QUERY_STATE_SUCCEEDED
-            && record
-                .completion_at(now)
-                .is_some_and(|completed| completed >= oldest_completion)
+            && self
+                .result_produced_at(record, now)
+                .is_some_and(|produced| produced >= oldest_completion)
+    }
+
+    /// When the result `record` holds was PRODUCED, which is the age a window is measured
+    /// against, or `None` while there is no produced result to serve.
+    ///
+    /// For an execution that RAN its statement that is its own completion: the rows came
+    /// into being when the run ended. For one that was itself answered out of an earlier
+    /// result (`QueryExecutionRecord::reused_from`) it is the completion of the execution
+    /// that produced those rows, because such an execution computed nothing — it served
+    /// rows that were already there, and serving them again does not make them any younger.
+    /// So a window is measured from the one run that produced the rows however many
+    /// submissions have since been answered out of them, and a result leaves every window
+    /// of that length once it has.
+    ///
+    /// The walk is bounded by the number of executions the account holds
+    /// ([`MAX_QUERY_EXECUTIONS`]) because each step moves to an execution submitted earlier
+    /// than the last; a chain whose producing execution is no longer held has no age to
+    /// measure, and a result whose age cannot be grounded answers no submission.
+    fn result_produced_at(
+        &self,
+        record: &QueryExecutionRecord,
+        now: SystemTime,
+    ) -> Option<SystemTime> {
+        let mut held = record;
+        for _ in 0..MAX_QUERY_EXECUTIONS {
+            let Some(produced_by) = held.reused_from.as_deref() else {
+                return held.completion_at(now);
+            };
+            held = self.query_executions.get(produced_by)?;
+        }
+        None
     }
 }
 
@@ -232,6 +273,171 @@ mod tests {
             assert_eq!(
                 &actual, expected,
                 "case {case:?}: expected the reuse window {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// The statement every record below ran, and the principal and workgroup it ran for:
+    /// the identity a previous result has to share with the submission to answer it.
+    const REUSED_SQL: &str = "SELECT id FROM shop.sales ORDER BY id";
+
+    /// The principal every submission here speaks for.
+    const PRINCIPAL: &str = "AKIDEXAMPLE";
+
+    /// One query execution of [`REUSED_SQL`] that SUCCEEDED `at`, answered out of
+    /// `produced_by` where it reused an earlier result rather than running the statement.
+    fn succeeded_at(
+        id: &str,
+        at: SystemTime,
+        produced_by: Option<&str>,
+    ) -> QueryExecutionRecord {
+        QueryExecutionRecord {
+            id: id.to_string(),
+            query_string: REUSED_SQL.to_string(),
+            statement_type: Some(query_engine::STATEMENT_TYPE_DML.to_string()),
+            substatement_type: None,
+            work_group: DEFAULT_WORK_GROUP.to_string(),
+            context: QueryExecutionContext::default(),
+            result_configuration: ResultConfiguration::default(),
+            managed_query_results: None,
+            result_reuse_configuration: None,
+            execution_parameters: Vec::new(),
+            engine_version: EngineVersion::default(),
+            submitted_at: at,
+            completion_due_at: at,
+            outcome: Some(query_engine::Outcome::Succeeded {
+                result: query_engine::StoredResultSet::default(),
+                update_count: None,
+                data_scanned_bytes: 0,
+                input_rows: 0,
+                written_objects: None,
+            }),
+            engine_time: Duration::ZERO,
+            planning_time: Duration::ZERO,
+            engine_reported_at: Some(at),
+            cancelled_at: None,
+            reused_from: produced_by.map(str::to_string),
+            submitted_by: PRINCIPAL.to_string(),
+            published_state: None,
+            published_events: 0,
+            publishes_metrics: false,
+            metrics_published: false,
+        }
+    }
+
+    /// RULE: the window is measured against the age of the RESULT, and a result is as old as
+    /// the run that produced it — an execution answered out of one produced nothing, so
+    /// serving those rows again does not make them younger.
+    ///
+    /// The rows span what the rule generalises over: how long ago the run that produced the
+    /// result ended, how many submissions were answered out of it since, how recently the
+    /// last of those was answered, and the window the submission asks for (including the two
+    /// ends of it).
+    #[test]
+    fn the_window_is_measured_against_the_age_of_the_result() {
+        let epoch = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let now = epoch + ONE_MINUTE * 10;
+        // (case, when the run that produced the result ended, when each later submission was
+        // answered out of it, the window asked for, whether a previous result answers)
+        let cases: Vec<(&str, Duration, Vec<Duration>, Duration, bool)> = vec![
+            (
+                "a result produced inside the window, reused by nothing",
+                ONE_MINUTE * 9,
+                vec![],
+                ONE_MINUTE * 5,
+                true,
+            ),
+            (
+                "a result produced before the window, reused by nothing",
+                ONE_MINUTE * 3,
+                vec![],
+                ONE_MINUTE * 5,
+                false,
+            ),
+            (
+                "a result produced before the window, served again inside it",
+                ONE_MINUTE * 3,
+                vec![ONE_MINUTE * 9],
+                ONE_MINUTE * 5,
+                false,
+            ),
+            (
+                "a result produced before the window, served again and again inside it",
+                ONE_MINUTE * 2,
+                vec![ONE_MINUTE * 4, ONE_MINUTE * 6, ONE_MINUTE * 8, ONE_MINUTE * 9],
+                ONE_MINUTE * 5,
+                false,
+            ),
+            (
+                "a result produced inside the window and served again since",
+                ONE_MINUTE * 8,
+                vec![ONE_MINUTE * 9],
+                ONE_MINUTE * 5,
+                true,
+            ),
+            (
+                "a result produced at the very edge of the window",
+                ONE_MINUTE * 5,
+                vec![],
+                ONE_MINUTE * 5,
+                true,
+            ),
+            (
+                "a result produced one second past the window",
+                ONE_MINUTE * 5 - Duration::from_secs(1),
+                vec![],
+                ONE_MINUTE * 5,
+                false,
+            ),
+            (
+                "a window of no length at all, which no earlier result is inside",
+                ONE_MINUTE * 10,
+                vec![],
+                Duration::ZERO,
+                false,
+            ),
+            (
+                "a window long enough for an old result, served again since",
+                ONE_MINUTE,
+                vec![ONE_MINUTE * 9],
+                ONE_MINUTE * 60,
+                true,
+            ),
+        ];
+
+        for (case, produced, served_again, max_age, expected) in &cases {
+            let mut store = ComAmazonawsAthenaAmazonathenaState::default();
+            store.record_query_execution(succeeded_at("ran", epoch + *produced, None), None);
+            // Each later submission is answered out of the answer before it, which is the
+            // chain a poll of the same query builds.
+            let mut answered_out_of = "ran".to_string();
+            for (index, at) in served_again.iter().enumerate() {
+                let id = format!("served-{index}");
+                store.record_query_execution(
+                    succeeded_at(&id, epoch + *at, Some(&answered_out_of)),
+                    None,
+                );
+                answered_out_of = id;
+            }
+            let context = QueryExecutionContext::default();
+            let answered = store.reusable_result(
+                &ReuseRequest {
+                    query_string: REUSED_SQL,
+                    work_group: DEFAULT_WORK_GROUP,
+                    context: &context,
+                    execution_parameters: &[],
+                    statement_type: Some(query_engine::STATEMENT_TYPE_DML),
+                    submitted_by: PRINCIPAL,
+                    max_age: *max_age,
+                },
+                now,
+            );
+            assert_eq!(
+                answered.is_some(),
+                *expected,
+                "case {case:?}: expected a previous result to answer: {expected}, got \
+                 {:?}",
+                answered.map(|reused| reused.id)
             );
         }
     }
