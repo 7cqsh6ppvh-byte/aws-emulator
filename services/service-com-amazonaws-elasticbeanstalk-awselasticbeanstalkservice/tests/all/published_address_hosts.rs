@@ -21,28 +21,26 @@
 //! `published_environment_name.rs` holds the published CNAME to its FORM — the
 //! prefix, the sub-domain, the Region and the zone, over the prefix lengths and
 //! cases `DNSCnamePrefix` admits — so this suite does not repeat that table. What
-//! it spans is what THIS rule adds: which operation minted the value
-//! (`CreateEnvironment` here, `ComposeEnvironments` in the second suite), whether
-//! the launch supplied the CNAME prefix or left it to be generated, the Region,
-//! whether an application is deployed behind the name, and whether the value is
-//! read from the launch's own answer or from a later `DescribeEnvironments`.
+//! it spans is what THIS rule adds: whether the launch supplied the CNAME prefix
+//! or left it to be generated, the Region, whether an application is deployed
+//! behind the name, and whether the value is read from the launch's own answer or
+//! from a later `DescribeEnvironments`. `CreateEnvironment` is the operation that
+//! mints the value, being the launch this service performs.
 //!
 //! The HTTP harness (the router, the form encoder, the XML element reader, the
 //! object-storage upload and the poll for a settled status) is the one
 //! `lifecycle.rs` owns in this same test binary; the archive writer is
-//! `application_version_processing.rs`'s, the manifest writer and the composition
-//! helpers are `composed_environments.rs`'s, and the real connection to a
-//! published host is `published_environment_name.rs`'s `dialled`.
+//! `application_version_processing.rs`'s, and the real connection to a published
+//! host is `published_environment_name.rs`'s `dialled`.
 
 use crate::application_version_processing::zip_of;
-use crate::composed_environments::{compose, given_application, given_version, manifest};
-use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_host, TEST_REGION};
 use crate::published_environment_name::{dialled, ok_in};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
-/// The application the launches in the first suite are made under.
+/// The application the launches below are made under.
 const APPLICATION: &str = "published-address-app";
 
 /// The bucket each source bundle is uploaded into, one per version label.
@@ -55,12 +53,6 @@ const BUNDLE_KEY: &str = "bundles/app.zip";
 /// runnable entry point serves the file a request addresses, so a client dialling
 /// the published address reads this back.
 const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the launch answers\n";
-
-/// The documents the two composed environments of the second suite serve, so each
-/// published address is asserted to reach its OWN environment's application.
-const FRONT_DOCUMENT: &[u8] = b"<!doctype html><title>front</title><p>front answers\n";
-/// See [`FRONT_DOCUMENT`].
-const WORKER_DOCUMENT: &[u8] = b"<!doctype html><title>worker</title><p>worker answers\n";
 
 /// The zone a CNAME prefix forms its fully qualified DNS NAME in, as Elastic
 /// Beanstalk publishes it (`CheckDNSAvailability$FullyQualifiedCNAME`, "the fully
@@ -338,83 +330,4 @@ async fn every_published_value_is_a_host_this_emulator_answers_for() {
     }
 }
 
-/// RULE through the OTHER launch: a `ComposeEnvironments` launch publishes the
-/// same kind of host — the name its prefix forms and the address of what answers
-/// behind it — and each composed environment's published host is served by the
-/// application that environment runs.
-#[tokio::test]
-async fn a_composed_environment_publishes_a_host_this_emulator_serves() {
-    let case = "a composed group";
-    let emulator = Emulator::with_object_storage();
-    given_application(&emulator, case).await;
-    let stack = SOLUTION_STACK.as_str().to_string();
-    for (label, environment_name, document) in [
-        ("addr-front", "addr-front-env", FRONT_DOCUMENT),
-        ("addr-worker", "addr-worker-env", WORKER_DOCUMENT),
-    ] {
-        given_version(
-            &emulator,
-            case,
-            label,
-            &[
-                (
-                    "env.yaml",
-                    &manifest(environment_name, Some(&stack), None, &[], &[]),
-                ),
-                ("index.html", document),
-            ],
-        )
-        .await;
-    }
 
-    let composed = compose(&emulator, None, &["addr-front", "addr-worker"]).await;
-    assert_eq!(
-        composed.status, 200,
-        "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
-        composed.status, composed.body
-    );
-
-    for (environment_name, document) in [
-        ("addr-front-env", FRONT_DOCUMENT),
-        ("addr-worker-env", WORKER_DOCUMENT),
-    ] {
-        let case = &format!("{case}: {environment_name}");
-        // The composition CREATES each environment the manifests name, so each
-        // one is described under its own name once the clock has created it.
-        let element = wait_for_described_environment(&emulator, case, environment_name).await;
-        assert_eq!(
-            element.value("EnvironmentName"),
-            Some(environment_name),
-            "case {case:?}: the composed environment must be described under the name its \
-             manifest gave it, got body {}",
-            element.body
-        );
-        // The created record carries the address of what answers behind the
-        // name from the start; the NAME is published once the launch has
-        // finished, which is what the poll below waits for.
-        let endpoint_url = element.expect("EndpointURL", case).to_string();
-        published_value(case, "EndpointURL", &endpoint_url);
-
-        wait_for_status(&emulator, case, environment_name, eb::state::STATUS_READY).await;
-        let cname = ok_in(
-            &emulator,
-            case,
-            TEST_REGION,
-            "DescribeEnvironments",
-            &[("EnvironmentNames.member.1", environment_name)],
-        )
-        .await
-        .expect("Environments/member/CNAME", case)
-        .to_string();
-        published_value(case, "CNAME", &cname);
-        let document = String::from_utf8_lossy(document).to_string();
-        for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint_url)] {
-            let answered = answer_at(&emulator, case, member, address).await;
-            assert!(
-                answered.starts_with("HTTP/1.1 200") && answered.contains(&document),
-                "case {case:?}: a client dialling the published {member} must be served this \
-                 environment's own application, got {answered:?}"
-            );
-        }
-    }
-}

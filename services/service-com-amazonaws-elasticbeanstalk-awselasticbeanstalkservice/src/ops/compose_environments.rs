@@ -1,47 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ComposeEnvironments
-//! Implemented: scopes the requested version labels to the versions of the application
-//! the request names, reads the environment manifest (`env.yaml`) out of each of those
-//! versions' source bundles, and composes one environment per manifest that names one —
-//! or deploys the version to the environment the group already runs under that name,
-//! since this operation "creates or updates a group of environments". A manifest whose
-//! `EnvironmentName` ends in the `+` a group name completes is a TEMPLATE for the
-//! group's own name for that environment, so the group name the request carries
-//! completes it (`crate::state::composed_environment_name`) — the same completion every
-//! other operation that names an environment through a manifest performs — and the
-//! targets the manifest's links name are completed the same way, since a link names
-//! another environment of the same group.
-//! Which half of "creates OR UPDATES" a label is depends on whether the group already
-//! runs the environment its manifest names, and the group's environments are created by
-//! THIS call either way: an environment that is RUNNING has the version deployed to it,
-//! and one the group does not run yet is LAUNCHED here, so it exists — `Launching` — by
-//! the instant this call answers, and the clock carries its launch to `Ready` over one
-//! status-transition span timed from the composition rather than from whenever a client
-//! next reads the store. That is why the answer is a list of environment descriptions:
-//! every environment this call composed is described in it, and `DescribeEnvironments`
-//! reports each of them under its manifest-declared name straight away. A manifest that
-//! associates no IAM instance profile with the environment's instances, or one IAM will
-//! not let this caller pass, is a launch that cannot be provisioned: such an environment
-//! carries that refusal as an error event and the clock takes it to `Terminated` instead
-//! (`crate::state::environment_launch_failure`).
-//! Each composed environment carries the name the group completed, the CNAME prefix its
-//! manifest declared (`CName`, completed by the group exactly as the name is, and
-//! generated where the manifest declares none), the manifest's
-//! solution stack, tier, option settings and links to the other environments of the
-//! group. A request none of whose labels names a version of the
-//! application resolves no version at all, so it is refused with the service's
-//! `MissingParameter` and its fixed sentence for that class; a version that IS the
-//! application's but whose pre-processing has not finished successfully carries no
-//! validated manifest yet, so it is refused with the configuration refusal naming that
-//! label and the status the version is in, which is the transient state a client waits
-//! out rather than a parameter it got wrong. A resolved and processed version whose
-//! bundle holds no readable manifest describes no environment either, so it is refused
-//! rather than composing an environment whose name was invented. The application the
-//! request names is resolved FIRST, so a name no application exists under is reported as
-//! that rather than as a version that cannot be composed. Whether the caller may compose
-//! the group at all is IAM's decision, taken before any of that is read or written
-//! (`crate::service::authorization`). This is the ONLY file to touch
+//! Implemented: the GROUPED-ENVIRONMENT COMPOSE the service once performed for this
+//! operation is WITHDRAWN, so the call is a successful NO-OP. Whether the caller may
+//! make it at all is IAM's decision, taken first
+//! (`crate::service::authorization`); after that the call composes nothing and
+//! answers an `EnvironmentDescriptionsMessage` whose environment list is EMPTY, with
+//! no page left for a continuation token to name.
+//! Nothing of this service's state is read or written by it: no environment is
+//! created or updated, no application version is resolved, no CNAME prefix is
+//! reserved and no event is recorded, so a read taken straight afterwards reports
+//! exactly the environments it reported before the call. A client therefore has
+//! nothing to wait on here and launches each component of its application with
+//! `CreateEnvironment`, which is the only launch this service performs.
+//! The environment-manifest reader the composition used stays where it is, because
+//! `CreateEnvironment` names an environment through the `env.yaml` of the version it
+//! deploys when the request states no `EnvironmentName` of its own
+//! (`crate::state::environment_manifest`, `crate::state::composed_environment_name`).
+//! Beyond the shapes' own constraints — which the boundary validator applies before
+//! this handler runs — the request's parameters decide nothing, since there is no
+//! composition left for them to be preconditions of. This is the ONLY file to touch
 //! for this operation.
 //!
 //! ## Shape of an operation
@@ -188,11 +166,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx);
-        // IAM decides whether this caller may compose the application's group of
-        // environments BEFORE anything is read or written, so a caller its
-        // policies do not permit is refused — ahead of every statement this call
-        // makes about the request's own parameters — and no environment of the
-        // group is created or updated.
+        // Whether this caller may make the call at all is IAM's decision, and it
+        // is the one decision this operation still takes: it is taken on the
+        // application the request names, exactly as it is for every other call
+        // that acts on an application, and a caller its policies do not permit
+        // is refused.
         if let Some(message) = crate::service::authorization::refusal(
             &*self.engine,
             ctx,
@@ -201,390 +179,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(ComposeEnvironmentsError::access_denied(message));
         }
-        // The socket this emulator answers an environment's traffic on, opened by
-        // this composition so the name every environment it launches publishes is
-        // answerable from the moment this call returns
-        // ([`crate::state::published_addressing`]). It reaches the core and so
-        // cannot happen while the store is held, and it is published in no member:
-        // a name carries no port.
-        let _plane = crate::state::published_addressing(&*self.engine, ctx).await;
 
-        // "Takes a list of version labels that specify application source
-        // bundles for each of the environments to create or update." Without one
-        // there is no environment to compose at all. An absent parameter is a
-        // statement about the REQUEST, so it is answered before anything the
-        // request names is resolved.
-        let version_labels = input.version_labels.clone().unwrap_or_default();
-        if version_labels.is_empty() {
-            return Err(ComposeEnvironmentsError::missing_parameter(
-                "Specify at least one VersionLabel: each one names the source bundle of an environment to compose.",
-            ));
-        }
-
-        // "ApplicationName: The name of the application to which the specified
-        // source bundles belong." That application is the PARENT of everything
-        // this call then resolves — the versions the labels name, the group's
-        // environments — so a request that names no application names no
-        // version to resolve a manifest out of, and one naming an application
-        // that does not exist is refused here, before any precondition that
-        // depends on what those children carry.
-        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            ComposeEnvironmentsError::internal_failure("the Elastic Beanstalk store is unavailable")
-        })?;
-        let mut store = state.lock();
-        // Every event this call records belongs to this one request's activity.
-        let request_id = crate::state::new_request_id();
-        // A name freed by an environment whose termination the clock has
-        // already completed is available again, and an application whose
-        // deletion it has completed is gone, so settle those first.
-        store.materialize_due_transitions();
-
-        let Some(application_name) = input.application_name.clone() else {
-            return Err(ComposeEnvironmentsError::missing_parameter(
-                NO_VALID_APPLICATION_VERSION_MESSAGE,
-            ));
-        };
-        if !store.applications.contains_key(&application_name) {
-            // The code is the one the service's recorded refusal of this
-            // precondition carries — the same generic query code this
-            // operation answers its other unsatisfiable preconditions with —
-            // rather than one inferred from the sentence.
-            return Err(ComposeEnvironmentsError::missing_parameter(
-                "Application could not be found",
-            ));
-        }
-
-        // "TooManyEnvironmentsException: The specified account has reached its
-        // limit of environments." A composition names one environment per
-        // version label, so a request naming more labels than the account may
-        // hold environments cannot be composed whatever those labels resolve to
-        // — which is also what bounds the work the resolution below does.
-        if version_labels.len() > crate::state::MAX_ENVIRONMENTS {
-            return Err(ComposeEnvironmentsErrorModeled::TooManyEnvironmentsException(
-                TooManyEnvironmentsException {
-                    message: Some(format!(
-                        "The number of environments in this account has reached the limit of {}.",
-                        crate::state::MAX_ENVIRONMENTS
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // "A list of version labels, specifying one or more application source
-        // bundles that BELONG TO THE TARGET APPLICATION": the labels are scoped
-        // to the versions of the application the request names, so a label
-        // naming a version of another application (or no version at all) names
-        // nothing this call can compose from.
-        //
-        // What a composition needs out of a version — the environment manifest
-        // and the configuration files beside it — is what the version's
-        // PRE-PROCESSING reads, so a version of this application whose
-        // pre-processing has not finished successfully cannot be composed from
-        // either: it carries no validated manifest yet. Both are decided in the
-        // one pass that resolves each label, in the order the request listed
-        // them.
-        let mut scoped: Vec<String> = Vec::new();
-        let mut unprocessed: Option<(String, String)> = None;
-        for version_label in &version_labels {
-            let Some(version) = store
-                .application_versions
-                .get(&(application_name.clone(), version_label.clone()))
-            else {
-                continue;
-            };
-            if unprocessed.is_none() && !version.is_successfully_processed() {
-                unprocessed = Some((version_label.clone(), version.status.clone()));
-            }
-            scoped.push(version_label.clone());
-        }
-        // When the scoping leaves no version, there is no application version to
-        // compose at all, which is what the service's fixed sentence for that
-        // class reports.
-        if scoped.is_empty() {
-            return Err(ComposeEnvironmentsError::missing_parameter(
-                NO_VALID_APPLICATION_VERSION_MESSAGE,
-            ));
-        }
-        // A version that is the application's but not yet processed is a
-        // statement about the VERSION's state rather than about a parameter the
-        // request got wrong, so it is reported as the configuration refusal
-        // naming the label and the status the version is in — the transient
-        // state a client waits out and retries, told apart from a label that
-        // names no version of the application at all.
-        if let Some((version_label, status)) = unprocessed {
-            return Err(ComposeEnvironmentsError::configuration_validation(
-                crate::state::unprocessed_version_refusal(&version_label, &status),
-            ));
-        }
-
-        // "Each source bundle must include an environment manifest that
-        // specifies the name of the environment and the name of the solution
-        // stack to use, and optionally can specify environment links to
-        // create": every label is resolved to that manifest FIRST, so a
-        // request one of whose labels describes no environment composes none of
-        // them rather than half the group.
-        let mut composing: Vec<ComposedManifest> = Vec::new();
-        for version_label in &scoped {
-            let manifest = store
-                .application_versions
-                .get(&(application_name.clone(), version_label.clone()))
-                .and_then(|version| version.bundle.as_ref())
-                .and_then(crate::state::environment_manifest);
-            // A version whose source bundle this emulator holds no files of, a
-            // bundle with no readable environment manifest, and a manifest that
-            // names no environment all leave this call with no environment to
-            // compose for that label.
-            let manifest_name = manifest
-                .as_ref()
-                .and_then(|manifest| manifest.environment_name.clone());
-            let (Some(manifest), Some(manifest_name)) = (manifest, manifest_name) else {
-                return Err(ComposeEnvironmentsError::missing_parameter(
-                    NO_VALID_APPLICATION_VERSION_MESSAGE,
-                ));
-            };
-            // "Specify a group name only if the environment name defined in
-            // each target environment's manifest ends with a + (plus)
-            // character": a manifest name ending in that placeholder is a
-            // TEMPLATE for the per-group name of an environment, which the
-            // group the request names COMPLETES — so the environment this call
-            // creates or updates for such a manifest is the group's own, and
-            // one application composed into two groups holds two environments
-            // per manifest. A manifest that names an environment outright is
-            // composed under that name, whatever group the request names. The
-            // completion is the one every operation that names an environment
-            // through a manifest rather than through its own `EnvironmentName`
-            // parameter performs.
-            let environment_name = crate::state::composed_environment_name(
-                &manifest_name,
-                input.group_name.as_deref(),
-            );
-            // An environment of that name belonging to ANOTHER application is
-            // not one this composition may deploy to: "this name must be unique
-            // within a region in your account", which is what every launch is
-            // refused for a name already taken with.
-            if store.environment_name_held_elsewhere(&environment_name, &application_name) {
-                return Err(ComposeEnvironmentsError::invalid_parameter_value(format!(
-                    "Environment {environment_name} already exists."
-                )));
-            }
-            // "CName" is the environment manifest's own member for the prefix of
-            // the address the environment it describes is published under, so a
-            // composed environment takes the prefix its manifest declared — the
-            // group completing a trailing placeholder exactly as it completes
-            // the environment's name — and only a manifest that declares none
-            // leaves the launch the generated prefix.
-            //
-            // A declared prefix is a prefix the caller STATED, so it is held to
-            // the claim every stated prefix is held to
-            // (`crate::state::stated_cname_prefix_refusal`), and a prefix that
-            // fails it cannot publish this environment: the composition is
-            // refused rather than publishing it under a name the manifest did
-            // not ask for. A label whose environment the group already RUNS
-            // deploys to it and publishes nothing new, so there is no prefix to
-            // take for it.
-            let cname_prefix = composed_cname_prefix(&manifest, input.group_name.as_deref());
-            if let Some(cname_prefix) = cname_prefix
-                .as_deref()
-                .filter(|_| !store.runs_environment_named(&environment_name))
-            {
-                if let Some(message) =
-                    crate::state::stated_cname_prefix_refusal(&store, &region, cname_prefix)
-                {
-                    return Err(ComposeEnvironmentsError::invalid_parameter_value(message));
-                }
-                // One call composes SEVERAL manifests, and the environments they
-                // name do not exist yet while the call is resolving them: so the
-                // names this request has already taken are part of what makes a
-                // name unavailable to the manifests behind them, exactly as the
-                // ones live environments hold are. Compared as the LABEL the
-                // published address carries the prefix as, which is what the
-                // store holds a prefix as.
-                let label = ::service_common::data_plane_addressing::dns_label(cname_prefix);
-                let taken_by_this_request = composing.iter().any(|earlier| {
-                    earlier.cname_prefix.as_deref().is_some_and(|earlier| {
-                        ::service_common::data_plane_addressing::dns_label(earlier) == label
-                    })
-                });
-                if taken_by_this_request {
-                    return Err(ComposeEnvironmentsError::invalid_parameter_value(
-                        crate::state::cname_prefix_unavailable_message(
-                            // The DNS name that prefix forms in this Region: the
-                            // environment that would carry it does not exist yet,
-                            // so the name the refusal states is the one the
-                            // service reports for the prefix itself
-                            // ([`crate::state::fully_qualified_cname`]).
-                            &crate::state::fully_qualified_cname(&region, cname_prefix),
-                        ),
-                    ));
-                }
-            }
-            composing.push(ComposedManifest {
-                version_label: version_label.clone(),
-                environment_name,
-                cname_prefix,
-                manifest,
-            });
-        }
-
-        // "TooManyEnvironmentsException: The specified account has reached its
-        // limit of environments." A label whose manifest names an environment
-        // the group already runs UPDATES it, so only the ones this composition
-        // would create count against the quota — and each NAME counts once,
-        // however many of this request's labels resolve to it, since composing
-        // a name the request has already composed updates that one environment
-        // rather than creating a second.
-        let mut launching: ::std::collections::BTreeSet<String> =
-            ::std::collections::BTreeSet::new();
-        for composed in &composing {
-            if !store.runs_environment_named(&composed.environment_name) {
-                launching.insert(composed.environment_name.clone());
-            }
-        }
-        if store.running_environment_count() + launching.len() > crate::state::MAX_ENVIRONMENTS {
-            return Err(ComposeEnvironmentsErrorModeled::TooManyEnvironmentsException(
-                TooManyEnvironmentsException {
-                    message: Some(format!(
-                        "The number of environments in this account has reached the limit of {}.",
-                        crate::state::MAX_ENVIRONMENTS
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The model binds one `EnvironmentDescription` shape here; the scaffold
-        // emits a per-operation struct for it, and this is the name that shape
-        // carries in this crate.
-        type EnvironmentDescription = CreateEnvironmentOutput;
-        let mut environments = Vec::new();
-        for composed in &composing {
-            // "Links provide connection information in system properties that
-            // can be used to connect to another environment in the same group":
-            // a link's target is named the way the manifests name environments,
-            // so a target that is a group template is completed by the group
-            // exactly as the environment's own name is, and the link reports
-            // the environment of this group it really names.
-            let environment_links = composed
-                .manifest
-                .links
-                .iter()
-                .map(|(link_name, target)| EnvironmentLink {
-                    link_name: Some(link_name.clone()),
-                    environment_name: Some(crate::state::composed_environment_name(
-                        target,
-                        input.group_name.as_deref(),
-                    )),
-                })
-                .collect();
-            // "The name of each environment and other required information
-            // must be included in the source bundles in an environment
-            // manifest named env.yaml": the manifest is the whole of what
-            // configures a composed environment, so the IAM instance profile
-            // its instances are given — "instance profile that gives the
-            // environment's instances the permissions they need" — is the one
-            // the manifest associates with them, and a manifest that
-            // associates none leaves the launch without one. Handing that role
-            // over is the CALLER's act, so IAM decides whether this caller may
-            // pass the profile the manifest does name. Either way the launch
-            // cannot be provisioned, and the refusal is reported on the
-            // environment rather than as this call's answer. The decision
-            // reads the IAM store alone; nothing of this service's state goes
-            // into it.
-            let launch_refusal = match crate::state::associated_instance_profile(
-                &composed.manifest.option_settings,
-            ) {
-                None => Some(crate::state::missing_instance_profile_diagnosis()),
-                Some(instance_profile) => {
-                    crate::service::authorization::pass_instance_profile_refusal(
-                        &*self.engine,
-                        ctx,
-                        &instance_profile,
-                    )
-                }
-            };
-            // Which half of "creates OR UPDATES a group of environments" this
-            // label is, is decided by whether the group already runs the
-            // environment its manifest names — and the environments of the
-            // group are created by THIS call either way.
-            //
-            // An environment that IS running is UPDATED: the version the
-            // manifest carried is deployed to it here.
-            //
-            // An environment the group does NOT run yet is LAUNCHED here, so it
-            // EXISTS the instant this call answers: it is described under the
-            // name its manifest gave it straight away, reports `Launching`, and
-            // the clock carries it to `Ready` over the span it owes every
-            // launch, counted from this composition rather than from whatever
-            // later call happens to read the store.
-            //
-            // Either way the record this leaves is what the call answers, which
-            // is why the answer is a list of environment descriptions.
-            let environment = store.compose_environment(crate::state::ComposedEnvironment {
-                region: &region,
-                application_name: &application_name,
-                version_label: &composed.version_label,
-                environment_name: &composed.environment_name,
-                manifest: &composed.manifest,
-                cname_prefix: composed.cname_prefix.as_deref(),
-                environment_links,
-                launch_refusal,
-                request_id: &request_id,
-            });
-            environments.push(crate::state::environment_description!(
-                EnvironmentDescription,
-                &environment
-            ));
-        }
-
+        // The composition itself is WITHDRAWN: the call is served, performs no
+        // composition and leaves this service's state untouched. So nothing of
+        // the store is read or written here — the request's version labels
+        // resolve to no source bundle, no environment is created or updated,
+        // no name or CNAME prefix is taken and no event is recorded — and the
+        // answer carries no environment.
         Ok(ComposeEnvironmentsOutput {
-            // "Returns an EnvironmentDescription list": the environments this
-            // call composed — every one of them, since the call created or
-            // updated each one and each therefore exists by the time it
-            // answers.
-            environments: Some(environments),
-            // Every environment this call could describe is reported, so there
-            // is no page left for a continuation token to name.
+            // "Returns an EnvironmentDescription list": the list of the
+            // environments this call composed, which is EMPTY because it
+            // composes none.
+            environments: Some(Vec::new()),
+            // There is no environment to report, so no page is left for a
+            // continuation token to name.
             next_token: None,
         })
     }
 }
-
-/// One environment this call is composing: the version label whose source
-/// bundle carried the manifest, the manifest itself, the environment it names
-/// — the manifest's name with a group template completed by the group the
-/// request named — and the CNAME prefix the manifest declared for it, completed
-/// the same way.
-///
-/// Every label is resolved to one of these BEFORE the first environment is
-/// touched, so a request with a label that resolves to no manifest leaves the
-/// group exactly as it was.
-struct ComposedManifest {
-    version_label: String,
-    environment_name: String,
-    /// `None` where the manifest declared no prefix, which leaves the launch
-    /// the one generated for a launch that names none.
-    cname_prefix: Option<String>,
-    manifest: crate::state::EnvironmentManifest,
-}
-
-/// The CNAME prefix the environment `manifest` describes is published under:
-/// the manifest's own `CName`, with a trailing group-name placeholder completed
-/// by `group_name` exactly as the manifest's `EnvironmentName` is
-/// (`crate::state::composed_environment_name`), and `None` where the manifest
-/// declares none.
-fn composed_cname_prefix(
-    manifest: &crate::state::EnvironmentManifest,
-    group_name: Option<&str>,
-) -> Option<String> {
-    let declared = manifest.cname_prefix.as_deref()?;
-    Some(crate::state::composed_environment_name(declared, group_name))
-}
-
-/// The message this operation refuses a request whose version labels resolve to
-/// no application version it can compose the named application from.
-///
-/// WHOLLY FIXED text: the refusal is the service's own statement for that class
-/// and carries no variable part — not the labels, not the application, and no
-/// diagnosis of what the source bundle behind a label does or does not hold.
-const NO_VALID_APPLICATION_VERSION_MESSAGE: &str = "No valid application version found.";

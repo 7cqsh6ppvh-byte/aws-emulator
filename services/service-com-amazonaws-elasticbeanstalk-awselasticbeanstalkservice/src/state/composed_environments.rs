@@ -1,55 +1,38 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The environments `ComposeEnvironments` composes, and the ENVIRONMENT
-//! MANIFEST in a version's source bundle that describes each one.
+//! The ENVIRONMENT MANIFEST (`env.yaml`) a version's source bundle carries, and
+//! what it says about the environment it describes.
 //!
-//! `ComposeEnvironments` "creates or updates a group of environments that each
-//! run a separate component of a single application" and "takes a list of
-//! version labels that specify application source bundles for each of the
-//! environments to create or update", where "the name of each environment and
-//! other required information must be included in the source bundles in an
-//! environment manifest named `env.yaml`". So WHAT to compose is read out of
-//! the bundle each version label resolves to — the manifest's own
-//! `EnvironmentName`, `SolutionStack`, `EnvironmentTier`, `OptionSettings` and
-//! `EnvironmentLinks` — and nothing about a composed environment is invented
-//! from the label, the group or the application name.
+//! "The name of each environment and other required information must be
+//! included in the source bundles in an environment manifest named `env.yaml`":
+//! a launch whose definition comes from such a manifest reads the manifest's own
+//! `EnvironmentName`, `CName`, `SolutionStack`, `EnvironmentTier`,
+//! `OptionSettings` and `EnvironmentLinks` out of it, and invents nothing about
+//! the environment from the version label, the group or the application name.
+//! `CreateEnvironment` is the launch that takes its definition from one, for
+//! every member its own request leaves out.
 //!
 //! The bundle is the one the version already carries
 //! ([`super::deployed_application`], read from object storage when the version
 //! was created), so the manifest this reads is the file the caller really
 //! uploaded. A version whose bundle carries no manifest describes no
-//! environment, and the call is refused rather than composing one whose name
-//! was made up.
+//! environment, and a launch that needed it for a member the request left out
+//! is refused rather than inventing one.
 //!
 //! `GroupName` is "the name of the group to which the target environments
 //! belong. Specify a group name only if the environment name defined in each
 //! target environment's manifest ends with a + (plus) character": such a name is
 //! a TEMPLATE for a per-group environment name rather than a name
 //! ([`is_group_name_template`]), and the group name the request carries
-//! completes it ([`composed_environment_name`]) — for a composition and for the
-//! operations that take an `EnvironmentName` of their own and fall back to a
-//! manifest for it alike.
-//!
-//! The environments of the group are created BY the composing call, whichever
-//! half of "creates or updates" each label is
-//! ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::compose_environment`]):
-//! an environment the group already runs is deployed to, and one it does not run
-//! yet is LAUNCHED, so it exists — `Launching` — by the instant the call answers
-//! and the clock carries its launch to `Ready` over one
-//! [`STATUS_TRANSITION_SPAN`] timed from the composition. That is why the
-//! operation's answer is a list of environment descriptions: every environment it
-//! composed can be described, and so can every read that follows it.
+//! completes it ([`composed_environment_name`]) — the completion every operation
+//! that names an environment through a manifest instead of through its own
+//! `EnvironmentName` parameter performs.
 //!
 //! Split out of [`super`], which holds the store the environments live in; the
-//! record a composed launch produces is [`super::environment_launch`]'s, shared
-//! with `CreateEnvironment`.
+//! record a launch from a manifest produces is
+//! [`super::environment_launch`]'s.
 
 use super::*;
-
-/// The operation, as the service names it in the events one composition
-/// records: the call that performed the launch or the update, which is what a
-/// client following this request filters the log on.
-const COMPOSE_OPERATION_NAME: &str = "composeEnvironments";
 
 /// The member of the manifest that names the environment it describes.
 const MANIFEST_ENVIRONMENT_NAME: &str = "EnvironmentName";
@@ -94,17 +77,17 @@ const GROUP_NAME_PLACEHOLDER: char = '+';
 /// How many links one manifest may declare.
 ///
 /// A bound on CALLER content — the manifest is a file out of an uploaded source
-/// bundle — kept well above the environments one composition can name, so a
-/// manifest cannot make an environment record grow without end.
+/// bundle — kept well above the environments one application links together, so
+/// a manifest cannot make an environment record grow without end.
 const MAX_MANIFEST_ENVIRONMENT_LINKS: usize = 32;
 
 /// What one environment manifest describes about the environment it names.
 ///
 /// Every member is OPTIONAL here: a manifest is caller content, and what it
-/// leaves out is what the composition fills in from the model's own defaults
-/// (the tier) or reports absent (the solution stack). The one member a
-/// composition cannot do without is the environment's NAME, which is why a
-/// manifest that names none composes nothing.
+/// leaves out is what the launch reading it fills in from the model's own
+/// defaults (the tier) or reports absent (the solution stack). The one member
+/// that names the environment at all is its NAME, which is why a manifest that
+/// names none names no environment for a request that states none either.
 #[derive(Debug, Clone, Default)]
 pub struct EnvironmentManifest {
     /// `EnvironmentName`, as written in the manifest — still carrying its
@@ -128,7 +111,7 @@ pub struct EnvironmentManifest {
 ///
 /// The file name and the parser are the ones the pre-processing of the same
 /// bundle already uses ([`super::version_processing`]), so the manifest a
-/// version is validated against and the manifest an environment is composed
+/// version is validated against and the manifest an environment is launched
 /// from are the same file read the same way.
 pub fn environment_manifest(bundle: &ApplicationBundle) -> Option<EnvironmentManifest> {
     let source = bundle.files.get(ENVIRONMENT_MANIFEST)?;
@@ -172,8 +155,7 @@ pub fn is_group_name_template(manifest_name: &str) -> bool {
 /// belongs. Specify a group name only if the environment's name is specified in
 /// an environment manifest and not with the environment name parameter", so this
 /// is the completion every operation that names an environment through a
-/// manifest INSTEAD of through its own `EnvironmentName` parameter performs — a
-/// composition, which names every environment through a manifest, included.
+/// manifest INSTEAD of through its own `EnvironmentName` parameter performs.
 pub fn composed_environment_name(manifest_name: &str, group_name: Option<&str>) -> String {
     match manifest_name.strip_suffix(GROUP_NAME_PLACEHOLDER) {
         Some(stem) => match group_name {
@@ -181,212 +163,6 @@ pub fn composed_environment_name(manifest_name: &str, group_name: Option<&str>) 
             None => stem.to_string(),
         },
         None => manifest_name.to_string(),
-    }
-}
-
-/// One environment a composition is about to compose: the manifest that
-/// describes it, the version label whose bundle carried that manifest, and the
-/// name the group completed.
-#[derive(Debug)]
-pub struct ComposedEnvironment<'a> {
-    pub region: &'a str,
-    pub application_name: &'a str,
-    /// The version label this environment runs — "a list of version labels,
-    /// specifying one or more application source bundles that belong to the
-    /// target application".
-    pub version_label: &'a str,
-    /// The environment's name: its own manifest's `EnvironmentName`, with a
-    /// group template completed by the group the request named
-    /// ([`composed_environment_name`]).
-    pub environment_name: &'a str,
-    pub manifest: &'a EnvironmentManifest,
-    /// The CNAME prefix this environment is published under where its manifest
-    /// declared one (`CName`, with a group template completed by the group the
-    /// request named), and `None` where it declared none — in which case the
-    /// launch takes the prefix every launch that names none takes
-    /// ([`launch_cname_prefix`]).
-    pub cname_prefix: Option<&'a str>,
-    /// The links this environment reports, with every target already resolved
-    /// to the name the group completed for it.
-    pub environment_links: Vec<EnvironmentLink>,
-    /// Why this launch cannot be provisioned, where it cannot: the manifest
-    /// associates no IAM instance profile with the environment's instances, or
-    /// IAM will not let this call's caller pass the one it does — the diagnosis
-    /// the launch then fails with, see
-    /// [`super::environment_launch_failure`]. `None` where the launch can be
-    /// provisioned.
-    pub launch_refusal: Option<String>,
-    pub request_id: &'a str,
-}
-
-impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
-    /// Whether a LIVE environment runs under `environment_name` — the one
-    /// "creates or updates a group of environments" UPDATES rather than
-    /// creates.
-    ///
-    /// An environment the clock has terminated does not run: its name is free
-    /// again, so a composition naming it creates a new environment under it.
-    pub fn runs_environment_named(&self, environment_name: &str) -> bool {
-        self.environment_name_index
-            .get(environment_name)
-            .and_then(|id| self.environments.get(id))
-            .is_some_and(|existing| !existing.is_terminated())
-    }
-
-    /// Whether `environment_name` is held by a LIVE environment of an
-    /// application OTHER than `application_name`.
-    ///
-    /// "This name must be unique within a region in your account", so such a
-    /// name is not one this call may create an environment under or deploy to,
-    /// whichever half of "creates or updates" it would have performed.
-    pub fn environment_name_held_elsewhere(
-        &self,
-        environment_name: &str,
-        application_name: &str,
-    ) -> bool {
-        self.environment_name_index
-            .get(environment_name)
-            .and_then(|id| self.environments.get(id))
-            .is_some_and(|existing| {
-                !existing.is_terminated() && existing.application_name != application_name
-            })
-    }
-
-    /// Compose ONE environment: launch it when the group has no environment of
-    /// that name, and otherwise deploy this version to the one it already has —
-    /// "create OR UPDATE a group of environments".
-    ///
-    /// Answers the stored record either way, which is what the response
-    /// describes: "returns an EnvironmentDescription list".
-    pub fn compose_environment(&mut self, composed: ComposedEnvironment<'_>) -> Environment {
-        let ComposedEnvironment {
-            region,
-            application_name,
-            version_label,
-            environment_name,
-            manifest,
-            cname_prefix,
-            environment_links,
-            launch_refusal,
-            request_id,
-        } = composed;
-        if let Some(updated) = self.recompose_environment(
-            environment_name,
-            version_label,
-            manifest,
-            &environment_links,
-            request_id,
-        ) {
-            return updated;
-        }
-        let environment_id = self.next_environment_id();
-        let sequence = self.next_counter();
-        // A platform version has two names and an environment reports both, so
-        // the ARN of the version the manifest's solution stack names is
-        // resolved from the service's published catalog — exactly as a launch
-        // from the API resolves it. A stack this catalog does not publish
-        // resolves to no ARN, and the environment reports the stack the
-        // manifest named and no ARN rather than an ARN nothing answers to.
-        let platform_arn = named_platform_version(region, manifest.solution_stack.as_deref(), None)
-            .map(|version| version.platform_arn(region));
-        // The prefix the environment is published under is the one its own
-        // manifest declared, and a manifest that declared none leaves the
-        // launch the generated prefix every launch that names none takes.
-        let cname_prefix =
-            launch_cname_prefix(self, region, environment_name, &environment_id, cname_prefix);
-        let environment = Environment::launching(EnvironmentLaunch {
-            environment_id,
-            environment_name: environment_name.to_string(),
-            sequence,
-            region,
-            cname_prefix,
-            application_name,
-            version_label: Some(version_label.to_string()),
-            solution_stack_name: manifest.solution_stack.clone(),
-            platform_arn,
-            // "The name of the configuration template used to originally
-            // launch this environment": a composition launches from a manifest,
-            // not from a saved configuration.
-            template_name: None,
-            description: None,
-            tier: Some(environment_tier_with_defaults(manifest.tier.as_ref())),
-            option_settings: merge_option_settings(&[], &manifest.option_settings),
-            operations_role: None,
-            tags: Vec::new(),
-            environment_links,
-            request_id,
-        });
-        let launched = environment.clone();
-        self.store_launched_environment(environment, request_id, COMPOSE_OPERATION_NAME);
-        // The instances this launch would run are configured by the manifest
-        // alone, and are given the IAM instance profile it associates with them
-        // — which only a caller allowed to pass that role may hand over. A
-        // launch with no profile to hand them, or none this caller may pass,
-        // cannot be provisioned: it carries the refusal as an event and ends in
-        // its terminal status rather than reaching `Ready`.
-        if let Some(diagnosis) = launch_refusal {
-            self.fail_environment_launch(&launched.environment_id, diagnosis, request_id);
-        }
-        launched
-    }
-
-    /// The UPDATE half of [`Self::compose_environment`]: deploy `version_label`
-    /// to the live environment the group already has under `environment_name`,
-    /// and `None` when it has none.
-    ///
-    /// An environment the clock has terminated ("Environment is not running")
-    /// is not one a composition updates: its name is free again, so the
-    /// composition launches a new environment under it.
-    fn recompose_environment(
-        &mut self,
-        environment_name: &str,
-        version_label: &str,
-        manifest: &EnvironmentManifest,
-        environment_links: &[EnvironmentLink],
-        request_id: &str,
-    ) -> Option<Environment> {
-        let environment_id = self.environment_name_index.get(environment_name)?.clone();
-        let environment = self
-            .environments
-            .get_mut(&environment_id)
-            .filter(|environment| !environment.is_terminated())?;
-        // The composition deploys the version whose bundle carried the manifest
-        // — "the application version deployed in this environment" — and the
-        // links the manifest now declares.
-        environment.version_label = Some(version_label.to_string());
-        environment.environment_links = environment_links.to_vec();
-        // The manifest's configuration is deployed the way `UpdateEnvironment`
-        // deploys one: as the environment's DRAFT until the clock completes the
-        // update, and as no draft at all when it is the configuration the
-        // environment already runs.
-        let settings = merge_option_settings(&[], &manifest.option_settings);
-        let draft = (!same_option_settings(&environment.option_settings, &settings)).then(|| {
-            DraftConfiguration::pending(
-                settings.clone(),
-                environment.solution_stack_name.clone(),
-                environment.platform_arn.clone(),
-            )
-        });
-        // And it is carried out the way `UpdateEnvironment` carries a deployment
-        // out: batched by the configuration it deploys, over the instances the
-        // environment is made of ([`super::version_deployment`]), landing the
-        // version the manifest named.
-        let deployment = InFlightDeployment::of(
-            &settings,
-            environment
-                .resources
-                .as_ref()
-                .map(|resources| resources.instances.len())
-                .unwrap_or_default(),
-            Some(version_label),
-        );
-        environment.begin_update(request_id, draft, deployment);
-        let updated = environment.clone();
-        let subject = updated.event_subject();
-        // The update has STARTED here; the event for its completion is recorded
-        // when the clock makes that completion due.
-        self.record_activity_start(request_id, COMPOSE_OPERATION_NAME, subject);
-        Some(updated)
     }
 }
 
@@ -423,7 +199,7 @@ fn manifest_tier(manifest: &::yaml_rust2::yaml::Hash) -> Option<EnvironmentTier>
 }
 
 /// The option settings the manifest declares: every option of every namespace
-/// it lists, as the configuration the composed environment runs.
+/// it lists, as the configuration the environment it describes runs.
 ///
 /// Bounded by [`MAX_CONFIGURATION_OPTION_SETTINGS`], the same bound a request
 /// that states its own settings is held to, since this list ends up on an

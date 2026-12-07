@@ -17,9 +17,9 @@
 //!    solution stack and no platform version is refused for that, whether or not its
 //!    application exists.
 //! 3. ORDER — the resource a request names is resolved before any precondition that
-//!    depends on what that resource's children carry: `ComposeEnvironments` reports an
-//!    unknown application rather than a defect in a source bundle of an application the
-//!    caller never created.
+//!    depends on what that resource's children carry: `CreateEnvironment` reports an
+//!    unknown application rather than a defect in the application version it was asked
+//!    to deploy, which only an application the caller really created can carry.
 //! 4. VALUE — `ApplicationResourceLifecycleConfig$ServiceRole` is "the ARN of an IAM
 //!    service role"; a request that call cannot be served with that member — a value
 //!    that is not a role ARN, or none at all where the call needs one and the
@@ -43,8 +43,16 @@ use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 const NO_PLATFORM_MESSAGE: &str =
     "You must specify either Configuration Template name or Solution Stack name.";
 
-/// The sentence `ComposeEnvironments` answers a name no application exists under with.
-const NO_APPLICATION_MESSAGE: &str = "Application could not be found";
+/// The sentence the service answers a name no application exists under with: the name
+/// the request carried is part of it.
+fn no_application_message(application_name: &str) -> String {
+    format!("No Application named '{application_name}' found.")
+}
+
+/// The sentence it answers a label the named application has no version under with.
+fn no_version_message(version_label: &str) -> String {
+    format!("No Application Version named '{version_label}' found.")
+}
 
 /// The refusal of a `ServiceRole` the call cannot be served with: the member the request
 /// named and the constraint its value failed. ONE message for both ways the member can
@@ -479,10 +487,10 @@ async fn an_environment_names_where_its_configuration_comes_from_before_anything
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn composing_environments_resolves_the_application_before_the_source_bundles() {
+async fn creating_an_environment_resolves_the_application_before_the_version_it_deploys() {
     let emulator = Emulator::new();
     let setup = emulator
-        .call("CreateApplication", &[("ApplicationName", "compose-app")])
+        .call("CreateApplication", &[("ApplicationName", "launch-app")])
         .await;
     assert_eq!(
         setup.status, 200,
@@ -493,9 +501,9 @@ async fn composing_environments_resolves_the_application_before_the_source_bundl
         .call(
             "CreateApplicationVersion",
             &[
-                ("ApplicationName", "compose-app"),
+                ("ApplicationName", "launch-app"),
                 ("VersionLabel", "v1"),
-                ("SourceBundle.S3Bucket", "compose-bucket"),
+                ("SourceBundle.S3Bucket", "launch-bucket"),
                 ("SourceBundle.S3Key", "app.zip"),
             ],
         )
@@ -506,38 +514,44 @@ async fn composing_environments_resolves_the_application_before_the_source_bundl
         version.status, version.body
     );
 
-    // Rows differ along how many version labels the request carries, whether it names a
-    // group, and whether the labels name versions that exist — none of which the
-    // application check depends on.
+    // Rows differ along what the request says about the children of the application
+    // it names: which version label it deploys (one another application carries, one
+    // nothing carries), whether it reserves a CNAME prefix, and whether it names an
+    // environment at all — none of which the application check depends on.
     let unknown_application: Vec<(&str, Vec<(&str, &str)>)> = vec![
         (
-            "one version label",
-            vec![("VersionLabels.member.1", "v1")],
-        ),
-        (
-            "three version labels",
-            vec![
-                ("VersionLabels.member.1", "v1"),
-                ("VersionLabels.member.2", "v2"),
-                ("VersionLabels.member.3", "v3"),
-            ],
-        ),
-        (
-            "a group name beside the label",
-            vec![
-                ("VersionLabels.member.1", "v1"),
-                ("GroupName", "group-one"),
-            ],
+            "a label another application carries",
+            vec![("EnvironmentName", "launch-env"), ("VersionLabel", "v1")],
         ),
         (
             "a label no version exists under",
-            vec![("VersionLabels.member.1", "nothing-under-this-label")],
+            vec![
+                ("EnvironmentName", "launch-env"),
+                ("VersionLabel", "nothing-under-this-label"),
+            ],
+        ),
+        (
+            "a CNAME prefix beside the label",
+            vec![
+                ("EnvironmentName", "launch-env"),
+                ("VersionLabel", "v1"),
+                ("CNAMEPrefix", "launch-env-prefix"),
+            ],
+        ),
+        (
+            // The environment is named by the manifest of the version this would
+            // deploy, which is a child of the application too.
+            "no environment name at all",
+            vec![("VersionLabel", "v1")],
         ),
     ];
-    for (case, labels) in &unknown_application {
-        let mut params: Vec<(&str, &str)> = vec![("ApplicationName", "no-such-app")];
-        params.extend(labels.iter().copied());
-        let refused = emulator.call("ComposeEnvironments", &params).await;
+    for (case, children) in &unknown_application {
+        let mut params: Vec<(&str, &str)> = vec![
+            ("ApplicationName", "no-such-app"),
+            ("SolutionStackName", SOLUTION_STACK.as_str()),
+        ];
+        params.extend(children.iter().copied());
+        let refused = emulator.call("CreateEnvironment", &params).await;
         assert_eq!(
             refused.status, 400,
             "case {case:?}: expected HTTP 400, got {} and body {}",
@@ -545,22 +559,22 @@ async fn composing_environments_resolves_the_application_before_the_source_bundl
         );
         assert_eq!(
             refused.error_message(),
-            NO_APPLICATION_MESSAGE,
+            no_application_message("no-such-app"),
             "case {case:?}: an unknown application must be reported as that, got {}",
             refused.body
         );
     }
 
     // The application exists, so the refusal is the one about the version the
-    // request names — the precondition that comes AFTER the application. The
-    // version was created without pre-processing, so it is the one that reports
-    // the status the version is in.
+    // request names — the precondition that comes AFTER the application.
     let existing = emulator
         .call(
-            "ComposeEnvironments",
+            "CreateEnvironment",
             &[
-                ("ApplicationName", "compose-app"),
-                ("VersionLabels.member.1", "v1"),
+                ("ApplicationName", "launch-app"),
+                ("EnvironmentName", "launch-env"),
+                ("SolutionStackName", SOLUTION_STACK.as_str()),
+                ("VersionLabel", "nothing-under-this-label"),
             ],
         )
         .await;
@@ -571,25 +585,43 @@ async fn composing_environments_resolves_the_application_before_the_source_bundl
     );
     assert_eq!(
         existing.error_message(),
-        "ApplicationVersion v1 has not been successfully processed. Current status: UNPROCESSED",
+        no_version_message("nothing-under-this-label"),
         "case \"existing application\": expected the version precondition, got {}",
         existing.body
     );
 
-    // And a request that supplies NO version label at all is refused for that absent
-    // parameter, before either — the same order `CreateEnvironment` applies.
-    let no_labels = emulator
-        .call("ComposeEnvironments", &[("ApplicationName", "no-such-app")])
+    // And a request that names no platform at all is refused for that absent
+    // parameter, before either — the order rule 2 above holds every input defect to.
+    let no_platform = emulator
+        .call(
+            "CreateEnvironment",
+            &[
+                ("ApplicationName", "no-such-app"),
+                ("EnvironmentName", "launch-env"),
+                ("VersionLabel", "v1"),
+            ],
+        )
         .await;
     assert_eq!(
-        no_labels.status, 400,
-        "case \"no version labels\": expected HTTP 400, got {} and body {}",
-        no_labels.status, no_labels.body
+        no_platform.status, 400,
+        "case \"no platform\": expected HTTP 400, got {} and body {}",
+        no_platform.status, no_platform.body
     );
+    assert_eq!(
+        no_platform.error_message(),
+        NO_PLATFORM_MESSAGE,
+        "case \"no platform\": expected the absent parameter to be reported, got {}",
+        no_platform.body
+    );
+
+    // No environment was created by any of the refusals above.
+    let listed = emulator.call("DescribeEnvironments", &[]).await;
     assert!(
-        no_labels.error_message().contains("VersionLabel"),
-        "case \"no version labels\": expected the absent parameter to be named, got {}",
-        no_labels.body
+        listed
+            .values_at("Environments/member/EnvironmentName")
+            .is_empty(),
+        "a refused launch creates nothing, got {}",
+        listed.body
     );
 }
 

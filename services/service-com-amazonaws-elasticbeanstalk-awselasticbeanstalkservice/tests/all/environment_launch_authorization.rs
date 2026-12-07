@@ -20,10 +20,10 @@
 //! pass beside an allow of everything, an allow of the pass on every role, an
 //! allow of the pass on exactly the role the launch passes, an allow of the pass
 //! on another role), the instance profile the configuration
-//! names (none, so the published default, and one of its own), the principal
-//! (an assumed-role session and the account's own published credential), and
-//! the operation that launches — `CreateEnvironment`, from the request's own
-//! configuration, and `ComposeEnvironments`, from an environment manifest's.
+//! names (none, so the published default, and one of its own), and the principal
+//! (an assumed-role session and the account's own published credential) — over
+//! `CreateEnvironment`, the launch this service performs, which reads that
+//! configuration from the request.
 //!
 //! Every row's caller is one IAM lets launch at all: whether the caller may make
 //! the CALL is decided before any of this, and a caller no policy allows is
@@ -39,11 +39,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::application_version_processing::zip_of;
-use crate::harness::{
-    wait_for_described_environment, wait_for_status, wait_for_version_status, Answer, Emulator,
-    SOLUTION_STACK,
-};
+use crate::harness::{wait_for_status, Answer, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{account, ACCOUNT_KEY_ID, TEST_REGION};
 use crate::resource_tags::xml_unescaped;
 
@@ -63,17 +59,8 @@ const POLICY_NAME: &str = "inline";
 /// The application every launch below is made under.
 const APPLICATION: &str = "launch-guarded-app";
 
-/// The environment `CreateEnvironment` launches, and the one the manifest a
-/// composition reads names.
+/// The environment `CreateEnvironment` launches.
 const ENVIRONMENT: &str = "launch-guarded-env";
-/// See [`ENVIRONMENT`].
-const COMPOSED_ENVIRONMENT: &str = "composed-guarded-env";
-
-/// The version label a composition names, and where its source bundle is
-/// uploaded.
-const VERSION_LABEL: &str = "v1";
-const BUNDLE_BUCKET: &str = "launch-guarded-bundles";
-const BUNDLE_KEY: &str = "bundles/bundle.zip";
 
 /// The configuration-option namespace that carries an environment's launch
 /// configuration and the option in it that names the IAM instance profile its
@@ -453,181 +440,4 @@ async fn the_accounts_own_credential_may_pass_the_instance_profile() {
     assert_no_failure_events(&emulator, case, ENVIRONMENT).await;
 }
 
-/// The environment manifest a composition reads: the configuration-template
-/// version, the environment it names, the solution stack to launch it on and —
-/// where the row names one — the instance profile its instances are given.
-fn manifest(instance_profile: Option<&str>) -> Vec<u8> {
-    let mut text = String::from("AWSConfigurationTemplateVersion: 1.1.0.0\n");
-    text.push_str(&format!("EnvironmentName: {COMPOSED_ENVIRONMENT}\n"));
-    text.push_str(&format!("SolutionStack: {}\n", SOLUTION_STACK.as_str()));
-    if let Some(instance_profile) = instance_profile {
-        text.push_str(&format!(
-            "OptionSettings:\n  {LAUNCH_CONFIGURATION}:\n    {IAM_INSTANCE_PROFILE}: \
-             '{instance_profile}'\n"
-        ));
-    }
-    text.into_bytes()
-}
 
-/// Upload a source bundle carrying that manifest and create the application
-/// version from it with pre-processing turned on, as the account — the state a
-/// client that is about to compose has reached.
-async fn given_manifest_version(emulator: &Emulator, case: &str, instance_profile: Option<&str>) {
-    emulator
-        .put_object(
-            BUNDLE_BUCKET,
-            BUNDLE_KEY,
-            &zip_of(&[("env.yaml", &manifest(instance_profile))]),
-        )
-        .await;
-    let created = emulator
-        .call(
-            "CreateApplicationVersion",
-            &[
-                ("ApplicationName", APPLICATION),
-                ("VersionLabel", VERSION_LABEL),
-                ("SourceBundle.S3Bucket", BUNDLE_BUCKET),
-                ("SourceBundle.S3Key", BUNDLE_KEY),
-                ("Process", "true"),
-            ],
-        )
-        .await;
-    assert_eq!(
-        created.status, 200,
-        "case {case:?}: expected 200 from CreateApplicationVersion, got {} and body {}",
-        created.status, created.body
-    );
-    wait_for_version_status(
-        emulator,
-        case,
-        APPLICATION,
-        VERSION_LABEL,
-        eb::state::VERSION_STATUS_PROCESSED,
-    )
-    .await;
-}
-
-/// The sentence Elastic Beanstalk refuses to provision an environment with no
-/// IAM instance profile with, spelled out here rather than taken from the
-/// service's own constant: the configuration option it names and the account
-/// role it names are fixed parts of it.
-const NO_INSTANCE_PROFILE: &str = "Environment must have instance profile associated with it. \
-                                   Please specify profile name in configuration option \
-                                   'aws:autoscaling:launchconfiguration/IamInstanceProfile' or \
-                                   add role with name 'aws-elasticbeanstalk-ec2-role' to this \
-                                   account";
-
-/// RULE for the other way a launch can be left with no usable instance profile:
-/// a composed environment is configured by its manifest alone, so a manifest
-/// that associates none leaves the launch without one and it fails with the
-/// service's own instance-profile statement — whatever the caller may pass.
-#[tokio::test]
-async fn a_manifest_that_associates_no_instance_profile_composes_a_launch_that_fails() {
-    let case = "a manifest associating no instance profile";
-    let emulator = Emulator::with_identity_services();
-    given_application(&emulator, case).await;
-    given_manifest_version(&emulator, case, None).await;
-
-    // The account's own published credential, which may pass any role: what
-    // refuses this launch is the configuration, not the caller.
-    let composed = emulator
-        .call(
-            "ComposeEnvironments",
-            &[
-                ("ApplicationName", APPLICATION),
-                ("VersionLabels.member.1", VERSION_LABEL),
-            ],
-        )
-        .await;
-    assert_eq!(
-        composed.status, 200,
-        "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
-        composed.status, composed.body
-    );
-    // The composition CREATES the environment the manifest names, so the launch
-    // starts when the clock has created it.
-    let created = wait_for_described_environment(&emulator, case, COMPOSED_ENVIRONMENT).await;
-    assert_eq!(
-        created.value("EnvironmentName"),
-        Some(COMPOSED_ENVIRONMENT),
-        "case {case:?}: expected the manifest's environment, got body {}",
-        created.body
-    );
-
-    wait_for_status(&emulator, case, COMPOSED_ENVIRONMENT, TERMINATED).await;
-    let events = events_of(&emulator, case, COMPOSED_ENVIRONMENT).await;
-    for expected in [NO_INSTANCE_PROFILE, eb::state::LAUNCH_FAILED_EVENT] {
-        assert!(
-            events.contains(&(ERROR.to_string(), expected.to_string())),
-            "case {case:?}: expected the {ERROR} event {expected:?}, got {events:?}"
-        );
-    }
-}
-
-/// RULE through the OTHER launch: `ComposeEnvironments` reads the configuration
-/// out of the manifest, and the environment it composes needs the same pass as
-/// one `CreateEnvironment` launches.
-#[tokio::test]
-async fn a_composed_launch_needs_the_same_permission() {
-    // Two rows: the same composition under a caller that may pass the
-    // manifest's profile and one that may not.
-    let rows: [(&str, Option<String>, bool); 3] = [
-        (
-            "a composing caller allowed the pass",
-            Some(allow("\"iam:PassRole\"")),
-            true,
-        ),
-        (
-            "a composing caller allowed this service alone",
-            Some(allow("\"elasticbeanstalk:DescribeEnvironments\"")),
-            false,
-        ),
-        (
-            "a composing caller denied the pass",
-            Some(allow_everything_but("\"iam:PassRole\"")),
-            false,
-        ),
-    ];
-    for (case, document, launched) in rows {
-        let emulator = Emulator::with_identity_services();
-        given_application(&emulator, case).await;
-        given_manifest_version(&emulator, case, Some(NAMED_PROFILE)).await;
-        given_session(&emulator);
-        given_role_policy(&emulator, document.as_deref());
-
-        let composed = emulator
-            .call_as(
-                SESSION_KEY_ID,
-                TEST_REGION,
-                "ComposeEnvironments",
-                &[
-                    ("ApplicationName", APPLICATION),
-                    ("VersionLabels.member.1", VERSION_LABEL),
-                ],
-            )
-            .await;
-        assert_eq!(
-            composed.status, 200,
-            "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
-            composed.status, composed.body
-        );
-        // The composition creates the manifest's environment, which is
-        // described under its name once the clock has created it.
-        let created = wait_for_described_environment(&emulator, case, COMPOSED_ENVIRONMENT).await;
-        assert_eq!(
-            created.value("EnvironmentName"),
-            Some(COMPOSED_ENVIRONMENT),
-            "case {case:?}: expected the manifest's environment, got body {}",
-            created.body
-        );
-
-        let expected = if launched { READY } else { TERMINATED };
-        wait_for_status(&emulator, case, COMPOSED_ENVIRONMENT, expected).await;
-        if launched {
-            assert_no_failure_events(&emulator, case, COMPOSED_ENVIRONMENT).await;
-        } else {
-            assert_launch_failure_events(&emulator, case, COMPOSED_ENVIRONMENT, NAMED_PROFILE)
-                .await;
-        }
-    }
-}

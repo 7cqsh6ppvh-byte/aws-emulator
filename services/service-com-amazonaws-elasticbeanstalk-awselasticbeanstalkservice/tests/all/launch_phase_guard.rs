@@ -19,12 +19,11 @@
 //! environment.
 //!
 //! The rows span what the rules generalise over: how the request addresses the
-//! environment (by name and by id), whether the launch supplied a CNAME prefix or
-//! left it to be generated, and which operation launched it
-//! (`CreateEnvironment`, and `ComposeEnvironments` for the CNAME rule).
+//! environment (by name and by id), and whether the launch supplied a CNAME prefix
+//! or left it to be generated. `CreateEnvironment` is the operation that launches
+//! an environment.
 
-use crate::composed_environments::{compose, given_application as given_composed_application, given_version, manifest};
-use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -267,68 +266,4 @@ async fn a_launch_publishes_the_cname_its_prefix_forms() {
     }
 }
 
-/// RULE 2 through the OTHER launch: a composed environment takes its name the
-/// same way, so the record the composition creates carries it while it is
-/// still provisioning.
-#[tokio::test]
-async fn a_composed_launch_publishes_the_cname_its_prefix_forms() {
-    let case = "a composed launch";
-    let emulator = Emulator::with_object_storage();
-    // The composition reads the versions of the application that suite's own
-    // helpers create, so the group is set up through them.
-    given_composed_application(&emulator, case).await;
-    let stack = SOLUTION_STACK.as_str().to_string();
-    let environment = "phase-composed-env";
-    given_version(
-        &emulator,
-        case,
-        "v1",
-        &[(
-            "env.yaml",
-            &manifest(environment, Some(&stack), None, &[], &[]),
-        )],
-    )
-    .await;
 
-    let composed = compose(&emulator, None, &["v1"]).await;
-    assert_eq!(
-        composed.status, 200,
-        "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
-        composed.status, composed.body
-    );
-    // The composition creates the manifest's environment, which is described
-    // under its name once the clock has created it — still provisioning, and
-    // already publishing the name its launch took.
-    let created = wait_for_described_environment(&emulator, case, environment).await;
-    assert_eq!(
-        created.value("EnvironmentName"),
-        Some(environment),
-        "case {case:?}: expected the manifest's environment, got body {}",
-        created.body
-    );
-    let published = created
-        .value("CNAME")
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: a composed launch publishes the name it took, got body {}",
-                created.body
-            )
-        })
-        .to_string();
-
-    wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;
-    let cname = reported_cname(&emulator, case, environment)
-        .await
-        .unwrap_or_else(|| panic!("case {case:?}: expected a CNAME once the launch is done"));
-    assert_eq!(
-        cname, published,
-        "case {case:?}: the composed environment must keep the name its launch published, got \
-         {cname:?} after {published:?}"
-    );
-    assert!(
-        eb::state::environment_address_parts(&cname)
-            .is_some_and(|(_region, prefix)| prefix.starts_with(environment)),
-        "case {case:?}: the published CNAME must carry this environment's own prefix, got \
-         {cname:?}"
-    );
-}
