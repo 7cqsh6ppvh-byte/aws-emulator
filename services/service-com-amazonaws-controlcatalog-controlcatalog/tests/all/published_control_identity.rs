@@ -37,6 +37,11 @@
 //!    and the CloudFormation hook a proactive control is — because which class a control
 //!    belongs to is content the catalog publishes about it, not a condition on being in
 //!    the catalog at all.
+//! 7. `Name` and `Description` are published CONTENT: the catalog is account-independent,
+//!    so the text it publishes for a control ARN is fixed, and every reader of the
+//!    control — the listing, a resumed walk of it and the `GetControl` read — serves that
+//!    text character for character rather than a summary, an expansion or a paraphrase of
+//!    it.
 //!
 //! Each test is a TABLE spanning the class rather than one control picked by hand: the
 //! rows differ in designator family (`CONFIG.…`, `AWS-GR_…`, `CT.…`, `SH.…`),
@@ -1484,6 +1489,183 @@ async fn every_reader_of_a_published_control_reports_the_same_designators() {
             "case {}: GetControl must report the designators the listing reports, got {:?}",
             row.alias,
             aliases(&read_back)
+        );
+    }
+}
+
+/// One published control whose catalog TEXT — the name and the description the catalog
+/// publishes for it — this crate records.
+///
+/// Source: the Control Catalog's own published control record for the ARN
+/// `arn:{PARTITION}:controlcatalog:::control/{identifier}`. For a control the catalog
+/// publishes over an AWS Config managed rule, that text is the implementing rule's own
+/// published title and compliance criterion; for a Security Hub-implemented control, the
+/// control's published title and sentence; for a control Amazon Web Services Control
+/// Tower publishes, Control Tower's own name and description of the control. `Name` and
+/// `Description` are both `@required` members of `ControlSummary` and
+/// `GetControlResponse` (`smithy_query(query="operation", operation="GetControl")`), and
+/// the model places no constraint on either, so what is required of them is the published
+/// record itself.
+struct PublishedText {
+    /// The opaque identifier the control's published catalog ARN carries.
+    identifier: &'static str,
+    name: &'static str,
+    description: &'static str,
+}
+
+/// Controls whose published name and description the catalog records, spanning what the
+/// rule generalises over: all three publishing surfaces (an AWS Config managed rule, a
+/// Security Hub control and a Control Tower CloudFormation hook), descriptions of one and
+/// of two sentences, text that quotes a parameter name, a quoted member name and a list of
+/// ports, and controls whose published text abbreviates where the abbreviation is what the
+/// catalog publishes. The last two rows are controls no recorded step this suite was
+/// written for named, so the rule is asserted beyond the cited records.
+const PUBLISHED_TEXTS: &[PublishedText] = &[
+    PublishedText {
+        identifier: "39o509cq5imkyls30q7qc6ynd",
+        name: "Require that any Amazon EC2 security group rule does not use the source \
+               IP range 0.0.0.0/0 or ::/0 for specific high-risk ports",
+        description: "This control checks whether an Amazon EC2 security group rule that \
+                      contains the strings '0.0.0.0/0' or '::/0' as a source IP range \
+                      does not allow incoming TCP, UDP, ICMP, ICMPv6 traffic to the \
+                      following ports: '3389', '20', '23', '110', '143', '3306', '8080', \
+                      '1433', '9200', '9300', '25', '445', '135', '21', '1434', '4333', \
+                      '5432', '5500', '5601', '22', '3000', '5000', '8088', '8888'.",
+    },
+    PublishedText {
+        identifier: "elhhqhejew66ubuqpf8ankj1n",
+        name: "Checks if a REST API stage uses an SSL certificate",
+        description: "Checks if a REST API stage uses an SSL certificate. The rule is \
+                      NON_COMPLIANT if the REST API stage does not have an associated \
+                      SSL certificate.",
+    },
+    PublishedText {
+        identifier: "e7iqv7b0qx6hcpw912qqrmadf",
+        name: "Checks if Amazon CloudFront distributions are configured to deliver access \
+               logs to an Amazon S3 bucket using standard logging (legacy)",
+        description: "Checks if Amazon CloudFront distributions are configured to deliver \
+                      access logs to an Amazon S3 bucket using standard logging (legacy). \
+                      The rule is NON_COMPLIANT if a CloudFront distribution does not have \
+                      legacy logging configured.",
+    },
+    PublishedText {
+        identifier: "br8f3rbgtez3tn85jjem3nom",
+        name: "Checks if an Amazon CloudWatch LogGroup retention period is set to greater \
+               than 365 days or else a specified retention period",
+        description: "Checks if an Amazon CloudWatch LogGroup retention period is set to \
+                      greater than 365 days or else a specified retention period. The rule \
+                      is NON_COMPLIANT if the retention period is less than \
+                      MinRetentionTime, if specified, or else 365 days.",
+    },
+    PublishedText {
+        identifier: "4umpryrg5l61yhv1ixcdou0ma",
+        name: "Checks if your Amazon EC2 instances are managed by AWS Systems Manager \
+               (SSM Agent)",
+        description: "Checks if your Amazon EC2 instances are managed by AWS Systems \
+                      Manager (SSM Agent). The rule is NON_COMPLIANT if the EC2 instance \
+                      previously associated with an SSM Agent instance inventory becomes \
+                      unreachable or is not managed by SSM Agent.",
+    },
+    PublishedText {
+        identifier: "91sn66egshnk7jeyn0k6p5z8q",
+        name: "Checks if all Elastic IP addresses that are allocated to an AWS account are \
+               attached to EC2 instances or in-use elastic network interfaces",
+        description: "Checks if all Elastic IP addresses that are allocated to an AWS \
+                      account are attached to EC2 instances or in-use elastic network \
+                      interfaces. The rule is NON_COMPLIANT if the 'AssociationId' is \
+                      null for the Elastic IP address.",
+    },
+    PublishedText {
+        identifier: "d5kdbugbadk3r481vtwnvoynv",
+        name: "Checks that there is at least one multi-region AWS CloudTrail",
+        description: "Checks that there is at least one multi-region AWS CloudTrail. The \
+                      rule is non-compliant if the trails do not match input parameters",
+    },
+    PublishedText {
+        identifier: "ezfflnh8xgshxb78grtt5sjc5",
+        name: "IAM root user access key should not exist",
+        description: "This AWS control checks whether the root user access key is \
+                      available.",
+    },
+];
+
+/// Every reader of a published control serves the catalog's own published `Name` and
+/// `Description`, character for character: the unfiltered `ListControls` page, a page
+/// resumed one control at a time, and the `GetControl` read of the published ARN.
+///
+/// The catalog is an Amazon Web Services-published, account-independent data set, so the
+/// text it publishes for a control ARN is fixed content rather than a summary to be
+/// composed: a paraphrase, an expanded abbreviation, a dropped qualifier or a dropped
+/// parameter name is a different record to a client that selects, displays or diffs
+/// controls by their published text. That is what this test refuses, on both members and
+/// on every reader of the control.
+#[tokio::test]
+async fn every_reader_of_a_published_control_serves_its_published_name_and_description() {
+    let emulator = Emulator::new();
+    let mut listings: Vec<(Option<u32>, BTreeMap<String, Value>)> = Vec::new();
+    for page_size in [None, Some(1u32)] {
+        let listed: BTreeMap<String, Value> =
+            drain(&emulator, "/list-controls", "Controls", page_size, "{}")
+                .await
+                .into_iter()
+                .filter_map(|control| {
+                    control["Arn"]
+                        .as_str()
+                        .map(|arn| (arn.to_string(), control.clone()))
+                })
+                .collect();
+        assert!(
+            !listed.is_empty(),
+            "case maxResults={page_size:?}: ListControls must publish the catalog's controls"
+        );
+        listings.push((page_size, listed));
+    }
+
+    for row in PUBLISHED_TEXTS {
+        let arn = catalog_arn(row.identifier);
+
+        for (page_size, listed) in &listings {
+            let case = format!("{} maxResults={page_size:?}", row.identifier);
+            let summary = listed
+                .get(&arn)
+                .unwrap_or_else(|| panic!("case {case}: the catalog must publish {arn}"));
+            let name = summary["Name"].as_str();
+            assert_eq!(
+                name,
+                Some(row.name),
+                "case {case}: expected the listing to serve the published Name {:?}, got \
+                 {name:?}",
+                row.name
+            );
+            let description = summary["Description"].as_str();
+            assert_eq!(
+                description,
+                Some(row.description),
+                "case {case}: expected the listing to serve the published Description \
+                 {:?}, got {description:?}",
+                row.description
+            );
+        }
+
+        let read_back = emulator
+            .ok("/get-control", &format!(r#"{{"ControlArn":"{arn}"}}"#))
+            .await;
+        let name = read_back["Name"].as_str();
+        assert_eq!(
+            name,
+            Some(row.name),
+            "case {}: expected GetControl to serve the published Name {:?}, got {name:?}",
+            row.identifier,
+            row.name
+        );
+        let description = read_back["Description"].as_str();
+        assert_eq!(
+            description,
+            Some(row.description),
+            "case {}: expected GetControl to serve the published Description {:?}, got \
+             {description:?}",
+            row.identifier,
+            row.description
         );
     }
 }

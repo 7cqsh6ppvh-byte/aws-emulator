@@ -296,10 +296,10 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     },
     ControlSeed {
         slug: "api-gw-ssl-enabled",
-        name: "Checks if a REST API stage uses a Secure Sockets Layer (SSL) certificate",
-        description: "Checks if a REST API stage uses a Secure Sockets Layer (SSL) \
-                      certificate. The rule is NON_COMPLIANT if the REST API stage does \
-                      not have an associated SSL certificate.",
+        name: "Checks if a REST API stage uses an SSL certificate",
+        description: "Checks if a REST API stage uses an SSL certificate. The rule is \
+                      NON_COMPLIANT if the REST API stage does not have an associated \
+                      SSL certificate.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -496,7 +496,7 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         description: "Checks if Amazon CloudFront distributions are configured to deliver \
                       access logs to an Amazon S3 bucket using standard logging (legacy). \
                       The rule is NON_COMPLIANT if a CloudFront distribution does not have \
-                      logging configured.",
+                      legacy logging configured.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -540,8 +540,8 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                than 365 days or else a specified retention period",
         description: "Checks if an Amazon CloudWatch LogGroup retention period is set to \
                       greater than 365 days or else a specified retention period. The rule \
-                      is NON_COMPLIANT if the retention period of the log group is less \
-                      than the value specified by the parameter.",
+                      is NON_COMPLIANT if the retention period is less than \
+                      MinRetentionTime, if specified, or else 365 days.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -561,13 +561,12 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
     // --- inventory and availability of governed resources -------------------
     ControlSeed {
         slug: "ec2-instance-managed-by-ssm",
-        // Published with the clause this rule was published with, as the control over
-        // Application Load Balancer redirection above is.
-        name: "Checks whether the Amazon EC2 instances in your account are managed by AWS \
-               Systems Manager",
-        description: "Checks whether the Amazon EC2 instances in your account are managed \
-                      by AWS Systems Manager. The rule is NON_COMPLIANT if the EC2 \
-                      instance that is running is not managed by AWS Systems Manager.",
+        name: "Checks if your Amazon EC2 instances are managed by AWS Systems Manager \
+               (SSM Agent)",
+        description: "Checks if your Amazon EC2 instances are managed by AWS Systems \
+                      Manager (SSM Agent). The rule is NON_COMPLIANT if the EC2 instance \
+                      previously associated with an SSM Agent instance inventory becomes \
+                      unreachable or is not managed by SSM Agent.",
         behavior: DETECTIVE,
         severity: MEDIUM,
         implementation_type: CONFIG_RULE,
@@ -612,8 +611,8 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
                attached to EC2 instances or in-use elastic network interfaces",
         description: "Checks if all Elastic IP addresses that are allocated to an AWS \
                       account are attached to EC2 instances or in-use elastic network \
-                      interfaces. The rule is NON_COMPLIANT if the AssociationId is null \
-                      for an Elastic IP address.",
+                      interfaces. The rule is NON_COMPLIANT if the 'AssociationId' is \
+                      null for the Elastic IP address.",
         behavior: DETECTIVE,
         severity: LOW,
         implementation_type: CONFIG_RULE,

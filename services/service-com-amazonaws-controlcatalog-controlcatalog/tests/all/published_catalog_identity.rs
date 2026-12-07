@@ -484,14 +484,20 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              transmitted.",
         ),
     },
-    // The fourth of that objective's set: the catalog names and identifies it, and this
-    // project does not hold its published wording, so only its identity is recorded here.
+    // The fourth of that objective's set, under the name and the paragraph the catalog
+    // publishes for its identifier.
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "k4b8tmnadiv915jzngfb56ck",
-        name: "Secure data handling procedures",
+        name: "Data handling procedures",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Develop procedures for handling data securely throughout its lifecycle, \
+             ensuring adherence to security policies based on classification and \
+             acceptable usage. Include data management procedures for segregation, \
+             protection, storage, transmission, availability, confidentiality, and \
+             integrity.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
@@ -505,28 +511,47 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
         identifier: "5yzdn1jhn60588yu7iqnu8x1r",
         name: "Data version control",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Maintain different versions of data to enable recovery and comparison of \
+             previous state in case of data corruption or loss.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "dvee4q3r972gq3dj8tt4r4c42",
         name: "Data integrity and non-repudiation",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Generate unique identifiers for data to enable change and corruption \
+             detection and provide authentication, non-repudiation, and integrity to \
+             data. This includes the implementation and use of hashing, checksum \
+             validation, and digital or electronic signatures.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "cka0tukunopu3vqts04wqfq2z",
         name: "Data retention and records management policies",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Define, document, and implement retention and records management policies \
+             for different types of data based on classification to meet legal, \
+             regulatory, and business requirements. This outlines the data retention \
+             period, how and where data should be stored and archived, and requirements \
+             for secure deletion and disposal.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,
         identifier: "2x8lnap9dmj8q5mw1d7eig0d1",
         name: "Secure disposal of data",
         domain: Some(DATA_PROTECTION),
-        description: None,
+        description: Some(
+            "Define, document, and implement procedures for secure deletion of data from \
+             media, printed and digitally stored. This involves rendering the data \
+             unreadable via wiping, clearing, degaussing, shredding, etc. Ensure data \
+             disposal aligns with asset management and disposal procedures.",
+        ),
     },
     PublishedEntry {
         kind: COMMON_CONTROL,

@@ -515,10 +515,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // The two common controls below are the two the library publishes under this
             // objective: the policies that govern how long data and records are kept, and
             // the disposal that ends their life. Each is served under the identifier the
-            // library names it by (recorded in PUBLISHED_CATALOG_IDENTIFIERS below) and under
-            // the library's own name for THAT identifier; their paragraphs are this table's
-            // own voice, which is all an entry whose published paragraph this crate does not
-            // have can be served with.
+            // library names it by (recorded in PUBLISHED_CATALOG_IDENTIFIERS below), under
+            // the library's own name for THAT identifier, and with the library's own
+            // paragraph as a recorded `ListCommonControls` page quotes it in full.
             (
                 "data-lifecycle-management",
                 "Data retention and disposal",
@@ -527,12 +526,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "data-retention-and-records-management-policies",
                         "Data retention and records management policies",
-                        "Define the period each class of data and record is retained for, and retain it for no longer.",
+                        "Define, document, and implement retention and records management policies for different types of data based on classification to meet legal, regulatory, and business requirements. This outlines the data retention period, how and where data should be stored and archived, and requirements for secure deletion and disposal.",
                     ),
                     (
                         "secure-disposal-of-data",
                         "Secure disposal of data",
-                        "Dispose of data so that it cannot be reconstructed from the media that held it.",
+                        "Define, document, and implement procedures for secure deletion of data from media, printed and digitally stored. This involves rendering the data unreadable via wiping, clearing, degaussing, shredding, etc. Ensure data disposal aligns with asset management and disposal procedures.",
                     ),
                 ],
             ),
@@ -559,11 +558,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             //
             // The three common controls below are the three the library publishes under this
             // objective, each under the identifier it names that record by (recorded in
-            // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name for THAT
-            // identifier: the first carries the library's paragraph as a recorded
-            // `ListCommonControls` page quotes it, and the other two carry their subject in
-            // this table's voice, which is all an entry whose published paragraph this crate
-            // does not have can be served with.
+            // PUBLISHED_CATALOG_IDENTIFIERS below), under the library's own name for THAT
+            // identifier, and with the library's own paragraph as a recorded
+            // `ListCommonControls` page quotes it in full.
             (
                 "data-integrity",
                 "Data integrity",
@@ -577,12 +574,12 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     (
                         "data-version-control",
                         "Data version control",
-                        "Keep the versions of data, so that a change to it is identifiable and an earlier version can be restored.",
+                        "Maintain different versions of data to enable recovery and comparison of previous state in case of data corruption or loss.",
                     ),
                     (
                         "data-integrity-and-non-repudiation",
                         "Data integrity and non-repudiation",
-                        "Detect modification of data, and bind a change to the party that made it so that it cannot be disowned.",
+                        "Generate unique identifiers for data to enable change and corruption detection and provide authentication, non-repudiation, and integrity to data. This includes the implementation and use of hashing, checksum validation, and digital or electronic signatures.",
                     ),
                 ],
             ),
@@ -591,12 +588,9 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // recorded in PUBLISHED_CATALOG_IDENTIFIERS below, and its paragraph in full: a
             // recorded `ListObjectives` page quotes both. The four common controls it is met
             // by are the four the library publishes under it, each under the identifier
-            // recorded below and under the library's own name for THAT identifier. Three of
-            // them carry the library's paragraph as a recorded `ListCommonControls` page
-            // quotes it; the fourth, the secure handling of data its classification calls
-            // for, carries its subject in this table's own voice, which is all an entry
-            // whose published name and paragraph this crate does not have can be served
-            // with.
+            // recorded below and under the library's own name for THAT identifier, and each
+            // carries the library's paragraph as a recorded `ListCommonControls` page quotes
+            // it in full.
             (
                 "data-classification-and-handling",
                 "Data classification and handling",
@@ -617,10 +611,13 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                         "Control access to data",
                         "Implement access control measures to limit access to and view of data to only authorized individuals with a need to know anywhere data is stored or in transmitted.",
                     ),
+                    // The slug stays as it is — it is internal, it is the hash input for the
+                    // minted fallback ARN, and several rows reference it — while the name and
+                    // the paragraph are the library's own.
                     (
                         "secure-data-handling-procedures",
-                        "Secure data handling procedures",
-                        "Handle data by the procedures the classification it carries calls for, wherever it is stored, transmitted or shared.",
+                        "Data handling procedures",
+                        "Develop procedures for handling data securely throughout its lifecycle, ensuring adherence to security policies based on classification and acceptable usage. Include data management procedures for segregation, protection, storage, transmission, availability, confidentiality, and integrity.",
                     ),
                 ],
             ),
@@ -1709,11 +1706,8 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "bgzs5hpn3gsbmtvdzi7vuu7nb",
     ),
     // The four common controls the library publishes under the
-    // `data-classification-and-handling` objective. The first three carry the name and the
-    // paragraph the library publishes for them; the fourth is served under the remaining
-    // identifier the library publishes for this objective while its NAME and DESCRIPTION
-    // are this table's own voice, as the module header allows for an entry whose published
-    // wording this crate does not have: the identifier is what a client joins on.
+    // `data-classification-and-handling` objective, each carrying the name and the
+    // paragraph the library publishes for it.
     (
         COMMON_CONTROL,
         "data-classification-labeling",

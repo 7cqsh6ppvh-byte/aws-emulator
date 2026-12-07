@@ -1481,18 +1481,18 @@ pub(super) const PUBLISHED_CONTROLS: &[ControlSeed] = &[
         // `CT.EC2.PR.4` designator, deployed as the CloudFormation hook that rejects a
         // security group opening a remote server administration port to the internet.
         //
-        // `name` and `description` below are NOT the catalog's published text: this
-        // crate holds no reading of those two members for this control, and they are
-        // @required output members, so they are worded here as this file words a
-        // proactive hook control (see the two rows above) — the emulator's wording for
-        // the class, naming the deployment the hook rejects. Every other published
-        // member of the row, the identifier and release instant in its published record
-        // included, is the catalog's own.
-        name: "Require an Amazon EC2 security group to restrict remote server \
-               administration ports at creation",
-        description: "Rejects a CloudFormation deployment that would create an Amazon \
-                      EC2 security group allowing ingress from 0.0.0.0/0 or ::/0 to the \
-                      remote server administration ports 22 and 3389.",
+        // Control Tower's own published control name and description, reproduced as a
+        // recorded `GetControl` response quotes them: the ports the control evaluates are
+        // part of the published text, so the whole list it names is carried here rather
+        // than summarised.
+        name: "Require that any Amazon EC2 security group rule does not use the source \
+               IP range 0.0.0.0/0 or ::/0 for specific high-risk ports",
+        description: "This control checks whether an Amazon EC2 security group rule that \
+                      contains the strings '0.0.0.0/0' or '::/0' as a source IP range \
+                      does not allow incoming TCP, UDP, ICMP, ICMPv6 traffic to the \
+                      following ports: '3389', '20', '23', '110', '143', '3306', '8080', \
+                      '1433', '9200', '9300', '25', '445', '135', '21', '1434', '4333', \
+                      '5432', '5500', '5601', '22', '3000', '5000', '8088', '8888'.",
         behavior: PROACTIVE,
         severity: CRITICAL,
         implementation_type: CLOUDFORMATION_HOOK,

@@ -83,6 +83,7 @@ const BUSINESS_CONTINUITY_AND_RECOVERY_ID: &str = "33mjpzadrlwo1by3c1012ai5i";
 /// status tracking", "Asset ownership", "Asset loss prevention, recovery, and response",
 /// "Asset damage prevention and response", "Asset security incident response", "Data
 /// classification", "Monitoring for sensitive data", "Control access to data", "Data
+/// handling procedures", "Data
 /// error checking and correction", "Data version control", "Data integrity and
 /// non-repudiation", "Data retention and records management policies", "Secure disposal
 /// of data", "Emergency planning", "Emergency
@@ -201,9 +202,8 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
     },
     // The objective the catalog publishes under the data protection domain for the
     // classification of data and the handling that follows from it, with the four common
-    // controls published under it: the first three under the names the catalog publishes for
-    // them, the fourth under the remaining identifier it publishes for this objective and
-    // with a name in the library's voice.
+    // controls published under it, each under the name the catalog publishes for its
+    // identifier.
     PublishedObjective {
         identifier: "ckq1iu6726fp2eyp3zhbctae4",
         name: "Data classification and handling",
@@ -213,7 +213,7 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
             ("32yq7wk3um50mmjw839j9hcbj", "Data classification"),
             ("6tf0qav5855yz3g2lqn9dajnp", "Monitoring for sensitive data"),
             ("epec2gl08tc9h34eje10vywyo", "Control access to data"),
-            ("k4b8tmnadiv915jzngfb56ck", "Secure data handling procedures"),
+            ("k4b8tmnadiv915jzngfb56ck", "Data handling procedures"),
         ],
     },
     // The objective the catalog publishes under the data protection domain for the
