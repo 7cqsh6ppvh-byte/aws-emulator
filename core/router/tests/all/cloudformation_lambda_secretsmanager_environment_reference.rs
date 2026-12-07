@@ -6,14 +6,14 @@
 //! The rule under test: **a `secretsmanager` dynamic reference naming a `json-key` the
 //! referenced secret's `SecretString` associates no value with cannot be resolved, so the
 //! resource whose property carries it — whatever its type, and wherever in its properties the
-//! reference stands — reaches `CREATE_FAILED` with ONE FIXED reason
-//! ([`NO_VALUE_FOR_THE_JSON_KEY`]), the stack rolls back to `ROLLBACK_COMPLETE`, and nothing is
-//! left behind in the service that would have owned the resource; a reference naming a value
-//! the secret DOES associate resolves to that value, which is what the owning service is asked
-//! for the resource with.** The reason carries nothing of the request — not the secret's name
-//! or ARN, not the key, not the logical id, not the property — so a client classifying a deploy
-//! failure by its reason compares against a constant rather than an environment-dependent
-//! sentence.
+//! reference stands — FAILS, whether the deployment is creating that resource or changing one
+//! that already exists, with ONE FIXED reason ([`NO_VALUE_FOR_THE_JSON_KEY`]), the stack rolls
+//! back, and nothing a failed deployment did is left behind in the service that owns the
+//! resource; a reference naming a value the secret DOES associate resolves to that value, which
+//! is what the owning service is asked for the resource with.** The reason carries nothing of
+//! the request — not the secret's name or ARN, not the key, not the logical id, not the property
+//! — so a client classifying a deploy failure by its reason compares against a constant rather
+//! than an environment-dependent sentence.
 //!
 //! Four services have to agree for that to hold, so this is the suite that can pin it:
 //! CloudFormation resolves the reference and makes the calls, Secrets Manager holds the secret,
@@ -37,6 +37,13 @@
 //! does associate, and one naming no key at all, deploy to `CREATE_COMPLETE` and the function
 //! both REPORTS and SERVES the values the secret holds. Every expected value is computed from
 //! what this suite wrote into Secrets Manager, never read back out of the answer being checked.
+//!
+//! The third test deploys every row again as an UPDATE of a function the same stack created
+//! with a reference the store CAN honour: the WHEN of a deployment is no part of the rule, so
+//! the resource fails with the same fixed reason — `UPDATE_FAILED` being the status a change
+//! fails in — the stack rolls back to `UPDATE_ROLLBACK_COMPLETE`, and the function is left
+//! carrying the configuration that was in force before the update rather than anything of the
+//! reference that could not be resolved.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -752,4 +759,166 @@ async fn a_reference_to_a_value_the_secret_does_associate_reaches_the_function()
         payload, wanted,
         "case {case:?}: expected the handler to answer {wanted}, got {payload}"
     );
+}
+
+/// Deploy a CHANGED template over a stack that already exists, and assert the update was
+/// accepted — the deployment the rule is read on runs after the call is answered.
+async fn update_stack(router: &MultiServiceRouter, case: &str, stack: &str, body: &str) {
+    let (code, answered) = cloudformation(
+        router,
+        "UpdateStack",
+        &[
+            ("StackName", stack),
+            ("TemplateBody", body),
+            ("Capabilities.member.1", NAMED_IAM),
+        ],
+    )
+    .await;
+    assert_eq!(
+        code, 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {code} with body {answered}"
+    );
+}
+
+/// The `json-key` of [`DOCUMENT`] the stack every update row changes is CREATED with: a key
+/// that source DOES associate a value with, so the create completes and the only thing the
+/// update changes is the reference under test.
+const HELD_KEY: &str = "api_key";
+
+/// Every row again, deployed as an UPDATE of a function that already exists: a reference
+/// naming a key no value is associated with is resolved as the resource is CHANGED exactly as
+/// it is when the resource is created, so the function reaches `UPDATE_FAILED` with the SAME
+/// one fixed reason, the stack rolls back to `UPDATE_ROLLBACK_COMPLETE`, and the function is
+/// left carrying the configuration that was in force before the update.
+#[tokio::test]
+async fn a_reference_to_a_json_key_the_secret_does_not_associate_fails_an_update() {
+    let router = build_router();
+    let minted = create_sources(&router).await;
+    // What the create resolves its reference to, computed from what this suite wrote into
+    // Secrets Manager rather than read back out of the answer being checked.
+    let honoured_value = held(DOCUMENT, HELD_KEY);
+    let honoured = reference(&minted[DOCUMENT.name], HELD_KEY, "");
+
+    for (index, row) in ROWS.iter().enumerate() {
+        let case = row.case;
+        let stack = format!("cfn-lambda-dynref-update-{index}");
+        let arn = minted[row.source.name].clone();
+        let secret_id = match row.addressed_by {
+            AddressedBy::Arn => arn.clone(),
+            AddressedBy::Name => row.source.name.to_string(),
+        };
+
+        // ---- The create the update is deployed against: the same carrier, naming a key the
+        // source does associate, so a function is in force with that value.
+        let in_force: BTreeMap<String, String> = [(API_KEY_VARIABLE.to_string(), honoured.clone())]
+            .into_iter()
+            .collect();
+        create_stack(&router, case, &stack, &template(&stack, &in_force, "")).await;
+        let (reported, described) = settled_stack(&router, case, &stack).await;
+        assert_eq!(
+            reported,
+            status::CREATE_COMPLETE,
+            "case {case:?}: expected the stack to be created before the update is read, got \
+             {described} with resource failures {:?}",
+            resource_failures(&router, case, &stack).await
+        );
+
+        // ---- The update: the same property, now written as a reference naming a key no value
+        // is associated with.
+        let unresolvable = reference(&secret_id, row.json_key, row.version_stage);
+        let (variables, description) = match row.placement {
+            Placement::EnvironmentVariable => (
+                [(API_KEY_VARIABLE.to_string(), unresolvable.clone())]
+                    .into_iter()
+                    .collect(),
+                String::new(),
+            ),
+            Placement::Description => (in_force.clone(), unresolvable.clone()),
+        };
+        update_stack(
+            &router,
+            case,
+            &stack,
+            &template(&stack, &variables, &description),
+        )
+        .await;
+
+        let (reported, described) = settled_stack(&router, case, &stack).await;
+        let failures = resource_failures(&router, case, &stack).await;
+        assert_eq!(
+            reported,
+            status::UPDATE_ROLLBACK_COMPLETE,
+            "case {case:?}: expected the unresolvable reference to roll the update back, got \
+             {described} with resource failures {failures:?}"
+        );
+        assert_eq!(
+            failures,
+            vec![(
+                FUNCTION_LOGICAL_ID.to_string(),
+                resource_status::UPDATE_FAILED.to_string(),
+                NO_VALUE_FOR_THE_JSON_KEY.to_string(),
+            )],
+            "case {case:?}: expected the function carrying the reference to be the one failure \
+             of the update, stating {NO_VALUE_FOR_THE_JSON_KEY:?}, got {failures:?}"
+        );
+        // The same CONSTANT as on a create: none of the per-run values the reference was
+        // written with is interpolated into it, and it is not the resolver's own diagnostic for
+        // some other unresolvable reference either. Read over the values long enough to say
+        // anything, for the reason the create's own check records.
+        let reason = failures[0].2.clone();
+        for interpolated in [
+            arn.as_str(),
+            row.source.name,
+            row.json_key,
+            stack.as_str(),
+            FUNCTION_LOGICAL_ID,
+            API_KEY_VARIABLE,
+            UNRESOLVED,
+        ]
+        .into_iter()
+        .filter(|value| value.len() > 3)
+        {
+            assert!(
+                !reason.contains(interpolated),
+                "case {case:?}: the reason must carry nothing of the request, but {reason:?} \
+                 carries {interpolated:?}"
+            );
+        }
+
+        // ...and the rollback left the function the way it was before the update: Lambda still
+        // holds it, it still carries the value the create resolved, and nothing of it carries
+        // the reference the failed update declared.
+        let declared = function_name(&stack);
+        let (code, configuration) = reported_configuration(&router, &declared).await;
+        assert_eq!(
+            code, 200,
+            "case {case:?}: expected Lambda to still resolve the function {declared:?} the \
+             rolled-back update left behind, got {code} with body {configuration}"
+        );
+        assert_eq!(
+            configuration.get("State").and_then(Value::as_str),
+            Some(STATE_ACTIVE),
+            "case {case:?}: expected Lambda to report the function {STATE_ACTIVE}, got \
+             {configuration}"
+        );
+        let carried = reported_environment(&configuration);
+        assert_eq!(
+            carried.get(API_KEY_VARIABLE).map(String::as_str),
+            Some(honoured_value.as_str()),
+            "case {case:?}: expected the rollback to leave {API_KEY_VARIABLE} carrying the value \
+             the create resolved ({honoured_value:?}), got {carried:?}"
+        );
+        let reported_description = configuration
+            .get("Description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            !reported_description.contains(&unresolvable)
+                && carried
+                    .values()
+                    .all(|value| !value.contains(&unresolvable)),
+            "case {case:?}: expected nothing of the function to carry the reference the failed \
+             update declared ({unresolvable:?}), got {reported_description:?} and {carried:?}"
+        );
+    }
 }
