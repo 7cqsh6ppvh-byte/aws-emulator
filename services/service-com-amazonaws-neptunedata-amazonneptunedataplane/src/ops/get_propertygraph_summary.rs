@@ -214,6 +214,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A graph summary is computed BY a statistics generation run, so it is off wherever
+        // the statistics it is computed by are: a cluster whose writer runs burstable
+        // performance hardware generates no DFE statistics at all, so the summary is disabled
+        // with them (`crate::state::dfe_statistics_disabled`), whatever statistics state this
+        // engine happens to hold.
+        if crate::state::dfe_statistics_disabled(&*self.engine) {
+            record_access(ctx, &input.mode, "summary-disabled");
+            return Err(GetPropertygraphSummaryErrorModeled::BadRequestException(
+                crate::state::summary_disabled(),
+            )
+            .into());
+        }
+
         // A @readonly operation: the latest run is read, never written. Cloning the state
         // out from under the lock keeps the rendering below off the critical section.
         let held = state.lock().propertygraph_statistics.clone();

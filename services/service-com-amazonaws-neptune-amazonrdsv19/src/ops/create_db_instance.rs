@@ -452,6 +452,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let db_instance =
             st::instance_view(&record, state.clusters.get(&cluster_key), &record.status);
         state.instances.insert(identifier, record);
+        // The DB instance class the cluster's WRITER runs is a fact the cluster's own DATA
+        // plane reads — a graph engine does not generate the same DFE statistics on every
+        // hardware class — and this create is what settles it, so the class the writer now
+        // runs is recorded in the directory that plane reads
+        // (`st::cluster_writer_instance_class`). Nothing is recorded for a cluster the
+        // directory holds no record of. This store is already locked here and the directory
+        // is taken second, the order its doc fixes.
+        let writer_class = st::cluster_writer_instance_class(&state, &cluster_key);
+        if let Some(directory) = st::graph_db_clusters(&*self.engine) {
+            directory.record_writer_instance_class(&cluster_key, writer_class);
+        }
         Ok(CreateDBInstanceOutput {
             db_instance: Some(db_instance),
         })

@@ -662,6 +662,9 @@ mod tests {
             audit_log_enabled: audit,
             slow_query_log_enabled: slow_query,
             provisioned_at: UNIX_EPOCH,
+            // /status reports nothing about the hardware the writer runs on; the statistics
+            // endpoints are what read it (see `super::statistics`).
+            writer_instance_class: None,
         }
     }
 }

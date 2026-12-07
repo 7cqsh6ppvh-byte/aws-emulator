@@ -49,7 +49,32 @@ pub fn provisioned_graph_cluster(
         audit_log_enabled: publishes(GRAPH_AUDIT_LOG_EXPORT),
         slow_query_log_enabled: publishes(GRAPH_SLOW_QUERY_LOG_EXPORT),
         provisioned_at: ::std::time::SystemTime::now(),
+        // A cluster create makes no member, so the class its writer will run is not settled
+        // here: it is recorded when the member that becomes the writer is created
+        // ([`graph_cluster_writer_instance_class`]).
+        writer_instance_class: None,
     })
+}
+
+/// The DB instance class the WRITER of the graph cluster `cluster` runs, for the directory
+/// its own data plane reads, or `None` when that cluster has no member yet.
+///
+/// The writer is the first member [`super::ComAmazonawsRdsAmazonrdsv19State::cluster_members`]
+/// reports, which is the member `DBClusterMembers` names `IsClusterWriter` for, so this class
+/// and the one that reader reports are one answer. `None` for a cluster whose data plane this
+/// emulator serves no graph API for: there is no graph engine of this emulator's to configure.
+#[must_use]
+pub fn graph_cluster_writer_instance_class(
+    store: &super::ComAmazonawsRdsAmazonrdsv19State,
+    cluster: &DbClusterRecord,
+) -> Option<String> {
+    if !super::engine_data_plane_is_an_api(&cluster.engine) {
+        return None;
+    }
+    store
+        .cluster_members(cluster)
+        .first()
+        .map(|writer| writer.db_instance_class.clone())
 }
 
 /// The directory of what each graph DB cluster this emulator provisioned RUNS is reached

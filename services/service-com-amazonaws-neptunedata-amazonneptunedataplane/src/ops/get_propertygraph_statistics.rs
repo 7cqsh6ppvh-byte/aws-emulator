@@ -16,7 +16,10 @@
 //! `ManagePropertygraphStatistics` writes it and `DeletePropertygraphStatistics` removes
 //! it. A read of statistics the engine does not hold is refused with the modelled
 //! `StatisticsNotAvailableException` rather than answered — there is nothing to report,
-//! and a report of statistics nothing computed would be a fabrication.
+//! and a report of statistics nothing computed would be a fabrication. A cluster whose
+//! writer runs burstable performance hardware generates no DFE statistics at all, and this
+//! route is refused with `BadRequestException` naming the disabled route for one
+//! ([`crate::state::dfe_statistics_disabled`]).
 //!
 //! This is a `@readonly` operation: it reports the stored record and writes nothing, so
 //! two reads in a row answer the same statistics.
@@ -103,26 +106,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-neptunedata-amazonneptu
 #[derive(Debug, Clone, Default)]
 pub struct GetPropertygraphStatisticsInput {}
 
-/// The characteristic sets a statistics generation run counted.
-#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#StatisticsSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct StatisticsSummary {
-    pub signature_count: Option<i32>,
-    pub instance_count: Option<i32>,
-    pub predicate_count: Option<i32>,
-}
-
-/// The statistics themselves, as the model declares them.
-#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#Statistics")]
-#[derive(Debug, Clone, Default)]
-pub struct Statistics {
-    pub auto_compute: Option<bool>,
-    pub active: Option<bool>,
-    pub statistics_id: Option<String>,
-    pub date: Option<::aws_smithy_types::DateTime>,
-    pub note: Option<String>,
-    pub signature_info: Option<StatisticsSummary>,
-}
+// The characteristic sets a statistics generation run counted, and the statistics themselves,
+// are shapes BOTH statistics reads report, so they live in `types/shared_types`
+// (`StatisticsSummary`, `Statistics`) rather than here.
 
 /// This operation's output, as the model declares it.
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#GetPropertygraphStatisticsOutput")]
@@ -210,6 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The DFE generates no statistics at all for a cluster whose writer runs burstable
+        // performance hardware, so this route serves none for such a cluster however many
+        // management calls are made: the refusal states that the statistics are disabled and
+        // names the route they are disabled for, which is what tells a client to stop asking
+        // rather than to trigger a refresh and retry
+        // ([`crate::state::dfe_statistics_disabled`]).
+        if crate::state::dfe_statistics_disabled(&*self.engine) {
+            return Err(GetPropertygraphStatisticsErrorModeled::BadRequestException(
+                crate::state::statistics_disabled(crate::state::PROPERTYGRAPH_STATISTICS_ROUTE),
+            )
+            .into());
+        }
 
         // A @readonly operation: the record is read, never written. Cloning it under the
         // lock keeps the rendering below off the critical section.

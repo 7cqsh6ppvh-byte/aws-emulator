@@ -176,6 +176,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The DFE generates no statistics at all for a cluster whose writer runs burstable
+        // performance hardware, so there is nothing for a management call to manage on one:
+        // every mode is refused, before any mode is applied, with the refusal that names the
+        // disabled route ([`crate::state::dfe_statistics_disabled`]) — so a refused call
+        // leaves no statistics state behind and a read after it is refused identically.
+        if crate::state::dfe_statistics_disabled(&*self.engine) {
+            record_access(ctx, input.mode.as_deref(), "statistics-disabled");
+            return Err(ManagePropertygraphStatisticsErrorModeled::BadRequestException(
+                crate::state::statistics_disabled(crate::state::PROPERTYGRAPH_STATISTICS_ROUTE),
+            )
+            .into());
+        }
+
         // A member that arrived blank names no mode either.
         let supplied = input.mode.as_deref().unwrap_or_default();
         if supplied.trim().is_empty() {

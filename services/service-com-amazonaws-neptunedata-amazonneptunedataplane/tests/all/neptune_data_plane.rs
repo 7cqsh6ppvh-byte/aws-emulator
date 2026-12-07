@@ -565,6 +565,9 @@ async fn engine_status_reports_the_provisioned_cluster_configuration() {
                 audit_log_enabled: *audit,
                 slow_query_log_enabled: *slow_query,
                 provisioned_at: SystemTime::now(),
+                // The class a cluster's writer runs settles no member /status reports; the
+                // statistics endpoints are what read it (`statistics_disabled_on_a_burstable_writer`).
+                writer_instance_class: None,
             },
         );
 
@@ -610,6 +613,7 @@ async fn engine_status_reports_the_provisioned_cluster_configuration() {
                 audit_log_enabled: false,
                 slow_query_log_enabled: false,
                 provisioned_at: SystemTime::now() + Duration::from_secs(60),
+                writer_instance_class: None,
             },
         );
         let later = engine_status(&router).await;

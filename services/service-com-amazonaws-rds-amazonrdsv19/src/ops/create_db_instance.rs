@@ -1458,6 +1458,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let dbi_resource_id = record.dbi_resource_id.clone();
         let instance_arn = record.arn();
         let engine = record.engine.clone();
+        // The cluster this member joins, if any: once it is stored, the class the cluster's
+        // WRITER runs is recorded for that cluster's own data plane (below).
+        let cluster_named = record.db_cluster_identifier.clone();
         let monitoring = ::service_common::db_data_sources::MonitoringConfiguration {
             performance_insights_enabled: record.performance_insights_enabled,
             database_insights_mode: Some(record.database_insights_mode.clone()),
@@ -1499,6 +1502,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &engine,
             );
             directory.record_monitoring(&dbi_resource_id, monitoring);
+        }
+        // The DB instance class a graph cluster's WRITER runs is a fact its own data plane
+        // reads — a graph engine does not generate the same statistics on every hardware
+        // class — and this create is what settles it, so it is recorded in the directory that
+        // plane reads ([`crate::state::graph_cluster_writer_instance_class`]). `None` for
+        // every engine whose data plane is not a graph API served here, and nothing is
+        // recorded for a cluster the directory holds no record of. This store is already
+        // locked here and the directory is taken second, the order its doc fixes.
+        if let Some(cluster) = cluster_named
+            .as_deref()
+            .and_then(|named| store.resolve_db_cluster(&region, named))
+        {
+            let cluster_identifier = cluster.identifier.clone();
+            let writer_class =
+                crate::state::graph_cluster_writer_instance_class(&store, cluster);
+            if let Some(directory) = crate::state::graph_db_clusters(&*self.engine) {
+                directory.record_writer_instance_class(&cluster_identifier, writer_class);
+            }
         }
         drop(store);
         // A `db.serverless` member joining an Aurora Serverless v2 cluster publishes a capacity

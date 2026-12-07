@@ -28,16 +28,19 @@
 //! * [`PropertyGraph`] — the graph's own data: the nodes and relationships the
 //!   openCypher endpoints read and write (see [`open_cypher`]). `ExecuteFastReset`
 //!   empties it, because that is what a database reset leaves behind.
-//! * [`StatisticsRecord`] — the DFE statistics the property-graph statistics endpoints
-//!   report (see [`statistics`]): the generation mode `ManagePropertygraphStatistics` set
-//!   and the latest run it performed, counted from [`PropertyGraph`] itself.
-//!   `DeletePropertygraphStatistics` removes the record, so `GetPropertygraphStatistics`
+//! * [`StatisticsRecord`] — the DFE statistics the statistics endpoints report (see
+//!   [`statistics`]): the generation mode a management call set and the latest run it
+//!   performed, counted from [`PropertyGraph`] itself. One record per READING of the data —
+//!   the property-graph endpoints keep one and the RDF (SPARQL) ones another.
+//!   `DeletePropertygraphStatistics` removes the property-graph record, so
+//!   `GetPropertygraphStatistics`
 //!   has nothing to answer from and refuses. A run also counts the whole GRAPH SUMMARY
 //!   (see [`graph_summary`]), which is what `GetPropertygraphSummary` reports: the summary
 //!   a client reads is the one the latest run computed, as of the instant it ran — and the
 //!   same run counts the RDF reading of that one graph (see [`rdf_summary`]), which is what
 //!   `GetRDFGraphSummary` reports, so the two summary endpoints report one snapshot for
-//!   their two data models.
+//!   their two data models. A cluster whose writer runs burstable hardware generates no DFE
+//!   statistics at all, and every statistics route of one refuses (see [`statistics`]).
 //!
 //! `ExecuteGremlinExplainQuery` is what admits a query record for an explain: it reads the
 //! submitted traversal and plans it (see [`gremlin_plan`]), which is work the engine really
@@ -496,6 +499,12 @@ pub struct ComAmazonawsNeptunedataAmazonneptunedataplaneState {
     /// again once a delete has removed it — which is what makes a read of statistics that
     /// are not available a refusal rather than an answer.
     pub propertygraph_statistics: Option<StatisticsRecord>,
+    /// The DFE statistics this engine holds for the RDF reading of that same data, which the
+    /// RDF (SPARQL) statistics endpoints read and write. Kept apart from
+    /// [`Self::propertygraph_statistics`] because each family reports the characteristic sets
+    /// of its OWN reading of the graph, and a management call on one route says nothing about
+    /// the other; `None` carries the same meaning as it does there.
+    pub sparql_statistics: Option<StatisticsRecord>,
 }
 
 impl ComAmazonawsNeptunedataAmazonneptunedataplaneState {
@@ -577,6 +586,58 @@ impl ComAmazonawsNeptunedataAmazonneptunedataplaneState {
     fn propertygraph_statistics_record(&mut self) -> &mut StatisticsRecord {
         self.propertygraph_statistics
             .get_or_insert_with(StatisticsRecord::default)
+    }
+
+    /// Apply `mode` to the RDF (SPARQL) statistics, and report the id of the generation run a
+    /// `refresh` performed — `None` for a mode that only sets how statistics are generated,
+    /// which is what makes the payload "only returned for refresh mode".
+    ///
+    /// The same rule as [`Self::manage_propertygraph_statistics`], over the RDF reading of the
+    /// one stored graph: a management call starts this data's statistics state, and a
+    /// `refresh` counts the characteristic sets of that reading as of `now` (see
+    /// [`rdf_characteristic_sets`]), so what a later read reports follows from what the graph
+    /// held when the run happened.
+    pub fn manage_sparql_statistics(
+        &mut self,
+        mode: StatisticsMode,
+        now: SystemTime,
+    ) -> Option<String> {
+        match mode {
+            StatisticsMode::DisableAutoCompute => {
+                self.sparql_statistics_record().auto_compute = false;
+                None
+            }
+            StatisticsMode::EnableAutoCompute => {
+                self.sparql_statistics_record().auto_compute = true;
+                None
+            }
+            StatisticsMode::Refresh => {
+                // One run is one snapshot of the one stored graph: the graph is read before
+                // the record is borrowed to write it, so one call reads the graph once and
+                // writes the statistics once, and the counts a later read reports are the
+                // ones this run took at `now`.
+                let rdf = rdf_summary(&self.graph);
+                let signatures = rdf_characteristic_sets(&rdf);
+                let summary = graph_summary(&self.graph);
+                Some(
+                    self.sparql_statistics_record()
+                        .record_generation(signatures, summary, rdf, now),
+                )
+            }
+        }
+    }
+
+    /// The RDF statistics record to write, started here when the engine keeps none yet — the
+    /// same rule as [`Self::propertygraph_statistics_record`] for the other reading.
+    fn sparql_statistics_record(&mut self) -> &mut StatisticsRecord {
+        self.sparql_statistics
+            .get_or_insert_with(StatisticsRecord::default)
+    }
+
+    /// Delete the RDF (SPARQL) statistics, and report whether there were any to delete — the
+    /// same rule as [`Self::delete_propertygraph_statistics`] for the other reading.
+    pub fn delete_sparql_statistics(&mut self) -> bool {
+        self.sparql_statistics.take().is_some()
     }
 
     /// Delete the property-graph statistics, and report whether there were any to delete.

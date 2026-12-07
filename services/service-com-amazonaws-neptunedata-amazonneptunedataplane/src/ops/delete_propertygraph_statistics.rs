@@ -201,6 +201,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The DFE generates no statistics at all for a cluster whose writer runs burstable
+        // performance hardware, so this route has none to delete on one and is refused with
+        // the refusal that names the disabled route
+        // ([`crate::state::dfe_statistics_disabled`]).
+        if crate::state::dfe_statistics_disabled(&*self.engine) {
+            record_access(ctx, "statistics-disabled");
+            return Err(
+                DeletePropertygraphStatisticsErrorModeled::BadRequestException(
+                    crate::state::statistics_disabled(
+                        crate::state::PROPERTYGRAPH_STATISTICS_ROUTE,
+                    ),
+                )
+                .into(),
+            );
+        }
+
         if !state.lock().delete_propertygraph_statistics() {
             record_access(ctx, "nothing-to-delete");
             return Ok(DeletePropertygraphStatisticsOutput {

@@ -216,6 +216,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A graph summary is computed BY a statistics generation run, so it is off wherever
+        // the statistics it is computed by are: a cluster whose writer runs burstable
+        // performance hardware generates no DFE statistics at all, so the summary is disabled
+        // with them (`crate::state::dfe_statistics_disabled`), whatever statistics state this
+        // engine happens to hold.
+        if crate::state::dfe_statistics_disabled(&*self.engine) {
+            record_access(ctx, &input.mode, "summary-disabled");
+            return Err(GetRDFGraphSummaryErrorModeled::BadRequestException(
+                crate::state::summary_disabled(),
+            )
+            .into());
+        }
+
         // A read of the one DFE statistics state this engine holds for the stored graph,
         // cloned out from under the lock so the rendering below is off the critical section
         // and nothing a later caller sees is changed.

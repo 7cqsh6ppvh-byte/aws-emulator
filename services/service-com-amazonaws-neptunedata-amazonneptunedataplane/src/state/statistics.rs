@@ -9,7 +9,15 @@
 //! has no statistics to report, which is what the modelled
 //! [`StatisticsNotAvailableException`] states: a management call is what starts a record
 //! (`refresh` adds a run, `enableAutoCompute`/`disableAutoCompute` set the mode), a read
-//! answers from it, and a delete removes it.
+//! answers from it, and a delete removes it. The property-graph endpoints and the RDF
+//! (SPARQL) ones keep a record each, because each reports the statistics of its own reading
+//! of the data.
+//!
+//! Whether statistics are generated AT ALL is a property of the CLUSTER rather than of any
+//! record: the DFE generates none for a cluster whose writer runs burstable performance
+//! hardware, so every statistics route of such a cluster is refused
+//! ([`dfe_statistics_disabled`], [`statistics_disabled`]) — a different answer from "a run
+//! has yet to produce any", which is what a statistics-capable cluster with no run is told.
 //!
 //! Whether statistics are IN USE for a dataset is a reading of that same record
 //! ([`StatisticsRecord::is_in_use`]): a record with no run behind it and automatic
@@ -58,6 +66,23 @@ pub const STATISTICS_NOT_AVAILABLE_MESSAGE: &str = "Statistics are not available
 /// is computed by are. The refusal names no value the caller sent, because the request
 /// carries none.
 pub const SUMMARY_DISABLED_MESSAGE: &str = "Statistics are disabled, thus summary is also disabled.";
+
+/// What every request on a statistics ROUTE is told where DFE statistics are turned off for
+/// the cluster this plane answers for: the fixed text, followed by the route the request was
+/// made on (see [`statistics_disabled`]).
+pub const STATISTICS_DISABLED_MESSAGE_PREFIX: &str = "Statistics is disabled: ";
+
+/// The route the PROPERTY-GRAPH statistics endpoints are reached at — the path
+/// `GetPropertygraphStatistics`, `ManagePropertygraphStatistics` and
+/// `DeletePropertygraphStatistics` are all bound to.
+/// Source: smithy_query(query="digest") — the `http` binding of those three operations.
+pub const PROPERTYGRAPH_STATISTICS_ROUTE: &str = "/propertygraph/statistics";
+
+/// The route the RDF (SPARQL) statistics endpoints are reached at — the path
+/// `GetSparqlStatistics`, `ManageSparqlStatistics` and `DeleteSparqlStatistics` are all bound
+/// to.
+/// Source: smithy_query(query="digest") — the `http` binding of those three operations.
+pub const SPARQL_STATISTICS_ROUTE: &str = "/sparql/statistics";
 
 /// The `disableAutoCompute` mode, by its wire spelling: automatic generation off.
 pub const MODE_DISABLE_AUTO_COMPUTE: &str = "disableAutoCompute";
@@ -301,6 +326,23 @@ fn counted(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
+/// The characteristic sets of the graph READ AS RDF STATEMENTS, which is what the RDF
+/// statistics endpoints report: one characteristic set is one distinct SET of predicates a
+/// subject carries, every subject is an instance of the set it matches, and a predicate is
+/// unique by name across the graph.
+///
+/// Counted from the RDF summary the same run took (see [`super::rdf_summary`]), because the
+/// summary's subject structures ARE the characteristic sets of that reading: it holds one
+/// entry per distinct structure, the number of subjects, and every distinct predicate.
+#[must_use]
+pub fn rdf_characteristic_sets(summary: &RdfSummaryCounts) -> StatisticsSignatures {
+    StatisticsSignatures {
+        signature_count: counted(summary.subject_structures.len()),
+        instance_count: i32::try_from(summary.num_distinct_subjects).unwrap_or(i32::MAX),
+        predicate_count: counted(summary.predicates.len()),
+    }
+}
+
 /// The `BadRequestException` payload for a generation run this engine did not finish, so
 /// there is no run to report. `BadRequestException` — "Raised when a request is submitted
 /// that cannot be processed" — is the modelled error that states what happened without
@@ -329,6 +371,42 @@ pub fn summary_disabled() -> BadRequestException {
         detailed_message: SUMMARY_DISABLED_MESSAGE.to_string(),
         request_id: super::new_request_id(),
     }
+}
+
+/// The `BadRequestException` payload for a request on the statistics route `route` where DFE
+/// statistics are turned off for the cluster this plane answers for.
+///
+/// `BadRequestException` — "Raised when a request is submitted that cannot be processed" — is
+/// the class a client branches on to STOP asking: this cluster serves no statistics at all,
+/// as distinct from [`statistics_not_available`], which says a run has yet to produce them
+/// and a refresh is worth trying. The route is named so a client reading one message knows
+/// which family of endpoints is off; it is a constant of the operation's own `http` binding
+/// ([`PROPERTYGRAPH_STATISTICS_ROUTE`], [`SPARQL_STATISTICS_ROUTE`]), not a value the caller
+/// sent.
+pub fn statistics_disabled(route: &str) -> BadRequestException {
+    BadRequestException {
+        detailed_message: format!("{STATISTICS_DISABLED_MESSAGE_PREFIX}{route}"),
+        request_id: super::new_request_id(),
+    }
+}
+
+/// Whether DFE statistics are turned off for the cluster this plane answers for.
+///
+/// The DFE's statistics generation is a property of the HARDWARE the cluster's writer runs
+/// on: a writer on a burstable performance DB instance class (the `db.t*` families) runs its
+/// vCPUs at a baseline rate and spends credits above it, and statistics generation is off for
+/// such a cluster — so every statistics endpoint refuses rather than reporting statistics
+/// nothing generates, however many management calls are made.
+///
+/// The class comes from the cluster the control plane PROVISIONED
+/// ([`super::provisioned_cluster`],
+/// [`::service_common::graph_db_clusters::GraphClusterConfiguration::writer_is_burstable`]):
+/// this plane configures no hardware, so with no cluster provisioned at all — and for a
+/// cluster whose writer class the control plane has not recorded — nothing says the engine is
+/// on burstable hardware and the statistics endpoints answer as usual.
+pub fn dfe_statistics_disabled<Eng: Send + Sync + 'static>(engine: &Eng) -> bool {
+    super::provisioned_cluster(engine)
+        .is_some_and(|cluster| cluster.writer_is_burstable())
 }
 
 /// The `IllegalArgumentException` payload for a statistics generation mode this service

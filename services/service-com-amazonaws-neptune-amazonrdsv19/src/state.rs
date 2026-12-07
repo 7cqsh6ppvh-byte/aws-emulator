@@ -443,7 +443,37 @@ pub fn provisioned_cluster_configuration(
         audit_log_enabled: publishes(AUDIT_LOG_EXPORT),
         slow_query_log_enabled: publishes(SLOW_QUERY_LOG_EXPORT),
         provisioned_at: record.cluster_create_time,
+        // A cluster create makes no member, so the class its writer will run is not settled
+        // here: it is recorded when the member that is the writer is created, modified or
+        // removed ([`cluster_writer_instance_class`]).
+        writer_instance_class: None,
     }
+}
+
+/// The DB instance class the WRITER of the cluster `cluster_identifier` runs, or `None`
+/// while that cluster has no writer — a cluster with no member yet, or one whose writer this
+/// store does not hold.
+///
+/// The writer is the member `DBClusterMembers` reports `IsClusterWriter` for, so this class
+/// and the membership that reader reports are one answer.
+///
+/// The Neptune DATA plane reads it out of the shared directory ([`graph_db_clusters`]): a
+/// graph engine does not generate the same DFE statistics on every hardware class, and the
+/// class a cluster's writer runs is settled by this control plane, never by that plane.
+#[must_use]
+pub fn cluster_writer_instance_class(
+    state: &ComAmazonawsNeptuneAmazonrdsv19State,
+    cluster_identifier: &str,
+) -> Option<String> {
+    let cluster = state.clusters.get(cluster_identifier)?;
+    let writer = cluster
+        .members
+        .iter()
+        .find(|member| member.is_cluster_writer)?;
+    state
+        .instances
+        .get(&writer.db_instance_identifier.to_ascii_lowercase())
+        .map(|instance| instance.instance_class.clone())
 }
 
 // ---------------------------------------------------------------------------

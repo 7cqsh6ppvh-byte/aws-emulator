@@ -263,6 +263,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state.clusters.get(&record.cluster_identifier),
             st::STATUS_DELETING,
         );
+        // The writer this delete removed or promoted settles the hardware the cluster's own
+        // DATA plane runs on, so the class the cluster's writer runs NOW is recorded in the
+        // directory that plane reads (`st::cluster_writer_instance_class`) — `None` once the
+        // cluster has no member left. This store is already locked here and the directory is
+        // taken second, the order its doc fixes.
+        let writer_class = st::cluster_writer_instance_class(&state, &record.cluster_identifier);
+        if let Some(directory) = st::graph_db_clusters(&*self.engine) {
+            directory.record_writer_instance_class(&record.cluster_identifier, writer_class);
+        }
         Ok(DeleteDBInstanceOutput {
             db_instance: Some(db_instance),
         })

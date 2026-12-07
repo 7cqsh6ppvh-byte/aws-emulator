@@ -5,7 +5,8 @@
 //! DATA plane.
 //!
 //! A graph database is two services: a control plane that CREATES a cluster (an engine
-//! version, whether IAM database authentication is on, which logs the cluster publishes) and
+//! version, whether IAM database authentication is on, which logs the cluster publishes, and
+//! the DB instance class the member it makes the cluster's writer runs) and
 //! a data plane addressed at that cluster's own endpoint, whose engine-status endpoint
 //! REPORTS the engine the cluster was provisioned with and the features that configuration
 //! turned on. The data plane configures nothing: it answers for a cluster somebody else
@@ -37,6 +38,14 @@ use std::time::SystemTime;
 /// cluster a running workflow just created is always still resolvable.
 pub const MAX_PROVISIONED_CLUSTERS: usize = 1_000;
 
+/// The letters a BURSTABLE PERFORMANCE DB instance class family opens with.
+///
+/// The published `db.<family>.<size>` naming states a class's purpose in the letters its
+/// family opens with, and `t` is the burstable one — the `t` of `db.t3.medium` and of
+/// `db.t4g.large` (see [`crate::rds_front_door_catalog_elements::instance_class_purpose`],
+/// which reads those letters off a class name).
+const BURSTABLE_CLASS_PURPOSE: &str = "t";
+
 /// What one graph DB cluster was provisioned with, as its control plane recorded it.
 ///
 /// Every field is a value the CREATE request settled, so a data plane reporting on this
@@ -56,6 +65,32 @@ pub struct GraphClusterConfiguration {
     pub slow_query_log_enabled: bool,
     /// When the control plane provisioned the cluster.
     pub provisioned_at: SystemTime,
+    /// The DB instance class the cluster's WRITER member runs
+    /// (`DBInstance$DBInstanceClass`), as the control plane that created that member
+    /// recorded it; `None` while the cluster has no writer the control plane has reported
+    /// one for.
+    ///
+    /// The class is a fact of the INSTANCE, not of the create that made the cluster, so it
+    /// arrives after the rest of this configuration
+    /// ([`GraphDbClusterDirectory::record_writer_instance_class`]) and changes with the
+    /// member the cluster's writer is. A data plane whose engine behaves differently on one
+    /// hardware class reads it here rather than guessing.
+    pub writer_instance_class: Option<String>,
+}
+
+impl GraphClusterConfiguration {
+    /// Whether the cluster's writer runs a BURSTABLE PERFORMANCE DB instance class — the
+    /// `db.t*` families, whose vCPUs run at a baseline rate and spend CPU credits above it.
+    ///
+    /// False for a cluster whose writer class the directory does not hold: nothing says the
+    /// cluster runs on burstable hardware, so a reader answers for hardware that is not.
+    #[must_use]
+    pub fn writer_is_burstable(&self) -> bool {
+        self.writer_instance_class.as_deref().is_some_and(|class| {
+            crate::rds_front_door_catalog_elements::instance_class_purpose(class)
+                == BURSTABLE_CLASS_PURPOSE
+        })
+    }
 }
 
 /// The directory itself: cluster identifier -> what it was provisioned with.
@@ -88,6 +123,24 @@ impl GraphDbClusterDirectory {
                     self.clusters.remove(&oldest);
                 }
             }
+        }
+    }
+
+    /// Record that the WRITER of the cluster `identifier` runs the DB instance class
+    /// `instance_class`, or that the cluster has no writer to report one for (`None`).
+    ///
+    /// Only the writer class is written: the rest of the configuration belongs to the create
+    /// that made the cluster and is not restated by the create of a member. A cluster the
+    /// directory holds no record of is left alone — there is no cluster of this emulator's to
+    /// attach the class to, and a record naming only an instance class would claim a graph
+    /// cluster nobody provisioned.
+    pub fn record_writer_instance_class(
+        &mut self,
+        identifier: &str,
+        instance_class: Option<String>,
+    ) {
+        if let Some(configuration) = self.clusters.get_mut(identifier) {
+            configuration.writer_instance_class = instance_class;
         }
     }
 
@@ -174,6 +227,14 @@ impl GraphDbClusters {
         self.0.lock().provision(identifier, configuration);
     }
 
+    /// Record the DB instance class the cluster `identifier`'s writer runs; see
+    /// [`GraphDbClusterDirectory::record_writer_instance_class`].
+    pub fn record_writer_instance_class(&self, identifier: &str, instance_class: Option<String>) {
+        self.0
+            .lock()
+            .record_writer_instance_class(identifier, instance_class);
+    }
+
     /// Drop the record of `identifier`; see [`GraphDbClusterDirectory::forget`].
     pub fn forget(&self, identifier: &str) {
         self.0.lock().forget(identifier);
@@ -208,7 +269,66 @@ mod tests {
             audit_log_enabled: false,
             slow_query_log_enabled: false,
             provisioned_at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+            writer_instance_class: None,
         }
+    }
+
+    /// RULE: the writer class a control plane records for a cluster is the one the directory
+    /// answers for it, and a cluster whose writer runs a burstable performance class reads as
+    /// burstable.
+    ///
+    /// The rows span what the rule generalises over: both burstable families (Intel and
+    /// Graviton) at different sizes, the non-burstable purposes a graph cluster is offered on,
+    /// a family whose name merely CONTAINS a `t`, and a cluster whose writer class nothing has
+    /// recorded.
+    ///
+    /// Source for the classes: the DB instance classes Amazon Neptune publishes
+    /// (`db.t3.medium` and `db.t4g.medium` are its burstable ones; `db.r5`, `db.r6g`, `db.x2g`
+    /// are its memory-optimized ones).
+    #[test]
+    fn the_writer_class_a_control_plane_records_is_what_the_directory_answers() {
+        let rows: &[(&str, Option<&str>, bool)] = &[
+            ("the Intel burstable class", Some("db.t3.medium"), true),
+            ("the Graviton burstable class", Some("db.t4g.medium"), true),
+            ("a larger burstable size", Some("db.t4g.large"), true),
+            ("a memory-optimized class", Some("db.r5.large"), false),
+            ("a Graviton memory-optimized class", Some("db.r6g.xlarge"), false),
+            ("a high-memory class", Some("db.x2g.16xlarge"), false),
+            ("a family that merely contains a t", Some("db.r5dt.large"), false),
+            ("a writer no control plane recorded", None, false),
+        ];
+        for (case, instance_class, expected) in rows {
+            let mut directory = GraphDbClusterDirectory::default();
+            directory.provision("graph-one", provisioned("1.4.8.0", 10));
+            directory.record_writer_instance_class(
+                "graph-one",
+                instance_class.map(str::to_string),
+            );
+            let held = directory
+                .get("graph-one")
+                .expect("the directory holds the cluster");
+            assert_eq!(
+                held.writer_instance_class.as_deref(),
+                *instance_class,
+                "case {case:?}: expected the recorded class {instance_class:?}, got {:?}",
+                held.writer_instance_class
+            );
+            let answered = held.writer_is_burstable();
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected burstable {expected}, got {answered}"
+            );
+        }
+
+        // A cluster the directory holds no record of gains none: the class names no cluster
+        // of its own.
+        let mut directory = GraphDbClusterDirectory::default();
+        directory.record_writer_instance_class("graph-nobody-provisioned", Some("db.t3.medium".to_string()));
+        assert!(
+            directory.get("graph-nobody-provisioned").is_none(),
+            "case \"a cluster nothing provisioned\": expected no record, got {:?}",
+            directory.get("graph-nobody-provisioned")
+        );
     }
 
     /// RULE: a cluster resolves to the configuration it was provisioned with until the

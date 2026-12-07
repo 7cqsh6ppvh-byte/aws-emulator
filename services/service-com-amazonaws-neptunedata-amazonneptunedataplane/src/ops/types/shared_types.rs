@@ -344,6 +344,30 @@ pub struct RefreshStatisticsIdMap {
     pub statistics_id: Option<String>,
 }
 
+/// The characteristic sets a statistics generation run counted, which both statistics reads
+/// report under `signatureInfo`.
+#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#StatisticsSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct StatisticsSummary {
+    pub signature_count: Option<i32>,
+    pub instance_count: Option<i32>,
+    pub predicate_count: Option<i32>,
+}
+
+/// The statistics themselves, as the model declares them: the payload of BOTH statistics
+/// reads (`GetPropertygraphStatistics` and `GetSparqlStatistics`), each reporting the record
+/// its own family holds.
+#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#Statistics")]
+#[derive(Debug, Clone, Default)]
+pub struct Statistics {
+    pub auto_compute: Option<bool>,
+    pub active: Option<bool>,
+    pub statistics_id: Option<String>,
+    pub date: Option<::aws_smithy_types::DateTime>,
+    pub note: Option<String>,
+    pub signature_info: Option<StatisticsSummary>,
+}
+
 /// The values `Action` accepts on the wire.
 pub const ACTION_VALUES: &[&str] = &["initiateDatabaseReset", "performDatabaseReset"];
 
