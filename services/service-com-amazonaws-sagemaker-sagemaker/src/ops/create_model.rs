@@ -266,9 +266,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let enable_network_isolation = Some(input.enable_network_isolation.unwrap_or(false));
         // What the model's containers DEPLOY, resolved once here so every hosting resource
         // replays one resolution: each container's image path as specified, that path at the
-        // digest the registry holding it reports, and the instant of this resolution (see
-        // `crate::state::image_digest`). Resolved BEFORE this service's store is reached,
-        // because the registry it reads is another service's store on the same engine.
+        // digest the registry holding it reports, published in the registry this emulator
+        // serves that image at, and the instant of this resolution (see
+        // `crate::state::image_digest` and `crate::state::served_image_registry`). Resolved
+        // BEFORE this service's store is reached, because the registry it reads and the
+        // address that registry is published at are another service's.
         let created_at = ::std::time::SystemTime::now();
         let deployed_images = crate::state::deployed_model_images(
             &*self.engine,

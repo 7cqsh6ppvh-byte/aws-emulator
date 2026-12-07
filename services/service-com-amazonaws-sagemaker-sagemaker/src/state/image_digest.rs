@@ -111,7 +111,7 @@ pub(super) fn reference_into_this_registry<'image>(
 /// readings of them (`service_common::data_plane_addressing`), and a host is
 /// case-insensitive, so the address a client was handed is recognised however it is written
 /// back.
-fn addresses_this_emulator(
+pub(super) fn addresses_this_emulator(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     authority: &str,
 ) -> bool {
@@ -204,8 +204,10 @@ pub fn resolved_image_digest<Eng: Send + Sync + 'static>(
 /// `DeployedImage`'s own members state each part: `SpecifiedImage` is "The image path you
 /// specified when you created the model", `ResolvedImage` is "The specific digest path of the
 /// image hosted in this `ProductionVariant`" — the `registry/repository[@digest]` form of the
-/// same reference ([`super::image_at_digest`]) — and `ResolutionTime` is "The date and time
-/// when the image path for the model resolved to the `ResolvedImage`"
+/// same reference ([`super::image_at_digest`]), published in the registry this emulator serves
+/// that image's registry at ([`super::image_in_served_registry`]), because the registry
+/// component of that path is the address a client follows to the image — and `ResolutionTime`
+/// is "The date and time when the image path for the model resolved to the `ResolvedImage`"
 /// (`smithy_query(query="shape",shape="DeployedImage")`).
 ///
 /// Resolved on the WRITE path that records the reference, at the instant `at`, so every
@@ -219,9 +221,10 @@ pub fn deployed_image<Eng: Send + Sync + 'static>(
     at: ::std::time::SystemTime,
 ) -> crate::ops::types::DeployedImage {
     let digest = resolved_image_digest(engine, ctx, image);
+    let resolved = super::image_at_digest(image, &digest);
     crate::ops::types::DeployedImage {
         specified_image: Some(image.to_string()),
-        resolved_image: Some(super::image_at_digest(image, &digest)),
+        resolved_image: Some(super::image_in_served_registry(engine, ctx, &resolved)),
         resolution_time: Some(super::timestamp(at)),
     }
 }

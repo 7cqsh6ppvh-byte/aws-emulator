@@ -188,15 +188,29 @@ fn authorization(service: &str) -> String {
     )
 }
 
-/// The repository part of an image reference: everything before the `:tag` or `@digest` of its
-/// LAST path component, so a registry host carrying a port keeps it.
+/// The repository an image reference names, as a registry client asks for it: the path after
+/// the authority the client DIALS, without the `:tag` or `@digest` of its last component.
+///
+/// The authority a RESOLVED path carries is the address the image is published at, which is a
+/// rule of its own (`deployed_image_registry_is_served.rs` owns it); what the rows here compare
+/// is the repository and the digest, which name the image itself.
 ///
 /// Written here independently of the service's own reading of a reference, so what the
-/// assertions compare against is not the code under test.
+/// assertions compare against is not the code under test. The first component is the registry
+/// when it carries a `.` or a `:`, or is `localhost`, which is the published grammar's own
+/// rule; a path whose first component is none of those names no registry.
 fn repository_of(image: &str) -> String {
-    let (prefix, last) = match image.rsplit_once('/') {
+    let path = match image.split_once('/') {
+        Some((authority, path))
+            if authority.contains('.') || authority.contains(':') || authority == "localhost" =>
+        {
+            path
+        }
+        _ => image,
+    };
+    let (prefix, last) = match path.rsplit_once('/') {
         Some((prefix, last)) => (format!("{prefix}/"), last),
-        None => (String::new(), image),
+        None => (String::new(), path),
     };
     let repository = match last.split_once(['@', ':']) {
         Some((repository, _)) => repository,
@@ -221,8 +235,8 @@ fn is_image_digest(digest: &str) -> bool {
 
 /// The digest the entry `deployed` resolved its image to, taken off its `ResolvedImage`, with
 /// every member of the entry checked against the rule first: the specified path is `image`,
-/// the resolved path is that path's repository at a digest in the modelled form, and the
-/// resolution instant is reported.
+/// the resolved path names that path's repository at a digest in the modelled form — under
+/// whatever registry the resolution published it in — and the resolution instant is reported.
 fn asserted_digest(case: &str, deployed: &Value, image: &str) -> String {
     assert_eq!(
         deployed.get("SpecifiedImage").and_then(Value::as_str),
@@ -234,13 +248,14 @@ fn asserted_digest(case: &str, deployed: &Value, image: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage, got {deployed}"));
     let repository = repository_of(image);
-    let digest = resolved
-        .strip_prefix(&format!("{repository}@"))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected ResolvedImage {repository}@<digest>, got {resolved:?}"
-            )
-        });
+    let (named, digest) = resolved.rsplit_once('@').unwrap_or_else(|| {
+        panic!("case {case:?}: expected ResolvedImage <repository>@<digest>, got {resolved:?}")
+    });
+    assert_eq!(
+        repository_of(named),
+        repository,
+        "case {case:?}: expected the repository {repository:?} of {image:?} in {resolved:?}"
+    );
     assert!(
         is_image_digest(digest),
         "case {case:?}: expected a sha256 digest in {resolved:?}, got {digest:?}"
@@ -448,14 +463,21 @@ async fn a_variant_reports_its_instance_count_and_the_images_of_the_model_it_hos
         for (entry, image) in reported.iter().zip(expected.iter()) {
             digests.push(asserted_digest(case, entry, image));
         }
-        // A reference that PINS a digest names the image by it, so the path it resolves to is
-        // the path itself.
+        // A reference that PINS a digest names the image by it, so the digest its resolved
+        // path carries is the one the reference wrote (the ADDRESS that path is published
+        // under is a rule of its own, asserted in
+        // `deployed_image_registry_is_served.rs`).
         for (entry, image) in reported.iter().zip(expected.iter()) {
-            if image.contains("@sha256:") {
+            if let Some((_, pinned)) = image.split_once("@sha256:") {
+                let pinned = format!("sha256:{pinned}");
+                let resolved = entry.get("ResolvedImage").and_then(Value::as_str);
+                let digest = resolved
+                    .and_then(|resolved| resolved.rsplit_once('@'))
+                    .map(|(_, digest)| digest);
                 assert_eq!(
-                    entry.get("ResolvedImage").and_then(Value::as_str),
-                    Some(*image),
-                    "case {case:?}: a digest-pinned path resolves to itself, got {entry}"
+                    digest,
+                    Some(pinned.as_str()),
+                    "case {case:?}: a digest-pinned path keeps the digest it names, got {entry}"
                 );
             }
         }

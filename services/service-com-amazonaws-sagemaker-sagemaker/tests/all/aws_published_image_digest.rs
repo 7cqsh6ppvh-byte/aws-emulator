@@ -56,15 +56,27 @@ fn image_path(registry: &str, region: &str, repository: &str) -> String {
     format!("{registry}.dkr.ecr.{region}.amazonaws.com/{repository}")
 }
 
-/// The repository part of an image reference: everything before the `:tag` or `@digest` of its
-/// last path component.
+/// The repository an image reference names, as a registry client asks for it: the path after
+/// the authority the client DIALS, without the `:tag` or `@digest` of its last component.
+///
+/// The authority a RESOLVED path carries is the address the image is published at, a rule of
+/// its own (`deployed_image_registry_is_served.rs` owns it); what this suite compares is the
+/// repository and the DIGEST, which name the image itself.
 ///
 /// Written here independently of the service's own reading of a reference, so what the
 /// assertions compare against is not the code under test.
 fn repository_of(image: &str) -> String {
-    let (prefix, last) = match image.rsplit_once('/') {
+    let path = match image.split_once('/') {
+        Some((authority, path))
+            if authority.contains('.') || authority.contains(':') || authority == "localhost" =>
+        {
+            path
+        }
+        _ => image,
+    };
+    let (prefix, last) = match path.rsplit_once('/') {
         Some((prefix, last)) => (format!("{prefix}/"), last),
-        None => (String::new(), image),
+        None => (String::new(), path),
     };
     let repository = match last.split_once(['@', ':']) {
         Some((repository, _)) => repository,
@@ -321,11 +333,14 @@ async fn a_variant_reports_the_digest_of_the_image_aws_published() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage, got {deployed}"));
         let repository = repository_of(&image);
-        let reported = resolved
-            .strip_prefix(&format!("{repository}@"))
-            .unwrap_or_else(|| {
-                panic!("case {case:?}: expected ResolvedImage {repository}@<digest>, got {resolved:?}")
-            });
+        let (named, reported) = resolved.rsplit_once('@').unwrap_or_else(|| {
+            panic!("case {case:?}: expected ResolvedImage <repository>@<digest>, got {resolved:?}")
+        });
+        assert_eq!(
+            repository_of(named),
+            repository,
+            "case {case:?}: expected the repository {repository:?} of {image:?} in {resolved:?}"
+        );
         assert!(
             is_image_digest(reported),
             "case {case:?}: expected a sha256 digest in {resolved:?}, got {reported:?}"
@@ -478,7 +493,9 @@ async fn every_reader_of_a_published_image_reports_the_same_digest() {
             "case {case:?}: expected the published image's digest, got {package}"
         );
 
-        // And a hosted variant, which reports the same digest inside the resolved path.
+        // And a hosted variant, which reports the same digest inside the resolved path (the
+        // ADDRESS that path is published under is a rule of its own, asserted in
+        // `deployed_image_registry_is_served.rs`).
         let case = format!("{} read by a hosted variant", version.case);
         let model = format!("published-digest-shared-model-{index}");
         let config = format!("published-digest-shared-config-{index}");
@@ -515,11 +532,17 @@ async fn every_reader_of_a_published_image_reports_the_same_digest() {
             &json!({ "EndpointName": endpoint }),
         )
         .await;
+        let resolved = described
+            .pointer("/ProductionVariants/0/DeployedImages/0/ResolvedImage")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a ResolvedImage, got {described}"));
+        let (named, reported) = resolved.rsplit_once('@').unwrap_or_else(|| {
+            panic!("case {case:?}: expected ResolvedImage <repository>@<digest>, got {resolved:?}")
+        });
         assert_eq!(
-            described
-                .pointer("/ProductionVariants/0/DeployedImages/0/ResolvedImage")
-                .and_then(Value::as_str),
-            Some(format!("{}@{published}", repository_of(&image)).as_str()),
+            (repository_of(named).as_str(), reported),
+            (repository_of(&image).as_str(), published),
             "case {case:?}: expected the published image's digest-pinned path, got {described}"
         );
 
