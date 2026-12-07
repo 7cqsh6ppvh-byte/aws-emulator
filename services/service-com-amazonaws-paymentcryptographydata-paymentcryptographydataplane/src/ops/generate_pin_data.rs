@@ -258,9 +258,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         if !encryption_key.modes.encrypt() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Encrypt.",
-                encryption_key.key_arn
+            return Err(invalid(crate::state::missing_mode(
+                &encryption_key.key_arn,
             )));
         }
 
@@ -287,9 +286,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the mode its own documentation names for it; `VerifyPinData` requires
         // Verify of the same key.
         if !generation_key.modes.generate() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Generate.",
-                generation_key.key_arn
+            return Err(invalid(crate::state::missing_mode(
+                &generation_key.key_arn,
             )));
         }
 
@@ -305,6 +303,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
         let pan = input.primary_account_number.as_deref();
+        // The account number the PIN BLOCK FORMAT requires: the modelled
+        // `PrimaryAccountNumber` is optional because only some formats mix the account
+        // number into the block, so the requirement is the FORMAT's and not the
+        // generation attributes' — a format that binds one needs it whatever attribute
+        // set was named, and a format that binds none needs none. Judged before anything
+        // is computed, so a request naming such a format without a PAN is told which
+        // input to change rather than failing inside one attribute set's computation.
+        let pan = pin::required_account_number(format, pan).map_err(refused_pin)?;
         // The PIN this call works with, and the value the issuer stores for it. A
         // variant that carries an `EncryptedPinBlock` presents the cardholder's own PIN,
         // one that carries an offset recovers it, and the rest compute or draw it.
@@ -431,7 +437,10 @@ fn visa_value(
     pin: &str,
 ) -> Result<String, GeneratePinDataError> {
     // The transformed security parameter a Visa value is computed from carries the
-    // account number's own digits, so a request that names none names no value.
+    // account number's own digits, so a request that names none names no value. This is
+    // the ATTRIBUTE SET's own requirement, reached only for a PIN block format that binds
+    // no account number: every format that binds one has already required a PAN of the
+    // request.
     let pan = pan.ok_or_else(|| {
         invalid(
             "PrimaryAccountNumber is required for VISA PIN verification value generation."
@@ -483,10 +492,7 @@ fn presented_pin(
     pan: Option<&str>,
 ) -> Result<String, GeneratePinDataError> {
     if !key.modes.decrypt() {
-        return Err(invalid(format!(
-            "The KeyModesOfUse of key {} do not include Decrypt.",
-            key.key_arn
-        )));
+        return Err(invalid(crate::state::missing_mode(&key.key_arn)));
     }
     pin::decrypt_pin_block(
         format,

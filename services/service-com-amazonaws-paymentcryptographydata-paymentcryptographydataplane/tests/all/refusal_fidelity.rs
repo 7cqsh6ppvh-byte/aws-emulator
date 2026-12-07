@@ -44,6 +44,15 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::EmulatedService as ControlPlane;
 use service_com_amazonaws_paymentcryptographydata_paymentcryptographydataplane::EmulatedService as DataPlane;
 
+/// How a key whose `KeyModesOfUse` do not permit the operation is refused, which is this
+/// suite's own sub-module: it works over the same emulator, the same control-plane
+/// `CreateKey`/`CreateAlias` and the same request helpers as the cases here.
+///
+/// The `#[path]` is what points the declaration at `tests/all/refusal_fidelity/`: a child
+/// module of a suite resolves against the directory this file sits in.
+#[path = "refusal_fidelity/key_modes_of_use.rs"]
+mod key_modes_of_use;
+
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
 
@@ -444,24 +453,30 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
 
     // The constraint classes the model declares on this service's inputs, one row each:
     // `@range` at and past each published bound, `@length` under its minimum, `@pattern`,
-    // and an enumerated value set. The requirement text is the validation framework's own
-    // for that class; the submitted value appears in NONE of them, which is what keeps a
-    // `@sensitive` member's value (`MessageData`, `PlainText`, `PrimaryAccountNumber`) out
-    // of a refusal.
+    // and an enumerated value set. A `@range` requirement states the WINDOW the model
+    // declares at that member — every `@range` of this model bounds its member on both
+    // sides, and what a caller has to satisfy is the interval — while every other class
+    // states the validation framework's own sentence; the submitted value appears in NONE
+    // of them, which is what keeps a `@sensitive` member's value (`MessageData`,
+    // `PlainText`, `PrimaryAccountNumber`) out of a refusal.
     let hex = hex_data(8);
     let rows: Vec<(&str, &str, Value, &str, String, String)> = vec![
         (
-            // `IntegerRangeBetween4And32`, one below the published minimum.
-            "GenerateMac with MacLength 3",
-            "/mac/generate",
+            // `IntegerRangeBetween4And12`, one below the published minimum. The bound a
+            // window names is a number of its own, so each row below submits a length no
+            // digit of its own refusal carries: what the no-echo assertion then shows is
+            // the absence of the CALLER's value and not an accident of the bounds.
+            "GeneratePinData with PinDataLength 3",
+            "/pindata/generate",
             json!({
-                "KeyIdentifier": key.arn,
-                "MessageData": hex.clone(),
-                "GenerationAttributes": {"Algorithm": "ISO9797_ALGORITHM1"},
-                "MacLength": 3,
+                "GenerationKeyIdentifier": key.arn,
+                "EncryptionKeyIdentifier": key.arn,
+                "GenerationAttributes": {"VisaPin": {"PinVerificationKeyIndex": 1}},
+                "PinBlockFormat": "ISO_FORMAT_0",
+                "PinDataLength": 3,
             }),
-            "/MacLength",
-            "Member must have value greater than or equal to 4".to_string(),
+            "/PinDataLength",
+            "Member must be between 4 and 12, inclusive".to_string(),
             "3".to_string(),
         ),
         (
@@ -475,7 +490,7 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "MacLength": 33,
             }),
             "/MacLength",
-            "Member must have value less than or equal to 32".to_string(),
+            "Member must be between 4 and 32, inclusive".to_string(),
             "33".to_string(),
         ),
         (
@@ -489,8 +504,22 @@ async fn a_value_outside_a_modelled_constraint_names_the_member_and_the_requirem
                 "ValidationDataLength": 6,
             }),
             "/ValidationDataLength",
-            "Member must have value less than or equal to 5".to_string(),
+            "Member must be between 3 and 5, inclusive".to_string(),
             "6".to_string(),
+        ),
+        (
+            // The same shape, one below its published minimum: the same window.
+            "GenerateCardValidationData with ValidationDataLength 2",
+            "/cardvalidationdata/generate",
+            json!({
+                "KeyIdentifier": key.arn,
+                "PrimaryAccountNumber": "171234567890123",
+                "GenerationAttributes": {"CardVerificationValue2": {"CardExpiryDate": "0123"}},
+                "ValidationDataLength": 2,
+            }),
+            "/ValidationDataLength",
+            "Member must be between 3 and 5, inclusive".to_string(),
+            "2".to_string(),
         ),
         (
             // `PrimaryAccountNumberType`, shorter than its published minimum of 12.
@@ -578,7 +607,7 @@ async fn several_violated_members_are_counted_once_and_listed_each() {
             ),
             (
                 "/MacLength",
-                "Member must have value less than or equal to 32".to_string(),
+                "Member must be between 4 and 32, inclusive".to_string(),
             ),
         ],
     );
@@ -1003,10 +1032,7 @@ async fn a_mac_key_the_algorithm_admits_is_still_judged_by_its_modes_of_use() {
         );
         assert_eq!(
             answer.message(),
-            format!(
-                "The KeyModesOfUse of key {} do not include {mode}.",
-                key.arn
-            ),
+            invalid_key_modes(&key.arn),
             "case {case}: expected the modes-of-use refusal, got {answer:?}"
         );
     }
@@ -1135,6 +1161,17 @@ const ISSUER_MASTER_KEY_ALIAS: &str = "alias/refusal-fidelity-imk";
 /// accept with, over the key the refusal names.
 fn invalid_key_usage(key_arn: &str) -> String {
     format!("KeyUsage of the input key {key_arn} is invalid for the operation.")
+}
+
+/// The one sentence this service refuses a key whose `KeyModesOfUse` do not permit the
+/// operation with: the key, and where the modes each operation accepts are published.
+/// It names neither the mode the operation needed nor the operation.
+pub(crate) fn invalid_key_modes(key_arn: &str) -> String {
+    format!(
+        "KeyModesOfUse of the input key {key_arn} is invalid for the operation. Refer to \
+         https://docs.aws.amazon.com/payment-cryptography/latest/userguide/\
+         crypto-ops-validkeys-ops.html for valid key modes of use for this operation."
+    )
 }
 
 /// Bind `alias` to `key_arn` through the control plane's own `CreateAlias`, so a request

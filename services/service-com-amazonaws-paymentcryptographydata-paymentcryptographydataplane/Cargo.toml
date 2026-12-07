@@ -67,6 +67,9 @@ emulator-core-build-support = { workspace = true }
 # the keys they then use on this service, so the key material behind a data-plane
 # response is the one that service stored.
 service-com-amazonaws-paymentcryptography-paymentcryptographycontrolplane = { workspace = true }
+# Declares every `tests/all/<name>.rs` suite from `tests/all/main.rs`, so a new suite is
+# a new file and nothing lists it.
+automod = { workspace = true }
 
 [lints]
 workspace = true

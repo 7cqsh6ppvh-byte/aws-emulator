@@ -330,17 +330,8 @@ enum Leg {
 }
 
 impl Leg {
-    /// The mode of use this leg puts its key to, as the control plane's `KeyModesOfUse`
-    /// spells it: reading the incoming block is a Decrypt, writing the outgoing one an
-    /// Encrypt.
-    fn mode(self) -> &'static str {
-        match self {
-            Self::Incoming => crate::state::MODE_DECRYPT,
-            Self::Outgoing => crate::state::MODE_ENCRYPT,
-        }
-    }
-
-    /// Whether `key` carries that mode.
+    /// Whether `key` carries the mode of use this leg puts its key to: reading the
+    /// incoming block is a Decrypt, writing the outgoing one an Encrypt.
     fn held_by(self, key: &crate::state::ResolvedKey) -> bool {
         match self {
             Self::Incoming => key.modes.decrypt(),
@@ -421,10 +412,7 @@ fn pin_encryption_key(
         return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
     }
     if !leg.held_by(key) {
-        return Err(invalid(crate::state::missing_mode(
-            &key.key_arn,
-            leg.mode(),
-        )));
+        return Err(invalid(crate::state::missing_mode(&key.key_arn)));
     }
     Ok(())
 }

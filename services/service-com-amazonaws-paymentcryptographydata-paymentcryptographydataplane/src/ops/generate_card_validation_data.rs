@@ -2,20 +2,18 @@
 
 //! @op GenerateCardValidationData
 //!
-//! Computes the card verification value of `PrimaryAccountNumber` under the card
-//! verification key `KeyIdentifier` names, by the published CVV/CVC computation over
-//! that key's own working material (see
-//! [`crate::state::crypto::card_validation_data`]), and answers the leading
-//! `ValidationDataLength` digits of it — three when the request names no length, as
-//! that member documents.
+//! Computes the card verification value, card security code or dynamic card value of
+//! `PrimaryAccountNumber` under the card verification key `KeyIdentifier` names, by the
+//! published computation the request's `GenerationAttributes` name over that key's own
+//! working material (see [`crate::state::crypto::card`]), and answers the leading
+//! `ValidationDataLength` digits of it — three when the request names no length, as that
+//! member documents.
 //!
-//! This slice serves the `CardVerificationValue1` and `CardVerificationValue2`
-//! attributes, the two the published computation is defined for from an account
-//! number, an expiry date and a service code alone. The American Express security
-//! codes and the DYNAMIC values (dCVV, dCVC, the cardholder verification value) take
-//! an application transaction counter or an unpredictable number through their own
-//! derivations, which are separate slices, so they answer 501 rather than a value no
-//! documented computation produced.
+//! Every member of the modelled `CardGenerationAttributes` union names one of those
+//! computations: the card verification values and the American Express security codes are
+//! the printed-code computation over the fields their own attribute sets carry, and the
+//! dynamic values and the cardholder verification value are the per-transaction
+//! computation over theirs.
 //!
 //! ## Shape of an operation
 //!
@@ -196,22 +194,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.key_identifier,
         )
         .map_err(denied)?;
-        let (expiry_date, service_code) = match &input.generation_attributes {
-            CardGenerationAttributes::CardVerificationValue1(attributes) => (
-                attributes.card_expiry_date.clone(),
-                attributes.service_code.clone(),
-            ),
-            CardGenerationAttributes::CardVerificationValue2(attributes) => (
-                attributes.card_expiry_date.clone(),
-                crate::state::crypto::CVV2_SERVICE_CODE.to_string(),
-            ),
-            _ => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "GenerateCardValidationData with American Express or dynamic card \
-                     generation attributes",
-                ))
-            }
-        };
 
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
@@ -226,10 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.generate() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Generate.",
-                key.key_arn
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 
         // "The length of the CVV or CSC to be generated. The default value is 3"
@@ -242,12 +221,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ValidationDataLength {length} is not a valid length."
             )));
         };
-        let validation_data = crate::state::crypto::card_validation_data(
+        let validation_data = crate::state::crypto::card::generated(
             &key.key_algorithm,
             key.material(),
             &input.primary_account_number,
-            &expiry_date,
-            &service_code,
+            &input.generation_attributes,
             length,
         )
         .map_err(invalid)?;

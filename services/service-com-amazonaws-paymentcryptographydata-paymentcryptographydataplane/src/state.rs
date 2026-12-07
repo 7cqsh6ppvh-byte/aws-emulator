@@ -204,14 +204,31 @@ pub fn missing_resource(identifier: &str) -> String {
 const ARN_PREFIX: &str = "arn:";
 
 /// How this service states that a key cannot be used because of the modes of use it
-/// carries: the mode the operation needs, and the key it asked for it on.
+/// carries: the KEY whose modes do not permit the operation, and where the modes each
+/// operation accepts are published.
+///
+/// The sentence names neither the mode the operation needed nor the operation itself —
+/// what a caller has to change is the key it addressed or the modes that key was created
+/// with, and the documentation the sentence points at is what says which modes an
+/// operation accepts. The one variable part is the CANONICAL key ARN [`resolve_key`]
+/// answered, which is the key an alias resolved to rather than the identifier the request
+/// happened to spell.
 ///
 /// One sentence for every operation here, so the refusal a caller reads does not depend
-/// on which operation — or which attribute set — asked for the mode.
+/// on which operation — or which attribute set, or which of a call's several keys — asked
+/// for the mode.
 #[must_use]
-pub fn missing_mode(key_arn: &str, mode: &str) -> String {
-    format!("The KeyModesOfUse of key {key_arn} do not include {mode}.")
+pub fn missing_mode(key_arn: &str) -> String {
+    format!(
+        "KeyModesOfUse of the input key {key_arn} is invalid for the operation. Refer to \
+         {VALID_KEYS_DOCUMENTATION} for valid key modes of use for this operation."
+    )
 }
+
+/// Where the modes of use each operation accepts are published, as the modes-of-use
+/// refusal points a caller at it.
+const VALID_KEYS_DOCUMENTATION: &str =
+    "https://docs.aws.amazon.com/payment-cryptography/latest/userguide/crypto-ops-validkeys-ops.html";
 
 /// How this service states that a key cannot be used because of the `KeyUsage` it
 /// carries: the KEY that was named, since what a caller has to change is which key it

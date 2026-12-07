@@ -53,6 +53,15 @@ pub enum PinRefusal {
 /// A PIN computation's result.
 type Pin<T> = Result<T, PinRefusal>;
 
+/// How this service states that a PIN block carries no PIN: the one sentence about the
+/// block itself.
+///
+/// Entirely fixed text, with nothing taken from the request — neither the block format
+/// the request declared nor the key it named — because the block being unreadable is
+/// consistent with either one being the wrong choice, and reading a PIN out of a block is
+/// what every operation here does the same way.
+const INVALID_PIN_BLOCK: &str = "Pin block provided is invalid.";
+
 /// The modelled `PinBlockFormatForPinData` values, each the ISO 9564 PIN block format
 /// of the same number (`smithy_query(query="shape",shape="PinBlockFormatForPinData")`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,13 +234,14 @@ impl PinBlockFormat {
     }
 
     /// The PIN inside `field`, or the reason `field` is no PIN field of this format.
+    ///
+    /// A block that does not read as a PIN field of the format the request named carries
+    /// no PIN: the refusal is the one fixed sentence about the block, naming neither the
+    /// format nor the key, because what a caller has to reconsider is the block it
+    /// presented and the key it named it under — a block encrypted under another key
+    /// decrypts to bytes that are no PIN field at all.
     fn pin_of(self, field: &[u8]) -> Pin<String> {
-        let unreadable = || {
-            PinRefusal::Unreadable(format!(
-                "The PIN block does not carry a PIN in PinBlockFormat {}.",
-                self.name()
-            ))
-        };
+        let unreadable = || PinRefusal::Unreadable(INVALID_PIN_BLOCK.to_string());
         let (Some(control), Some(length)) = (field.first(), field.get(1)) else {
             return Err(unreadable());
         };
@@ -394,12 +404,33 @@ pub fn pin_block_field(format: PinBlockFormat, pin: &str) -> Pin<Vec<u8>> {
 /// The account number a format that binds one was handed, or the refusal of a request
 /// that named none.
 fn account_number(format: PinBlockFormat, pan: Option<&str>) -> Pin<&str> {
-    pan.ok_or_else(|| {
-        PinRefusal::Invalid(format!(
-            "PrimaryAccountNumber is required for PinBlockFormat {}.",
-            format.name()
-        ))
-    })
+    pan.ok_or_else(|| PinRefusal::Invalid(pan_required(format)))
+}
+
+/// How this service states that a PIN BLOCK FORMAT requires an account number the
+/// request did not carry.
+///
+/// The requirement belongs to the format and not to what the call does with the block:
+/// the modelled `PrimaryAccountNumber` is optional because only some formats mix the
+/// account number into the block, so the one variable part of the sentence is the
+/// `PinBlockFormat` the request named, and the rest is fixed.
+#[must_use]
+pub fn pan_required(format: PinBlockFormat) -> String {
+    format!(
+        "Primary Account Number is required for PIN block format {}. Please provide a \
+         valid PAN value.",
+        format.name()
+    )
+}
+
+/// The account number `format` requires of a request, judged before any computation runs:
+/// `None` for a format that binds none — which is a request that needs no account number
+/// at all — and the refusal above for a format that binds one and was named without it.
+pub fn required_account_number(format: PinBlockFormat, pan: Option<&str>) -> Pin<Option<&str>> {
+    if !format.binds_account_number() {
+        return Ok(pan);
+    }
+    account_number(format, pan).map(Some)
 }
 
 /// How many digits a Visa PIN verification value carries.

@@ -215,10 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "the key must have KeyModesOfUse set to Verify" (this operation's own
         // documentation).
         if !key.modes.verify() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Verify.",
-                key.key_arn
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 
         let Ok(message_data) = hex::decode(&input.message_data) else {

@@ -220,10 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.derive_key() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include DeriveKey.",
-                key.key_arn
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 
         // The same rule the generating half applies to the data it computes over: a

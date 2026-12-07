@@ -831,8 +831,7 @@ async fn the_keys_the_script_is_built_from_are_judged_by_usage_and_modes() {
     let absent = "arn:aws:payment-cryptography:us-west-2:000000000000:key/abcdefghijklmnop";
     let usage_refusal =
         |arn: &str| format!("KeyUsage of the input key {arn} is invalid for the operation.");
-    let mode_refusal =
-        |arn: &str, mode: &str| format!("The KeyModesOfUse of key {arn} do not include {mode}.");
+    let mode_refusal = super::invalid_key_modes;
     // (case, the member to replace, the identifier it carries, the status, the error code,
     // the sentence the refusal states)
     let rows: Vec<(&str, &str, String, u16, &str, String)> = vec![
@@ -868,7 +867,7 @@ async fn the_keys_the_script_is_built_from_are_judged_by_usage_and_modes() {
             underived_integrity.arn.clone(),
             400,
             "ValidationException",
-            mode_refusal(&underived_integrity.arn, "DeriveKey"),
+            mode_refusal(&underived_integrity.arn),
         ),
         (
             "a PEK that cannot read a block",
@@ -876,7 +875,7 @@ async fn the_keys_the_script_is_built_from_are_judged_by_usage_and_modes() {
             write_only_pek.arn.clone(),
             400,
             "ValidationException",
-            mode_refusal(&write_only_pek.arn, "Decrypt"),
+            mode_refusal(&write_only_pek.arn),
         ),
         (
             "an identifier that names no key",

@@ -45,6 +45,7 @@ use hmac::Hmac;
 use sha2::{Sha224, Sha256, Sha384, Sha512};
 
 pub mod as2805;
+pub mod card;
 pub mod dukpt;
 pub mod emv;
 pub mod pin;
@@ -789,9 +790,7 @@ pub fn card_validation_data(
     if !matches!(key_algorithm, "TDES_2KEY" | "TDES_3KEY")
         || material.len() < RETAIL_MAC_KEY_BYTES
     {
-        return Err(format!(
-            "KeyAlgorithm {key_algorithm} is not valid for card validation data."
-        ));
+        return Err(card_key_unusable(key_algorithm));
     }
     let mut digits = format!("{pan}{expiry_date}{service_code}");
     if digits.len() > CARD_DATA_BLOCK_DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -809,9 +808,7 @@ pub fn card_validation_data(
     })?;
     let (left, right) = (&material[..8], &material[8..16]);
     let (Some(first), Some(second)) = (single_des(left), single_des(right)) else {
-        return Err(format!(
-            "KeyAlgorithm {key_algorithm} is not valid for card validation data."
-        ));
+        return Err(card_key_unusable(key_algorithm));
     };
     let mut state = block[..8].to_vec();
     first.encrypt_block(&mut state);
@@ -823,10 +820,24 @@ pub fn card_validation_data(
     first.encrypt_block(&mut state);
     let value = decimalised(&hex::encode_upper(state), length);
     if value.len() < length {
-        return Err("The card validation data could not be computed.".to_string());
+        return Err(CARD_DATA_UNCOMPUTABLE.to_string());
     }
     Ok(value)
 }
+
+/// How the card data computations state that a key cannot perform one: the key's own
+/// algorithm names no such computation.
+///
+/// One sentence for the whole card data family — the printed codes here and the
+/// per-transaction values of [`card`] — so the two halves of that family cannot drift in
+/// wording.
+pub(crate) fn card_key_unusable(key_algorithm: &str) -> String {
+    format!("KeyAlgorithm {key_algorithm} is not valid for card validation data.")
+}
+
+/// How they state that the computation yielded no value of the requested length, naming
+/// nothing of the request. Shared with [`card`] for the same reason.
+pub(crate) const CARD_DATA_UNCOMPUTABLE: &str = "The card validation data could not be computed.";
 
 /// The leading `length` decimal digits of `hex`, by the published decimalisation: the
 /// characters `0`-`9` in the order they appear, then the remaining characters each

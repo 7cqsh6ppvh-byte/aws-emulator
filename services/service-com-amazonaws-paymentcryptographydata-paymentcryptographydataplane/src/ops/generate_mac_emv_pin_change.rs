@@ -427,10 +427,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GenerateMacEmvPin
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.decrypt() {
-            return Err(invalid(crate::state::missing_mode(
-                &key.key_arn,
-                crate::state::MODE_DECRYPT,
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
         Ok(key)
     }
@@ -452,10 +449,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GenerateMacEmvPin
             return Err(invalid(crate::state::invalid_key_usage(&key.key_arn)));
         }
         if !key.modes.derive_key() {
-            return Err(invalid(crate::state::missing_mode(
-                &key.key_arn,
-                crate::state::MODE_DERIVE_KEY,
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
         Ok(key)
     }

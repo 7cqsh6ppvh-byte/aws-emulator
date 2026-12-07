@@ -83,6 +83,16 @@ use service_com_amazonaws_paymentcryptography_paymentcryptographycontrolplane::E
 #[path = "data_protection/as2805_kek_validation.rs"]
 mod as2805_kek_validation;
 
+/// Every family of card data this service generates and verifies, which runs over this
+/// suite's emulator and key helpers for the same reason the modules above do.
+#[path = "data_protection/card_data_families.rs"]
+mod card_data_families;
+
+/// What the PIN data operations require of the inputs a PIN block is built from, over the
+/// same emulator and the same PIN helpers.
+#[path = "data_protection/pin_block_inputs.rs"]
+mod pin_block_inputs;
+
 /// The region every request below signs for.
 const REGION: &str = "us-west-2";
 
@@ -260,6 +270,18 @@ fn encrypt_decrypt() -> Value {
 fn generate_verify() -> Value {
     json!({"Generate": true, "Verify": true})
 }
+
+/// The one sentence this service states when the modes of use a key carries do not permit
+/// the operation.
+///
+/// Declared once for the whole test binary, in the suite whose subject is refusal wording
+/// (`tests/all/refusal_fidelity.rs`), and re-exported here so this suite and its own
+/// sub-modules reach it as `super::invalid_key_modes`.
+pub(crate) use crate::refusal_fidelity::invalid_key_modes;
+
+/// The one sentence this service states when a PIN block does not read as a PIN: fixed
+/// text about the block itself, naming neither the format nor the key.
+pub(crate) const INVALID_PIN_BLOCK: &str = "Pin block provided is invalid.";
 
 /// The `KeyUsage` values this suite creates keys under, from the control plane's
 /// modelled `KeyUsage`: the symmetric data encryption key, the ISO 9797 and HMAC MAC
@@ -3958,28 +3980,19 @@ async fn a_derived_key_request_the_scheme_does_not_admit_is_refused_as_invalid()
             "a base derivation key whose modes of use do not derive",
             no_derive.arn.as_str(),
             dukpt("FFFF9876543210E00001"),
-            format!(
-                "The KeyModesOfUse of key {} do not include DeriveKey.",
-                no_derive.arn
-            ),
+            invalid_key_modes(&no_derive.arn),
         ),
         (
             "an EMV derivation under a key whose modes of use do not derive",
             no_derive.arn.as_str(),
             emv.clone(),
-            format!(
-                "The KeyModesOfUse of key {} do not include DeriveKey.",
-                no_derive.arn
-            ),
+            invalid_key_modes(&no_derive.arn),
         ),
         (
             "a symmetric encrypt under a key whose modes of use do not encrypt",
             data_key.arn.as_str(),
             json!({"Symmetric": {"Mode": "CBC"}}),
-            format!(
-                "The KeyModesOfUse of key {} do not include Encrypt.",
-                data_key.arn
-            ),
+            invalid_key_modes(&data_key.arn),
         ),
         (
             "a key serial number of the other scheme's length",
@@ -4483,10 +4496,7 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
             carried: block.clone(),
             status: 400,
             code: "ValidationException",
-            message: format!(
-                "The KeyModesOfUse of key {} do not include Decrypt.",
-                write_only.arn
-            ),
+            message: invalid_key_modes(&write_only.arn),
         },
         TranslationRefusal {
             case: "an outgoing key whose modes of use cannot write a block",
@@ -4496,10 +4506,7 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
             carried: block.clone(),
             status: 400,
             code: "ValidationException",
-            message: format!(
-                "The KeyModesOfUse of key {} do not include Encrypt.",
-                read_only.arn
-            ),
+            message: invalid_key_modes(&read_only.arn),
         },
         TranslationRefusal {
             case: "an incoming key whose algorithm names no cipher for the format",
@@ -4532,8 +4539,7 @@ async fn the_translation_keys_are_pin_encryption_keys_that_read_and_write_a_bloc
             carried: hex_data(8),
             status: 400,
             code: "ValidationException",
-            message: "The PIN block does not carry a PIN in PinBlockFormat ISO_FORMAT_0."
-                .to_string(),
+            message: INVALID_PIN_BLOCK.to_string(),
         },
         TranslationRefusal {
             case: "an incoming identifier that names no key",

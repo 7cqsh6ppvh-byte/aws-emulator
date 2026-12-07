@@ -2,15 +2,16 @@
 
 //! @op VerifyCardValidationData
 //!
-//! Recomputes the card verification value of `PrimaryAccountNumber` under the card
+//! Recomputes the card data value of `PrimaryAccountNumber` under the card
 //! verification key `KeyIdentifier` names, to the length of the `ValidationData` the
 //! request presents, and compares the two. Equal is a 200 carrying the key's ARN and
 //! check value; anything else — another value, another account number, another expiry
-//! date or service code, another key — is the modelled `VerificationFailedException`
-//! with `Reason` `INVALID_VALIDATION_DATA`.
+//! date, service code or transaction field, another key — is the modelled
+//! `VerificationFailedException` with `Reason` `INVALID_VALIDATION_DATA`.
 //!
-//! It serves the same two attribute sets as `GenerateCardValidationData`, for the
-//! same reason.
+//! It reads every member of the modelled `CardVerificationAttributes` union the way
+//! `GenerateCardValidationData` reads its own, so a value that half generated verifies
+//! here under the same key and the same attributes (see [`crate::state::crypto::card`]).
 //!
 //! ## Shape of an operation
 //!
@@ -202,22 +203,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.key_identifier,
         )
         .map_err(denied)?;
-        let (expiry_date, service_code) = match &input.verification_attributes {
-            CardVerificationAttributes::CardVerificationValue1(attributes) => (
-                attributes.card_expiry_date.clone(),
-                attributes.service_code.clone(),
-            ),
-            CardVerificationAttributes::CardVerificationValue2(attributes) => (
-                attributes.card_expiry_date.clone(),
-                crate::state::crypto::CVV2_SERVICE_CODE.to_string(),
-            ),
-            _ => {
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "VerifyCardValidationData with American Express, Discover or dynamic \
-                     card verification attributes",
-                ))
-            }
-        };
 
         let key =
             crate::state::resolve_key(&*self.engine, &input.key_identifier).map_err(refused)?;
@@ -228,20 +213,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key" (`GenerateCardValidationData`'s documentation); this half of the pair
         // needs Verify.
         if !key.modes.verify() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Verify.",
-                key.key_arn
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 
         // The value under verification carries its own length, which is the length of
         // the value this key computes for comparison.
-        let expected = crate::state::crypto::card_validation_data(
+        let expected = crate::state::crypto::card::verified(
             &key.key_algorithm,
             key.material(),
             &input.primary_account_number,
-            &expiry_date,
-            &service_code,
+            &input.verification_attributes,
             input.validation_data.chars().count(),
         )
         .map_err(invalid)?;

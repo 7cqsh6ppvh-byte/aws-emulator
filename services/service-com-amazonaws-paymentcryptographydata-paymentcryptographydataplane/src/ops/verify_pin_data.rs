@@ -261,9 +261,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         if !encryption_key.modes.decrypt() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Decrypt.",
-                encryption_key.key_arn
+            return Err(invalid(crate::state::missing_mode(
+                &encryption_key.key_arn,
             )));
         }
 
@@ -288,13 +287,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this operation does with that key is VERIFY pin data, which is the mode
         // its half of the pair requires; `GeneratePinData` requires Generate.
         if !verification_key.modes.verify() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include Verify.",
-                verification_key.key_arn
+            return Err(invalid(crate::state::missing_mode(
+                &verification_key.key_arn,
             )));
         }
 
-        let pan = input.primary_account_number.as_deref();
+        // The account number the PIN BLOCK FORMAT requires: a format that mixes the
+        // account number into its block needs one whatever the verification attributes
+        // name, and a format that binds none needs none. Judged before the block is read,
+        // so a request naming such a format without a PAN is told which input to change.
+        let pan = pin::required_account_number(format, input.primary_account_number.as_deref())
+            .map_err(refused_pin)?;
         // The PIN under verification, read out of the presented block. A block that
         // carries no PIN field of the named format presents no PIN to compare, so it is
         // a FAILED VERIFICATION rather than a malformed request: the block is the

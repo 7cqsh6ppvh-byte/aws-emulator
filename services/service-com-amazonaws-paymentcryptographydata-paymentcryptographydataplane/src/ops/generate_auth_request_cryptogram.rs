@@ -215,10 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (this operation's own documentation), which is what this call does with that
         // key: derive the card's master key, and from it the transaction's session key.
         if !key.modes.derive_key() {
-            return Err(invalid(format!(
-                "The KeyModesOfUse of key {} do not include DeriveKey.",
-                key.key_arn
-            )));
+            return Err(invalid(crate::state::missing_mode(&key.key_arn)));
         }
 
         // The data a cryptogram is computed over is a whole number of cipher blocks,

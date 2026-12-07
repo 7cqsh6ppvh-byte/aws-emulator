@@ -115,7 +115,7 @@ pub fn transform<Eng: Send + Sync + 'static>(
     let key = resolve_key(engine, identifier)?;
     let mode = required_mode(attributes, direction);
     if !holds(&key, mode) {
-        return Err(KeyRefusal::NotUsable(missing_mode(&key.key_arn, mode)));
+        return Err(KeyRefusal::NotUsable(missing_mode(&key.key_arn)));
     }
     let computation = computation(&key, attributes)?;
     let request = crypto::SymmetricRequest {
@@ -314,7 +314,7 @@ fn asymmetric<Eng: Send + Sync + 'static>(
         key.rsa_longest_plaintext(scheme)
             .map_err(|refusal| rsa_refused(key, padding_type, refusal))?;
         if !stored_key_holds(key, mode) {
-            return Err(KeyRefusal::NotUsable(missing_mode(&key.key_arn, mode)));
+            return Err(KeyRefusal::NotUsable(missing_mode(&key.key_arn)));
         }
         let answered = match direction {
             Direction::Encrypt => key.rsa_encrypt(scheme, data),

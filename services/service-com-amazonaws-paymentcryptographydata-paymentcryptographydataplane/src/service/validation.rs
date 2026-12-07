@@ -34,13 +34,24 @@
 //! `@sensitive` member (`PlainText`, `CipherText`, a PIN block) out of a refusal. The
 //! same clause, without the envelope, is what each `fieldList` entry states about its own
 //! member.
+//!
+//! A `@range` requirement states the WINDOW the model declares at that member — both
+//! bounds, as one inclusive interval — rather than the single bound the value fell
+//! outside: every `@range` of this model bounds its member on both sides
+//! (`IntegerRangeBetween3And5Type`, `IntegerRangeBetween4And12`,
+//! `IntegerRangeBetween4And32`, `IntegerRangeBetween0And6`), and what a caller has to
+//! satisfy is the interval. A violation carries only the bound that failed, so the window
+//! is read off the MODEL ([`RANGE_WINDOWS`]).
 
+use aws_smithy_schema::{Schema, ShapeId, TraitMap};
+use aws_smithy_schema_server::constraints::{self, RangeTrait};
 use smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     ServerHttpProtocol, Service, Violation, ViolationKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
+use std::sync::LazyLock;
 
 use crate::ops::types::{ValidationException, ValidationExceptionField};
 
@@ -101,7 +112,7 @@ fn pointer(path: &str) -> String {
 }
 
 /// The constraint half of a clause: what the value failed, as the validation framework
-/// words it.
+/// words it — except for a `@range`, where it states the whole window the model declares.
 ///
 /// The sentence itself is the framework's own, read back out of the clause it renders for
 /// that violation class rather than restated here, so a requirement this service states
@@ -112,8 +123,121 @@ fn pointer(path: &str) -> String {
 /// included: the pattern is part of the refusal's fixed text, and a client that re-validates
 /// locally with the expression it read out of the message has to be handed the one the model
 /// declares rather than a rewriting of it.
-fn requirement(kind: &ViolationKind) -> String {
+///
+/// A value outside a `@range` states the interval the model declares at `path`'s member:
+/// the framework's clause names the one bound the violation carries, and what the member
+/// admits is the window between both of them.
+fn requirement(path: &str, kind: &ViolationKind) -> String {
+    if let ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) = kind {
+        if let Some(window) = range_window(path) {
+            return window;
+        }
+    }
     ::service_common::validation_message::requirement(kind.clone())
+}
+
+/// The interval the model declares at the member `path` ends in, as a requirement states
+/// it, or `None` when the model bounds that member on one side only — or when it is no
+/// member this model bounds at all.
+fn range_window(path: &str) -> Option<String> {
+    let leaf = path.rsplit('.').next()?;
+    let RangeTrait {
+        min: Some(min),
+        max: Some(max),
+    } = RANGE_WINDOWS.get(leaf)?
+    else {
+        return None;
+    };
+    Some(format!(
+        "Member must be between {} and {}, inclusive",
+        bound(*min),
+        bound(*max)
+    ))
+}
+
+/// A `@range` bound as a requirement spells it: a whole number without a trailing `.0`,
+/// which is what every `@range` of this model declares.
+///
+/// `{bound:.0}` rather than a cast: a narrowing cast SATURATES, so a bound past the
+/// integer type's own range would advertise that type's maximum instead of what the model
+/// declares.
+fn bound(bound: f64) -> String {
+    if bound.fract() == 0.0 && bound.is_finite() {
+        format!("{bound:.0}")
+    } else {
+        format!("{bound}")
+    }
+}
+
+/// Every `@range` window this model declares, keyed by the member name the framework's
+/// walk reports a violation's path under.
+///
+/// Read off the generated schemas rather than restated, so a bound the model changes
+/// changes here with it. Keyed by the member NAME because the framework's walk reports a
+/// nested member under the trail of names it found the value at, whose leaf is the
+/// member's own name.
+///
+/// A name two of these shapes declare with DIFFERENT windows is left OUT: a violation's
+/// path leaf cannot tell those members apart, and the single bound the violation carries
+/// is a smaller statement, never a wrong one. [`tests`] pins that this model declares no
+/// such name, so a model change that re-used one would show up there rather than
+/// advertising another member's interval.
+static RANGE_WINDOWS: LazyLock<HashMap<String, RangeTrait>> = LazyLock::new(|| {
+    let mut windows: HashMap<String, RangeTrait> = HashMap::new();
+    let mut ambiguous: HashSet<String> = HashSet::new();
+    for schema in bounded_shapes() {
+        for member in schema.members() {
+            let (Some(name), Some(traits)) = (member.member_name(), member.traits()) else {
+                continue;
+            };
+            if let Some(range) = constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID) {
+                let path = constraints::path::member(name);
+                match windows.get(&path) {
+                    Some(already) if already != range => {
+                        ambiguous.insert(path);
+                    }
+                    _ => {
+                        windows.insert(path, *range);
+                    }
+                }
+            }
+        }
+    }
+    windows.retain(|path, _| !ambiguous.contains(path));
+    windows
+});
+
+/// One constraint trait off a trait map, downcast to the type that carries its bounds.
+fn constraint_trait<'map, T: 'static>(traits: &'map TraitMap, id: &ShapeId) -> Option<&'map T> {
+    traits.get(id)?.as_any().downcast_ref::<T>()
+}
+
+/// Every shape of this model that declares a `@range` member, as the generated schema
+/// statics.
+///
+/// ENUMERATED rather than walked: codegen attaches a member's own constraint traits to its
+/// member schema, but a member schema carries no link to the schema of the shape it
+/// TARGETS, so the shapes nested under an input cannot be reached from that input's schema
+/// at runtime.
+///
+/// Source: the `@range` members of this model are `GenerateCardValidationData$
+/// ValidationDataLength`, `GeneratePinData$PinDataLength`, `VerifyPinData$PinDataLength`,
+/// `GenerateMac$MacLength`, `VerifyMac$MacLength` and the `PinVerificationKeyIndex` of
+/// `VisaPin` and `VisaPinVerificationValue`
+/// (`smithy_query(query="shape",shape="VisaPin,VisaPinVerificationValue")` and each
+/// operation's own signature). A shape missing from this list states the bound that failed
+/// rather than a wrong window, and [`tests`] pins the windows this list yields.
+fn bounded_shapes() -> Vec<&'static Schema> {
+    use crate::ops::types as t;
+    vec![
+        t::GENERATE_CARD_VALIDATION_DATA_INPUT_SCHEMA,
+        t::GENERATE_MAC_INPUT_SCHEMA,
+        t::VERIFY_MAC_INPUT_SCHEMA,
+        t::GENERATE_PIN_DATA_INPUT_SCHEMA,
+        t::VERIFY_PIN_DATA_INPUT_SCHEMA,
+        t::VISA_PIN_SCHEMA,
+        t::VISA_PIN_VERIFICATION_VALUE_SCHEMA,
+    ]
 }
 
 /// The clause one violation states: the member's pointer and the requirement it failed.
@@ -125,7 +249,7 @@ fn clause(violation: &Violation) -> String {
     format!(
         "Value at '{}' failed to satisfy constraint: {}",
         pointer(&violation.path),
-        requirement(&violation.kind)
+        requirement(&violation.path, &violation.kind)
     )
 }
 
@@ -497,4 +621,135 @@ fn record_refusal<Op: Operation>(
         Some(emulator_telemetry::OperationFailure::classify(status, code)),
         smithy_server_runtime::RequestTelemetry::from_headers(&ctx.parts().headers).into_metadata(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    //! The part of the wording that needs no request: the `@range` windows this model
+    //! declares, and the classes whose sentence stays the framework's. The end-to-end half
+    //! — which request is refused with which clause — is `tests/all/refusal_fidelity.rs`
+    //! and its own sub-suites.
+
+    use super::*;
+
+    /// Every `@range` member of this model states the interval the model declares, whether
+    /// the value fell below the minimum or above the maximum.
+    ///
+    /// Sources: each operation's own signature for `ValidationDataLength` (3..5),
+    /// `PinDataLength` (4..12) and `MacLength` (4..32), and
+    /// `smithy_query(query="shape",shape="VisaPin")` for `PinVerificationKeyIndex` (0..6).
+    ///
+    /// The paths are the framework walk's own spelling of a member — lowerCamel, dotted —
+    /// which is what [`clause`] is handed and what [`pointer`] then re-cases for the
+    /// message.
+    #[test]
+    fn a_range_member_states_the_window_the_model_declares() {
+        // (case, the path the walk reports, the violation it found, the requirement stated)
+        let rows: Vec<(&str, &str, ViolationKind, &str)> = vec![
+            (
+                "a value past the maximum",
+                "validationDataLength",
+                ViolationKind::MaxValue("5".to_string()),
+                "Member must be between 3 and 5, inclusive",
+            ),
+            (
+                "the same member below the minimum: the same window",
+                "validationDataLength",
+                ViolationKind::MinValue("3".to_string()),
+                "Member must be between 3 and 5, inclusive",
+            ),
+            (
+                "another operation's own length member",
+                "pinDataLength",
+                ViolationKind::MaxValue("12".to_string()),
+                "Member must be between 4 and 12, inclusive",
+            ),
+            (
+                "the MAC length both MAC operations carry",
+                "macLength",
+                ViolationKind::MinValue("4".to_string()),
+                "Member must be between 4 and 32, inclusive",
+            ),
+            (
+                "a member nested inside an attribute union",
+                "generationAttributes.visaPin.pinVerificationKeyIndex",
+                ViolationKind::MaxValue("6".to_string()),
+                "Member must be between 0 and 6, inclusive",
+            ),
+        ];
+        for (case, path, kind, expected) in rows {
+            let actual = requirement(path, &kind);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A member this model declares no `@range` on, and a violation of another class, each
+    /// state the sentence the validation framework words them with.
+    #[test]
+    fn every_other_class_states_the_frameworks_own_sentence() {
+        let rows: Vec<(&str, &str, ViolationKind)> = vec![
+            (
+                "a member with no modelled range",
+                "primaryAccountNumber",
+                ViolationKind::MaxValue("19".to_string()),
+            ),
+            (
+                "an absent required member",
+                "encryptionAttributes",
+                ViolationKind::MissingRequiredMember,
+            ),
+            (
+                "a @pattern violation",
+                "primaryAccountNumber",
+                ViolationKind::Pattern("^[0-9]+$".to_string()),
+            ),
+        ];
+        for (case, path, kind) in rows {
+            let shared = ::service_common::validation_message::requirement(kind.clone());
+            let actual = requirement(path, &kind);
+            assert_eq!(
+                actual, shared,
+                "case {case:?}: expected the framework's sentence {shared:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// Every `@range` member of the shapes [`bounded_shapes`] lists keeps its window: no
+    /// two of them declare one member name with DIFFERENT bounds, which [`RANGE_WINDOWS`]
+    /// drops as ambiguous rather than advertising one member's interval at another.
+    ///
+    /// This is what makes the window reachable for every bounded member of the model, and
+    /// not only for the ones the rows above name: a model change that re-used a name with
+    /// other bounds fails here instead of quietly degrading that member's clause to the
+    /// one bound that failed.
+    #[test]
+    fn every_bounded_member_keeps_its_window() {
+        let mut bounded: Vec<String> = Vec::new();
+        for schema in bounded_shapes() {
+            for member in schema.members() {
+                let (Some(name), Some(traits)) = (member.member_name(), member.traits()) else {
+                    continue;
+                };
+                if constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID).is_some() {
+                    bounded.push(constraints::path::member(name));
+                }
+            }
+        }
+        assert!(
+            !bounded.is_empty(),
+            "case \"the listed shapes\": they declare @range members, got none"
+        );
+        let dropped: Vec<&String> = bounded
+            .iter()
+            .filter(|name| !RANGE_WINDOWS.contains_key(*name))
+            .collect();
+        assert!(
+            dropped.is_empty(),
+            "case \"an ambiguous member name\": every @range member of the listed shapes \
+             keeps its window, yet {dropped:?} declare one name with different bounds"
+        );
+    }
 }
