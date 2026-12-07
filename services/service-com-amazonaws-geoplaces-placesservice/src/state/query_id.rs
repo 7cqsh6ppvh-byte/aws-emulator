@@ -273,7 +273,7 @@ pub fn decode_query_id(query_id: &str) -> Option<SuggestedQuery> {
     if query_id.len() > QUERY_ID_MAX {
         return None;
     }
-    let decoded = String::from_utf8(hex::decode(query_id).ok()?).ok()?;
+    let decoded = decode_opaque(query_id)?;
     let mut fields = decoded.split(TOKEN_SEPARATOR);
     let (Some(kind), Some(query_type), Some(term), Some(context), None) = (
         fields.next(),

@@ -3242,10 +3242,27 @@ pub fn encode_page_token(operation: &str, fingerprint: &str, offset: usize) -> S
     ))
 }
 
+/// Read back the payload an opaque token carries, admitting ONLY the spelling
+/// this service mints.
+///
+/// An opaque token stands for exactly the string a response handed out, so a
+/// token is this service's only when it is character-for-character one it issued.
+/// Hex is a case-insensitive encoding — the same bytes have an upper-case and a
+/// mixed-case spelling beside the lower-case one `hex::encode` emits — so the
+/// payload is read back only when it re-encodes to the very string the caller
+/// sent; every other spelling of it is a token no response ever carried.
+pub fn decode_opaque(token: &str) -> Option<String> {
+    let payload = hex::decode(token).ok()?;
+    if hex::encode(&payload) != token {
+        return None;
+    }
+    String::from_utf8(payload).ok()
+}
+
 /// Decode a `NextToken` back to the offset it resumes at, refusing one this
 /// operation and query did not issue.
 pub fn decode_page_token(token: &str, operation: &str, fingerprint: &str) -> Option<usize> {
-    let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
+    let decoded = decode_opaque(token)?;
     let mut fields = decoded.split(TOKEN_SEPARATOR);
     let (Some(token_operation), Some(token_fingerprint), Some(offset), None) =
         (fields.next(), fields.next(), fields.next(), fields.next())
