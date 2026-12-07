@@ -60,6 +60,10 @@ smithy-model-embed = { path = "../smithy-model-embed" }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `proptest`: the generator behind the drawn retrieval-instruction identifiers of the
+# missing-resource wording suite
+# (`tests/all/retrieval_instruction_not_found_message_names_the_requested_id.rs`).
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

@@ -12505,6 +12505,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "proptest",
  "serde_json",
  "service-com-amazonaws-bedrock-amazonbedrockcontrolplaneservice",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
