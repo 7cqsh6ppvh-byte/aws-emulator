@@ -2547,9 +2547,15 @@ pub fn paginate<T>(
 /// These are the city codes AWS names the facilities of a Region by — the same codes
 /// its Direct Connect locations and edge sites there carry — and an Environment's id
 /// embeds the one of the facility that publishes it (the catalog of the Oregon Region
-/// publishes `mce-aws-gcp-pdx`). A Region the table does not name is named by its Region
-/// id instead, so an id is tied to exactly ONE Region either way.
-const REGION_FACILITY_CODES: [(&str, &str); 29] = [
+/// publishes `mce-aws-gcp-pdx`). The codes are distinct, each naming one Region, and a
+/// Region the table names no code for is named by its own Region id behind
+/// [`UNNAMED_FACILITY_PREFIX`] ([`environment_facility`]) — so a facility naming is one
+/// Region's and no other's either way.
+///
+/// Public so a suite can state that one-Region-per-id rule over the whole table, every
+/// Region it names and every code it names, rather than over a handful of Regions it
+/// restates.
+pub const REGION_FACILITY_CODES: [(&str, &str); 29] = [
     ("af-south-1", "cpt"),
     ("ap-east-1", "hkg"),
     ("ap-northeast-1", "nrt"),
@@ -2581,13 +2587,44 @@ const REGION_FACILITY_CODES: [(&str, &str); 29] = [
     ("us-west-2", "pdx"),
 ];
 
-/// The facility code of `region`, or the Region id itself when the table names no code
-/// for it.
-fn region_facility_code(region: &str) -> &str {
+/// The facility code [`REGION_FACILITY_CODES`] names for `region`, and `None` for a
+/// Region it names none for — whose facility is named by the Region id instead
+/// ([`environment_facility`]).
+fn region_facility_code(region: &str) -> Option<&'static str> {
     REGION_FACILITY_CODES
         .iter()
         .find(|(named, _)| *named == region)
-        .map_or(region, |(_, code)| *code)
+        .map(|(_, code)| *code)
+}
+
+/// What the facility of a Region [`REGION_FACILITY_CODES`] names no city code for is
+/// named by: the Region id, under this prefix.
+///
+/// The prefix is what makes the two namings tell each other apart. A Region LABEL is
+/// `[a-z0-9-]` ([`::service_common::arn::region_label`]) and so is every city code in
+/// the table, so a facility naming carrying the `_` of this prefix is text no code and
+/// no Region id can spell — while `EnvironmentId` carries no `@pattern` at all
+/// (`smithy_query(query="shape",shape="EnvironmentId")`), only `@length(min: 1,
+/// max: 64)`, so the id it travels in still holds it.
+const UNNAMED_FACILITY_PREFIX: &str = "region_";
+
+/// How the facility publishing the catalog of `region` is named inside an Environment id:
+/// the city code [`REGION_FACILITY_CODES`] names for the Region, or — for a Region it
+/// names none for — that Region's own id behind [`UNNAMED_FACILITY_PREFIX`].
+///
+/// INJECTIVE in the Region, which is what makes the id that embeds it name exactly ONE
+/// Region: the table's codes are distinct and each names one Region, every other Region
+/// is named by its own id, and the prefix keeps those two namings in disjoint text. The
+/// prefix is not decoration: a Region id is drawn from the very charset a city code is,
+/// so naming an unnamed Region by its id ALONE would hand the Region whose id IS another
+/// Region's code that other Region's id — and the Region a request addresses is whatever
+/// its credential scope spells ([`request_region`]), so both endpoints are reachable and
+/// would publish one id.
+fn environment_facility(region: &str) -> String {
+    region_facility_code(region).map_or_else(
+        || format!("{UNNAMED_FACILITY_PREFIX}{region}"),
+        ToString::to_string,
+    )
 }
 
 /// The `environmentId` the Environment of the `partner` offering carries on the
@@ -2602,19 +2639,18 @@ fn region_facility_code(region: &str) -> &str {
 /// The facility — and so the Region — is part of the identifier because an Environment
 /// belongs to one: the same partner offering reached through two regional endpoints is
 /// two Environments, each producing connections that land in its own Region, so no
-/// single id can name both. The Region is read as a LABEL here, at the MINT, exactly as
-/// the Region segment of a connection ARN is ([`arn_region`]): the id travels on
-/// `EnvironmentId`, `@length(min: 1, max: 64)`, and on the identically bounded
-/// `Connection$environmentId`, while the text a request's credential scope carries is
-/// bounded by nothing — so the id is `mce-aws-` plus the partner token plus a hyphen and
-/// at most [`::service_common::arn::MAX_REGION_LENGTH`] characters, inside the member
-/// whatever reached this function, and addressable by every operation whose input member
-/// carries the same bound.
+/// single id can name both — which is why the facility a published id embeds is named
+/// INJECTIVELY in the Region ([`environment_facility`]). The Region is read as a LABEL
+/// here, at the MINT, exactly as the Region segment of a connection ARN is
+/// ([`arn_region`]): the id travels on `EnvironmentId`, `@length(min: 1, max: 64)`, and
+/// on the identically bounded `Connection$environmentId`, while the text a request's
+/// credential scope carries is bounded by nothing — so the id is `mce-aws-` plus the
+/// partner token plus a hyphen and a facility naming of at most
+/// [`UNNAMED_FACILITY_PREFIX`] plus [`::service_common::arn::MAX_REGION_LENGTH`]
+/// characters, inside the member whatever reached this function, and addressable by every
+/// operation whose input member carries the same bound.
 fn environment_id_in(partner: &str, region: &str) -> String {
-    format!(
-        "mce-aws-{partner}-{}",
-        region_facility_code(arn_region(region))
-    )
+    format!("mce-aws-{partner}-{}", environment_facility(arn_region(region)))
 }
 
 /// The partner the service publishes its cloud-service-provider offering with, spelled

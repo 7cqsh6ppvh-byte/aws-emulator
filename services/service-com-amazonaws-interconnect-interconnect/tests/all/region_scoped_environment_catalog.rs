@@ -40,6 +40,7 @@ use serde_json::{json, Map, Value};
 
 use service_com_amazonaws_interconnect_interconnect::state::{
     environment_catalog, environment_in_region, environment_not_found_message, DEFAULT_REGION,
+    REGION_FACILITY_CODES,
 };
 
 use crate::emulator::{
@@ -787,6 +788,192 @@ fn the_catalog_bounds_the_published_id_for_every_region_text() {
                 resolved.is_some(),
                 "case {case:?}: expected the published id {key:?} to resolve in the catalog that published it"
             );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// One Region per published id
+// ---------------------------------------------------------------------------
+
+/// The Regions the two suites below address, as `(case, Region label)`.
+///
+/// The rows span the Region labels a request can be served in — `[a-z0-9-]{1,20}`
+/// (`service_common::arn::region_label`), read off the request's own credential scope —
+/// along the one dimension that decides how the catalog names the facility publishing it:
+/// every Region this service's facility table names
+/// (`state::REGION_FACILITY_CODES`), every facility CODE that table names read AS a
+/// Region label (a code is itself inside the label grammar, so each is a Region some
+/// request is served in), and labels the table names on neither side, including near
+/// misses of both namings.
+fn region_labels() -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (region, code) in REGION_FACILITY_CODES {
+        rows.push((
+            format!("the Region {region:?}, which the facility table names"),
+            region.to_string(),
+        ));
+        rows.push((
+            format!("the facility code {code:?} of {region:?}, signed for as a Region"),
+            code.to_string(),
+        ));
+    }
+    let widest = crate::arn_region_segment_is_not_a_scope::label_of_length(
+        service_common::arn::MAX_REGION_LENGTH,
+    );
+    for (case, label) in [
+        (
+            "a Region label the table names on neither side",
+            "eu-north-2".to_string(),
+        ),
+        ("a one-character Region label", "r".to_string()),
+        ("a Region label as wide as the grammar admits", widest),
+        (
+            "a named Region's id with one more character",
+            "us-east-11".to_string(),
+        ),
+        ("a facility code with a suffix", "cmh-1".to_string()),
+        (
+            "a label that reads like a facility code named by something else",
+            "region-cmh".to_string(),
+        ),
+    ] {
+        rows.push((case.to_string(), label));
+    }
+    rows
+}
+
+/// RULE: the `environmentId` a Region's catalog publishes names exactly ONE Region — the
+/// Region-to-id derivation is injective over every Region label a request can be served
+/// in — so an id one Region's endpoint publishes resolves in that Region's catalog and in
+/// no other Region's.
+#[test]
+fn a_published_environment_id_names_exactly_one_region() {
+    let (min, max) = ENVIRONMENT_ID_LENGTH;
+    let rows = region_labels();
+    // Every id any row's catalog publishes, against the row that published it.
+    let mut publisher: BTreeMap<String, (String, String)> = BTreeMap::new();
+
+    for (case, region) in &rows {
+        let catalog = environment_catalog(region);
+        assert!(
+            !catalog.is_empty(),
+            "case {case:?}: expected a published catalog, got {catalog:?}"
+        );
+        for id in catalog.keys() {
+            let length = id.chars().count();
+            assert!(
+                (min..=max).contains(&length),
+                "case {case:?}: EnvironmentId is @length{ENVIRONMENT_ID_LENGTH:?}, got {length} characters in {id:?}"
+            );
+            if let Some((other_case, other_region)) =
+                publisher.insert(id.clone(), (case.clone(), region.clone()))
+            {
+                assert_eq!(
+                    &other_region, region,
+                    "case {case:?}: expected the published id {id:?} to be published by exactly one Region, got it from {other_region:?} ({other_case}) too"
+                );
+            }
+        }
+    }
+
+    // And the id of one Region resolves nowhere else: this is the one resolution every
+    // operation whose SUBJECT is an Environment reads an id through.
+    for (case, region) in &rows {
+        for (id, (publishing_case, publishing_region)) in &publisher {
+            let resolves_here = publishing_region == region;
+            let resolved = environment_in_region(region, id).is_some();
+            assert_eq!(
+                resolved, resolves_here,
+                "case {case:?}: the id {id:?} is published by {publishing_region:?} ({publishing_case}); expected it to resolve here = {resolves_here}, got {resolved}"
+            );
+        }
+    }
+}
+
+/// RULE at the ENDPOINT: the Region a request addresses is whatever its SigV4 credential
+/// scope spells, so no two endpoints a caller can reach publish one `environmentId` — an
+/// id published by one of them is refused by the other exactly as an id no catalog holds
+/// at all is, in every operation whose SUBJECT is an Environment, while each endpoint
+/// still serves the ids of its own catalog.
+///
+/// Rows: for every facility this service's table names, the pair of endpoints whose
+/// catalogs would publish one id if a Region the table names no facility for were named
+/// by its Region id alone — the Region the table names, and the Region whose own label IS
+/// that facility's code.
+#[tokio::test]
+async fn no_two_reachable_endpoints_publish_one_environment_id() {
+    let emulator = Emulator::new();
+    // An attach point the account really holds, so a refusal below is about the
+    // Environment and not about the attach point.
+    let attach_point = emulator.attach_point().await;
+
+    for (named_region, code) in REGION_FACILITY_CODES {
+        for (here, there) in [(named_region, code), (code, named_region)] {
+            let case = format!("the endpoint of {here:?} against the one of {there:?}");
+            let mine = emulator.environments_in(here).await;
+            let theirs = emulator.environments_in(there).await;
+            assert!(
+                !mine.is_empty() && !theirs.is_empty(),
+                "case {case:?}: expected both endpoints to offer a catalog, got {mine:?} and {theirs:?}"
+            );
+            let my_ids = ids_of(&mine);
+            let their_ids = ids_of(&theirs);
+            assert!(
+                my_ids.is_disjoint(&their_ids),
+                "case {case:?}: expected the two endpoints to publish no id in common, got {my_ids:?} and {their_ids:?}"
+            );
+
+            // This endpoint serves the ids of its own catalog, so what it answers below
+            // is about the Region an id belongs to and not a blanket refusal.
+            let environment = creatable_environments(&mine)
+                .first()
+                .expect("every endpoint's catalog offers an Environment that takes a connection")
+                .clone();
+            let environment_id = text(&environment, "environmentId");
+            let bandwidth = available_bandwidths(&environment)
+                .into_iter()
+                .next()
+                .expect("a creatable Environment offers a bandwidth");
+            let fetched = emulator.environment_in(here, &environment_id).await;
+            assert_eq!(
+                fetched, environment,
+                "case {case:?}: expected GetEnvironment to report this endpoint's own listed record, got {fetched:?}"
+            );
+
+            // And it refuses every id the other endpoint publishes, in the one class and
+            // the one wording an id no catalog holds gets.
+            for foreign in &their_ids {
+                let answers = environment_subject_answers(
+                    &emulator,
+                    here,
+                    foreign,
+                    &attach_point,
+                    &bandwidth,
+                )
+                .await;
+                for (operation, (status, reported_code, reported_message)) in answers {
+                    assert_environment_not_found(
+                        &format!("{case} on {operation}"),
+                        foreign,
+                        status,
+                        &json!({ "__type": reported_code, "message": reported_message }),
+                    );
+                }
+            }
+
+            // The refused creates placed nothing on either endpoint.
+            for region in [here, there] {
+                let listed = emulator
+                    .ic_ok_in(region, "ListConnections", json!({ "maxResults": 100 }))
+                    .await;
+                assert_eq!(
+                    listed["connections"].as_array().map_or(0, Vec::len),
+                    0,
+                    "case {case:?}: expected the refused creates to have placed nothing in {region:?}, got {:?}",
+                    listed["connections"]
+                );
+            }
         }
     }
 }
