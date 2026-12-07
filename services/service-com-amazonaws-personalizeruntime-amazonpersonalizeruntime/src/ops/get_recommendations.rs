@@ -284,6 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             registry::present(input.campaign_arn.as_deref()),
             registry::present(input.recommender_arn.as_deref()),
+            now,
         )?;
 
         // 3. The personalization input the resolved resource needs, decided by the one
@@ -340,9 +341,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Entity::Items,
                 input.filter_values.as_ref(),
                 INVALID_ARN_WORDING,
+                now,
             )
             .map_err(deny)?;
-        let promotion = bind_promotion(&guard, requested_promotion)?;
+        let promotion = bind_promotion(&guard, requested_promotion, now)?;
 
         // 7. Score the resolved resource's WHOLE catalog and settle each entry's
         //    share of the certainty over it. `RELATED_ITEMS` recommends items related
@@ -515,17 +517,21 @@ struct Resolved {
 /// recipe type has to be served by ([`crate::state::RecipeType::served_by`]): the
 /// mapping from recipe type to operation is the registry's, so this function does not
 /// re-state which recipe types it refuses.
+///
+/// `now` is the instant of the CALL, which is what every reference this request names is
+/// resolved against (see [`crate::state::resolution`]).
 fn resolve(
     state: &crate::state::ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState,
     operation: &str,
     campaign_arn: Option<&str>,
     recommender_arn: Option<&str>,
+    now: SystemTime,
 ) -> Result<Resolved, GetRecommendationsError> {
     match (campaign_arn, recommender_arn) {
         (Some(_), Some(_)) => Err(invalid(BOTH_INFERENCE_TARGETS)),
         (None, None) => Err(invalid(NO_INFERENCE_TARGET)),
         (Some(arn), None) => {
-            let campaign = state.campaign(arn, INVALID_ARN_WORDING).map_err(deny)?;
+            let campaign = state.campaign(arn, INVALID_ARN_WORDING, now).map_err(deny)?;
             if !campaign.recipe_type.served_by(operation) {
                 return Err(invalid(format!(
                     "Campaign {arn} deploys a solution version trained with the {} recipe type; \
@@ -549,7 +555,9 @@ fn resolve(
             })
         }
         (None, Some(arn)) => {
-            let recommender = state.recommender(arn, INVALID_ARN_WORDING).map_err(deny)?;
+            let recommender = state
+                .recommender(arn, INVALID_ARN_WORDING, now)
+                .map_err(deny)?;
             Ok(Resolved {
                 scope: recommender.arn.clone(),
                 description: format!("recommender {} ({})", recommender.arn, recommender.use_case),
@@ -626,6 +634,7 @@ fn requested_promotion(
 fn bind_promotion(
     state: &crate::state::ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState,
     requested: Option<RequestedPromotion<'_>>,
+    now: SystemTime,
 ) -> Result<Option<PreparedPromotion>, GetRecommendationsError> {
     let Some(requested) = requested else {
         return Ok(None);
@@ -636,6 +645,7 @@ fn bind_promotion(
             Entity::Items,
             requested.filter_values,
             INVALID_ARN_WORDING,
+            now,
         )
         .map_err(deny)?
     else {

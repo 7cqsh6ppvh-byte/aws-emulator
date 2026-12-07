@@ -31,7 +31,6 @@
 //!   of that kind at all (another resource type, no account) is reported with the kind by
 //!   every operation.
 //! * A COMPLETE reference of the right resource type this registry does not hold is
-//! * A COMPLETE reference of the right resource type this registry does not hold is
 //!   `InvalidInputException` (HTTP 400) with the message `<arn> does not exist or is
 //!   not active yet.` for all three operations, whatever partition, Region or account the
 //!   reference names — the inference data plane cannot tell a
@@ -65,7 +64,11 @@
 //!   ([`Campaign::active_at`], [`Recommender::active_at`], [`Filter::active_at`]): a
 //!   resource whose create is still outstanding is refused exactly as one that was
 //!   never registered, because that is the one thing the two have in common — the
-//!   control plane has not reported it ACTIVE yet. There is deliberately NO
+//!   control plane has not reported it ACTIVE yet. That rule, with the reference check in
+//!   front of it, is applied to every ARN member through the ONE resolver all three kinds
+//!   share ([`resolution`],
+//!   [`resolve`](ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState::resolve)), so
+//!   a kind cannot drift from it. There is deliberately NO
 //!   auto-registration on first reference: auto-registration
 //!   would make `GetRecommendations` answer 200 for a campaign that was never
 //!   created, which is the one answer the real service never gives.
@@ -96,6 +99,7 @@
 pub mod authorization;
 pub mod filter;
 pub mod ingested;
+pub mod resolution;
 pub mod scoring;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -106,6 +110,7 @@ use ::aws_smithy_schema_server::ViolationKind;
 pub use authorization::authorization_refusal;
 pub use filter::{BoundFilter, Entity, EntryFacts, FilterExpression, FilterKind};
 pub use ingested::{Ingested, RecordedInteractions};
+pub use resolution::Activated;
 
 /// The member path a clause about the number of results to compute names.
 const NUM_RESULTS_PATH: &str = "numResults";
@@ -526,12 +531,6 @@ impl Campaign {
         self
     }
 
-    /// Whether the inference plane serves this campaign at `now`: a campaign is served
-    /// once its create is complete, and refused as "not active yet" before then.
-    pub fn is_active(&self, now: SystemTime) -> bool {
-        now >= self.active_at
-    }
-
     /// Which personalization input an inference call against this campaign needs: the
     /// input the recipe type it deploys asks for ([`RecipeType::required_input`]).
     pub fn required_input(&self) -> RequiredInput {
@@ -594,13 +593,6 @@ impl Recommender {
         self
     }
 
-    /// Whether the inference plane serves this recommender at `now`: a recommender is
-    /// served once its create is complete, and refused as "not active yet" before then,
-    /// exactly as [`Campaign::is_active`] decides it for a campaign.
-    pub fn is_active(&self, now: SystemTime) -> bool {
-        now >= self.active_at
-    }
-
     /// The same recommender fitted to the dataset group `dataset_group_arn` at the
     /// instant `fitted_at`, as [`Campaign::fitted_to`] states it for a campaign.
     pub fn fitted_to(
@@ -651,13 +643,6 @@ impl Filter {
     /// Every `$placeholder` the expression references.
     pub fn referenced_parameters(&self) -> Vec<String> {
         self.parsed.referenced_parameters()
-    }
-
-    /// Whether the inference plane applies this filter at `now`: a filter is applied
-    /// once its create is complete, and the request naming it is refused as "not active
-    /// yet" before then, exactly as [`Campaign::is_active`] decides it for a campaign.
-    pub fn is_active(&self, now: SystemTime) -> bool {
-        now >= self.active_at
     }
 }
 
@@ -710,68 +695,55 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
         id
     }
 
-    /// The registered campaign under `arn`, or a refusal.
+    /// The registered campaign under `arn` this plane serves at `now`, or a refusal —
+    /// [`Self::resolve`] for the campaign kind, which is where that whole rule lives.
     ///
     /// A value that is no complete reference to a campaign — another resource type, or no
     /// resource named after the `campaign` type at all — is refused as the invalid campaign
-    /// reference it is, before the registry is consulted ([`require_reference`], worded as
-    /// `wording` says the calling operation words it).
-    ///
-    /// A campaign whose create the clock has not completed yet resolves to the SAME
-    /// refusal as one that was never registered: the inference plane serves a campaign
-    /// only once it is ACTIVE and cannot tell the two apart, which is what that refusal
-    /// states (see [`Denied::unresolvable`] and [`Campaign::active_at`]). A pure read —
-    /// whether the create is due is a function of the stored instant and the clock.
-    pub fn campaign(&self, arn: &str, wording: InvalidArnWording) -> Result<&Campaign, Denied> {
-        require_reference(arn, ResourceKind::Campaign, wording)?;
-        self.campaigns
-            .get(arn)
-            .filter(|campaign| campaign.is_active(SystemTime::now()))
-            .ok_or_else(|| Denied::unresolvable(arn))
+    /// reference it is, before the registry is consulted; a campaign whose create the clock
+    /// has not completed by `now` resolves to the SAME refusal as one that was never
+    /// registered (see [`Denied::unresolvable`] and [`Campaign::active_at`]). A pure read —
+    /// whether the create is due is a function of the stored instant and `now`.
+    pub fn campaign(
+        &self,
+        arn: &str,
+        wording: InvalidArnWording,
+        now: SystemTime,
+    ) -> Result<&Campaign, Denied> {
+        self.resolve(arn, wording, now)
     }
 
-    /// The registered recommender under `arn`, or [`Denied::unresolvable`].
-    ///
-    /// A value that is no complete reference to a recommender is refused as the invalid
-    /// reference it is, before anything is looked up ([`require_reference`]).
-    ///
-    /// A recommender whose create the clock has not completed yet resolves to the SAME
-    /// refusal as one that was never registered, for the reason [`Self::campaign`]
-    /// states: this plane serves a resource only once it is ACTIVE and cannot tell the
-    /// two apart (see [`Denied::unresolvable`] and [`Recommender::active_at`]).
+    /// The registered recommender under `arn` this plane serves at `now`, or a refusal —
+    /// [`Self::resolve`] for the recommender kind, exactly as [`Self::campaign`] is it for
+    /// a campaign (see [`Recommender::active_at`]).
     pub fn recommender(
         &self,
         arn: &str,
         wording: InvalidArnWording,
+        now: SystemTime,
     ) -> Result<&Recommender, Denied> {
-        require_reference(arn, ResourceKind::Recommender, wording)?;
-        self.recommenders
-            .get(arn)
-            .filter(|recommender| recommender.is_active(SystemTime::now()))
-            .ok_or_else(|| Denied::unresolvable(arn))
+        self.resolve(arn, wording, now)
     }
 
-    /// The registered filter under `arn`, or [`Denied::unresolvable`].
+    /// The registered filter under `arn` this plane applies at `now`, or a refusal —
+    /// [`Self::resolve`] for the filter kind, exactly as [`Self::campaign`] is it for a
+    /// campaign.
     ///
-    /// A value that is no complete reference to a filter is refused as the invalid
-    /// reference it is, before anything is looked up ([`require_reference`]).
-    ///
-    /// A filter whose create the clock has not completed yet resolves to the SAME
-    /// refusal as one that was never registered, for the reason [`Self::campaign`]
-    /// states — which is what `filterArn`'s own documentation warns about ("When using
-    /// this parameter, be sure the filter resource is `ACTIVE`"): a request naming such
-    /// a filter is refused rather than served with the filter applied (see
+    /// Which is what `filterArn`'s own documentation warns about ("When using this
+    /// parameter, be sure the filter resource is `ACTIVE`"): a request naming a filter whose
+    /// create is not complete is refused rather than served with the filter applied (see
     /// [`Denied::unresolvable`] and [`Filter::active_at`]).
-    pub fn filter(&self, arn: &str, wording: InvalidArnWording) -> Result<&Filter, Denied> {
-        require_reference(arn, ResourceKind::Filter, wording)?;
-        self.filters
-            .get(arn)
-            .filter(|filter| filter.is_active(SystemTime::now()))
-            .ok_or_else(|| Denied::unresolvable(arn))
+    pub fn filter(
+        &self,
+        arn: &str,
+        wording: InvalidArnWording,
+        now: SystemTime,
+    ) -> Result<&Filter, Denied> {
+        self.resolve(arn, wording, now)
     }
 
-    /// The filter named by `arn` (when the request named one), bound to this
-    /// request's `filter_values` for entries of kind `entity`.
+    /// The filter named by `arn` (when the request named one), as it stands at `now`, bound
+    /// to this request's `filter_values` for entries of kind `entity`.
     ///
     /// `Ok(None)` means the request named no filter, so nothing is filtered out.
     pub fn bind_filter(
@@ -780,11 +752,12 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
         entity: Entity,
         filter_values: Option<&HashMap<String, String>>,
         wording: InvalidArnWording,
+        now: SystemTime,
     ) -> Result<Option<BoundFilter>, Denied> {
         let Some(arn) = arn else {
             return Ok(None);
         };
-        let stored = self.filter(arn, wording)?;
+        let stored = self.filter(arn, wording, now)?;
         filter::bind(&stored.parsed, entity, filter_values)
             .map(Some)
             .map_err(Denied::invalid)

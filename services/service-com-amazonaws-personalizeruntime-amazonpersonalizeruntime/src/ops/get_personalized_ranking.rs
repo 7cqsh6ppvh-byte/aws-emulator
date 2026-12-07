@@ -277,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    admitted, which this registry either reads as a complete campaign reference
         //    and resolves, or refuses.
         let campaign = guard
-            .campaign(&input.campaign_arn, INVALID_ARN_WORDING)
+            .campaign(&input.campaign_arn, INVALID_ARN_WORDING, now)
             .map_err(deny)?
             .clone();
         if !campaign.recipe_type.served_by(Self::NAME) {
@@ -317,6 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Entity::Items,
                 input.filter_values.as_ref(),
                 INVALID_ARN_WORDING,
+                now,
             )
             .map_err(deny)?;
 

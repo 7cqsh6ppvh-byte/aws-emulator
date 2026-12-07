@@ -228,7 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_campaign_arn(input.campaign_arn.as_deref()));
         };
         let campaign = guard
-            .campaign(campaign_arn, INVALID_ARN_WORDING)
+            .campaign(campaign_arn, INVALID_ARN_WORDING, now)
             .map_err(deny)?
             .clone();
         if !campaign.recipe_type.served_by(Self::NAME) {
@@ -281,6 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Entity::Actions,
                 input.filter_values.as_ref(),
                 INVALID_ARN_WORDING,
+                now,
             )
             .map_err(deny)?;
 
