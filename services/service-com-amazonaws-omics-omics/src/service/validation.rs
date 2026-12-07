@@ -9,21 +9,21 @@
 //! makes each of them for a CLASS of members, for one of this API's PLANES or for an
 //! enumerated TYPE rather than for a single operation or a single member:
 //!
-//! * the clause of a parameter this API's READ/WRITE DATA PLANE reads off the REQUEST LINE
-//!   names the offending member and the requirement it broke and NOTHING of the value —
-//!   `Value at '<member path>' failed to satisfy constraint: …` — while the control plane's
-//!   path labels and body members keep quoting the value the request carried, which is the
-//!   half a caller fixes the request from. The data plane is the set of operations the model
-//!   serves on its own `storage-` endpoint ([`super::data_plane`]), and the parameters in
-//!   question are the ones each of them binds to the URI — its PATH LABELS and its QUERY
-//!   STRING — read off the model so a member whose binding changes there changes here with
-//!   it. Which plane is serving the request is a fact about the OPERATION rather than about
-//!   the constraint, and a member path is all a refusal carries, so it is read from the
-//!   operation the data plane's own layer put in scope
-//!   ([`super::data_plane::served_data_plane_input`]). A member ABSENT from the request is
-//!   not one of them wherever it sits: there was no value to drop, and the `null` such a
-//!   clause states is a fact of the request's shape. ONE member NAME is stated the data
-//!   plane's way wherever it is reached, the control plane included
+//! * the clause of a parameter this API's READ/WRITE DATA PLANE reads off the REQUEST'S OWN
+//!   ENVELOPE names the offending member and the requirement it broke and NOTHING of the
+//!   value — `Value at '<member path>' failed to satisfy constraint: …` — while the control
+//!   plane's path labels and body members keep quoting the value the request carried, which
+//!   is the half a caller fixes the request from. The data plane is the set of operations
+//!   the model serves on its own `storage-` endpoint ([`super::data_plane`]), and the
+//!   parameters in question are the ones each of them binds to the HTTP request around the
+//!   body — its PATH LABELS, its QUERY STRING and its HEADERS — read off the model so a
+//!   member whose binding changes there changes here with it. Which plane is serving the
+//!   request is a fact about the OPERATION rather than about the constraint, and a member
+//!   path is all a refusal carries, so it is read from the operation the data plane's own
+//!   layer put in scope ([`super::data_plane::served_data_plane_input`]). A member ABSENT
+//!   from the request is not one of them wherever it sits: there was no value to drop, and
+//!   the `null` such a clause states is a fact of the request's shape. ONE member NAME is
+//!   stated the data plane's way wherever it is reached, the control plane included
 //!   ([`DATA_PLANE_QUERY_MEMBERS`]): a deliberate deviation from the sentence above rather
 //!   than a consequence of it, kept for the reason stated there;
 //! * an enumerated type's value SET is listed in the order this front door walks its own
@@ -80,8 +80,8 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 }
 
 /// Whether the clause for `violation` states no value: a parameter the DATA PLANE operation
-/// in scope reads off the request line, or one of the member names that deviation is kept
-/// for wherever it is reached ([`DATA_PLANE_QUERY_MEMBERS`]).
+/// in scope reads off the request's own envelope, or one of the member names that deviation
+/// is kept for wherever it is reached ([`DATA_PLANE_QUERY_MEMBERS`]).
 ///
 /// A member the request OMITTED is excluded whatever it is bound to: its clause states the
 /// `null` the request's shape had rather than a value, so there is nothing for this to drop.
@@ -93,18 +93,18 @@ fn states_no_value(violation: &Violation) -> bool {
     if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
         return false;
     }
-    read_off_the_served_data_planes_request_line(&violation.path)
+    read_off_the_served_data_planes_request_envelope(&violation.path)
         || DATA_PLANE_QUERY_MEMBERS.contains(violation.path.as_str())
 }
 
 /// Whether `path` names a member the DATA PLANE operation serving this request reads off the
-/// request line.
+/// request's own envelope.
 ///
 /// The binding is the MODEL's, read off that operation's own generated input schema, so this
-/// covers every path label and every query parameter it declares and follows the model when
-/// one of them moves. `false` when a control plane is serving the request, or when nothing
-/// is being served at all — neither has a data-plane parameter to state.
-fn read_off_the_served_data_planes_request_line(path: &str) -> bool {
+/// covers every path label, query parameter and header it declares and follows the model
+/// when one of them moves. `false` when a control plane is serving the request, or when
+/// nothing is being served at all — neither has a data-plane parameter to state.
+fn read_off_the_served_data_planes_request_envelope(path: &str) -> bool {
     let Some(input) = super::data_plane::served_data_plane_input() else {
         return false;
     };
@@ -112,16 +112,18 @@ fn read_off_the_served_data_planes_request_line(path: &str) -> bool {
         member
             .member_name()
             .is_some_and(|name| constraints::path::member(name) == path)
-            && reads_off_the_request_line(member)
+            && reads_off_the_request_envelope(member)
     })
 }
 
-/// Whether `member` is one an operation reads off the request's URI: a path label or a query
-/// parameter, as opposed to a header or a member of the body.
-fn reads_off_the_request_line(member: &Schema) -> bool {
+/// Whether `member` is one an operation reads off the HTTP request around its body: a path
+/// label, a query parameter or a header, as opposed to a member of the body itself.
+fn reads_off_the_request_envelope(member: &Schema) -> bool {
     member.http_label().is_some()
         || member.http_query().is_some()
         || member.http_query_params().is_some()
+        || member.http_header().is_some()
+        || member.http_prefix_headers().is_some()
 }
 
 /// The value sets this service publishes for an enumerated type whose published set is not
@@ -146,8 +148,8 @@ static PUBLISHED_ENUM_VALUE_SETS: &StatedEnumValueSets<'static> =
 /// QUERY STRING, so the binding is the MODEL's.
 ///
 /// For the data plane itself this set decides nothing any more: the operation in scope
-/// already names every parameter it reads off the request line
-/// ([`read_off_the_served_data_planes_request_line`]), query parameters included. What it
+/// already names every parameter it reads off the request's own envelope
+/// ([`read_off_the_served_data_planes_request_envelope`]), query parameters included. What it
 /// keeps is the CONTROL plane's refusal of a member of the same name, which the recordings
 /// of this API show one way round only: `partSource` is a query parameter of the data plane's
 /// part upload AND a body member of the control plane's part listing, and the recorded

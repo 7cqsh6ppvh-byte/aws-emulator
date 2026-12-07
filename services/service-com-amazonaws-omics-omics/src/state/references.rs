@@ -130,6 +130,29 @@ pub const REFERENCE_NOT_FOUND_MESSAGE: &str = "The specified reference does not 
 /// answers when the store it was asked in holds no such job.
 pub const REFERENCE_IMPORT_JOB_NOT_FOUND_MESSAGE: &str = "The specified import job does not exist.";
 
+/// How this service states that the reference a DATA read reached is served in no such
+/// part — a part number past the parts the file is served in — or holds no such file at
+/// all, which is what a genome no index could be derived from holds for its index.
+///
+/// The storage data plane words this refusal as the error code itself, the same fixed text
+/// its read set data read carries ([`READ_SET_PART_NOT_FOUND_MESSAGE`]): one wording for
+/// every read of a part that plane does not hold, carrying nothing of the request.
+pub const REFERENCE_PART_NOT_FOUND_MESSAGE: &str = READ_SET_PART_NOT_FOUND_MESSAGE;
+
+/// The modelled `ReferenceFile` naming the FASTA a reference was imported from.
+/// Source: `smithy_query(query="shape",shape="ReferenceFile")` -> SOURCE | INDEX.
+pub const REFERENCE_FILE_SOURCE: &str = "SOURCE";
+
+/// The modelled `ReferenceFile` naming the index this service derives from that FASTA's
+/// records ([`fasta_index`]), from the same enum.
+pub const REFERENCE_FILE_INDEX: &str = "INDEX";
+
+/// The `ReferenceFile` a reference data read serves when the request names none: the
+/// reference's own source file, which every reference this emulator holds was imported
+/// from — the file the operation documents itself as returning "in the same format that it
+/// was uploaded".
+pub const DEFAULT_REFERENCE_FILE: &str = REFERENCE_FILE_SOURCE;
+
 /// Why one source of an import job was not imported, as the job reports it per source.
 ///
 /// Each value is a statement about what the OBJECT STORE answered for that source's file
@@ -184,6 +207,25 @@ impl ReferenceFile {
             + i64::from(self.content_length().rem_euclid(part_size) > 0);
         parts.max(1) as i32
     }
+
+    /// The content this file is served under the 1-based `part_number`, or `None` when it
+    /// is served in no part with that number.
+    ///
+    /// A file is served in parts of [`REFERENCE_FILE_PART_SIZE`] — the very span
+    /// [`reference_file_information`] reports as its `partSize` — so part *n* is the *n*-th
+    /// such span of the stored bytes and the last part is whatever remains. The bytes are
+    /// the stored ones sliced at those boundaries and nothing else: this service serves a
+    /// reference file in the format it was ingested in. A number past the parts the file
+    /// holds, and a file holding no bytes at all, address no span of it.
+    pub fn part(&self, part_number: i32) -> Option<&[u8]> {
+        let index = u64::try_from(part_number.checked_sub(1)?).ok()?;
+        let part_size = u64::try_from(REFERENCE_FILE_PART_SIZE.max(1)).ok()?;
+        let start = usize::try_from(index.checked_mul(part_size)?).ok()?;
+        let end = start
+            .saturating_add(usize::try_from(part_size).ok()?)
+            .min(self.content.len());
+        (start < end).then(|| &self.content[start..end])
+    }
 }
 
 /// `FileInformation` for one file of a reference, every member read off that stored file.
@@ -236,6 +278,21 @@ pub struct Reference {
 }
 
 impl Reference {
+    /// The file of this reference the modelled `ReferenceFile` `file` names, or `None` when
+    /// the value names no file of a reference.
+    ///
+    /// Both members of the enum are a file this service holds the bytes of: the FASTA the
+    /// import read out of the object store, and the index derived from its records — which
+    /// a genome whose lines no index can address is held without, so that file is held
+    /// empty and is served in no part ([`ReferenceFile::part`]).
+    pub fn file(&self, file: &str) -> Option<&ReferenceFile> {
+        match file {
+            REFERENCE_FILE_SOURCE => Some(&self.source),
+            REFERENCE_FILE_INDEX => Some(&self.index),
+            _ => None,
+        }
+    }
+
     /// `files` as the wire shapes want it: the source file this reference was imported
     /// from and the index this service derived from it, both read off the stored record.
     pub fn files_output(&self) -> Option<ReferenceFiles> {

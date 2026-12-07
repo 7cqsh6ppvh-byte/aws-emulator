@@ -80,6 +80,13 @@ impl Emulator {
         smithy_server_runtime::EmbeddedEmulator::from_router(self.router.clone())
     }
 
+    /// The assembled router this emulator serves, for a call whose wire form the JSON
+    /// [`Emulator::call`] cannot express: a request header, or a success whose body is a
+    /// stored file's bytes rather than a document.
+    pub(crate) fn router(&self) -> &MultiServiceRouter {
+        &self.router
+    }
+
     /// The object store's own client, built the way this service's own delivery builds it.
     pub(crate) fn s3(&self) -> ::aws_sdk_s3::Client {
         ::service_common::s3_client::s3_client(&self.callback(), REGION)

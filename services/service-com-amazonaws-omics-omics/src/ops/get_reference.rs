@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetReference
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetReference`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Serves one part of one file of a stored genome reference: the bytes that part of the
+//! file carries, in the format the reference was imported in.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetReference::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reporting only: the payload is read off the stored reference, so two reads of one part
+//! answer the same bytes and what every later caller sees is unchanged.
+//!
+//! The modelled `range` is the HTTP `Range` header, and its own `@pattern`
+//! (`^[\p{N}||\p{P}]+$`) admits digits and punctuation alone — so no value this operation
+//! can be given carries a range UNIT, which RFC 7233 requires of every range request
+//! (`bytes=…`). A value outside that pattern is refused by the centralized walk before
+//! this handler runs; one inside it names no byte range at all, so there is no range to
+//! narrow the answer by and the part the request names is served whole.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +162,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetReference` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetReferenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Reporting only: the payload is the stored file's own bytes, and the only write is
+        // the status transition the clock already owed the import that produced the
+        // reference, which was due at the same instant whether or not anybody called.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetReference"))
+        // The modelled `partNumber` range and the `range` header's pattern are constraints
+        // the centralized walk has already refused anything outside of, so what reaches
+        // here is input the model admits — which part of which file this reference is
+        // served in is what is resolved below.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            GetReferenceErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // A reference is held BY a reference store, so there is no reference collection to
+        // reach when the store the path names is not one this emulator holds.
+        if registry.reference_store(&input.reference_store_id).is_none() {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.reference_store_id),
+            );
+            return Err(GetReferenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        let Some(reference) = registry.reference(&input.reference_store_id, &input.id) else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(GetReferenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+
+        // Which file of the reference is being read: the modelled `ReferenceFile` the
+        // request names, or the reference's own source file when the request names none.
+        let file = input
+            .file
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_REFERENCE_FILE);
+
+        // The part itself: the bytes that part of that file carries, sliced at the very
+        // boundaries `GetReferenceMetadata` reports the file's `partSize` and `totalParts`
+        // from — or nothing at all when the file is served in no part with this number: a
+        // part past the ones it is served in, or a file this reference holds none of, which
+        // is what a genome no index could be derived from holds for its index.
+        let Some(payload) = reference
+            .file(file)
+            .and_then(|file| file.part(input.part_number))
+            .map(<[u8]>::to_vec)
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(GetReferenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_PART_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&input.id),
+        );
+
+        // The payload is the stored bytes verbatim: the service returns a reference file in
+        // the same format it was uploaded in, so nothing here decodes, decompresses or
+        // re-frames what was ingested.
+        Ok(GetReferenceOutput { payload })
     }
 }
