@@ -7,7 +7,9 @@
 //!    for in `ResourceArn`'s third colon-separated field, and the ARN a create
 //!    PERSISTED is what every later read serves. The region it names is a region
 //!    LABEL and nothing else, so the ARN stays inside `ResourceArn`'s own
-//!    `@length` whatever text the credential scope carried.
+//!    `@length` whatever text the credential scope carried — asserted over a
+//!    written table of region forms AND over DRAWN scope text, since that last
+//!    part is an invariant over header text of any length and any characters.
 //! 2. `ResourceNotFoundException` reports, in `resourceType`, the KIND of
 //!    resource the unresolved reference named, and in `resourceId` that
 //!    resource's own id — the reference with its `<resource-path>/` prefix
@@ -345,6 +347,179 @@ async fn a_minted_alias_arn_is_bounded_whatever_region_the_request_was_signed_fo
             listed_arns,
             vec![expected_arn.as_str()],
             "case {case:?}: the listing must report the stored ARN, got {listed}"
+        );
+    }
+}
+
+/// The seed the credential-scope regions below are drawn with: 32 bytes, fixed so a
+/// drawn case is reproducible, and named by every assertion over a drawn case.
+const DRAWN_SEED: &str = "verifiedpermissions-alias-arns-1";
+
+/// How many drawn credential scopes the invariant is checked over. Bounded, because
+/// each case drives three requests over the wire.
+const DRAWN_REGION_CASES: usize = 48;
+
+/// Characters a credential scope's region field carries on the wire: the ones an AWS
+/// region code is made of (`[a-z0-9-]`, the grammar
+/// [`service_common::arn::region_label`] states), and the ones that are no part of a
+/// region label and would re-shape an ARN if they reached it — `:` closes a field and
+/// `/` opens a resource path.
+const DRAWN_REGION_CHARACTERS: &[char] =
+    &['a', 'z', '0', '9', '-', 'A', 'Z', '_', '.', ' ', '/', ':'];
+
+/// The credential-scope regions the invariant is drawn over: region-SHAPED values
+/// around the length a region label is held to, region-shaped values far past it, and
+/// free text over [`DRAWN_REGION_CHARACTERS`] of any length — which is all a
+/// credential scope's region really is. Every arm reaches lengths past
+/// `ResourceArn`'s own maximum, so a drawn case can only stay inside that bound if the
+/// SERVICE decides the region the ARN names rather than the header.
+fn drawn_region_strategy() -> impl proptest::strategy::Strategy<Value = String> {
+    use proptest::strategy::Strategy;
+
+    // `region_shaped_value_of_length` needs room for `us-`, one filler character and
+    // `-1`.
+    let shortest_shaped = "us-a-1".len();
+    let label_bound = service_common::arn::MAX_REGION_LENGTH;
+    let near_the_bound =
+        (shortest_shaped..=label_bound + 4).prop_map(region_shaped_value_of_length);
+    let past_the_bound =
+        (label_bound + 1..=RESOURCE_ARN_MAX_LENGTH + 500).prop_map(region_shaped_value_of_length);
+    let free_text = proptest::collection::vec(
+        proptest::sample::select(DRAWN_REGION_CHARACTERS),
+        1..=RESOURCE_ARN_MAX_LENGTH + 500,
+    )
+    .prop_map(|characters| characters.into_iter().collect::<String>());
+    proptest::prop_oneof![near_the_bound, past_the_bound, free_text]
+}
+
+/// `count` regions from [`drawn_region_strategy`], drawn with [`DRAWN_SEED`]. Nothing
+/// is written to disk: failure persistence is off and the drawn values are values.
+fn drawn_regions(count: usize) -> Vec<String> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        DRAWN_SEED.len(),
+        32,
+        "the generator's seed is 32 bytes, got {}",
+        DRAWN_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            cases: count as u32,
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, DRAWN_SEED.as_bytes()),
+    );
+    let strategy = drawn_region_strategy();
+    (0..count)
+        .map(|case| {
+            strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {DRAWN_SEED:?}: case {case} could not be drawn: {error}")
+                })
+                .current()
+        })
+        .collect()
+}
+
+/// How a drawn case reads in an assertion: the seed it was drawn with, the length of
+/// the region text and its leading characters, so the case is reproducible and told
+/// from its neighbours without printing a few thousand characters.
+fn described(region: &str) -> String {
+    let head: String = region.chars().take(24).collect();
+    format!(
+        "seed {DRAWN_SEED:?}, credential scope region of {} characters starting {head:?}",
+        region.len()
+    )
+}
+
+/// Whatever text a credential scope's region field carries, the region a minted alias
+/// ARN names is a region LABEL the service decided — the signed one when that text has
+/// a region's form and label grammar, `DEFAULT_REGION` otherwise — so the ARN keeps the
+/// six fields `ResourceArn` models and stays inside its `@length`.
+///
+/// The inputs are DRAWN rather than listed ([`drawn_region_strategy`]): the rule is an
+/// invariant over header text of any length and any characters, and no written row set
+/// spans that. Each case is driven with the longest alias name the model admits, which
+/// is the worst case for the ARN's own length.
+#[tokio::test]
+async fn every_drawn_credential_scope_mints_a_bounded_regional_alias_arn() {
+    let drawn = drawn_regions(DRAWN_REGION_CASES);
+    // The drawn set must really span both sides of the rule, so the invariant is not
+    // checked only over scopes the service refuses to read a region out of.
+    let honoured = drawn
+        .iter()
+        .filter(|region| is_region_shaped(region))
+        .count();
+    assert!(
+        honoured >= 3 && drawn.len() - honoured >= 3,
+        "seed {DRAWN_SEED:?}: the drawn set must span both scopes a minted ARN may name \
+         and scopes that name no region, got {honoured} of {} cases",
+        drawn.len()
+    );
+
+    let alias_name = longest_alias_name();
+    for signed_for in &drawn {
+        let case = described(signed_for);
+        let expected_region = if is_region_shaped(signed_for) {
+            signed_for.as_str()
+        } else {
+            DEFAULT_REGION
+        };
+        let expected_arn =
+            format!("arn:aws:verifiedpermissions:{expected_region}:{ACCOUNT_ID}:{alias_name}");
+
+        let router = router();
+        let store_id = store_with_validation_off_in(&router, signed_for).await;
+        let created = ok_in(
+            &router,
+            signed_for,
+            "CreatePolicyStoreAlias",
+            &json!({ "aliasName": alias_name, "policyStoreId": store_id }),
+        )
+        .await;
+        let arn = created["aliasArn"].as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            arn, expected_arn,
+            "case {case}: expected the alias ARN to name {:?}, got an ARN of {} characters: {arn:?}",
+            expected_region,
+            arn.len()
+        );
+
+        let fields: Vec<&str> = arn.splitn(6, ':').collect();
+        assert_eq!(
+            fields.len(),
+            6,
+            "case {case}: the ARN must have the six fields ResourceArn models, got {arn:?}"
+        );
+        assert!(
+            service_common::arn::region_label(fields[3]).is_some() && is_region_shaped(fields[3]),
+            "case {case}: ResourceArn field 3 must be a region label, got {:?}",
+            fields[3]
+        );
+        assert!(
+            (1..=RESOURCE_ARN_MAX_LENGTH).contains(&arn.len()),
+            "case {case}: the ARN must fit ResourceArn's length of 1..={RESOURCE_ARN_MAX_LENGTH}, \
+             got {} characters",
+            arn.len()
+        );
+
+        // The ARN the create PERSISTED is what the read serves, so the bound holds for
+        // every later caller too and not just for the create's own response.
+        let read = ok_in(
+            &router,
+            signed_for,
+            "GetPolicyStoreAlias",
+            &json!({ "aliasName": alias_name }),
+        )
+        .await;
+        assert_eq!(
+            read["aliasArn"].as_str().unwrap_or_default(),
+            expected_arn,
+            "case {case}: the stored ARN must be served by the read, got {read}"
         );
     }
 }

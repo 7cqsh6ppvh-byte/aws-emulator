@@ -24533,6 +24533,7 @@ dependencies = [
  "cedar-policy",
  "hex",
  "http",
+ "proptest",
  "serde",
  "serde_json",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",

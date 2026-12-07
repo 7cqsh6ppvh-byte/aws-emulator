@@ -77,6 +77,11 @@ emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
 sha2 = { workspace = true }
+# `proptest`: the generator behind the drawn credential-scope regions of
+# `tests/all/wire_fidelity.rs`. Which region a minted alias ARN may name is an
+# INVARIANT over header text of any length and any characters, so the suite draws that
+# text rather than listing a few spellings of it.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true
