@@ -88,14 +88,44 @@ enum Bounded {
     Theme,
 }
 
+/// What a site whose operation is a CREATE reads its records back as: the collection a list
+/// of that app environment reports them under, and the prefix this suite names the records
+/// it fills the store with. Every create of this service carries `clientToken` as an
+/// `@idempotencyToken` bound `@httpQuery(clientToken)`, so every such site drives both the
+/// idempotent retry and the "a refused create stores nothing" rule.
+struct Created {
+    collection: &'static str,
+    name_prefix: &'static str,
+}
+
 /// One bound: the operation whose request reaches it, the status the rule predicts for the
-/// refusal, and how many records the store holds once it is at the bound. The statuses that
-/// operation's model declares are read off the model by `declared_statuses(site.operation)`.
+/// refusal, how many records the store holds once it is at the bound, and — for a create —
+/// how its records are named and read back. The statuses that operation's model declares are
+/// read off the model by `declared_statuses(site.operation)`.
 struct Site {
     operation: &'static str,
     store: Bounded,
     refusal: u16,
     bound: usize,
+    creates: Option<Created>,
+}
+
+impl Site {
+    /// How this site's records are named and read back, for a site the table says is a
+    /// create.
+    fn created(&self) -> &Created {
+        self.creates.as_ref().unwrap_or_else(|| {
+            panic!(
+                "case {:?}: the table says this site is a create",
+                self.operation
+            )
+        })
+    }
+
+    /// The name the first record this suite fills the store with holds.
+    fn first_record_name(&self) -> String {
+        format!("{}0", self.created().name_prefix)
+    }
 }
 
 const SITES: [Site; 7] = [
@@ -104,42 +134,58 @@ const SITES: [Site; 7] = [
         store: Bounded::Metadata,
         refusal: 400,
         bound: METADATA_ENVIRONMENT_QUOTA,
+        creates: None,
     },
     Site {
         operation: "RefreshToken",
         store: Bounded::TokenRefresh,
         refusal: 400,
         bound: PROVIDER_TOKEN_SESSION_QUOTA,
+        creates: None,
     },
     Site {
         operation: "ExchangeCodeForToken",
         store: Bounded::TokenExchange,
         refusal: 400,
         bound: PROVIDER_TOKEN_SESSION_QUOTA,
+        creates: None,
     },
     Site {
         operation: "StartCodegenJob",
         store: Bounded::CodegenJob,
         refusal: 429,
         bound: CODEGEN_JOB_QUOTA,
+        creates: None,
     },
     Site {
         operation: "CreateComponent",
         store: Bounded::Component,
         refusal: 402,
         bound: COMPONENT_QUOTA,
+        creates: Some(Created {
+            collection: "components",
+            name_prefix: "Component",
+        }),
     },
     Site {
         operation: "CreateForm",
         store: Bounded::Form,
         refusal: 402,
         bound: FORM_QUOTA,
+        creates: Some(Created {
+            collection: "forms",
+            name_prefix: "Form",
+        }),
     },
     Site {
         operation: "CreateTheme",
         store: Bounded::Theme,
         refusal: 402,
         bound: THEME_QUOTA,
+        creates: Some(Created {
+            collection: "themes",
+            name_prefix: "Theme",
+        }),
     },
 ];
 
@@ -282,8 +328,12 @@ async fn create_component(
     app_id: &str,
     environment: &str,
     name: &str,
+    client_token: Option<&str>,
 ) -> Answer {
-    let uri = format!("/app/{app_id}/environment/{environment}/components");
+    let uri = with_token(
+        format!("/app/{app_id}/environment/{environment}/components"),
+        client_token,
+    );
     call(
         router,
         "POST",
@@ -351,12 +401,33 @@ async fn create_theme(
     call(router, "POST", &uri, Some(json!({"name": name, "values": []}))).await
 }
 
-/// `clientToken` is bound `@httpQuery` on both creates, so a row that drives the
-/// idempotent retry hangs it off the collection URI.
+/// `clientToken` is bound `@httpQuery(clientToken)` on every one of the three creates, so a
+/// row that drives the idempotent retry hangs it off the collection URI.
 fn with_token(uri: String, client_token: Option<&str>) -> String {
     match client_token {
         Some(token) => format!("{uri}?clientToken={token}"),
         None => uri,
+    }
+}
+
+/// The create this site is about, driven under the given name and `clientToken`. The three
+/// creates differ only in the members their `*Data` payload requires, so every row about a
+/// create is driven through here and none of them can be left out of a rule.
+async fn create_entity(
+    router: &MultiServiceRouter,
+    site: &Site,
+    app_id: &str,
+    environment: &str,
+    name: &str,
+    client_token: Option<&str>,
+) -> Answer {
+    match site.store {
+        Bounded::Component => {
+            create_component(router, app_id, environment, name, client_token).await
+        }
+        Bounded::Form => create_form(router, app_id, environment, name, client_token).await,
+        Bounded::Theme => create_theme(router, app_id, environment, name, client_token).await,
+        other => panic!("case {:?}: {other:?} is not a create", site.operation),
     }
 }
 
@@ -399,25 +470,16 @@ async fn fill_to_bound(router: &MultiServiceRouter, site: &Site) -> Answer {
             Bounded::TokenRefresh => refresh(router, &format!("figd_token_{index}"), None).await,
             Bounded::TokenExchange => exchange(router, &format!("code-{index}"), None).await,
             Bounded::CodegenJob => start_codegen_job(router, APP_ID, ENVIRONMENT).await,
-            Bounded::Component => {
-                create_component(router, APP_ID, ENVIRONMENT, &format!("Component{index}")).await
-            }
-            Bounded::Form => {
-                create_form(
+            // Every create fills its store the same way: one record per index, each under
+            // its own `clientToken`, so the token of any record the store holds is one a
+            // retry can be driven under.
+            Bounded::Component | Bounded::Form | Bounded::Theme => {
+                create_entity(
                     router,
+                    site,
                     APP_ID,
                     ENVIRONMENT,
-                    &format!("Form{index}"),
-                    Some(&create_token(index)),
-                )
-                .await
-            }
-            Bounded::Theme => {
-                create_theme(
-                    router,
-                    APP_ID,
-                    ENVIRONMENT,
-                    &format!("Theme{index}"),
+                    &format!("{}{index}", site.created().name_prefix),
                     Some(&create_token(index)),
                 )
                 .await
@@ -492,64 +554,48 @@ async fn requests_past_bound(router: &MultiServiceRouter, site: &Site) -> Vec<Pa
                 answer: start_codegen_job(router, ANOTHER_APP_ID, "another-environment").await,
             },
         ],
-        Bounded::Component => vec![
-            PastTheBound {
-                case: "another component in the app environment that holds them",
-                supplied: owned(["ComponentOverTheBound", APP_ID]),
-                answer: create_component(router, APP_ID, ENVIRONMENT, "ComponentOverTheBound")
+        // Every create reaches its bound the same two ways, so one arm drives all three of
+        // them: another record in the app environment the store's records sit in, and a
+        // record in an app environment holding none presented under a fresh `clientToken`
+        // (the token is fresh, so the replay does not short-circuit the bound).
+        Bounded::Component | Bounded::Form | Bounded::Theme => {
+            let over_the_bound = format!("{}OverTheBound", site.created().name_prefix);
+            vec![
+                PastTheBound {
+                    case: "another record in the app environment that holds them",
+                    supplied: vec![over_the_bound.clone(), APP_ID.to_string()],
+                    answer: create_entity(
+                        router,
+                        site,
+                        APP_ID,
+                        ENVIRONMENT,
+                        &over_the_bound,
+                        None,
+                    )
                     .await,
-            },
-            PastTheBound {
-                case: "a component in an app environment holding none",
-                supplied: owned(["Component0", ANOTHER_APP_ID]),
-                answer: create_component(router, ANOTHER_APP_ID, ENVIRONMENT, "Component0").await,
-            },
-        ],
-        Bounded::Form => vec![
-            PastTheBound {
-                case: "another form in the app environment that holds them",
-                supplied: owned(["FormOverTheBound", APP_ID]),
-                answer: create_form(router, APP_ID, ENVIRONMENT, "FormOverTheBound", None).await,
-            },
-            PastTheBound {
-                case: "a form in an app environment holding none, under a fresh clientToken",
-                supplied: owned(["Form0", ANOTHER_APP_ID]),
-                answer: create_form(
-                    router,
-                    ANOTHER_APP_ID,
-                    ENVIRONMENT,
-                    "Form0",
-                    Some("token-over-the-bound"),
-                )
-                .await,
-            },
-        ],
-        Bounded::Theme => vec![
-            PastTheBound {
-                case: "another theme in the app environment that holds them",
-                supplied: owned(["ThemeOverTheBound", APP_ID]),
-                answer: create_theme(router, APP_ID, ENVIRONMENT, "ThemeOverTheBound", None).await,
-            },
-            PastTheBound {
-                case: "a theme in an app environment holding none, under a fresh clientToken",
-                supplied: owned(["Theme0", ANOTHER_APP_ID]),
-                answer: create_theme(
-                    router,
-                    ANOTHER_APP_ID,
-                    ENVIRONMENT,
-                    "Theme0",
-                    Some("token-over-the-bound"),
-                )
-                .await,
-            },
-        ],
+                },
+                PastTheBound {
+                    case: "a record in an app environment holding none, under a fresh clientToken",
+                    supplied: vec![site.first_record_name(), ANOTHER_APP_ID.to_string()],
+                    answer: create_entity(
+                        router,
+                        site,
+                        ANOTHER_APP_ID,
+                        ENVIRONMENT,
+                        &site.first_record_name(),
+                        Some("token-over-the-bound"),
+                    )
+                    .await,
+                },
+            ]
+        }
     }
 }
 
 /// The request a store AT its bound still admits, where the operation has one: a write
 /// that grows nothing. An exchange and a start always add a record, so there is none for
-/// those; a create reached under a `clientToken` the store already holds reports the record
-/// that token made instead of minting a second one.
+/// those; each of the three creates reached under a `clientToken` the store already holds
+/// reports the record that token made instead of minting a second one.
 async fn still_admitted_at_bound(
     router: &MultiServiceRouter,
     site: &Site,
@@ -563,15 +609,21 @@ async fn still_admitted_at_bound(
             "a refresh of a session the store already holds",
             refresh(router, "figd_token_0", None).await,
         )),
-        Bounded::Form => Some((
+        // Every create replays a `clientToken` the store holds BEFORE it tests the bound,
+        // so each of them has such a request and all three are driven here.
+        Bounded::Component | Bounded::Form | Bounded::Theme => Some((
             "a retry of a create under a clientToken the store already holds",
-            create_form(router, APP_ID, ENVIRONMENT, "Form0", Some(&create_token(0))).await,
+            create_entity(
+                router,
+                site,
+                APP_ID,
+                ENVIRONMENT,
+                &site.first_record_name(),
+                Some(&create_token(0)),
+            )
+            .await,
         )),
-        Bounded::Theme => Some((
-            "a retry of a create under a clientToken the store already holds",
-            create_theme(router, APP_ID, ENVIRONMENT, "Theme0", Some(&create_token(0))).await,
-        )),
-        Bounded::TokenExchange | Bounded::CodegenJob | Bounded::Component => None,
+        Bounded::TokenExchange | Bounded::CodegenJob => None,
     }
 }
 
@@ -663,26 +715,30 @@ async fn an_emulator_store_bound_is_refused_with_a_status_the_operation_declares
 /// store at its bound, the app environment the refused create addressed still reports no
 /// entity of that kind, while a retry under a `clientToken` the store already holds still
 /// reports the record that token made — readable, by the id it answers, through the
-/// entity's own reader.
+/// entity's own reader. Driven for every create the table bounds, since each of them
+/// replays a held `clientToken` before it tests its bound.
 #[tokio::test]
 async fn a_create_refused_for_the_bound_stores_nothing() {
-    // The two creates whose store the emulator bounds on its own account, each with the
-    // collection its records are read back from and the name the row's first record holds.
-    for (store, collection, held) in [
-        (Bounded::Form, "forms", "Form0"),
-        (Bounded::Theme, "themes", "Theme0"),
-    ] {
-        let site = SITES
-            .iter()
-            .find(|site| site.store == store)
-            .unwrap_or_else(|| panic!("the table holds the {store:?} bound"));
+    // Every create whose store the emulator bounds on its own account, taken from the table
+    // rather than listed again here, so a create the table bounds cannot be left out of this
+    // rule: the component, form and theme stores are bounded independently of one another.
+    let creates: Vec<&Site> = SITES.iter().filter(|site| site.creates.is_some()).collect();
+    assert_eq!(
+        creates.len(),
+        3,
+        "case \"the bounded creates\": expected the table to bound all three creates, got {:?}",
+        creates.iter().map(|site| site.operation).collect::<Vec<_>>()
+    );
+    for site in creates {
+        let collection = site.created().collection;
+        // The name the row's first record holds: what a retry under that record's token must
+        // report back.
+        let held = site.first_record_name();
+        let held = held.as_str();
         let router = emulator();
         fill_to_bound(&router, site).await;
 
-        let refused = match store {
-            Bounded::Form => create_form(&router, ANOTHER_APP_ID, ENVIRONMENT, held, None).await,
-            _ => create_theme(&router, ANOTHER_APP_ID, ENVIRONMENT, held, None).await,
-        };
+        let refused = create_entity(&router, site, ANOTHER_APP_ID, ENVIRONMENT, held, None).await;
         assert_eq!(
             refused.status, site.refusal,
             "case {:?}: expected HTTP {}, got {} with {:?}",
@@ -696,12 +752,15 @@ async fn a_create_refused_for_the_bound_stores_nothing() {
             site.operation
         );
 
-        let retried = match store {
-            Bounded::Form => {
-                create_form(&router, APP_ID, ENVIRONMENT, held, Some(&create_token(0))).await
-            }
-            _ => create_theme(&router, APP_ID, ENVIRONMENT, held, Some(&create_token(0))).await,
-        };
+        let retried = create_entity(
+            &router,
+            site,
+            APP_ID,
+            ENVIRONMENT,
+            held,
+            Some(&create_token(0)),
+        )
+        .await;
         assert_eq!(
             retried.status, 200,
             "case {:?}: a retry under a held clientToken must still be served, got {} with {:?}",
@@ -743,6 +802,25 @@ async fn a_create_refused_for_the_bound_stores_nothing() {
             "case {:?}: the reader must report the same record, got {:?}",
             site.operation,
             read.body
+        );
+
+        // The replay names the one record the token made: a further retry under the same
+        // token reports the same id, so neither retry minted a second record past the bound.
+        let again =
+            create_entity(&router, site, APP_ID, ENVIRONMENT, held, Some(&create_token(0))).await;
+        assert_eq!(
+            again.status, 200,
+            "case {:?}: a further retry under the held clientToken must still be served, got {} \
+             with {:?}",
+            site.operation, again.status, again.body
+        );
+        assert_eq!(
+            again.body["id"],
+            json!(id),
+            "case {:?}: every retry under the held clientToken must report the record that \
+             token made ({id:?}), got {:?}",
+            site.operation,
+            again.body
         );
     }
 }
