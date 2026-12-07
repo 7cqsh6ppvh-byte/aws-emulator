@@ -614,6 +614,14 @@ async fn the_timeline_reported_is_the_slot_the_schedule_has_reached() {
             Some(3 * 31 * SECONDS_PER_DAY),
         ),
         (
+            "every month on a day the shorter months do not have",
+            now - 100 * SECONDS_PER_DAY,
+            recurrence("Monthly", Some(1), &[31], false),
+            // A month that does not have the named day holds no slot at all, and no run of
+            // such months lasts longer than one month, so the wait is at most two months.
+            Some(2 * 31 * SECONDS_PER_DAY),
+        ),
+        (
             "a term that starts in six hours",
             now + 6 * SECONDS_PER_HOUR,
             recurrence("Daily", None, &[], false),

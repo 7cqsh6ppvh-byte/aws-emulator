@@ -142,6 +142,157 @@ async fn each_channel_reports_its_own_selected_window() {
     );
 }
 
+/// One row of the account table: the case, the `maintenance` the create request names, and
+/// the day and the start time that request chose (`None` where it left the choice to the
+/// service).
+type AccountRow = (
+    &'static str,
+    Option<Value>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
+/// The window the write below moves one channel to: a day and a whole hour no row of the
+/// account table chooses, so a channel reporting it is a channel the write reached.
+const MOVED: &str = "SATURDAY 11:00";
+
+/// Rule: the window is the CHANNEL's own state, so a write that moves one channel's window
+/// moves only that channel's — every other channel of the same account keeps reporting the
+/// window its own settings select, and no read of it answers the account's last write.
+///
+/// The rows are the channels of ONE account, differing along which maintenance members their
+/// create request chose: both, the day alone, the start time alone, and neither. The first of
+/// them is the one the write moves; the rest must not budge.
+#[tokio::test]
+async fn moving_one_channels_window_leaves_every_other_channel_alone() {
+    let table: [AccountRow; 4] = [
+        (
+            "both the day and the hour",
+            Some(json!({ "maintenanceDay": "MONDAY", "maintenanceStartTime": "02:00" })),
+            Some("MONDAY"),
+            Some("02:00"),
+        ),
+        (
+            "the day alone",
+            Some(json!({ "maintenanceDay": "FRIDAY" })),
+            Some("FRIDAY"),
+            None,
+        ),
+        (
+            "the start time alone",
+            Some(json!({ "maintenanceStartTime": "23:00" })),
+            None,
+            Some("23:00"),
+        ),
+        ("the service's own selection", None, None, None),
+    ];
+
+    let router = medialive();
+    // (case, the channel's id, the window it reports)
+    let mut channels: Vec<(&str, String, String)> = Vec::new();
+
+    for (case, requested, chosen_day, chosen_start) in table {
+        let mut body = json!({ "name": format!("account-{case}") });
+        if let Some(requested) = requested {
+            body["maintenance"] = requested;
+        }
+        let created = create(&router, body).await;
+        let id = created["id"].as_str().unwrap_or_default().to_string();
+        assert_the_window_is_the_bodys_own(case, "CreateChannel", &created);
+
+        // What the request chose is what this channel reports; what it left out the
+        // service selected for this channel.
+        if let Some(day) = chosen_day {
+            assert_eq!(
+                created["maintenance"]["maintenanceDay"],
+                json!(day),
+                "case {case:?}: expected the chosen maintenanceDay {day}, got {:?}",
+                created["maintenance"]
+            );
+        }
+        if let Some(start) = chosen_start {
+            assert_eq!(
+                created["maintenance"]["maintenanceStartTime"],
+                json!(start),
+                "case {case:?}: expected the chosen maintenanceStartTime {start}, got {:?}",
+                created["maintenance"]
+            );
+        }
+
+        let window = flat_window(&created);
+        assert_ne!(
+            window, MOVED,
+            "case {case:?}: the row must start from a window the write below does not name, \
+             got {window:?}"
+        );
+        channels.push((case, id, window));
+    }
+
+    // Every channel of the account takes a write only once the clock has settled it, so
+    // reach that state by polling for it rather than by waiting a fixed span.
+    for (case, id, window) in &channels {
+        let settled = described_once_in(&router, case, id, "IDLE").await;
+        assert_the_window_is_the_bodys_own(case, "DescribeChannel once settled", &settled);
+        assert_eq!(
+            &flat_window(&settled),
+            window,
+            "case {case:?}: expected the channel's own window {window:?}, got {:?}",
+            settled["maintenanceWindow"]
+        );
+    }
+
+    let (moved_case, moved_id, _) = channels[0].clone();
+    let (status, updated) = call(
+        &router,
+        "PUT",
+        &format!("/prod/channels/{moved_id}"),
+        Some(json!({
+            "maintenance": { "maintenanceDay": "SATURDAY", "maintenanceStartTime": "11:00" },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {moved_case:?}: UpdateChannel: expected 200, got {status}: {updated}"
+    );
+    assert_the_window_is_the_bodys_own(moved_case, "UpdateChannel", &updated["channel"]);
+    assert_eq!(
+        flat_window(&updated["channel"]),
+        MOVED,
+        "case {moved_case:?}: expected the moved window {MOVED:?}, got {:?}",
+        updated["channel"]["maintenanceWindow"]
+    );
+
+    // The write reached ONE channel: every other one still reports its own window.
+    for (case, id, window) in channels.iter().skip(1) {
+        let (status, described) = describe(&router, id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DescribeChannel: expected 200, got {status}: {described}"
+        );
+        assert_the_window_is_the_bodys_own(
+            case,
+            "DescribeChannel after another channel's window moved",
+            &described,
+        );
+        assert_eq!(
+            &flat_window(&described),
+            window,
+            "case {case:?}: expected the channel to keep its own window {window:?} when \
+             another channel's moved, got {:?}",
+            described["maintenanceWindow"]
+        );
+    }
+
+    let settled = described_once_in(&router, moved_case, &moved_id, "IDLE").await;
+    assert_eq!(
+        flat_window(&settled),
+        MOVED,
+        "case {moved_case:?}: expected the moved channel to keep reporting {MOVED:?}, got {:?}",
+        settled["maintenanceWindow"]
+    );
+}
+
 /// Rule: the flat member follows the channel's stored settings, so a write that moves the
 /// window moves what every channel-shaped response reports — the member is read out of
 /// state, not fixed for the channel's lifetime.
