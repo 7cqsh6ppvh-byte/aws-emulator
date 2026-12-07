@@ -608,6 +608,62 @@ pub(crate) async fn describe_msk_cluster(
     }
 }
 
+/// The `ClusterState` an Amazon MSK cluster SERVES in: the state its own reads report once
+/// the service has finished provisioning it, and the only one in which a client may ask it
+/// for its bootstrap brokers, create a topic on it or associate a credential with it.
+pub(crate) const MSK_CLUSTER_STATE_ACTIVE: &str = "ACTIVE";
+
+/// The `ClusterState` values a cluster is reported in while Amazon MSK is still WORKING on
+/// it, out of that enum's own list (`ACTIVE`, `CREATING`, `DELETING`, `FAILED`, `HEALING`,
+/// `MAINTENANCE`, `REBOOTING_BROKER`, `UPDATING`): a cluster being provisioned, one applying
+/// a change, one healing, one under maintenance and one whose brokers are restarting each
+/// come back to `ACTIVE` on their own.
+///
+/// A cluster in any other state is in one nothing brings it out of — a cluster that failed
+/// to come up, or one being deleted — which is a resource that will never be ready rather
+/// than one that is still coming.
+pub(crate) const MSK_CLUSTER_STATES_COMING_UP: &[&str] = &[
+    "CREATING",
+    "UPDATING",
+    "HEALING",
+    "MAINTENANCE",
+    "REBOOTING_BROKER",
+];
+
+/// Whether Amazon MSK reports the cluster a stack created UP.
+///
+/// `CreateCluster` and `CreateClusterV2` both answer the cluster `CREATING`, and a cluster in
+/// that state has no brokers to bootstrap against: `GetBootstrapBrokers`, `CreateTopic` and
+/// `BatchAssociateScramSecret` are all refused until it is `ACTIVE`. So the resource's
+/// creation is held open until that service reports it there — which is what makes a stack
+/// that reports `CREATE_COMPLETE` a stack whose cluster a client can immediately use. A
+/// state no cluster comes back to `ACTIVE` from, and an ARN Amazon MSK no longer holds a
+/// cluster for, is a failure, because nothing is going to bring it up.
+///
+/// The read is the v2 one ([`describe_msk_cluster`]), which serves a cluster of EITHER kind,
+/// so the provisioned and the serverless type are answered from one reading of the state.
+pub(crate) async fn msk_cluster_readiness(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Readiness, Refusal> {
+    let Some(reported) = describe_msk_cluster(ctx, region, physical_resource_id).await? else {
+        return Ok(Readiness::Failed(format!(
+            "Amazon MSK holds no cluster for {physical_resource_id}"
+        )));
+    };
+    let state = reported.get("state").and_then(scalar_text).unwrap_or_default();
+    if state == MSK_CLUSTER_STATE_ACTIVE {
+        return Ok(Readiness::Ready);
+    }
+    if MSK_CLUSTER_STATES_COMING_UP.contains(&state.as_str()) {
+        return Ok(Readiness::Pending(state));
+    }
+    Ok(Readiness::Failed(format!(
+        "Amazon MSK reports the cluster {physical_resource_id} in state {state}"
+    )))
+}
+
 /// What a cluster create answered, as the resource's identity: the `ClusterArn` Amazon MSK
 /// minted.
 ///

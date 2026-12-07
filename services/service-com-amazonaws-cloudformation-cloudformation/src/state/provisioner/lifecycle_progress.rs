@@ -554,6 +554,15 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `CreateCluster` and `CreateClusterV2` each answer the cluster `CREATING`, and a
+            // cluster in that state has no brokers: Amazon MSK refuses `GetBootstrapBrokers`,
+            // `CreateTopic` and `BatchAssociateScramSecret` on it, so a client told the stack
+            // is complete would be refused the very calls it deploys a cluster to make. Both
+            // types are therefore held open until that service reports the cluster `ACTIVE`
+            // ([`msk_cluster_readiness`], which reads the v2 surface that serves either kind).
+            Self::MskCluster | Self::MskServerlessCluster => {
+                msk_cluster_readiness(ctx, region, physical_resource_id).await
+            }
             _ => Ok(Readiness::Ready),
         }
     }

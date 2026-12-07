@@ -13,6 +13,22 @@ Issue-Commit: fda28f3dd3639e3dff21cc0d82d353c2b43db885
 
 > _Note: this issue was identified against the code base at commit `fda28f3dd3639e3dff21cc0d82d353c2b43db885`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _RESOLVED. Cause 1 is fixed: the `AWS::MSK::Cluster` and `AWS::MSK::ServerlessCluster` resource
+> provider now holds the resource IN_PROGRESS and polls `DescribeClusterV2` until the cluster reads
+> `ACTIVE` (and fails the resource for a state no cluster returns to `ACTIVE` from), so
+> `CREATE_COMPLETE` implies `ACTIVE`. Cause 2's spans were already implemented and are pinned by
+> `services/service-com-amazonaws-kafka-kafka/tests/all/public_scram_ordered_delivery.rs`._
+>
+> _Still failing, on a cause this report does NOT own: `kafka.topic-partition-message-ordering-preserved`
+> and `kafka.deploy-cfn-msk-cluster-active-and-reachable` now diverge where the check dials the
+> published bootstrap broker host — the harness refuses `b-<n>.<cluster>.<id>.c<n>.kafka.<region>.localhost`
+> as not one of the emulator's own hosts. That is the bootstrap-broker host-ownership cause of
+> `20261204T041041Z-kafka-getbootstrapbrokers-publishes-per-broker-hosts-b-n-cluster.md` and
+> `20261126T200529Z-kafka-getbootstrapbrokers-advertises-one-distinct-broker-host-for-a.md`: N distinctly
+> named broker hosts that an external client may dial cannot both hold while the core binds every
+> resource listener on one address (`vendor/server/src/listeners.rs`), so the remaining work belongs to
+> that family's report, not to this one._
+
 ## Operation
 DescribeClusterV2
 
