@@ -695,11 +695,10 @@ async fn the_listing_pages_the_stored_namespaces_with_their_code_handlers() {
         .unwrap_or(&Vec::new())
     {
         let name = namespace["name"].as_str().unwrap_or_default();
-        assert_eq!(
-            namespace["codeHandlers"].as_str(),
-            Some(seed_handlers(name).as_str()),
-            "case the whole listing: expected the entry to carry the stored code handlers, \
-             got {namespace:?}"
+        assert!(
+            namespace.get("codeHandlers").is_none(),
+            "case the whole listing: expected the entry for {name:?} to hold back the stored \
+             code handlers, which the per-namespace read serves, got {namespace:?}"
         );
         assert!(
             namespace["channelNamespaceArn"].as_str().is_some()
@@ -707,10 +706,20 @@ async fn the_listing_pages_the_stored_namespaces_with_their_code_handlers() {
             "case the whole listing: expected the namespace's identity in the entry, \
              got {namespace:?}"
         );
-        // And the entry is the body the reader answers, member for member.
+        // And the entry is the body the reader answers, member for member, except for the
+        // code handlers the reader alone serves.
         let read = get_namespace(&router, &api_id, name).await;
         assert_eq!(
-            &read.body["channelNamespace"],
+            read.body["channelNamespace"]["codeHandlers"].as_str(),
+            Some(seed_handlers(name).as_str()),
+            "case the reader for {name:?}: expected the stored code handlers, got {read:?}"
+        );
+        let mut served = read.body["channelNamespace"].clone();
+        if let Some(members) = served.as_object_mut() {
+            members.remove("codeHandlers");
+        }
+        assert_eq!(
+            &served,
             namespace,
             "case the reader for {name:?}: expected the entry the listing carried, got {read:?}"
         );

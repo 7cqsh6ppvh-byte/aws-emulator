@@ -466,7 +466,7 @@ async fn served_request(
     let auth = PresentedAuth::from_fields(&material);
     let authorized = {
         let store = context.state.lock();
-        super::authorized(&store, &context.api_id, &auth)
+        super::authorized(&store, &context.engine, &context.api_id, &auth)
     };
     if !authorized {
         return refusal_logged(

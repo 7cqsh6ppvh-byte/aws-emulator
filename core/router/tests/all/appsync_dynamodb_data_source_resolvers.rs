@@ -589,8 +589,9 @@ fn table_arn() -> String {
     )
 }
 
-/// The material a row that signs with no AWS credential presents: a token of another
-/// authorization provider, which the API admits and which names no principal to act as.
+/// The material the refusal below presents: a token of another authorization provider, which
+/// an API that set up `AWS_IAM` alone could not have issued and which therefore reaches no
+/// field of it.
 const OTHER_PROVIDERS_TOKEN: &str = "a-token-of-another-provider";
 
 /// The response half every resolver of this suite carries: a call the table REFUSED is
@@ -1049,15 +1050,6 @@ async fn caller_credentials_decide_the_call_and_a_refused_one_changes_nothing() 
             signed: true,
             refused: None,
         },
-        Row {
-            case: "material of another provider, which names no principal to act as",
-            allowed: vec![graphql.clone(), (r#""dynamodb:*""#, table_arn())],
-            denied: Vec::new(),
-            query: "query { callerItem(id: \"caller-read\") { id title } }",
-            field: "callerItem",
-            signed: false,
-            refused: Some("presented none"),
-        },
     ];
 
     for row in &rows {
@@ -1162,4 +1154,33 @@ async fn caller_credentials_decide_the_call_and_a_refused_one_changes_nothing() 
             row.case
         );
     }
+
+    // Material of ANOTHER provider reaches no field of this API at all: it set up `AWS_IAM`
+    // alone, so a token is material that provider could not have issued and the endpoint
+    // refuses the call before any resolver runs — which is also why no call that reaches a
+    // data source using the caller's own credentials can be one that presented none.
+    let case = "material of another provider on an API that set up AWS_IAM alone";
+    let before = held(&router, "caller-read").await;
+    let (status, refused) = post_published(
+        case,
+        &api,
+        &json!({"query": "query { callerItem(id: \"caller-read\") { id title } }"}),
+        &[("authorization", OTHER_PROVIDERS_TOKEN.to_string())],
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            refused["errors"][0]["errorType"].as_str(),
+            refused.get("data"),
+        ),
+        (401, Some("UnauthorizedException"), None),
+        "case {case:?}: expected the plane's own refusal and no data, got {status} and {refused}"
+    );
+    let after = held(&router, "caller-read").await;
+    assert_eq!(
+        after, before,
+        "case {case:?}: expected the item to be unchanged, got {after:?} where it held \
+         {before:?}"
+    );
 }

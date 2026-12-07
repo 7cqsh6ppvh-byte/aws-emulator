@@ -52,12 +52,14 @@
 use ::std::sync::Arc;
 
 use ::emulator_server::{ListenerConn, TlsUpgrader};
+use ::smithy_server_runtime::EmbeddedEmulator;
 
 use crate::ops::types::{AuthMode, EventConfig};
 use crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState as ServiceStore;
 
 pub mod gauges;
 pub mod handlers;
+pub mod integration;
 pub mod metrics;
 pub mod publish;
 pub mod realtime;
@@ -84,6 +86,12 @@ pub struct PlaneContext {
     pub api_id: String,
     /// The publisher of this API's `AWS/AppSync` series.
     pub metrics: metrics::EventApiMetrics,
+    /// What ONE HOP TO A DATA SOURCE of this API is made with: the seam a channel
+    /// namespace's handler INTEGRATION reaches the named data source through
+    /// ([`integration`]). It carries the shared engine, this API's Region and the
+    /// in-process transport the operation that created the API was handed, because a
+    /// request on this plane has no operation context of its own.
+    pub calls: super::graphql_api::PlaneContext,
 }
 
 // By hand, because a store handle has no rendering of its own: what is diagnosable about a
@@ -119,19 +127,32 @@ impl PlaneContext {
 /// mounted on an engine with no listener surface, or when the core could not bind: the
 /// caller then answers that rather than publishing an address nothing serves.
 pub async fn open_for_api<Eng: Send + Sync + 'static>(
-    engine: &Eng,
+    engine: &Arc<Eng>,
     api_id: &str,
+    region: &str,
+    callback: EmbeddedEmulator,
 ) -> Result<(String, String), String> {
-    let shared = (engine as &dyn ::std::any::Any)
-        .downcast_ref::<::engine::InMemoryEngine>()
-        .ok_or_else(|| "this emulator's engine has no listener surface".to_string())?;
-    let state = crate::state::service_state(engine)
+    // The engine as the shared one, kept as a handle rather than borrowed: the sockets
+    // outlive this call, and a handler integration's hop to a data source reads the records
+    // of the services that hold it through this handle.
+    let shared: Arc<::engine::InMemoryEngine> =
+        (Arc::clone(engine) as Arc<dyn ::std::any::Any + Send + Sync>)
+            .downcast::<::engine::InMemoryEngine>()
+            .map_err(|_| "this emulator's engine has no listener surface".to_string())?;
+    let state = crate::state::service_state(&*shared)
         .ok_or_else(|| "this emulator's engine does not carry the appsync store".to_string())?;
     let listeners = shared.listeners();
     let context = PlaneContext {
         state: state.clone(),
         api_id: api_id.to_string(),
-        metrics: metrics::EventApiMetrics::new(metrics::cloudwatch_state(engine), api_id),
+        metrics: metrics::EventApiMetrics::new(metrics::cloudwatch_state(&*shared), api_id),
+        calls: super::graphql_api::PlaneContext::for_data_source_hops(
+            state.clone(),
+            Arc::clone(&shared),
+            api_id,
+            region,
+            callback,
+        ),
     };
     // The core's own TLS server, for a client that dialled `https://` or `wss://`. A core
     // that cannot prepare it leaves this `None`, and such a client is then dropped at the
@@ -410,15 +431,20 @@ pub fn served_from_this_machine(origin: &str) -> bool {
 ///   provider this service can decide itself, because it is the service that MINTED the key
 ///   (`CreateApiKey`), and an expired key authorizes nothing — "API keys are deleted
 ///   automatically 60 days after they expire";
-/// * any other material is the material of a provider this service does not hold the secret
-///   of — a signature, a Cognito or OIDC token, a Lambda authorizer's answer. This emulator
-///   verifies request signatures at its front door and a service never checks one itself,
-///   and these sockets are not that door, so such material is taken as PRESENTED once its
-///   provider is one the API configured for the call.
+/// * any other material has to be material a provider the API set up FOR THIS CALL could
+///   have issued, by the FORM it takes ([`super::presented_material`]): a signed call's
+///   credential is the `AWS_IAM` mode's material, and a TOKEN is the material of the two
+///   modes that decide one and of a Lambda authorizer. Material no configured provider could
+///   have issued authorizes nothing, whatever else the API set up;
+/// * a SIGNED call's credential has to be one this emulator VENDED, and one that still stands
+///   for a principal ([`super::presented_material`]). What a TOKEN claims is not decided here:
+///   it is the secret of a provider this service does not hold, so such material is taken as
+///   presented once a configured provider could have issued it.
 ///
 /// `false` is what every endpoint of this plane answers its own unauthorized refusal for.
 pub fn authorized(
     store: &ServiceStore,
+    engine: &::engine::InMemoryEngine,
     api_id: &str,
     call: PlaneCall,
     namespace: Option<&str>,
@@ -447,9 +473,12 @@ pub fn authorized(
                 .and_then(|keys| keys.get(presented))
                 .is_some_and(|key| key.expires > crate::state::unix_seconds());
     }
-    // Material of every provider but `API_KEY`: authorized where the API configured any of
-    // those providers for this call.
-    modes.iter().any(|mode| mode.auth_type != API_KEY_AUTH_TYPE)
+    // Material of every provider but `API_KEY`: authorized where its own form is one a
+    // provider the API configured for this call could have issued, and — for a signed call —
+    // where the credential it names is one this emulator vended.
+    auth.authorization.as_deref().is_some_and(|presented| {
+        super::presented_material::authorizes(engine, presented, configured)
+    })
 }
 
 /// The authorization modes that apply to `call`: the namespace's own list when it carries

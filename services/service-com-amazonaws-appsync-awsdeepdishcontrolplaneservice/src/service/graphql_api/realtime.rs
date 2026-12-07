@@ -554,7 +554,7 @@ async fn served_message(
             // established and then refused, which is what its client observes.
             let authorized = {
                 let store = context.state.lock();
-                super::authorized(&store, &context.api_id, connection_auth)
+                super::authorized(&store, &context.engine, &context.api_id, connection_auth)
             };
             // A token presented for a connection is decided by the mode that issued it, by
             // the same rule the API's GraphQL endpoint applies to a call
@@ -749,7 +749,7 @@ async fn started(
     // under ONE lock, which is released before that resolver runs.
     let root_type = {
         let store = context.state.lock();
-        if !super::authorized(&store, &context.api_id, &auth) {
+        if !super::authorized(&store, &context.engine, &context.api_id, &auth) {
             return error_frame(
                 subscription_id,
                 event_api::UNAUTHORIZED_ERROR_TYPE,

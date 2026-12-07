@@ -9,11 +9,10 @@
 //!    about an API, use `GetApi`" — so an entry carries NEITHER the API's `eventConfig` nor
 //!    the `dns` records of its data plane, and every OTHER member of the entry is the value
 //!    `GetApi` answers for that API;
-//! 2. a `ListChannelNamespaces` entry carries the SAME members `GetChannelNamespace` answers
-//!    with, `codeHandlers` included, so a client enumerating an API's namespaces to read
-//!    their handler code gets it from the listing (recorded behaviour: the operation's own
-//!    documentation says a listing returns "only high level details for the channel
-//!    namespace", and the recorded entries carry the member set the read carries).
+//! 2. `ListChannelNamespaces` "returns only high level details for the channel namespace. To
+//!    retrieve code handlers, use `GetChannelNamespace`" — so an entry carries every member
+//!    `GetChannelNamespace` answers for that namespace EXCEPT its `codeHandlers`, which the
+//!    per-namespace read serves.
 //!
 //! The rows differ along what each rule generalises over: the API's authorization
 //! configuration and how many providers it sets up, whether it carries `ownerContact` and
@@ -263,7 +262,9 @@ fn namespace_rows() -> Vec<NamespaceRow> {
 }
 
 /// RULE 2: every `ListChannelNamespaces` entry is the body `GetChannelNamespace` answers for
-/// the same namespace, `codeHandlers` included.
+/// the same namespace WITHOUT its `codeHandlers` — the operation "returns only high level
+/// details for the channel namespace. To retrieve code handlers, use `GetChannelNamespace`"
+/// (`smithy_query(query="doc", shape="ListChannelNamespaces")`).
 #[tokio::test]
 async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
     let router = router();
@@ -322,12 +323,11 @@ async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
             .find(|entry| entry["name"] == json!(row.name))
             .cloned()
             .unwrap_or(Value::Null);
-        assert_eq!(
-            entry["codeHandlers"].as_str(),
-            row.code_handlers.as_deref(),
-            "case {:?}: expected the entry to carry the namespace's code handlers, got {}",
-            row.case,
-            entry["codeHandlers"].as_str().map(str::len).unwrap_or(0)
+        assert!(
+            entry.get("codeHandlers").is_none(),
+            "case {:?}: expected the entry to hold back the namespace's code handlers, got \
+             {entry}",
+            row.case
         );
         let read = get_namespace(&router, &api_id, row.name).await;
         assert_eq!(
@@ -336,8 +336,20 @@ async fn a_listed_channel_namespace_carries_the_members_the_reader_serves() {
             row.case
         );
         assert_eq!(
-            read.body["channelNamespace"], entry,
-            "case {:?}: expected the entry and the read to carry the same members, got \
+            read.body["channelNamespace"]["codeHandlers"].as_str(),
+            row.code_handlers.as_deref(),
+            "case {:?}: expected the read to serve the namespace's code handlers, got {read:?}",
+            row.case
+        );
+        // Every OTHER member agrees between the two calls, because both project the one
+        // stored namespace: the read's body without its code handlers IS the entry.
+        let mut served = read.body["channelNamespace"].clone();
+        if let Some(members) = served.as_object_mut() {
+            members.remove("codeHandlers");
+        }
+        assert_eq!(
+            served, entry,
+            "case {:?}: expected the entry to be the read without its code handlers, got \
              {read:?} and {entry}",
             row.case
         );

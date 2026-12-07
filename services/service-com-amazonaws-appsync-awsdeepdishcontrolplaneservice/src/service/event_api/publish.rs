@@ -31,7 +31,7 @@ use ::serde_json::{json, Value as Json};
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::metrics::PublishCounts;
-use super::{handlers, PlaneContext, PresentedAuth};
+use super::{handlers, integration, PlaneContext, PresentedAuth};
 use crate::state::event_data_plane as plane;
 
 /// The path the HTTP endpoint publishes at.
@@ -334,14 +334,17 @@ pub async fn publish(
     if events.len() > MAX_EVENTS_PER_PUBLISH {
         return Err(PublishRefusal::BadRequest(BadPublish::TooManyEvents));
     }
-    // One pass of the store: the authorization decision, the namespace's handler code and
-    // an identifier per event, all read together so a publish cannot be served from a
-    // namespace that was deleted between two reads. The guard is released before the
-    // handler runs, because nothing of this service's state may be held across an await.
-    let (code_handlers, identifiers) = {
+    // One pass of the store: the authorization decision, the namespace's handler code, the
+    // handler CONFIGURATION it publishes through — with the data source that configuration
+    // names copied out of the API's own records ([`integration::Configured`]) — and an
+    // identifier per event, all read together so a publish cannot be served from a namespace
+    // that was deleted between two reads. The guard is released before anything runs, because
+    // nothing of this service's state may be held across an await.
+    let (code_handlers, handler_config, identifiers) = {
         let mut store = context.state.lock();
         if !super::authorized(
             &store,
+            &context.calls.engine,
             &context.api_id,
             super::PlaneCall::Publish,
             Some(&namespace_name),
@@ -353,18 +356,25 @@ pub async fn publish(
         // deleted while this socket was still draining — is the UNAUTHORIZED refusal too:
         // nothing authorizes a publish to a channel that is not there, and the answer
         // discloses neither which namespaces exist nor that the API does not.
-        let Some(namespace) = store
-            .event_apis
-            .get(&context.api_id)
-            .and_then(|api| api.channel_namespaces.get(&namespace_name))
-        else {
+        let Some(api) = store.event_apis.get(&context.api_id) else {
+            return Err(PublishRefusal::Unauthorized);
+        };
+        let Some(namespace) = api.channel_namespaces.get(&namespace_name) else {
             return Err(PublishRefusal::Unauthorized);
         };
         let code_handlers = namespace.code_handlers.clone();
+        // What the namespace's `onPublish` handler is configured to do, resolved against the
+        // data sources the API holds at this instant: a publish to a namespace that
+        // configures an integration reaches that data source ([`integration::on_publish`]).
+        let handler_config = namespace
+            .handler_configs
+            .as_ref()
+            .and_then(|configured| configured.on_publish.as_ref())
+            .map(|handler| integration::Configured::of(handler, &api.data_sources));
         let identifiers: Vec<String> = (0..events.len())
             .map(|_| store.event_data_plane.mint_event_identifier())
             .collect();
-        (code_handlers, identifiers)
+        (code_handlers, handler_config, identifiers)
     };
 
     // Each event is "a list of up to 5 events as JSON strings": a value that is not a
@@ -387,12 +397,21 @@ pub async fn publish(
         }
     }
 
-    let run = match code_handlers.as_deref() {
-        Some(code) => {
+    // What the namespace's `onPublish` handler came to. A namespace that configures an
+    // INTEGRATION for it publishes through that data source ([`integration::on_publish`],
+    // where the `behavior` decides whether the namespace's own code forms the call or
+    // AppSync hands the data source the publish itself); one that configures none is served
+    // by its own code alone; and one that carries neither publishes what it was given.
+    let run = match (&handler_config, code_handlers.as_deref()) {
+        (Some(configured), code) => {
+            let context_document = handler_context(&path, &namespace_name, &accepted);
+            integration::on_publish(context, configured, code, &context_document).await
+        }
+        (None, Some(code)) => {
             let context_document = handler_context(&path, &namespace_name, &accepted);
             handlers::evaluate(code.to_string(), handlers::ON_PUBLISH, context_document).await
         }
-        None => handlers::HandlerRun::NotDeclared,
+        (None, None) => handlers::HandlerRun::NotDeclared,
     };
     let invocations = u32::from(!matches!(run, handlers::HandlerRun::NotDeclared));
     // What the handler said about the events it was given: the ones to publish, and the ones

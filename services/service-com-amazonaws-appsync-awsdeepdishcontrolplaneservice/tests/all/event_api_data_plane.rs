@@ -1549,6 +1549,23 @@ async fn each_endpoint_authorizes_only_the_providers_its_api_configured_for_the_
             fields: vec![("authorization", signature)],
             expected: 401,
         },
+        // An opaque TOKEN is material only a mode that takes one could have issued — a user
+        // pool, an OpenID Connect provider, a Lambda authorizer — so neither of these APIs
+        // could have issued it, whichever of them the publish addresses.
+        PublishAuthRow {
+            case: "a publish presenting an opaque token where only AWS_IAM is configured",
+            api: &only_iam,
+            channel: "/default/room1",
+            fields: vec![("authorization", "Bearer opaque-to-every-provider")],
+            expected: 401,
+        },
+        PublishAuthRow {
+            case: "a publish presenting an opaque token where only API_KEY is configured",
+            api: &only_key,
+            channel: "/default/room1",
+            fields: vec![("authorization", "Bearer opaque-to-every-provider")],
+            expected: 401,
+        },
     ];
     for row in rows {
         let case = row.case;

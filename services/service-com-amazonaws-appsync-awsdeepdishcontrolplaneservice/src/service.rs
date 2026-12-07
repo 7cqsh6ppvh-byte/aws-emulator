@@ -85,6 +85,12 @@ pub mod query_value_reading;
 /// endpoints are.
 pub mod graphql_api;
 
+/// WHICH authorization provider the material a data-plane call presents in its own
+/// `authorization` field could belong to, read from the FORM that material takes — the floor
+/// both planes refuse on, so neither admits material no provider the API set up could have
+/// issued.
+pub mod presented_material;
+
 /// AppSync's own modelled error for a request that is not well formed:
 /// `BadRequestException`, `httpError` 400, with members `message`/`reason`/`detail`
 /// (`smithy_query(query="shape", shape="BadRequestException")`). Every operation of

@@ -541,6 +541,7 @@ async fn served_message(
                 let store = context.state.lock();
                 super::authorized(
                     &store,
+                    &context.calls.engine,
                     &context.api_id,
                     super::PlaneCall::Connect,
                     None,
@@ -640,6 +641,7 @@ async fn subscribed(
         let store = context.state.lock();
         if !super::authorized(
             &store,
+            &context.calls.engine,
             &context.api_id,
             super::PlaneCall::Subscribe,
             Some(&namespace_name),

@@ -122,6 +122,44 @@ impl ::std::fmt::Debug for PlaneContext {
 }
 
 impl PlaneContext {
+    /// The context ONE HOP TO A DATA SOURCE is made with, for the API `api_id` of EITHER
+    /// family.
+    ///
+    /// The hops this module holds — [`lambda`], [`dynamodb`], [`event_bridge`],
+    /// [`http_endpoint`], [`relational_database`] and the role reading they share
+    /// ([`data_source_role`]) — are about a DATA SOURCE of an API rather than about GraphQL:
+    /// a data source is created by the one `CreateDataSource` under an API of either family
+    /// (`crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState::data_sources_of`),
+    /// so a channel namespace's handler integration reaches the very same resource the same
+    /// way ([`super::event_api::integration`]). What each hop reads off this context is the
+    /// shared store, the API's Region, the shared engine and the in-process transport, and
+    /// those are the Event API's own here.
+    ///
+    /// The two members only a GraphQL REQUEST reads — the publisher of that API's own series
+    /// and the origins its endpoint admits a browser from — are this API's as well, and no
+    /// hop touches either: an Event API's publish publishes its own series through its own
+    /// publisher (`super::event_api::metrics`).
+    pub fn for_data_source_hops(
+        state: ::engine::ServiceState<ServiceStore>,
+        engine: Arc<::engine::InMemoryEngine>,
+        api_id: &str,
+        region: &str,
+        callback: EmbeddedEmulator,
+    ) -> Self {
+        Self {
+            metrics: metrics::GraphqlApiMetrics::new(
+                super::event_api::metrics::cloudwatch_state(&*engine),
+                api_id,
+            ),
+            state,
+            api_id: api_id.to_string(),
+            engine,
+            region: region.to_string(),
+            callback,
+            admitted_origins: Arc::new(query::configured_admitted_origins()),
+        }
+    }
+
     /// The counts the two gauges this plane reports read at this moment: the real-time
     /// connections open on the API and the subscriptions they hold, as the store holds them.
     pub fn connection_counts(&self) -> metrics::ConnectionCounts {
@@ -212,16 +250,21 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
 /// * an API KEY has to name a key of this API that has not expired. This is the one
 ///   provider this service can decide itself, because it is the service that MINTED the key
 ///   (`CreateApiKey`), and an expired key authorizes nothing;
-/// * any other material is of a provider this service does not hold the secret of — a
-///   signature, a Cognito or OIDC token, a Lambda authorizer's answer. This emulator
-///   verifies request signatures at its front door and a service never checks one itself,
-///   and this socket is not that door, so such material is taken as PRESENTED once its
-///   provider is one the API configured.
+/// * any other material has to be material one of those providers could have ISSUED, by the
+///   FORM it takes: a signed call's credential is the `AWS_IAM` mode's material, and a TOKEN
+///   is the material of the two modes that decide one and of a Lambda authorizer. Material no
+///   configured provider could have issued authorizes nothing;
+/// * a SIGNED call's credential has to be one this emulator VENDED, and one that still stands
+///   for a principal ([`super::presented_material`]). What a TOKEN claims is not decided here:
+///   it is the secret of a provider this service does not hold, so such material is taken as
+///   presented once a configured provider could have issued it, and a token mode the API set
+///   up then decides its own ([`token_decision`]).
 ///
 /// The same reading the Event API's plane applies to its own `authProviders`
 /// ([`super::event_api::authorized`]), over the members a `GraphqlApi` carries them in.
 pub fn authorized(
     store: &ServiceStore,
+    engine: &::engine::InMemoryEngine,
     api_id: &str,
     auth: &super::event_api::PresentedAuth,
 ) -> bool {
@@ -239,14 +282,14 @@ pub fn authorized(
                 .and_then(|keys| keys.get(presented))
                 .is_some_and(|key| key.expires > crate::state::unix_seconds());
     }
-    // Material of every provider but `API_KEY`: authorized where the API configured any of
-    // those providers. A provider that NAMES no authentication type sets none up, so it
-    // configures nothing — the same reading [`provider_type`] gives the key branch above.
-    api.authentication_type != API_KEY_AUTH_TYPE
-        || api
-            .additional_authentication_providers
-            .iter()
-            .any(|provider| matches!(provider_type(provider), Some(named) if named != API_KEY_AUTH_TYPE))
+    // Material of every provider but `API_KEY`: authorized where its own form is one a
+    // provider the API set up could have issued and — for a signed call — where the credential
+    // it names is one this emulator vended. A provider that NAMES no authentication type sets
+    // none up, so it configures nothing — the same reading [`provider_type`] gives the key
+    // branch above ([`configures`]).
+    auth.authorization.as_deref().is_some_and(|presented| {
+        super::presented_material::authorizes(engine, presented, configured)
+    })
 }
 
 /// What the TOKEN modes of an API decided about one value presented in a call's own

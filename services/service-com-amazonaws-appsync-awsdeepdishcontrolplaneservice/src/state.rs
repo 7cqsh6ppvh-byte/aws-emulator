@@ -1331,13 +1331,11 @@ pub struct ChannelNamespaceRecord {
 impl ChannelNamespaceRecord {
     /// This record as the modelled `ChannelNamespace` shape, code handlers included.
     ///
-    /// The single projection the create, the update, `GetChannelNamespace` and
-    /// `ListChannelNamespaces` answer with, so none of the four can disagree about one
-    /// namespace: a listing entry carries every member the per-namespace read carries,
-    /// `codeHandlers` among them, which is what the recorded listing answers (the
-    /// operation's own documentation says a listing "returns only high level details for
-    /// the channel namespace", and the recorded behaviour of the service is what this
-    /// follows).
+    /// The single projection the create, the update and `GetChannelNamespace` answer with,
+    /// so none of the three can disagree about one namespace. `ListChannelNamespaces`
+    /// answers the LISTING projection of the same record
+    /// ([`Self::to_channel_namespace_summary`]), which is this one without the member the
+    /// model reserves to the per-namespace read.
     ///
     /// The namespace's COLLECTION members — its two authorization overrides and its
     /// handler configuration — are reported whether or not the namespace configures
@@ -1366,6 +1364,22 @@ impl ChannelNamespaceRecord {
             // `onSubscribe` handler, which is what a namespace that configures no
             // handler has.
             handler_configs: Some(self.handler_configs.clone().unwrap_or_default()),
+        }
+    }
+
+    /// This record as a LISTING reports it: the projection above WITHOUT the namespace's
+    /// handler code.
+    ///
+    /// `ListChannelNamespaces` "returns only high level details for the channel namespace.
+    /// To retrieve code handlers, use `GetChannelNamespace`"
+    /// (`smithy_query(query="doc", shape="ListChannelNamespaces")`), so `codeHandlers` is
+    /// the member a listing leaves to the per-namespace read — the same split
+    /// [`EventApiRecord::to_api_summary`] applies to an `Api`'s own listing. Every other
+    /// member agrees between the two calls, because both project this one record.
+    pub fn to_channel_namespace_summary(&self) -> ChannelNamespace {
+        ChannelNamespace {
+            code_handlers: None,
+            ..self.to_channel_namespace()
         }
     }
 

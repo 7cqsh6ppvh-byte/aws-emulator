@@ -239,7 +239,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // are addresses those clients can reach. Sockets that could not be opened leave
         // the API UNCREATED rather than publishing endpoints nothing serves.
         let (http_authority, realtime_authority) =
-            match crate::service::event_api::open_for_api(&*self.engine, &api_id).await {
+            match crate::service::event_api::open_for_api(
+                &self.engine,
+                &api_id,
+                &region,
+                ctx.callback().clone(),
+            )
+            .await
+            {
                 Ok(authorities) => authorities,
                 Err(reason) => {
                     state.lock().event_data_plane.forget_api(&api_id);

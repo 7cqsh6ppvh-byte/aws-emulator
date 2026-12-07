@@ -26,12 +26,12 @@
 //! > refuse from). The field is `null` and every sibling of the document resolves normally; an
 //! > error the resolver WORDED itself keeps its own sentence, whatever class it names.
 //!
-//! The rows span what the rules generalise over: the mode the call resolved to (an API key,
-//! SigV4 material, and material no mode of the API claims), where the directive is written
-//! (on the field, on the type the field belongs to, nowhere at all), how many modes one field
-//! names (one, two), the depth the field sits at (the operation's root, a field of a type
-//! reached through it), and the definition form the refusing resolver is written in (`code`
-//! and mapping templates).
+//! The rows span what the rules generalise over: the mode the call resolved to (an API key and
+//! SigV4 material, beside a call whose material no provider the API set up could have issued,
+//! which reaches no field at all), where the directive is written (on the field, on the type
+//! the field belongs to, nowhere at all), how many modes one field names (one, two), the depth
+//! the field sits at (the operation's root, a field of a type reached through it), and the
+//! definition form the refusing resolver is written in (`code` and mapping templates).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -65,12 +65,17 @@ const DATA_SOURCE: &str = "local";
 const API_KEY_MODE: &str = "API_KEY";
 const IAM_MODE: &str = "AWS_IAM";
 
-/// The stand-in a row uses for a call presenting material NO mode of the API claims: an
-/// opaque bearer token on an API that set up only `API_KEY` and `AWS_IAM`, which the plane's
-/// own authorization rule admits (the API set up a provider other than `API_KEY`) while no
-/// mode of the API decides it, so it is judged as a call of the API's own
-/// `authenticationType`.
-const UNCLAIMED_MATERIAL: &str = "<material no mode claims>";
+/// The stand-in a row uses for a call presenting material NO provider of the API could have
+/// issued: an opaque bearer token on an API that set up only `API_KEY` and `AWS_IAM`, neither
+/// of which issues a token, so the plane's own authorization rule refuses the call before any
+/// field of the API is judged.
+const UNCLAIMED_MATERIAL: &str = "<material no provider could have issued>";
+
+/// What this plane answers a call no provider the API set up could have issued the material
+/// of. The service's own copies are `service::event_api::UNAUTHORIZED_ERROR_TYPE` and
+/// `UNAUTHORIZED_MESSAGE`.
+const UNAUTHORIZED_ERROR_TYPE: &str = "UnauthorizedException";
+const UNAUTHORIZED_CALL: &str = "You are not authorized to make this call.";
 
 /// The schema every API of this suite is created with: one field per place a mode directive
 /// may be written, a type whose own directive decides its fields, and the two fields the
@@ -185,19 +190,6 @@ async fn each_field_resolves_only_for_the_authorization_modes_its_schema_names()
             data: json!({"reserved": {"inside": Value::Null}}),
             refused: &[("reserved", "Reserved", "inside")],
         },
-        Row {
-            // A call NO mode of the API claims the material of is judged as a call of the
-            // API's own `authenticationType`: it reaches what that mode reaches and no more.
-            case: "a call presenting material no mode of the api claims",
-            mode: UNCLAIMED_MATERIAL,
-            query: "query { keyOnly iamOnly unannotated }",
-            data: json!({
-                "keyOnly": "keyOnly-value",
-                "iamOnly": Value::Null,
-                "unannotated": "unannotated-value",
-            }),
-            refused: &[("iamOnly", "Query", "iamOnly")],
-        },
     ];
 
     for row in rows {
@@ -240,6 +232,33 @@ async fn each_field_resolves_only_for_the_authorization_modes_its_schema_names()
             "case {case:?}: expected exactly the errors {expected:?}, got {answered}"
         );
     }
+
+    // A call presenting material NO provider the API set up could have issued reaches no field
+    // at all: this API set up `API_KEY` and `AWS_IAM`, so an opaque token is a token neither
+    // provider issues and the call is refused before any field is judged.
+    let case = "a call presenting material no provider of the api could have issued";
+    let (status, refused) = post(
+        case,
+        &api,
+        UNCLAIMED_MATERIAL,
+        &json!({"query": "query { keyOnly iamOnly unannotated }"}),
+    )
+    .await;
+    assert_eq!(
+        (
+            status,
+            refused["errors"][0]["errorType"].as_str(),
+            refused["errors"][0]["message"].as_str(),
+            refused.get("data"),
+        ),
+        (
+            401,
+            Some(UNAUTHORIZED_ERROR_TYPE),
+            Some(UNAUTHORIZED_CALL),
+            None,
+        ),
+        "case {case:?}: expected the plane's own refusal and no data, got {status} and {refused}"
+    );
 }
 
 #[tokio::test]
