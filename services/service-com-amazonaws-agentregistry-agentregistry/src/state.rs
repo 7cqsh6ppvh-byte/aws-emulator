@@ -215,6 +215,10 @@ pub fn descriptor_text(descriptors: &Descriptors) -> Vec<&str> {
 }
 
 /// The text a descriptor's `source` carries: the URL the descriptor was taken from.
+///
+/// The descriptors reaching this are the PROJECTED ones (the [`owner`] module builds
+/// them), so the URL here is one the discovery surface publishes: a source URL that
+/// surface withholds is absent before a ranking ever reads it, and matches no query.
 fn source_text(source: &Option<DescriptorSource>) -> Option<&str> {
     let DescriptorSource { from_url } = source.as_ref()?;
     let DescriptorSourceFromUrl { url } = from_url.as_ref()?;

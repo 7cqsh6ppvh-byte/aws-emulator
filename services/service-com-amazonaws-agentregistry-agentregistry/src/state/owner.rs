@@ -17,8 +17,10 @@
 //! models publish separate (if largely parallel) descriptor structures, and the discovery
 //! surface publishes fewer members than the control plane stores — a record's provenance,
 //! its tags and a descriptor source's credential-provider configurations are the control
-//! plane's and appear in no discovery response — so the projection is written out member by
-//! member rather than passed through.
+//! plane's and appear in no discovery response, and neither does a descriptor source URL in
+//! the scheme this model states its discovery operations never return
+//! ([`WITHHELD_SOURCE_URL_SCHEME`]) — so the projection is written out member by member
+//! rather than passed through.
 
 use super::{Registry, RegistryRecord};
 use crate::ops::types as discovery;
@@ -204,10 +206,12 @@ fn record(
 ///
 /// EVERY entry both models declare is carried over, with every value the entry holds, so a
 /// discovery read reports the descriptor content the store holds rather than a part of it;
-/// what a projection drops is only what THIS model declares no member for (a descriptor
+/// what a projection drops is what THIS model declares no member for (a descriptor
 /// source's credential-provider configurations, the data nested under an agent skills
 /// definition beside its skill markdown), since a read cannot report a member its own
-/// output shape does not have.
+/// output shape does not have, plus the one value this model declares a member for and
+/// states the data plane does not return: a descriptor source URL in the withheld scheme
+/// ([`source`]).
 fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
     discovery::Descriptors {
         mcp_server: held.mcp_server.as_ref().map(|held| discovery::McpServerDescriptor {
@@ -221,7 +225,7 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
                     }),
                 }
             }),
-            source: held.source.as_ref().map(source),
+            source: held.source.as_ref().and_then(source),
         }),
         a2a_agent_card: held
             .a2a_agent_card
@@ -229,7 +233,7 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
             .map(|held| discovery::A2aAgentCardDescriptor {
                 data: held.data.clone(),
                 data_schema_version: held.data_schema_version.clone(),
-                source: held.source.as_ref().map(source),
+                source: held.source.as_ref().and_then(source),
             }),
         agent_skills_definition: held.agent_skills_definition.as_ref().map(|held| {
             discovery::AgentSkillsDefinitionDescriptor {
@@ -241,7 +245,7 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
                             discovery::AgentSkillsMdDescriptor {
                                 data: held.data.clone(),
                                 data_schema_version: held.data_schema_version.clone(),
-                                source: held.source.as_ref().map(source),
+                                source: held.source.as_ref().and_then(source),
                             }
                         }),
                     }
@@ -255,16 +259,16 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
                 data: held.data.clone(),
             }),
         http: held.http.as_ref().map(|held| discovery::HttpDescriptor {
-            source: held.source.as_ref().map(source),
+            source: held.source.as_ref().and_then(source),
         }),
         agui: held.agui.as_ref().map(|held| discovery::AgUiDescriptor {
-            source: held.source.as_ref().map(source),
+            source: held.source.as_ref().and_then(source),
         }),
         signature_agent_card: held.signature_agent_card.as_ref().map(|held| {
             discovery::SignatureAgentCardDescriptor {
                 data: held.data.clone(),
                 data_schema_version: held.data_schema_version.clone(),
-                source: held.source.as_ref().map(source),
+                source: held.source.as_ref().and_then(source),
                 additional_data: held.additional_data.as_ref().map(|held| {
                     discovery::SignatureAgentCardAdditionalData {
                         category: held.category.clone(),
@@ -275,17 +279,52 @@ fn descriptors(held: &owner::Descriptors) -> discovery::Descriptors {
     }
 }
 
+/// The one URL scheme a descriptor source holds that this surface does not publish, spelled
+/// as `DescriptorSourceUrl`'s own `@pattern` (`^(https|s3)://.*$`) admits it.
+///
+/// That shape's doc states the rule — "The registry accepts `s3://` URLs only for agent
+/// skill sources, and its discovery operations never return them" — and
+/// `DescriptorSourceFromUrl$url` repeats it ("The data plane doesn't return Amazon S3
+/// (`s3://`) source URLs").
+pub const WITHHELD_SOURCE_URL_SCHEME: &str = "s3";
+
+/// Whether a discovery read may publish `url`, the location the owning plane holds for a
+/// descriptor source: every URL the control plane accepts except one whose SCHEME is the
+/// withheld one ([`WITHHELD_SOURCE_URL_SCHEME`]).
+///
+/// What is read is the scheme — the part before `://`, compared without regard to case, as
+/// a URL scheme is — and never the rest of the URL, so a published-scheme URL that spells
+/// the withheld scheme inside its own path is published like any other.
+pub fn is_publishable_url(url: &str) -> bool {
+    url.split_once("://")
+        .is_none_or(|(scheme, _)| !scheme.eq_ignore_ascii_case(WITHHELD_SOURCE_URL_SCHEME))
+}
+
 /// Where a descriptor was fetched from, as the discovery surface publishes it: the URL
-/// alone. The credential-provider configurations the control plane stores beside it name
-/// the credentials used to FETCH the descriptor, and `DescriptorSourceFromUrl` of this
-/// model declares no member for them, so no discovery response carries them.
-fn source(held: &owner::DescriptorSource) -> discovery::DescriptorSource {
-    discovery::DescriptorSource {
-        from_url: held
-            .from_url
-            .as_ref()
-            .map(|held| discovery::DescriptorSourceFromUrl {
-                url: held.url.clone(),
-            }),
-    }
+/// alone, and only when it is one this surface publishes ([`is_publishable_url`]).
+///
+/// Two things the stored source holds reach no discovery response. The credential-provider
+/// configurations the control plane keeps beside the URL name the credentials used to FETCH
+/// the descriptor, and `DescriptorSourceFromUrl` of this model declares no member for them.
+/// The URL itself is withheld when its scheme is the withheld one, which is the rule both
+/// that member and its target shape state.
+///
+/// What is left decides whether a source is reported at all. `fromUrl` is the only member
+/// `DescriptorSource` declares, `url` is `@required` inside it, and that member's own doc
+/// reads "The URL-based descriptor source, populated when descriptor content is
+/// synchronized from a URL" — so a stored source naming no URL this surface publishes has
+/// no location to report and is reported as absent, rather than as a source structure with
+/// nothing inside it. That holds both for a source whose URL is withheld and for one the
+/// owning plane holds with no URL at all.
+fn source(held: &owner::DescriptorSource) -> Option<discovery::DescriptorSource> {
+    let from_url = held
+        .from_url
+        .as_ref()
+        .filter(|from_url| is_publishable_url(&from_url.url))
+        .map(|held| discovery::DescriptorSourceFromUrl {
+            url: held.url.clone(),
+        })?;
+    Some(discovery::DescriptorSource {
+        from_url: Some(from_url),
+    })
 }

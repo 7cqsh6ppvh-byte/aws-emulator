@@ -40,6 +40,12 @@
 //! reported by a batch-get as the checksum of the archive stored for the revision the
 //! discovery surface serves — absent where that revision has no package, and absent from
 //! every search answer.
+//!
+//! The last suite of all follows the one value this model declares a member for and states
+//! the data plane does not return: a descriptor source URL in the scheme its discovery
+//! operations never return, which reaches neither a discovery answer's `descriptors` nor
+//! the record text a search ranks a query against, while the owning plane goes on holding
+//! it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -48,6 +54,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_agentregistry_agentregistry::ops::types::{
     RECORD_TYPE_VALUES, REGISTRY_RECORD_FILTER_NAME_VALUES,
+};
+use service_com_amazonaws_agentregistry_agentregistry::state::owner::{
+    is_publishable_url, WITHHELD_SOURCE_URL_SCHEME,
 };
 use service_com_amazonaws_agentregistry_agentregistry::state::DESCRIPTOR_TYPE_KEYS;
 use smithy_server_runtime::MultiServiceRouter;
@@ -297,14 +306,24 @@ async fn list_discoverable_with(
     .await
 }
 
+/// The search read as a request that names no `searchType` sends it, ranked by the method
+/// the Region defaults to.
 async fn search_discoverable(router: &MultiServiceRouter, registry: &str, query: &str) -> Reply {
-    call(
-        router,
-        "POST",
-        "/discoverable-records-search",
-        Some(json!({ "searchQuery": query, "registryIds": [registry] })),
-    )
-    .await
+    search_discoverable_by(router, registry, query, None).await
+}
+
+/// The same search read, naming the ranking method when the case decides one.
+async fn search_discoverable_by(
+    router: &MultiServiceRouter,
+    registry: &str,
+    query: &str,
+    search_type: Option<&str>,
+) -> Reply {
+    let mut body = json!({ "searchQuery": query, "registryIds": [registry] });
+    if let Some(search_type) = search_type {
+        body["searchType"] = json!(search_type);
+    }
+    call(router, "POST", "/discoverable-records-search", Some(body)).await
 }
 
 async fn batch_get_discoverable(
@@ -1941,6 +1960,467 @@ async fn a_discovery_read_reports_every_descriptor_entry_the_owning_plane_holds(
              ({expected:?}), got {} {:?}",
             filtered.status,
             filtered.body
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The ONE descriptor source URL this surface does not publish.
+// ---------------------------------------------------------------------------------------
+
+/// The `<scheme>://` prefix of a descriptor source URL the discovery surface withholds,
+/// built from the scheme the crate names
+/// (`state::owner::WITHHELD_SOURCE_URL_SCHEME`), so the rows below and the projection
+/// cannot disagree about which scheme that is. `DescriptorSourceUrl`'s own `@pattern`
+/// (`^(https|s3)://.*$`) admits it, the shape's doc states "The registry accepts `s3://`
+/// URLs only for agent skill sources, and its discovery operations never return them", and
+/// `DescriptorSourceFromUrl$url` repeats it ("The data plane doesn't return Amazon S3
+/// (`s3://`) source URLs").
+fn withheld_prefix() -> String {
+    format!("{WITHHELD_SOURCE_URL_SCHEME}://")
+}
+
+/// A descriptor source URL in the withheld scheme, carrying `term` as a path segment, as
+/// the owning plane accepts one.
+fn withheld_url(term: &str) -> String {
+    format!(
+        "{}discovery-probe-bucket/{term}/descriptor.json",
+        withheld_prefix()
+    )
+}
+
+/// A descriptor source URL in the scheme this surface publishes, carrying `term` as a path
+/// segment, on a host no request ever leaves this process for.
+fn published_url(term: &str) -> String {
+    format!("https://example.invalid/{term}/descriptor.json")
+}
+
+/// A published-scheme URL that SPELLS the withheld scheme inside its own path: the rule is
+/// about the scheme a URL is in, so this one is published like any other.
+fn url_naming_the_withheld_scheme(term: &str) -> String {
+    format!(
+        "https://example.invalid/mirror/{}{term}/descriptor.json",
+        withheld_prefix()
+    )
+}
+
+/// The term every record of the rows below carries in its name.
+const SOURCE_RECORD_PREFIX: &str = "source-scheme";
+
+/// The ranking methods whose result set the query's terms decide, so a term carried by a
+/// descriptor source URL is looked for under each of them (the `HYBRID` default of a
+/// request naming no `searchType` among them).
+const TERM_RANKED_SEARCH_TYPES: [Option<&str>; 2] = [None, Some("KEYWORD")];
+
+/// One row: a record whose descriptors carry source URLs, what the owning plane is handed,
+/// what a discovery read owes for it, and the terms those URLs put in the record's text.
+struct SourceRow {
+    /// What a failed assertion of this row reports.
+    case: &'static str,
+    /// The `recordType` the record is created with, one of `RECORD_TYPE_VALUES`.
+    record_type: &'static str,
+    /// The descriptor set `CreateRegistryRecord` is handed.
+    stored: Value,
+    /// The descriptor set a discovery read must report for it.
+    published: Value,
+    /// Per term carried by exactly one source URL of this record: whether a search for it
+    /// matches the record, which it does only while that URL is part of the published text.
+    terms: Vec<(&'static str, bool)>,
+}
+
+/// The rows: every descriptor entry key that declares a source, each with a URL in the
+/// withheld scheme or in the published one, an entry whose source carries both the withheld
+/// URL and the credential providers this model declares no member for, a published URL that
+/// spells the withheld scheme inside its path, and one record carrying one URL of each kind.
+fn source_scheme_rows() -> Vec<SourceRow> {
+    vec![
+        SourceRow {
+            case: "an agentSkillsDefinition skillMd synchronized from the withheld scheme — \
+                   the source the owning plane documents accepting one for",
+            record_type: "SKILL",
+            stored: json!({ "agentSkillsDefinition": {
+                "data": "{\"skills\":[]}",
+                "dataSchemaVersion": "1.0",
+                "additionalData": { "skillMd": {
+                    "data": "{\"md\":\"# probe\"}",
+                    "dataSchemaVersion": "1.0",
+                    "source": { "fromUrl": { "url": withheld_url("sturgeon") } },
+                }},
+            }}),
+            published: json!({ "agentSkillsDefinition": {
+                "data": "{\"skills\":[]}",
+                "dataSchemaVersion": "1.0",
+                "additionalData": { "skillMd": {
+                    "data": "{\"md\":\"# probe\"}",
+                    "dataSchemaVersion": "1.0",
+                }},
+            }}),
+            terms: vec![("sturgeon", false)],
+        },
+        SourceRow {
+            case: "an agentSkillsDefinition skillMd synchronized over the published scheme",
+            record_type: "SKILL",
+            stored: json!({ "agentSkillsDefinition": {
+                "data": "{\"skills\":[]}",
+                "additionalData": { "skillMd": {
+                    "data": "{\"md\":\"# probe\"}",
+                    "source": { "fromUrl": { "url": published_url("manatee") } },
+                }},
+            }}),
+            published: json!({ "agentSkillsDefinition": {
+                "data": "{\"skills\":[]}",
+                "additionalData": { "skillMd": {
+                    "data": "{\"md\":\"# probe\"}",
+                    "source": { "fromUrl": { "url": published_url("manatee") } },
+                }},
+            }}),
+            terms: vec![("manatee", true)],
+        },
+        SourceRow {
+            case: "an mcpServer whose source is in the withheld scheme",
+            record_type: "MCP",
+            stored: json!({ "mcpServer": {
+                "data": MCP_SERVER_PAYLOAD,
+                "dataSchemaVersion": "2025-09-29",
+                "additionalData": {
+                    "tools": { "data": "{\"tools\":[]}", "dataSchemaVersion": "2025-09-29" },
+                },
+                "source": { "fromUrl": { "url": withheld_url("quokka") } },
+            }}),
+            published: json!({ "mcpServer": {
+                "data": MCP_SERVER_PAYLOAD,
+                "dataSchemaVersion": "2025-09-29",
+                "additionalData": {
+                    "tools": { "data": "{\"tools\":[]}", "dataSchemaVersion": "2025-09-29" },
+                },
+            }}),
+            terms: vec![("quokka", false)],
+        },
+        SourceRow {
+            case: "an a2aAgentCard whose source is in the withheld scheme",
+            record_type: "AGENT",
+            stored: json!({ "a2aAgentCard": {
+                "data": "{\"name\":\"probe agent\"}",
+                "source": { "fromUrl": { "url": withheld_url("ibex") } },
+            }}),
+            published: json!({ "a2aAgentCard": { "data": "{\"name\":\"probe agent\"}" } }),
+            terms: vec![("ibex", false)],
+        },
+        SourceRow {
+            case: "http, which is source-only, in the withheld scheme",
+            record_type: "CUSTOM",
+            stored: json!({ "http": {
+                "source": { "fromUrl": { "url": withheld_url("pangolin") } },
+            }}),
+            // The entry is still present — the store holds it — and carries no location at
+            // all, since `fromUrl` is the only member `DescriptorSource` declares.
+            published: json!({ "http": {} }),
+            terms: vec![("pangolin", false)],
+        },
+        SourceRow {
+            case: "agui, which is source-only, in the published scheme",
+            record_type: "CUSTOM",
+            stored: json!({ "agui": {
+                "source": { "fromUrl": { "url": published_url("ocelot") } },
+            }}),
+            published: json!({ "agui": {
+                "source": { "fromUrl": { "url": published_url("ocelot") } },
+            }}),
+            terms: vec![("ocelot", true)],
+        },
+        SourceRow {
+            case: "a signatureAgentCard whose source is in the withheld scheme AND names a \
+                   credential provider",
+            record_type: "WEB_BOT",
+            stored: json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "source": { "fromUrl": {
+                    "url": withheld_url("lynx"),
+                    "credentialProviderConfigurations": [{
+                        "credentialProviderType": "IAM",
+                        "credentialProvider": { "iamCredentialProvider": {
+                            "service": "agent-registry",
+                            "region": REGION,
+                        }},
+                    }],
+                }},
+                "additionalData": { "category": BOT_CATEGORY },
+            }}),
+            published: json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "additionalData": { "category": BOT_CATEGORY },
+            }}),
+            terms: vec![("lynx", false)],
+        },
+        SourceRow {
+            case: "a signatureAgentCard whose published-scheme source URL spells the \
+                   withheld scheme inside its path",
+            record_type: "WEB_BOT",
+            stored: json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "source": { "fromUrl": {
+                    "url": url_naming_the_withheld_scheme("tapir"),
+                }},
+            }}),
+            published: json!({ "signatureAgentCard": {
+                "data": "{\"jwks\":{\"keys\":[]}}",
+                "source": { "fromUrl": {
+                    "url": url_naming_the_withheld_scheme("tapir"),
+                }},
+            }}),
+            terms: vec![("tapir", true)],
+        },
+        SourceRow {
+            case: "one record carrying a source in each scheme",
+            record_type: "CUSTOM",
+            stored: json!({
+                "http": { "source": { "fromUrl": { "url": published_url("badger") } } },
+                "agui": { "source": { "fromUrl": { "url": withheld_url("civet") } } },
+            }),
+            published: json!({
+                "http": { "source": { "fromUrl": { "url": published_url("badger") } } },
+                "agui": {},
+            }),
+            terms: vec![("badger", true), ("civet", false)],
+        },
+        SourceRow {
+            // `fromUrl` is the only member `DescriptorSource` declares, and it is
+            // "populated when descriptor content is synchronized from a URL", so a stored
+            // source naming no URL has no location for this surface to report — the same
+            // answer a source whose URL is withheld gets.
+            case: "a stored source that names no URL at all",
+            record_type: "CUSTOM",
+            stored: json!({ "http": { "source": {} } }),
+            published: json!({ "http": {} }),
+            terms: Vec::new(),
+        },
+    ]
+}
+
+/// Every `source.fromUrl.url` anywhere inside a descriptor set, however deeply the entry
+/// carrying it nests the source.
+fn source_urls(descriptors: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_source_urls(descriptors, &mut found);
+    found
+}
+
+fn collect_source_urls(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(members) => {
+            if let Some(url) = members
+                .get("fromUrl")
+                .and_then(|from_url| from_url.get("url"))
+                .and_then(Value::as_str)
+            {
+                found.push(url.to_string());
+            }
+            for member in members.values() {
+                collect_source_urls(member, found);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_source_urls(item, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// THE RULE: a discovery read publishes a descriptor source only as a location in a scheme
+/// this surface returns — `DescriptorSourceUrl` admits two (`@pattern` `^(https|s3)://.*$`)
+/// and states that "its discovery operations never return" the `s3://` one, which
+/// `DescriptorSourceFromUrl$url` repeats ("The data plane doesn't return Amazon S3
+/// (`s3://`) source URLs") — so a stored source URL in that scheme reaches neither the
+/// `descriptors` of a discovery answer nor the record text a search ranks a query against,
+/// whichever descriptor entry holds it, while every other member of that entry, and the
+/// entry's own key, are reported as the owning plane holds them.
+///
+/// The rows span what that rule generalises over: each descriptor entry key that declares a
+/// source (including the one nested under an agent skills definition), a URL in either
+/// scheme on the same entry, an entry whose only content is the withheld source, a source
+/// withheld beside the credential providers this model declares no member for, a published
+/// URL that spells the withheld scheme inside its own path, and one record carrying a URL
+/// of each kind — each driven in through the control plane and read back through all three
+/// discovery reads, so neither plane is asserted against a copy of the other's state.
+#[tokio::test]
+async fn a_discovery_read_withholds_a_descriptor_source_url_in_the_scheme_the_model_withholds() {
+    let router = both_planes();
+    let case = "descriptor-source-scheme";
+    let (registry_id, _) = registry_with_records(&router, case, true, &[]).await;
+    let rows = source_scheme_rows();
+
+    // Every record is created, then submitted, before any of them is waited on past its own
+    // step: the transitions are due on the clock, so the records settle alongside one
+    // another rather than one span after another.
+    let mut record_ids: Vec<String> = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let created = call(
+            &router,
+            "POST",
+            &format!("/registries/{}/records", encode_label(&registry_id)),
+            Some(json!({
+                "name": format!("{SOURCE_RECORD_PREFIX}-{index}"),
+                "description": format!("row {index} of the source-scheme table"),
+                "recordType": row.record_type,
+                "recordVersion": "1.0.0",
+                "descriptors": row.stored,
+            })),
+        )
+        .await;
+        assert_eq!(
+            created.status,
+            202,
+            "case {:?}: CreateRegistryRecord answers 202, got {} {:?}",
+            row.case,
+            created.status,
+            created.body
+        );
+        record_ids.push(id_of(created.str_field("recordArn")).to_string());
+    }
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        record_reaching(&router, row.case, &registry_id, record_id, "DRAFT").await;
+    }
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        let submitted = submit_record(&router, &registry_id, record_id).await;
+        assert_eq!(
+            submitted.status,
+            202,
+            "case {:?}: SubmitRegistryRecordForApproval answers 202, got {} {:?}",
+            row.case,
+            submitted.status,
+            submitted.body
+        );
+    }
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        record_reaching(&router, row.case, &registry_id, record_id, "APPROVED").await;
+    }
+
+    let identifiers: Vec<&str> = record_ids.iter().map(String::as_str).collect();
+    let listed = list_discoverable(&router, &registry_id).await;
+    assert_eq!(
+        listed.status, 200,
+        "the list read answers 200, got {} {:?}",
+        listed.status, listed.body
+    );
+    let fetched = batch_get_discoverable(&router, &registry_id, &identifiers).await;
+    assert_eq!(
+        fetched.status, 200,
+        "the batch-get answers 200, got {} {:?}",
+        fetched.status, fetched.body
+    );
+    // A query with no terms ranks every discoverable record of the registry.
+    let searched = search_discoverable(&router, &registry_id, "").await;
+    assert_eq!(
+        searched.status, 200,
+        "the search answers 200, got {} {:?}",
+        searched.status, searched.body
+    );
+
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        let case = row.case;
+
+        // The owning plane holds every source URL the record was created with: what this
+        // rule governs is what a DISCOVERY read publishes, not what the registry stores.
+        let held = get_record(&router, &registry_id, record_id).await;
+        assert_eq!(
+            held.body["descriptors"], row.stored,
+            "case {case:?}: the owning plane holds the descriptors the record was created \
+             with ({}), got {}",
+            row.stored, held.body["descriptors"]
+        );
+
+        // The entry keys are the stored set's, whatever a read withholds from inside an
+        // entry: withholding a source URL does not remove the descriptor entry.
+        let summary = summary_of(&listed, record_id);
+        let expected_types = expected_descriptor_types(&row.stored);
+        assert_eq!(
+            summary["descriptorTypes"],
+            json!(expected_types),
+            "case {case:?}: expected descriptorTypes {expected_types:?}, got {}",
+            summary["descriptorTypes"]
+        );
+
+        for (read, answer) in [("batch-get", &fetched), ("search", &searched)] {
+            let summary = summary_of(answer, record_id);
+            assert_eq!(
+                summary["descriptors"], row.published,
+                "case {case:?}: the {read} reports the descriptor set this surface publishes \
+                 ({}), got {}",
+                row.published, summary["descriptors"]
+            );
+            for url in source_urls(&summary["descriptors"]) {
+                assert!(
+                    !url.starts_with(&withheld_prefix()),
+                    "case {case:?}: the {read} publishes no descriptor source URL in the \
+                     withheld scheme, got {url:?}"
+                );
+            }
+        }
+    }
+
+    // The URL is part of the record text a search ranks a query against only while it is
+    // published, so a term carried by a withheld URL alone matches no record.
+    for (row, record_id) in rows.iter().zip(&record_ids) {
+        for (term, matches) in &row.terms {
+            let expected: Vec<String> = if *matches {
+                vec![record_id.clone()]
+            } else {
+                Vec::new()
+            };
+            for search_type in TERM_RANKED_SEARCH_TYPES {
+                let case = format!(
+                    "{}: searchType={search_type:?} over the term {term:?}",
+                    row.case
+                );
+                let answer =
+                    search_discoverable_by(&router, &registry_id, term, search_type).await;
+                assert_eq!(
+                    (answer.status, answer.record_ids()),
+                    (200, Some(expected.clone())),
+                    "case {case:?}: expected the records {expected:?}, got {} {:?}",
+                    answer.status,
+                    answer.body
+                );
+            }
+        }
+    }
+}
+
+/// What decides whether a stored source URL is published is its SCHEME, read as a URL
+/// scheme is — the part before `://`, without regard to case (RFC 3986 reads a scheme
+/// case-insensitively) — and never the rest of the URL.
+///
+/// The rows span the forms that reach the decision: both schemes
+/// `DescriptorSourceUrl`'s `@pattern` (`^(https|s3)://.*$`) admits, the withheld one in
+/// every casing, a published URL whose own path spells the withheld scheme, a scheme that
+/// only begins like the withheld one, and a value carrying no scheme separator at all. The
+/// mixed-case rows are here because the decision is about the scheme rather than the exact
+/// bytes the pattern admits; the rows the owning plane does accept are driven end to end by
+/// the table above.
+#[test]
+fn only_the_url_scheme_decides_whether_a_descriptor_source_url_is_published() {
+    // (the stored URL, whether a discovery read may publish it)
+    let rows: [(String, bool); 9] = [
+        (published_url("published"), true),
+        (withheld_url("withheld"), false),
+        (url_naming_the_withheld_scheme("mirrored"), true),
+        ("https://example.invalid/".to_string(), true),
+        (format!("{WITHHELD_SOURCE_URL_SCHEME}://bucket"), false),
+        ("S3://discovery-probe-bucket/key".to_string(), false),
+        ("s3://discovery-probe-bucket/key".to_string(), false),
+        // A scheme that merely begins with the withheld one is another scheme.
+        ("s3x://example.invalid/key".to_string(), true),
+        // No scheme separator at all: nothing names the withheld scheme.
+        ("s3:/example.invalid/key".to_string(), true),
+    ];
+    for (url, publishable) in rows {
+        assert_eq!(
+            is_publishable_url(&url),
+            publishable,
+            "case {url:?}: expected publishable={publishable}, got {}",
+            is_publishable_url(&url)
         );
     }
 }
