@@ -13,8 +13,10 @@
 //! address families, a service whose family is already the `api.aws` one having the one domain
 //! — and the FIPS endpoint, which a service answers at `<service>-fips.<region>.<domain>`
 //! beside its plain name, on each of those domains, unless its own name IS that endpoint's
-//! already. A service that publishes no default public name at all — a gateway-only service,
-//! or one published with no private DNS — reports neither member.
+//! already. A service whose published set the CATALOGUE records instead (Amazon S3, whose names
+//! are the wildcard hosts of the endpoint families it answers on) reports exactly that set. A
+//! service that publishes no default public name at all — a gateway-only service, or one
+//! published with no private DNS — reports neither member.
 //!
 //! The rows span what the rule generalises over: a plain label, a DOTTED label whose host form
 //! is its components reversed (and whose FIPS name carries `-fips` on the service component
@@ -50,6 +52,10 @@ struct Case {
     fips_host: Option<&'static str>,
     /// The domain its own name family names.
     family_domain: &'static str,
+    /// Every name the CATALOGUE records for the service, with `{region}` standing for the
+    /// Region, for a service whose published set is recorded rather than derived from the hosts
+    /// above; empty for the services whose set follows from the derivation.
+    published: &'static [&'static str],
 }
 
 /// The services under test.
@@ -59,6 +65,7 @@ const CASES: [Case; 8] = [
         dns_host: Some("logs"),
         fips_host: Some("logs-fips"),
         family_domain: SERVICE_DOMAIN,
+        published: &[],
     },
     // A dotted label: `com.amazonaws.<region>.ecr.dkr` is the service reached at
     // `dkr.ecr.<region>.…`, and its FIPS endpoint at `dkr.ecr-fips.<region>.…` — the suffix
@@ -68,14 +75,25 @@ const CASES: [Case; 8] = [
         dns_host: Some("dkr.ecr"),
         fips_host: Some("dkr.ecr-fips"),
         family_domain: SERVICE_DOMAIN,
+        published: &[],
     },
     // Reachable both ways: only the INTERFACE endpoint service of the label has a private
-    // hosted zone to answer on, so exactly one name set is reported under the name.
+    // hosted zone to answer on, so exactly one name set is reported under the name. Amazon S3
+    // answers its API on the wildcard hosts of the endpoint families it publishes, each also in
+    // its `dualstack` form, which is the set the catalogue records for it.
     Case {
         service_name: "com.amazonaws.{region}.s3",
-        dns_host: Some("s3"),
-        fips_host: Some("s3-fips"),
+        dns_host: Some("*.s3"),
+        fips_host: None,
         family_domain: SERVICE_DOMAIN,
+        published: &[
+            "*.s3.{region}.amazonaws.com",
+            "*.s3-control.{region}.amazonaws.com",
+            "*.s3-accesspoint.{region}.amazonaws.com",
+            "*.s3.dualstack.{region}.amazonaws.com",
+            "*.s3-control.dualstack.{region}.amazonaws.com",
+            "*.s3-accesspoint.dualstack.{region}.amazonaws.com",
+        ],
     },
     // Gateway only: reached through a prefix list in a route table, with no name to assign.
     Case {
@@ -83,6 +101,7 @@ const CASES: [Case; 8] = [
         dns_host: None,
         fips_host: None,
         family_domain: SERVICE_DOMAIN,
+        published: &[],
     },
     // An interface service published with NO private DNS at all.
     Case {
@@ -90,6 +109,7 @@ const CASES: [Case; 8] = [
         dns_host: None,
         fips_host: None,
         family_domain: SERVICE_DOMAIN,
+        published: &[],
     },
     // A label that is itself a FIPS endpoint's: there is no `-fips-fips` name beside it.
     Case {
@@ -97,12 +117,14 @@ const CASES: [Case; 8] = [
         dns_host: Some("kms-fips"),
         fips_host: None,
         family_domain: SERVICE_DOMAIN,
+        published: &[],
     },
     Case {
         service_name: "api.aws.{region}.cassandra-streams",
         dns_host: Some("cassandra-streams"),
         fips_host: Some("cassandra-streams-fips"),
         family_domain: DUAL_STACK_DOMAIN,
+        published: &[],
     },
     Case {
         service_name: "aws.api.{region}.emr-service-cell01",
@@ -111,16 +133,24 @@ const CASES: [Case; 8] = [
         // the one it publishes.
         fips_host: None,
         family_domain: DUAL_STACK_DOMAIN,
+        published: &[],
     },
 ];
 
 /// The Regions the table is driven in.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
-/// The names the service of `case` must report as assigned to it, in order: each host's own
-/// family domain ahead of its dual-stack one, and the plain host's names ahead of the FIPS
-/// endpoint's.
+/// The names the service of `case` must report as assigned to it, in order: the set the
+/// catalogue records for it when it records one, and otherwise each host's own family domain
+/// ahead of its dual-stack one, with the plain host's names ahead of the FIPS endpoint's.
 fn expected_names(case: Case, region: &str) -> Vec<String> {
+    if !case.published.is_empty() {
+        return case
+            .published
+            .iter()
+            .map(|name| name.replace("{region}", region))
+            .collect();
+    }
     let Some(host) = case.dns_host else {
         return Vec::new();
     };

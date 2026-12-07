@@ -94,9 +94,12 @@ const ROWS: [Row; 6] = [
         private_dns_name: Some("dkr.ecr.us-east-1.amazonaws.com"),
     },
     Row {
+        // Amazon S3, reachable through either kind of endpoint: its interface endpoint service
+        // publishes the WILDCARD host of its bucket API, the first of the names the catalogue
+        // records for it.
         case: "a service reachable through either kind of endpoint",
         service_name: "com.amazonaws.us-east-1.s3",
-        private_dns_name: Some("s3.us-east-1.amazonaws.com"),
+        private_dns_name: Some("*.s3.us-east-1.amazonaws.com"),
     },
     Row {
         case: "a gateway-only service",

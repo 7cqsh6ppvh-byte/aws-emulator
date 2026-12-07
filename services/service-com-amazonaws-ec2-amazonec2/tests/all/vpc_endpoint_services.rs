@@ -183,6 +183,11 @@ struct CatalogueCase {
     /// Whether an endpoint to it takes an endpoint policy
     /// (`ServiceDetail$VpcEndpointPolicySupported`).
     policy: bool,
+    /// Every name the CATALOGUE records as assigned to the service, with `{region}` standing
+    /// for the Region, for a service whose published set is recorded rather than derived from
+    /// the host above — the first entry being its default public name. Empty for a service
+    /// whose set follows from that host.
+    published_names: &'static [&'static str],
 }
 
 /// The rows: the two services the blocked recordings name, and four the issue did not cite —
@@ -199,6 +204,7 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         // endpoint policy while publishing a private DNS name of its own: the two facts of a
         // service's offering are independent.
         policy: false,
+        published_names: &[],
     },
     CatalogueCase {
         label: "iot.data",
@@ -206,6 +212,7 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         types: &["Interface"],
         private_dns: false,
         policy: false,
+        published_names: &[],
     },
     CatalogueCase {
         label: "ecr.dkr",
@@ -213,6 +220,7 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         types: &["Interface"],
         private_dns: true,
         policy: true,
+        published_names: &[],
     },
     CatalogueCase {
         label: "logs",
@@ -220,6 +228,7 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         types: &["Interface"],
         private_dns: true,
         policy: true,
+        published_names: &[],
     },
     CatalogueCase {
         label: "s3",
@@ -227,6 +236,17 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         types: &["Gateway", "Interface"],
         private_dns: true,
         policy: true,
+        // Amazon S3 answers its API on the wildcard hosts of the endpoint families it
+        // publishes — the bucket API, the control API and access points — each also in its
+        // `dualstack` form, which is the set the catalogue records for it.
+        published_names: &[
+            "*.s3.{region}.amazonaws.com",
+            "*.s3-control.{region}.amazonaws.com",
+            "*.s3-accesspoint.{region}.amazonaws.com",
+            "*.s3.dualstack.{region}.amazonaws.com",
+            "*.s3-control.dualstack.{region}.amazonaws.com",
+            "*.s3-accesspoint.dualstack.{region}.amazonaws.com",
+        ],
     },
     CatalogueCase {
         label: "dynamodb",
@@ -234,6 +254,7 @@ const CATALOGUE_CASES: [CatalogueCase; 6] = [
         types: &["Gateway"],
         private_dns: false,
         policy: true,
+        published_names: &[],
     },
 ];
 
@@ -349,9 +370,19 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                 );
                 // The default public name a private hosted zone answers on is an INTERFACE
                 // endpoint's option, so only that endpoint service of a service publishing
-                // one reports it.
+                // one reports it — and it is the first of the names the catalogue records for
+                // the service, which is not always its label's host form.
+                let recorded: Vec<String> = row
+                    .published_names
+                    .iter()
+                    .map(|name| name.replace("{region}", region))
+                    .collect();
                 let expected_private = (*endpoint_type == "Interface" && row.private_dns)
-                    .then(|| format!("{}.{region}.amazonaws.com", row.dns_host));
+                    .then(|| {
+                        recorded.first().cloned().unwrap_or_else(|| {
+                            format!("{}.{region}.amazonaws.com", row.dns_host)
+                        })
+                    });
                 assert_eq!(
                     service.private_dns_name, expected_private,
                     "case {case:?}: expected the private DNS name {expected_private:?}, got \
@@ -360,21 +391,28 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                 );
                 // "The private DNS names assigned to the VPC endpoint service"
                 // (`ServiceDetail$PrivateDnsNames`) carries every name the service answers the
-                // API on: the default public one above, the dual-stack `<host>.<region>.api.aws`
-                // name of a service under `<host>.<region>.amazonaws.com`, and the name the
-                // service's FIPS endpoint answers on (`<service>-fips`) in each of those
-                // domains.
-                let expected_published: Vec<String> = expected_private
-                    .iter()
-                    .flat_map(|private| {
-                        vec![
-                            private.clone(),
-                            format!("{}.{region}.api.aws", row.dns_host),
-                            format!("{}-fips.{region}.amazonaws.com", row.dns_host),
-                            format!("{}-fips.{region}.api.aws", row.dns_host),
-                        ]
-                    })
-                    .collect();
+                // API on: the set the catalogue records for it, or — for a service whose set
+                // follows from its own name — the default public one above, the dual-stack
+                // `<host>.<region>.api.aws` name of a service under
+                // `<host>.<region>.amazonaws.com`, and the name the service's FIPS endpoint
+                // answers on (`<service>-fips`) in each of those domains.
+                let expected_published: Vec<String> = if recorded.is_empty() {
+                    expected_private
+                        .iter()
+                        .flat_map(|private| {
+                            vec![
+                                private.clone(),
+                                format!("{}.{region}.api.aws", row.dns_host),
+                                format!("{}-fips.{region}.amazonaws.com", row.dns_host),
+                                format!("{}-fips.{region}.api.aws", row.dns_host),
+                            ]
+                        })
+                        .collect()
+                } else if expected_private.is_some() {
+                    recorded.clone()
+                } else {
+                    Vec::new()
+                };
                 assert_eq!(
                     service.private_dns_names, expected_published,
                     "case {case:?}: privateDnsNameSet must carry every name the service \

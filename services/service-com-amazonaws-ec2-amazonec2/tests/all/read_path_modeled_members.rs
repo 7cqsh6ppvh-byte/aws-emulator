@@ -776,11 +776,13 @@ struct ServiceCase {
 /// (`com.amazonaws.<region>.<service>`, `aws.api.<region>.<service>`,
 /// `api.aws.<region>.<service>`) and along the kind of endpoint it is reached through: an
 /// interface service, the one service reachable both ways — which is therefore two endpoint
-/// services — and a gateway-only service.
+/// services — and a gateway-only service. The address families are the ones the catalogue
+/// records for each service, which is why one interface row answers on IPv4 alone.
 #[tokio::test]
 async fn an_endpoint_service_is_selected_by_its_name() {
     let (router, _engine) = ec2_query::emulator();
     let ipv4_and_ipv6 = vec!["ipv4".to_string(), "ipv6".to_string()];
+    let ipv4_only = vec!["ipv4".to_string()];
     let cases: [ServiceCase; 5] = [
         ServiceCase {
             case: "an interface service",
@@ -804,9 +806,12 @@ async fn an_endpoint_service_is_selected_by_its_name() {
             endpoint_services: vec![("Gateway", ipv4_and_ipv6.clone())],
         },
         ServiceCase {
+            // The Amazon EMR session service cell, which Amazon Web Services publishes for
+            // IPv4 alone — a fact of the service the catalogue records, not of the interface
+            // endpoint it is reached through.
             case: "a service of the aws.api family",
             service_name: format!("aws.api.{REGION}.emr-service-cell01"),
-            endpoint_services: vec![("Interface", ipv4_and_ipv6.clone())],
+            endpoint_services: vec![("Interface", ipv4_only.clone())],
         },
         ServiceCase {
             case: "a service of the api.aws family",

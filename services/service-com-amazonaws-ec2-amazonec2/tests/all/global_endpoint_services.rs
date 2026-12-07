@@ -129,8 +129,9 @@ async fn a_name_of_no_scope_names_no_service() {
 
 /// Rules 3 and 4 over the two name families: a service under `com.amazonaws` publishes its
 /// `amazonaws.com` name AND the dual-stack `api.aws` one, a service already under `api.aws`
-/// publishes names in that one domain, each name is published beside the FIPS endpoint's
-/// (`<service>-fips`), and each service is available in every zone the Region has.
+/// publishes names in that one domain, a service that answers a FIPS endpoint publishes that
+/// endpoint's name (`<service>-fips`) beside each of its own, and each service is available in
+/// every zone the Region has.
 #[tokio::test]
 async fn a_service_publishes_every_private_dns_name_it_answers_on() {
     let router = emulator();
@@ -160,11 +161,9 @@ async fn a_service_publishes_every_private_dns_name_it_answers_on() {
             "a globally scoped aws.api service",
             "aws.api.global.codecatalyst",
             // A service answered from one global estate publishes the name its own SCOPE
-            // carries, not one per Region.
-            &[
-                "codecatalyst.global.api.aws",
-                "codecatalyst-fips.global.api.aws",
-            ],
+            // carries, not one per Region — and this one answers no FIPS endpoint, which is a
+            // fact of the service the catalogue records, so that one name is the whole set.
+            &["codecatalyst.global.api.aws"],
         ),
     ];
 

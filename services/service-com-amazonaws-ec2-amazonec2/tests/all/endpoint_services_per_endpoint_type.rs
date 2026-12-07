@@ -10,9 +10,11 @@
 //! through an interface endpoint publishes TWO endpoint services under the one name — and
 //! everything that follows from the type is the row's own: its `serviceId`, its single
 //! `serviceType` entry, the `privateDnsName` only an interface endpoint's private hosted zone
-//! answers on, and the `supportedIpAddressTypeSet` the way that row is reached. `serviceName`
-//! and `baseEndpointDnsNameSet` are facts of the service, so the rows published under one name
-//! agree on them, and `serviceNameSet` reports the name once.
+//! answers on, and the `supportedIpAddressTypeSet` — which for an interface row is the families
+//! the catalogue records for the SERVICE, and for a gateway row the families of the prefix lists
+//! the Region publishes for it. `serviceName` and `baseEndpointDnsNameSet` are facts of the
+//! service, so the rows published under one name agree on them, and `serviceNameSet` reports the
+//! name once.
 //!
 //! Each row of the table below is a distinct input along what the rule generalises over: how
 //! many endpoint types the label is reachable through (one, or both), which type that is
@@ -67,12 +69,27 @@ struct Row {
     /// Whether the service publishes a default public DNS name, which only its INTERFACE
     /// endpoint service reports.
     private_dns: bool,
+    /// The address families the catalogue records for the service, which is what its INTERFACE
+    /// endpoint service answers on — Amazon Web Services publishes some services for IPv4
+    /// alone, so this is a fact of the service rather than of the endpoint type. A GATEWAY row
+    /// is reached through the Region's prefix lists instead, so this says nothing about it.
+    interface_address_types: &'static [&'static str],
+    /// The HOST of the service's default public DNS name, when the catalogue records one that is
+    /// not the host form of its label — Amazon S3 answers its bucket API on a wildcard host.
+    /// `None` for the services whose published name IS their label's host form.
+    public_dns_host: Option<&'static str>,
 }
+
+/// Both address families, in the order the `IpAddressType` enum declares its members.
+const DUAL_STACK: &[&str] = &["ipv4", "ipv6"];
+
+/// IPv4 alone, which is what a service Amazon Web Services publishes for IPv4 only answers on.
+const IPV4_ONLY: &[&str] = &["ipv4"];
 
 /// The rows: a label reachable BOTH ways (two endpoint services under one name), a gateway-only
 /// label, a plain interface label, an interface label whose own label is dotted, an interface
-/// service that publishes no default public DNS name, and one service from each of the two
-/// other published name families.
+/// service that publishes no default public DNS name, one service published for IPv4 alone, and
+/// one service from each of the two other published name families.
 const ROWS: &[Row] = &[
     Row {
         case: "a label reachable both ways",
@@ -81,6 +98,9 @@ const ROWS: &[Row] = &[
         dns_host: "s3",
         types: &[GATEWAY, INTERFACE],
         private_dns: true,
+        interface_address_types: DUAL_STACK,
+        // Amazon S3 answers its bucket API on the wildcard host of that family.
+        public_dns_host: Some("*.s3"),
     },
     Row {
         case: "a gateway-only label",
@@ -89,6 +109,8 @@ const ROWS: &[Row] = &[
         dns_host: "dynamodb",
         types: &[GATEWAY],
         private_dns: false,
+        interface_address_types: DUAL_STACK,
+        public_dns_host: None,
     },
     Row {
         case: "a plain interface label",
@@ -97,6 +119,8 @@ const ROWS: &[Row] = &[
         dns_host: "sqs",
         types: &[INTERFACE],
         private_dns: true,
+        interface_address_types: DUAL_STACK,
+        public_dns_host: None,
     },
     Row {
         case: "an interface label of two components",
@@ -105,6 +129,8 @@ const ROWS: &[Row] = &[
         dns_host: "runtime.sagemaker",
         types: &[INTERFACE],
         private_dns: true,
+        interface_address_types: DUAL_STACK,
+        public_dns_host: None,
     },
     Row {
         case: "an interface service publishing no default public name",
@@ -113,14 +139,20 @@ const ROWS: &[Row] = &[
         dns_host: "data.iot",
         types: &[INTERFACE],
         private_dns: false,
+        interface_address_types: DUAL_STACK,
+        public_dns_host: None,
     },
     Row {
+        // The Amazon EMR session service cell, which Amazon Web Services publishes for IPv4
+        // alone.
         case: "a service of the aws.api family",
         prefix: "aws.api.",
         label: "emr-service-cell01",
         dns_host: "emr-service-cell01",
         types: &[INTERFACE],
         private_dns: true,
+        interface_address_types: IPV4_ONLY,
+        public_dns_host: None,
     },
     Row {
         case: "a service of the api.aws family",
@@ -129,6 +161,8 @@ const ROWS: &[Row] = &[
         dns_host: "cassandra-streams",
         types: &[INTERFACE],
         private_dns: true,
+        interface_address_types: DUAL_STACK,
+        public_dns_host: None,
     },
 ];
 
@@ -241,9 +275,9 @@ async fn gateway_address_types(
 }
 
 /// The address families the endpoint service of `row` reached through `endpoint_type` answers
-/// on: an interface endpoint service answers on both families, the interface endpoint's own
-/// addresses being what an endpoint of either family is created with, while a gateway endpoint
-/// service answers on the families the Region publishes a prefix list for it in.
+/// on: an interface endpoint service answers on the families the catalogue records for the
+/// SERVICE (`Row::interface_address_types`), while a gateway endpoint service answers on the
+/// families the Region publishes a prefix list for it in.
 async fn expected_address_types(
     router: &MultiServiceRouter,
     region: &str,
@@ -251,7 +285,11 @@ async fn expected_address_types(
     endpoint_type: &str,
 ) -> Vec<String> {
     if endpoint_type == INTERFACE {
-        return vec!["ipv4".to_string(), "ipv6".to_string()];
+        return row
+            .interface_address_types
+            .iter()
+            .map(|address_type| (*address_type).to_string())
+            .collect();
     }
     gateway_address_types(router, region, row.label).await
 }
@@ -314,7 +352,12 @@ async fn one_row_per_endpoint_service_published_under_a_name() {
                     service.base_dns_names
                 );
                 let expected_private = (*endpoint_type == INTERFACE && row.private_dns)
-                    .then(|| format!("{}.{region}.", row.dns_host));
+                    .then(|| {
+                        format!(
+                            "{host}.{region}.",
+                            host = row.public_dns_host.unwrap_or(row.dns_host)
+                        )
+                    });
                 assert_eq!(
                     service.private_dns_name.is_some(),
                     expected_private.is_some(),
