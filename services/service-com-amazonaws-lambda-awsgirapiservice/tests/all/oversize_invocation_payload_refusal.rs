@@ -41,23 +41,23 @@ use crate::kinesis_event_source_delivery::cloudwatch;
 const SYNCHRONOUS_CAP: usize = 6 * 1024 * 1024;
 
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the same sentence).
-const ASYNCHRONOUS_CAP: usize = 1024 * 1024;
+pub(crate) const ASYNCHRONOUS_CAP: usize = 1024 * 1024;
 
 /// The error code AWS answers a payload past its cap with, and the status the modelled
 /// `RequestTooLargeException` declares (`@httpError(413)`).
-const TOO_LARGE_CODE: &str = "RequestEntityTooLargeException";
+pub(crate) const TOO_LARGE_CODE: &str = "RequestEntityTooLargeException";
 /// See [`TOO_LARGE_CODE`].
-const TOO_LARGE_STATUS: u16 = 413;
+pub(crate) const TOO_LARGE_STATUS: u16 = 413;
 
 /// Where `Invoke` is bound (`POST /2015-03-31/functions/{FunctionName}/invocations`).
-const INVOCATIONS_URI: &str = "/2015-03-31/functions";
+pub(crate) const INVOCATIONS_URI: &str = "/2015-03-31/functions";
 
 /// Where `InvokeWithResponseStream` is bound
 /// (`POST /2021-11-15/functions/{FunctionName}/response-streaming-invocations`).
 const RESPONSE_STREAMING_URI: &str = "/2021-11-15/functions";
 
 /// The request header `Invoke$InvocationType` is bound to.
-const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
+pub(crate) const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
 
 /// The invocation type an invocation naming none is: "RequestResponse (default) – Invoke the
 /// function synchronously" (the model's own `InvocationType` documentation).
@@ -220,8 +220,21 @@ fn emulator(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
 /// A JSON payload of exactly `bytes` bytes: a quoted string padded to length, so the size the
 /// refusal states is the size the request carried and the body is still the JSON an invocation
 /// carries.
-fn payload_of(bytes: usize) -> Vec<u8> {
+pub(crate) fn payload_of(bytes: usize) -> Vec<u8> {
     format!("\"{}\"", "p".repeat(bytes.saturating_sub(2))).into_bytes()
+}
+
+/// The sentence a payload of `bytes` past the cap of `named_type` is refused with: the size
+/// submitted, the invocation type that imposed the cap, and the cap.
+///
+/// `pub(crate)` because it is the ONE sentence every invocation payload is refused in, so the
+/// suites that reach the cap through other surfaces state it from here rather than wording a
+/// second copy of it.
+pub(crate) fn payload_sentence(bytes: usize, named_type: &str, cap: usize) -> String {
+    format!(
+        "{bytes} byte payload is too large for the {named_type} invocation type (limit {cap} \
+         bytes)"
+    )
 }
 
 /// Drive one payload at `function` through `surface`, naming `invocation_type` when a row
@@ -389,11 +402,7 @@ async fn a_payload_past_its_invocation_types_cap_names_the_size_the_type_and_the
                         answered.error_code()
                     );
                 }
-                let expected = format!(
-                    "{} byte payload is too large for the {named_type} invocation type (limit \
-                     {cap} bytes)",
-                    row.bytes
-                );
+                let expected = payload_sentence(row.bytes, named_type, cap);
                 assert_eq!(
                     message(&answered),
                     expected,

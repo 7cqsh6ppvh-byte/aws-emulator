@@ -54,12 +54,15 @@ struct Row {
 /// `Alias`'s expression, as the model declares it
 /// (`smithy_query(query="operation", operation="GetAlias")`: `Name` targets `Alias`,
 /// `@length(min 1, max 128)`, `@pattern "^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$"`).
-const ALIAS_EXPRESSION: &str = r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)";
+///
+/// `pub(crate)` because it is the shape's own text, which every suite stating a clause about
+/// this shape quotes — once, from here.
+pub(crate) const ALIAS_EXPRESSION: &str = r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)";
 
 /// `FunctionUrlQualifier`'s expression
 /// (`smithy_query(query="operation", operation="CreateFunctionUrlConfig")`: `Qualifier`
-/// `@length(min 1, max 128)`).
-const QUALIFIER_EXPRESSION: &str = r"((?!^\d+$)^[0-9a-zA-Z-_]+$)";
+/// `@length(min 1, max 128)`). See [`ALIAS_EXPRESSION`].
+pub(crate) const QUALIFIER_EXPRESSION: &str = r"((?!^\d+$)^[0-9a-zA-Z-_]+$)";
 
 /// `RevisionId`'s expression
 /// (`smithy_query(query="operation", operation="PutResourcePolicy")`: `RevisionId`

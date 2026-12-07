@@ -87,12 +87,15 @@ struct Row {
 }
 
 /// The requirement a `@length` MINIMUM states, as the framework words it for every member.
-fn at_least(min: u32) -> String {
+///
+/// `pub(crate)` because the wording belongs to the envelope rather than to this suite: the
+/// sibling suites state the same requirement from here rather than keeping a second copy.
+pub(crate) fn at_least(min: u32) -> String {
     format!("Member must have length greater than or equal to {min}")
 }
 
-/// The requirement a `@length` MAXIMUM states.
-fn at_most(max: u32) -> String {
+/// The requirement a `@length` MAXIMUM states. See [`at_least`].
+pub(crate) fn at_most(max: u32) -> String {
     format!("Member must have length less than or equal to {max}")
 }
 

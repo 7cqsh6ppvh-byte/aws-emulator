@@ -35,7 +35,10 @@ use crate::function_lifecycle::{
 };
 
 /// The error code AWS answers a broken input constraint with on this service's protocol.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
+///
+/// `pub(crate)` because it is the service's answer rather than this suite's: the sibling
+/// suites name it from here.
+pub(crate) const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// Where `CreateFunction` is bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
