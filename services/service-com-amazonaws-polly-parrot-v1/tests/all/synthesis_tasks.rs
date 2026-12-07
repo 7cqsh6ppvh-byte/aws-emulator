@@ -193,7 +193,10 @@ async fn tasks_are_reported_in_creation_order_with_their_stored_members() {
         ),
         ("Engine", serde_json::json!("neural")),
         ("OutputFormat", serde_json::json!("ogg_vorbis")),
-        ("OutputUri", serde_json::json!(full.output_uri.clone())),
+        (
+            "OutputUri",
+            serde_json::json!(crate::support::announced_output_uri(&full)),
+        ),
         ("SampleRate", serde_json::json!("16000")),
         ("RequestCharacters", serde_json::json!(4_242)),
         ("TextType", serde_json::json!("ssml")),

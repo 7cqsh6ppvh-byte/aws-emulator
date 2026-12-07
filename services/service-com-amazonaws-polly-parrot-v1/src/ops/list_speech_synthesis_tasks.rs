@@ -286,6 +286,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ONE clock reading for the whole call, so the task store this call reads, the
         // status it filters on and the status it reports are the same one.
         let now = ::std::time::SystemTime::now();
+        // The address THIS listing announces each task's output object at: the endpoint its
+        // own caller reached this emulator on, so every pathway it hands back leads to the
+        // object through the address that caller is talking to.
+        let announced_base = crate::state::announced_output_base(ctx);
         // What the clock has already made due OUTSIDE this service: the output object a
         // completed task writes into the caller's bucket, and the notification it publishes.
         // Owed at `now` whether or not anybody listed, and made BEFORE the statuses below
@@ -297,6 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A listing is about no ONE task, so the store's own order decides which due
             // deliveries this response pays for.
             None,
+            &announced_base,
         )
         .await;
         let mut guard = state.lock();
@@ -381,7 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             synthesis_tasks: Some(
                 matching
                     .iter()
-                    .map(|task| crate::state::synthesis_task(task))
+                    .map(|task| crate::state::synthesis_task(task, &announced_base))
                     .collect(),
             ),
             next_token,

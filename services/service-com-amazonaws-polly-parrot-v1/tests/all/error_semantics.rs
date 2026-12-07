@@ -211,9 +211,13 @@ async fn get_speech_synthesis_task_reports_the_stored_task() {
             Some(task.output_format.as_str()),
             "case {case:?}: wrong OutputFormat, got {reported:?}"
         );
+        // The location is not stored: it is the object's bucket and key rooted at the
+        // address this read's own caller reached the emulator at
+        // (`crate::support::announced_output_uri`).
+        let announced = crate::support::announced_output_uri(&task);
         assert_eq!(
             reported["OutputUri"].as_str(),
-            Some(task.output_uri.as_str()),
+            Some(announced.as_str()),
             "case {case:?}: wrong OutputUri, got {reported:?}"
         );
         assert_eq!(

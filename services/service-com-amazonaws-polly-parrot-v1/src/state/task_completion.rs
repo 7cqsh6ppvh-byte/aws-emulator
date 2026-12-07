@@ -88,9 +88,10 @@ struct ClaimedDelivery {
     task_id: String,
     /// The Region the bucket and the topic are addressed in.
     region: String,
-    /// The bucket the object is written into.
+    /// The bucket the object is written into — the task's own.
     bucket: String,
-    /// The key the object is written at — the key `OutputUri` reports.
+    /// The key the object is written at — the task's own, which is the key every report of
+    /// it announces.
     key: String,
     /// The media type of the task's `OutputFormat`.
     content_type: &'static str,
@@ -138,6 +139,11 @@ const FAILED_TASK_STATUS: &str = "failed";
 
 /// Arm the delivery of the task `task_id` names for the instant its completion falls due.
 ///
+/// `announced_base` is the address the notification this delivery publishes announces the
+/// output object at: the start call's own reading of where this emulator is reached
+/// ([`super::announced_output_base`]), because a subscriber is handed an address rather than
+/// asking for one.
+///
 /// Returns at once: the delivery runs in a task of its own, because the start call has to
 /// answer while the synthesis task is still in its non-terminal status. It exists for the
 /// client that never polls — the one waiting on the notification — and for the object a
@@ -151,6 +157,7 @@ pub fn deliver_when_due<Eng: Send + Sync + 'static>(
     callback: EmbeddedEmulator,
     task_id: String,
     due_at: SystemTime,
+    announced_base: String,
 ) {
     let Some(state) = service_state(&*engine) else {
         return;
@@ -181,7 +188,7 @@ pub fn deliver_when_due<Eng: Send + Sync + 'static>(
             })
         };
         if let Some(claim) = claimed {
-            deliver(&*engine, &callback, claim).await;
+            deliver(&*engine, &callback, claim, &announced_base).await;
         }
         // The slot is held for the whole wait AND the delivery, and given back however
         // either ends.
@@ -204,12 +211,15 @@ pub fn deliver_when_due<Eng: Send + Sync + 'static>(
 ///
 /// `asked_about` is the task the read is ABOUT, when it is about one: its delivery is made
 /// first, so a read of one task reports that task's own completion rather than spending its
-/// budget on another's and answering non-terminal.
+/// budget on another's and answering non-terminal. `announced_base` is the address this
+/// read's own caller reached this emulator at, which is where a notification published for
+/// a delivery it makes announces the output object.
 pub async fn deliver_due_completions<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
     now: SystemTime,
     asked_about: Option<&str>,
+    announced_base: &str,
 ) {
     let Some(state) = service_state(engine) else {
         return;
@@ -245,7 +255,7 @@ pub async fn deliver_due_completions<Eng: Send + Sync + 'static>(
         let Some(claim) = claimed else {
             continue;
         };
-        deliver(engine, callback, claim).await;
+        deliver(engine, callback, claim, announced_base).await;
     }
 }
 
@@ -323,13 +333,15 @@ fn claim_one(
     let output_format = task.output_format.clone();
     let marks = task.speech_mark_types.clone();
     let sns_topic_arn = task.sns_topic_arn.clone();
+    let bucket = task.output_bucket.clone();
+    let key = task.output_key.clone();
     let delivery = task.output_delivery.as_mut()?;
     delivery.state = DeliveryState::InFlight(Instant::now());
     Some(ClaimedDelivery {
         task_id: task_id.to_string(),
         region,
-        bucket: delivery.bucket.clone(),
-        key: delivery.key.clone(),
+        bucket,
+        key,
         content_type,
         synthesis: Synthesis {
             text: delivery.text.clone(),
@@ -350,6 +362,7 @@ async fn deliver<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
     claim: ClaimedDelivery,
+    announced_base: &str,
 ) {
     let ClaimedDelivery {
         task_id,
@@ -367,7 +380,7 @@ async fn deliver<Eng: Send + Sync + 'static>(
             (!written).then(|| DeliveryFailure::Write(bucket.clone()))
         }
     };
-    let Some(published) = settle(engine, &task_id, failure.as_ref()) else {
+    let Some(published) = settle(engine, &task_id, failure.as_ref(), announced_base) else {
         return;
     };
     if let Some(topic_arn) = sns_topic_arn.as_deref() {
@@ -451,7 +464,8 @@ struct PublishedTask {
     task_status: String,
     /// The reason it carries, for a task that failed.
     task_status_reason: Option<String>,
-    /// Where its output is (`OutputUri`).
+    /// Where its output is (`OutputUri`), announced on the address the call that drove this
+    /// delivery reached this emulator at.
     output_uri: String,
     /// When it was started.
     creation_time: SystemTime,
@@ -474,6 +488,7 @@ fn settle<Eng: Send + Sync + 'static>(
     engine: &Eng,
     task_id: &str,
     failure: Option<&DeliveryFailure>,
+    announced_base: &str,
 ) -> Option<PublishedTask> {
     let state = service_state(engine)?;
     let mut guard = state.lock();
@@ -493,7 +508,11 @@ fn settle<Eng: Send + Sync + 'static>(
         task_id: task.task_id.clone(),
         task_status: task.task_status.clone(),
         task_status_reason: task.task_status_reason.clone(),
-        output_uri: task.output_uri.clone(),
+        output_uri: super::announced_object_uri(
+            announced_base,
+            &task.output_bucket,
+            &task.output_key,
+        ),
         creation_time: task.creation_time,
         request_characters: task.request_characters,
         output_format: task.output_format.clone(),
@@ -589,7 +608,8 @@ mod tests {
             task_id: "task".to_string(),
             engine: "standard".to_string(),
             output_format: "mp3".to_string(),
-            output_uri: "https://s3.us-east-1.amazonaws.com/bucket/task.mp3".to_string(),
+            output_bucket: "bucket".to_string(),
+            output_key: "task.mp3".to_string(),
             creation_time: now,
             request_characters: 5,
             sns_topic_arn: None,
@@ -608,8 +628,6 @@ mod tests {
             }),
             output_delivery: Some(crate::state::TaskOutputDelivery {
                 region: "us-east-1".to_string(),
-                bucket: "bucket".to_string(),
-                key: "task.mp3".to_string(),
                 text: "hello".to_string(),
                 state,
             }),

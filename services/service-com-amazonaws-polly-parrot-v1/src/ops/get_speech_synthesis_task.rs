@@ -167,6 +167,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ONE clock reading for the whole call, so the task store this read sees and
         // the status it reports are of the same instant.
         let now = ::std::time::SystemTime::now();
+        // The address THIS read announces the task's output object at: the endpoint its own
+        // caller reached this emulator on, so the pathway it hands back leads to the object
+        // through the address that caller is talking to.
+        let announced_base = crate::state::announced_output_base(ctx);
         // What the clock has already made due OUTSIDE this service: the output object a
         // completed task writes into the caller's bucket, and the notification it publishes.
         // Owed at `now` whether or not anybody polled, and made BEFORE the status below is
@@ -176,6 +180,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.callback(),
             now,
             Some(&input.task_id),
+            &announced_base,
         )
         .await;
         let mut guard = state.lock();
@@ -194,7 +199,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         Ok(GetSpeechSynthesisTaskOutput {
-            synthesis_task: Some(crate::state::synthesis_task(stored)),
+            synthesis_task: Some(crate::state::synthesis_task(stored, &announced_base)),
         })
     }
 }

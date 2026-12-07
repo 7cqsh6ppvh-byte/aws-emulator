@@ -69,7 +69,7 @@ pub use resource_tags::{
 /// WHERE a task's output is announced: the address this emulator serves that object at.
 mod output_location;
 
-pub use output_location::announced_output_uri;
+pub use output_location::{announced_object_uri, announced_output_base};
 
 /// The key one stored lexicon sits under: the Region it was put in, then its name.
 ///
@@ -191,8 +191,17 @@ pub struct StoredSynthesisTask {
     pub engine: String,
     /// The task's `OutputFormat`.
     pub output_format: String,
-    /// Where the finished output is written (`SynthesisTask$OutputUri`).
-    pub output_uri: String,
+    /// `OutputS3BucketName` — the bucket the finished output is written into.
+    pub output_bucket: String,
+    /// The key the finished output is written at: the start call's `OutputS3KeyPrefix`,
+    /// this task's own `TaskId` and the suffix of its `OutputFormat`.
+    ///
+    /// The bucket and the key are the object's IDENTITY, which is what this store holds.
+    /// The address it is reported at (`SynthesisTask$OutputUri`) is not stored: it is
+    /// composed per response from the endpoint that response's own caller reached this
+    /// emulator at ([`announced_output_base`]), because a location frozen when the task was
+    /// started would hand a later reader an address only the starter could reach.
+    pub output_key: String,
     /// "Timestamp for the time the synthesis task was started".
     pub creation_time: SystemTime,
     /// "Number of billable characters synthesized".
@@ -233,19 +242,17 @@ pub struct StoredSynthesisTask {
 /// Amazon Polly's asynchronous API exists to put the rendered output in the caller's
 /// bucket, so a task is not completed by the clock alone: the output object has to be
 /// written (and the optional notification published) before the task is reported
-/// terminal. This record carries what producing that object needs — the text, the
-/// output location and the voice settings the start call resolved — so the delivery is
-/// made from the task's own record rather than from a later request.
+/// terminal. This record carries what producing that object needs — the text and the Region
+/// the start call resolved — so the delivery is made from the task's own record rather than
+/// from a later request. WHERE the object goes is the task's own
+/// ([`StoredSynthesisTask::output_bucket`] and [`StoredSynthesisTask::output_key`]), held
+/// once so the object a delivery writes and the location every report announces cannot
+/// drift apart.
 #[derive(Debug, Clone)]
 pub struct TaskOutputDelivery {
     /// The Region the start call was signed for: the Region of the bucket the output is
     /// written to and of the topic the notification is published to.
     pub region: String,
-    /// `OutputS3BucketName` — the bucket the output object is written into.
-    pub bucket: String,
-    /// The key the output object is written at, which is the key
-    /// [`StoredSynthesisTask::output_uri`] reports.
-    pub key: String,
     /// The `Text` the task synthesises.
     pub text: String,
     /// How far the delivery has got.
@@ -382,17 +389,28 @@ pub fn reported_engines(engines: &[&str]) -> Option<Vec<String>> {
     reported_list(&reported)
 }
 
-/// The `SynthesisTask` wire shape for a stored task.
+/// The `SynthesisTask` wire shape for a stored task, with its output location announced on
+/// `announced_base` — the address the answering request reached this emulator at
+/// ([`announced_output_base`]).
 ///
 /// Shared by `GetSpeechSynthesisTask`, `ListSpeechSynthesisTasks` and
-/// `StartSpeechSynthesisTask` so no two of them can report one task differently.
-pub fn synthesis_task(stored: &StoredSynthesisTask) -> crate::ops::types::SynthesisTask {
+/// `StartSpeechSynthesisTask` so no two of them can report one task differently — and the
+/// base travels as an argument so each of them announces the object of the SAME task at the
+/// address of its OWN caller, path-style beneath it.
+pub fn synthesis_task(
+    stored: &StoredSynthesisTask,
+    announced_base: &str,
+) -> crate::ops::types::SynthesisTask {
     crate::ops::types::SynthesisTask {
         engine: Some(stored.engine.clone()),
         task_id: Some(stored.task_id.clone()),
         task_status: Some(stored.task_status.clone()),
         task_status_reason: stored.task_status_reason.clone(),
-        output_uri: Some(stored.output_uri.clone()),
+        output_uri: Some(announced_object_uri(
+            announced_base,
+            &stored.output_bucket,
+            &stored.output_key,
+        )),
         creation_time: Some(::aws_smithy_types::DateTime::from(stored.creation_time)),
         request_characters: stored.request_characters,
         sns_topic_arn: stored.sns_topic_arn.clone(),
@@ -1244,7 +1262,8 @@ mod tests {
             task_id: task_id.to_string(),
             engine: "standard".to_string(),
             output_format: "mp3".to_string(),
-            output_uri: format!("s3://bucket/{task_id}.mp3"),
+            output_bucket: "bucket".to_string(),
+            output_key: format!("{task_id}.mp3"),
             creation_time: created,
             request_characters: 5,
             sns_topic_arn: None,
@@ -1311,8 +1330,6 @@ mod tests {
         let now = SystemTime::now();
         let delivery = |state: DeliveryState| TaskOutputDelivery {
             region: "us-east-1".to_string(),
-            bucket: "polly-output".to_string(),
-            key: "task.mp3".to_string(),
             text: "hello".to_string(),
             state,
         };

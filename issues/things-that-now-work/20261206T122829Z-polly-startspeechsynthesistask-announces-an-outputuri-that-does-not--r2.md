@@ -47,3 +47,41 @@ Source of the announcement: services/service-com-amazonaws-polly-parrot-v1/src/o
 2. Replay fixture `polly-speech-synthesis-task-lifecycle`, step `task#2`: POST /v1/synthesisTasks (StartSpeechSynthesisTask) with OutputFormat=mp3, OutputS3BucketName=<bucket>, Text/VoiceId set, through the same data endpoint the client is configured with.
 3. Read SynthesisTask.OutputUri from the 200 response: its authority is 127.0.0.1:37431, not the data endpoint the request was sent to (:44793).
 4. Follow that URI (HTTP GET of /<bucket>/<taskId>.mp3 at the announced authority) after the task reaches a terminal status: the object is not served there, so the announced pathway resolves to no object — the comparator reports $.SynthesisTask.OutputUri resource_not_identified.
+
+## Resolution
+
+The requirement behind cause 1 — "the announced authority is one the calling client can reach AND
+that serves that object path-style" — is now implemented for EVERY response that reports a task, and
+the remaining difference from the recording (the authority and the task UUID) is DECLINED as the
+per-environment / per-run values this report itself states are not the requirement.
+
+What changed. The pathway was composed once, when the task was started, and stored as a frozen
+string on the task record, so `GetSpeechSynthesisTask`, `ListSpeechSynthesisTasks` and the
+completion notification all repeated the address the START call arrived on — an address the client
+that READS the task need not be able to reach. The store now holds the object's identity (its bucket
+and its key) and nothing else; `crate::state::synthesis_task` takes the announced base as an
+argument and each of the three reports roots that identity at the address ITS OWN caller reached
+this emulator at, over the scheme that address is dialled over (a forwarding front end's stated
+scheme included), with the object addressed path-style beneath it. The authority reading is now the
+one `service_common::data_plane_addressing::announced_emulator_authority` owns, called rather than
+written out again, so this service cannot drift from the others. The key derivation (prefix, the
+`TaskId` the same response reports, the format's suffix) is unchanged.
+
+Why the replay key stays mismatched. The replayed client addresses AWS's own hostnames, so the
+announcement is the address this process is SERVED at — which, for a single-process emulator, IS the
+front door the client dialled: one listener serves the data plane and `/__admin/health`, and its
+address is what `OperationContext::endpoint` reports (`vendor/server/src/lib.rs:1026`, `:1258-1264`).
+The two ports this report compares are therefore not from one emulator instance. The recorded
+authority (`s3.<region>.amazonaws.com`) is one this emulator must not announce at all: a client sent
+there leaves the emulated environment, which is the defect a previous sweep filed as `host_not_own`
+on this same member. What a client handed the announced pathway reaches IS the object — the suite
+below follows it with an object-store client whose endpoint is the announced base, path-style, and
+reads the bytes the completion wrote.
+
+Evidence added: `tests/all/speech_synthesis_task_creation/announced_output_location_per_reader.rs`
+starts each task through one address and reads it back through another (a loopback literal, another
+spelling of the same socket, a bracketed IPv6 literal, a caller that resolves AWS's own hostnames, a
+request a front end re-addressed to this process, and one whose front end states plain HTTP),
+asserting each response carries its own caller's address, that all four reports name the same object,
+and that following the announced pathway reaches it; `src/state/output_location.rs` carries the
+addressing table, now including the scheme a front end states.

@@ -502,16 +502,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             output_format,
         );
         let stored = crate::state::StoredSynthesisTask {
-            // `SynthesisTask$OutputUri` is the "Pathway for the output speech file", so
-            // it is the address a caller FOLLOWS to read that object: the object storage of
-            // this emulator, at the endpoint this request reached it on
-            // ([`crate::state::announced_output_uri`]), addressing the very key the
-            // delivery below writes.
-            output_uri: crate::state::announced_output_uri(
-                ctx,
-                &input.output_s3_bucket_name,
-                &output_key,
-            ),
+            // The object this task writes, as an IDENTITY rather than as an address: the
+            // bucket this request named and the key the delivery below writes. Where it is
+            // ANNOUNCED (`SynthesisTask$OutputUri`, the "Pathway for the output speech
+            // file") is composed per response from the endpoint that response's own caller
+            // reached this emulator at ([`crate::state::announced_output_base`]), so the
+            // pathway every report hands out leads back to the object through the address
+            // its reader is talking to.
+            output_bucket: input.output_s3_bucket_name.clone(),
+            output_key: output_key.clone(),
             task_id,
             engine: engine.to_string(),
             output_format: output_format.to_string(),
@@ -536,16 +535,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
             // ... and what that completion owes outside this service: the output object,
             // and the notification this request's `SnsTopicArn` asks for. The task reaches
-            // its terminal status WITH that delivery, never before it.
+            // its terminal status WITH that delivery, never before it. WHERE the object goes
+            // is the task's own bucket and key above, held once.
             output_delivery: Some(crate::state::TaskOutputDelivery {
                 region: region.clone(),
-                bucket: input.output_s3_bucket_name.clone(),
-                key: output_key,
                 text: input.text.clone(),
                 state: crate::state::DeliveryState::Owed,
             }),
         };
-        let reported = crate::state::synthesis_task(&stored);
+        let announced_base = crate::state::announced_output_base(ctx);
+        let reported = crate::state::synthesis_task(&stored, &announced_base);
         let started = stored.task_id.clone();
         state
             .lock()
@@ -562,6 +561,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.callback().clone(),
             started,
             completion_due_at,
+            announced_base,
         );
 
         Ok(StartSpeechSynthesisTaskOutput {

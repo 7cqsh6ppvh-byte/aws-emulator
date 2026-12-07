@@ -50,6 +50,15 @@ use service_com_amazonaws_polly_parrot_v1::state::TASK_COMPLETION_DELAY;
 #[path = "speech_synthesis_task_creation/task_output_keys_and_billing.rs"]
 mod task_output_keys_and_billing;
 
+/// The suite for WHO is announced WHICH address for a task's output object: the pathway
+/// every report of one task hands its own caller.
+///
+/// Declared here for the same reason as the suite above: this crate's one test target is
+/// rooted at the hand-declared `tests/all.rs`, which the merge gate refuses any fix to
+/// edit, so a new suite is declared by the suite whose subject it extends.
+#[path = "speech_synthesis_task_creation/announced_output_location_per_reader.rs"]
+mod announced_output_location_per_reader;
+
 /// The status a task is created in, out of the model's `TaskStatus` values
 /// (`scheduled | inProgress | completed | failed`).
 const CREATED_STATUS: &str = "scheduled";

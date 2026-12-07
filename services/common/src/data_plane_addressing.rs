@@ -891,6 +891,45 @@ pub fn announced_emulator_authority(
         .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
 }
 
+/// The scheme every address of THIS PROCESS is dialled over: each of its listeners presents a
+/// certificate for it, which is why the base
+/// [`::smithy_server_runtime::OperationContext::endpoint`] reports is always written with it.
+pub const ANNOUNCED_SCHEME: &str = "https";
+
+/// The BASE URL — `scheme://host[:port]`, no path — this emulator announces an address of its
+/// own at, for the request `parts` on a process served at `served_base`: the authority
+/// [`announced_emulator_authority`] reads, over the scheme that authority is dialled over, so
+/// no service writes the composition out a second time.
+///
+/// The scheme is [`ANNOUNCED_SCHEME`] for every address of this process itself. For the ONE
+/// address that is not — the one a forwarding FRONT END states the client dialled IT at
+/// ([`forwarded_authority`]) — it is the scheme that front end states
+/// ([`forwarded_scheme`]): the client reaches this process through it, so the scheme it
+/// presents is the scheme that address is dialled over, and this process's own has nothing to
+/// say about it. A front end that states no scheme, or one no address of this emulator is
+/// dialled over, leaves [`ANNOUNCED_SCHEME`] standing.
+///
+/// Append the resource's own path to it. [`announced_emulator_authority`] is the same reading
+/// for a member that carries the authority alone, without a scheme.
+///
+/// Services still carrying their own copy of this composition, to be MIGRATED onto it (they
+/// predate it):
+/// `services/service-com-amazonaws-marketplacediscovery-awsmarketplacediscovery/src/state/announced_address.rs`,
+/// `services/service-com-amazonaws-geomaps-mapsservice/src/state/assets.rs` and
+/// `services/service-com-amazonaws-wafv2-awswaf-20190729/src/state/captcha_integration.rs`.
+/// Nothing new inlines it again — call this module.
+#[must_use]
+pub fn announced_emulator_base(parts: &::http::request::Parts, served_base: &str) -> String {
+    let authority = announced_emulator_authority(parts, served_base);
+    let stated_by_the_front_end =
+        forwarded_authority(&parts.headers).is_some_and(|forwarded| forwarded == authority);
+    let scheme = match stated_by_the_front_end {
+        true => forwarded_scheme(&parts.headers).unwrap_or(ANNOUNCED_SCHEME),
+        false => ANNOUNCED_SCHEME,
+    };
+    format!("{scheme}://{authority}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1859,6 +1898,105 @@ mod tests {
                 answered.as_deref(),
                 *reached,
                 "case {case:?}: expected the endpoint reached {reached:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// RULE: the base this emulator announces an address of its own at names the authority the
+    /// answering request arrived on (else the one this process is served at), over the scheme
+    /// that authority is dialled over — the scheme a forwarding front end states for the one
+    /// address that is not this process's own, and [`ANNOUNCED_SCHEME`] for every other.
+    #[test]
+    fn an_announced_base_carries_the_scheme_its_authority_is_dialled_over() {
+        /// The base the rows' process is served at.
+        const SERVED: &str = "https://127.0.0.1:46365";
+        /// What a front end re-addressing a request to that socket writes as the `Host`.
+        const UPSTREAM: &str = "127.0.0.1:46365";
+
+        // The rows differ along what the composition generalises over: what the request states
+        // about where it arrived (nothing, the served socket, another port, one of AWS's own
+        // hosts), what a front end states ahead of it, and which scheme that front end states
+        // (none, each of the two an address of this emulator is dialled over in either case, and
+        // one no address of it is dialled over).
+        /// One row of the announced-base table: what the row is about, the headers the request
+        /// carries, and the base the composition must answer.
+        type BaseRow = (&'static str, &'static [(&'static str, &'static str)], &'static str);
+
+        let rows: &[BaseRow] = &[
+            ("no address of this emulator stated", &[], SERVED),
+            (
+                "a caller that addressed one of AWS's own hosts",
+                &[("host", "s3.us-east-1.amazonaws.com")],
+                SERVED,
+            ),
+            (
+                "the emulator's own endpoint, as the client dialled it",
+                &[("host", "127.0.0.1:37623")],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "a front end that states no scheme",
+                &[("host", UPSTREAM), ("x-forwarded-host", "127.0.0.1:37623")],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "a front end the client dialled over plain HTTP",
+                &[
+                    ("host", UPSTREAM),
+                    ("x-forwarded-host", "127.0.0.1:37623"),
+                    ("x-forwarded-proto", "http"),
+                ],
+                "http://127.0.0.1:37623",
+            ),
+            (
+                "a front end the client dialled over TLS, stated in any case",
+                &[
+                    ("host", UPSTREAM),
+                    ("x-forwarded-host", "localhost"),
+                    ("x-forwarded-port", "37623"),
+                    ("x-forwarded-proto", "HTTPS"),
+                ],
+                "https://localhost:37623",
+            ),
+            (
+                "a scheme no address of this emulator is dialled over",
+                &[
+                    ("host", UPSTREAM),
+                    ("x-forwarded-host", "127.0.0.1:37623"),
+                    ("x-forwarded-proto", "gopher"),
+                ],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "a scheme stated for an address this process answers on itself",
+                &[("host", UPSTREAM), ("x-forwarded-proto", "http")],
+                SERVED,
+            ),
+            (
+                "a process served on no port at all",
+                &[("host", "s3.us-east-1.amazonaws.com")],
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+            ),
+        ];
+        for (case, headers, expected) in rows {
+            let served = match *expected == ::smithy_server_runtime::UNSERVED_URL_BASE {
+                true => ::smithy_server_runtime::UNSERVED_URL_BASE,
+                false => SERVED,
+            };
+            let mut builder = ::http::Request::builder().uri("/v1/resource");
+            for (name, value) in *headers {
+                builder = builder.header(*name, *value);
+            }
+            let (parts, ()) = builder
+                .body(())
+                .expect("the row is a well-formed request")
+                .into_parts();
+            let announced = announced_emulator_base(&parts, served);
+            assert_eq!(
+                announced.as_str(),
+                *expected,
+                "case {case:?} (served at {served:?}, carrying {headers:?}): expected \
+                 {expected:?}, got {announced:?}"
             );
         }
     }

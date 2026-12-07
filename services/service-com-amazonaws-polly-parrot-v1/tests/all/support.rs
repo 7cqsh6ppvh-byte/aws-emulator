@@ -73,7 +73,8 @@ pub(crate) fn stored_task(task_id: &str, created: SystemTime) -> StoredSynthesis
         task_id: task_id.to_string(),
         engine: "standard".to_string(),
         output_format: "mp3".to_string(),
-        output_uri: format!("s3://polly-output/{task_id}.mp3"),
+        output_bucket: "polly-output".to_string(),
+        output_key: format!("{task_id}.mp3"),
         creation_time: created,
         request_characters: 11,
         sns_topic_arn: None,
@@ -91,6 +92,23 @@ pub(crate) fn stored_task(task_id: &str, created: SystemTime) -> StoredSynthesis
         // suite that drives the delivery itself.
         output_delivery: None,
     }
+}
+
+/// The output location a task seeded by [`stored_task`] is ANNOUNCED at, for a call a suite
+/// makes through [`Polly`].
+///
+/// `SynthesisTask$OutputUri` is not stored: the store holds the object's identity — the
+/// bucket and the key — and every response roots it at the address its own caller reached
+/// this emulator at. A call made through the harness addresses one of this service's
+/// published hosts and states no address of this emulator, so what it is announced is the
+/// base this process is served at: the unserved one, for a router no socket serves.
+pub(crate) fn announced_output_uri(task: &StoredSynthesisTask) -> String {
+    format!(
+        "{}/{}/{}",
+        ::smithy_server_runtime::UNSERVED_URL_BASE,
+        task.output_bucket,
+        task.output_key
+    )
 }
 
 /// Put a task in the store the way a start call would.

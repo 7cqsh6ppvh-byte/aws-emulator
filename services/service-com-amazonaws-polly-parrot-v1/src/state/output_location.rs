@@ -7,81 +7,75 @@
 //!
 //! `SynthesisTask$OutputUri` is the "Pathway for the output speech file" — an address the
 //! CALLER follows to read the object a completed task left in the bucket the start call
-//! named. So it has to lead back to the object storage of THIS emulator, which is reached
-//! at the endpoint the request itself reached: a URI naming a host under AWS's own zones
+//! named. So it has to lead back to the object storage of THIS emulator, reached at the
+//! address the ANSWERING request arrived on: a URI naming a host under AWS's own zones
 //! sends the client out of the emulated environment, where the bucket does not exist, or
 //! — with no egress — nowhere at all.
+//!
+//! The pathway is therefore composed PER RESPONSE, not once when the task is started: what
+//! the store holds is the object's own identity — the bucket and the key — and every
+//! response that reports the task roots that identity at the address ITS OWN caller reached
+//! this emulator at. A location frozen at creation time would hand the client that reads the
+//! task an address only the client that started it could reach.
 //!
 //! Beneath that address the object is addressed PATH-STYLE, `/<bucket>/<key>`, which is
 //! the form the one endpoint this emulator answers on serves: a bucket's name is a label
 //! of a published AWS hostname rather than of this emulator's own host.
 //!
 //! The reading of WHICH address that is comes from
-//! `service_common::data_plane_addressing`, in the order every service announcing an
-//! address at the front door takes it, so this service cannot drift from the others:
+//! `service_common::data_plane_addressing::announced_emulator_base`, the one composition every
+//! service announcing an address at the front door takes it from, so this service cannot drift
+//! from the others. It reads, in order:
 //!
-//! * the EMULATOR'S OWN endpoint the request addressed
-//!   ([`reached_emulator_endpoint_of_parts`]) — a client configured with one local
+//! * the EMULATOR'S OWN endpoint the request addressed — a client configured with one local
 //!   endpoint URL resolves nothing else, so it is handed back the very address it is
 //!   already talking to, port included, and a request a front end re-addressed to this
 //!   process carries the address the client dialled in what that front end states about it,
 //!   which is the only statement of it that survives the hop;
 //! * else, for a caller that resolves AWS's own hostnames, the address this process is
-//!   SERVED at ([`served_endpoint_authority`]), the one address a client on this machine
-//!   can reach it at — which is the address announced to the caller whose request names a
-//!   host of AWS's own, in-process callers of this service included;
+//!   SERVED at — the one address a client on this machine can reach it at, which is what
+//!   the caller whose request names a host of AWS's own is announced, in-process callers of
+//!   this service included;
 //! * else the base [`::smithy_server_runtime::OperationContext::endpoint`] reports for an
-//!   emulator served on no port at all — a host nothing resolves, which is the truth
-//!   about such an emulator rather than a name of AWS's.
+//!   emulator served on no port at all — a host nothing resolves, which is the truth about
+//!   such an emulator rather than a name of AWS's.
+//!
+//! The SCHEME is the one this process's listeners present, except for the one address that is
+//! not this process's own: where the announcement carries the address a forwarding front end
+//! states the client dialled IT at, the scheme that front end states is the scheme that
+//! address is dialled over. That reading is the shared one's too.
 //!
 //! Nothing here resolves a name or opens a connection: it reads request parts and returns
 //! a string.
 
-use ::service_common::data_plane_addressing::{
-    reached_emulator_endpoint_of_parts, served_endpoint_authority, url_authority,
-};
+use ::service_common::data_plane_addressing::announced_emulator_base;
 use ::smithy_server_runtime::OperationContext;
 
-/// The address the output object `key` of `bucket` is announced at, for the request `ctx`
-/// is answering: the object addressed path-style under [`announced_base`].
+/// The base URL — `scheme://host[:port]`, no path — the output location of a task reported
+/// to the caller of `ctx` is rooted at, by the reading this module's header states.
 ///
-/// The key is taken as the writer built it, so the location a task reports and the object
-/// its completion writes cannot drift apart.
+/// Every response that serializes a task takes it from here, so no two reports of one task
+/// can announce its object at addresses of different callers.
 #[must_use]
-pub fn announced_output_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str) -> String {
-    announced_object_uri(
-        &announced_base(ctx.parts(), ctx.endpoint().as_str()),
-        bucket,
-        key,
-    )
+pub fn announced_output_base(ctx: &OperationContext<'_>) -> String {
+    announced_base(ctx.parts(), ctx.endpoint().as_str())
 }
 
 /// The object `key` of `bucket` addressed PATH-STYLE under the announced base `base`, which
 /// is the one form the endpoint this emulator answers on serves.
-fn announced_object_uri(base: &str, bucket: &str, key: &str) -> String {
+///
+/// The key is taken as the writer built it, so the location a task reports and the object
+/// its completion writes cannot drift apart.
+#[must_use]
+pub fn announced_object_uri(base: &str, bucket: &str, key: &str) -> String {
     format!("{base}/{bucket}/{key}")
 }
 
-/// The base URL — `scheme://host[:port]`, no path — an announced location is rooted at:
-/// the endpoint serving THIS request, in the order this module's header states.
-///
-/// Taken over the two things it reads — the request's own parts and the base this process
-/// is served at — so the reading is exercised without a served socket.
+/// [`announced_output_base`] over the two things it reads — the request's own parts and the
+/// base this process is served at — so the reading is exercised without a served socket.
 fn announced_base(parts: &::http::request::Parts, served_base: &str) -> String {
     // Without the trailing slash, which would double the separator in front of the path.
-    let base = served_base.trim_end_matches('/');
-    // The base's own authority, read through the shared reading rather than a second split
-    // of a URL here; the scheme is whatever precedes it. `EndpointUrl` admits only an
-    // absolute `https` URL, so the default stands in for nothing the core reports.
-    let served = url_authority(base);
-    let scheme = match base.strip_suffix(served) {
-        Some(scheme) if !scheme.is_empty() => scheme,
-        _ => "https://",
-    };
-    let authority = reached_emulator_endpoint_of_parts(parts)
-        .or_else(|| served_endpoint_authority(base))
-        .unwrap_or_else(|| served.to_string());
-    format!("{scheme}{authority}")
+    announced_emulator_base(parts, served_base.trim_end_matches('/'))
 }
 
 #[cfg(test)]
@@ -122,8 +116,8 @@ mod tests {
     /// RULE: an announced output location is rooted at the EMULATOR'S OWN endpoint the
     /// answering request arrived on, at the address this process is SERVED at for a caller
     /// that resolves AWS's own hostnames, and at the unserved base for an emulator served
-    /// on no port at all — never at a host AWS publishes — with the object addressed
-    /// path-style beneath it.
+    /// on no port at all — never at a host AWS publishes — over the scheme that address is
+    /// dialled over, with the object addressed path-style beneath it.
     #[test]
     fn an_announced_location_is_rooted_at_an_address_this_emulator_is_reached_at() {
         /// The base a served row's process publishes for itself: the data port's own URL.
@@ -134,9 +128,10 @@ mod tests {
         // The rows differ along what the reading generalises over: what the request states
         // about where it arrived (nothing, a loopback literal, a loopback name on another
         // port, a bracketed IPv6 literal, one of AWS's own endpoint hosts, and what a front
-        // end states ahead of all of those) crossed with the base this process is served at
-        // (a loopback literal with its port, a loopback name, a base written with a trailing
-        // separator, and the base of a process served on no port at all).
+        // end states ahead of all of those, over each scheme it can state) crossed with the
+        // base this process is served at (a loopback literal with its port, a loopback name,
+        // a base written with a trailing separator, and the base of a process served on no
+        // port at all).
         let rows: &[Row] = &[
             (
                 "a caller that resolves this service's own published host",
@@ -196,6 +191,43 @@ mod tests {
                     ("x-forwarded-port", "37623"),
                 ],
                 "https://localhost:37623",
+            ),
+            (
+                "a front end the client dialled over plain HTTP",
+                SERVED,
+                Some(UPSTREAM),
+                &[
+                    ("x-forwarded-host", "127.0.0.1:37623"),
+                    ("x-forwarded-proto", "http"),
+                ],
+                "http://127.0.0.1:37623",
+            ),
+            (
+                "a front end the client dialled over TLS",
+                SERVED,
+                Some(UPSTREAM),
+                &[
+                    ("x-forwarded-host", "127.0.0.1:37623"),
+                    ("x-forwarded-proto", "HTTPS"),
+                ],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "a scheme no address of this emulator is dialled over",
+                SERVED,
+                Some(UPSTREAM),
+                &[
+                    ("x-forwarded-host", "127.0.0.1:37623"),
+                    ("x-forwarded-proto", "gopher"),
+                ],
+                "https://127.0.0.1:37623",
+            ),
+            (
+                "a scheme stated for an address this process answers on itself",
+                SERVED,
+                Some(UPSTREAM),
+                &[("x-forwarded-proto", "http")],
+                SERVED,
             ),
             (
                 "a front end pointed at one of AWS's own hosts",
