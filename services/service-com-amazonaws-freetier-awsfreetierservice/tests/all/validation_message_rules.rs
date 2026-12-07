@@ -44,17 +44,21 @@ use smithy_server_runtime::{
 use service_com_amazonaws_freetier_awsfreetierservice::ops::get_account_activity::{
     GetAccountActivity, GetAccountActivityErrorModeled,
 };
+use service_com_amazonaws_freetier_awsfreetierservice::ops::get_free_tier_usage::{
+    GetFreeTierUsage, GetFreeTierUsageErrorModeled,
+};
 use service_com_amazonaws_freetier_awsfreetierservice::ops::types::{
-    GetAccountActivityInput, ACCOUNT_PLAN_TYPE_VALUES, ACTIVITY_STATUS_VALUES, DIMENSION_VALUES,
-    LANGUAGE_CODE_VALUES, MATCH_OPTION_VALUES,
+    DimensionValues, Expression, GetAccountActivityInput, GetFreeTierUsageInput,
+    ACCOUNT_PLAN_TYPE_VALUES, ACTIVITY_STATUS_VALUES, DIMENSION_VALUES, LANGUAGE_CODE_VALUES,
+    MATCH_OPTION_VALUES,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::scaffolded::Scaffolded;
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
     enum_element_refusal, enum_value_refusal, stated_validation,
     ComAmazonawsFreetierAwsfreetierserviceState, ACCOUNT_PLAN_TYPE_VALUE_SET,
-    ACTIVITIES_INVALID_NEXT_TOKEN, INVALID_NEXT_TOKEN, LANGUAGE_CODE_VALUE_SET,
-    PAYMENT_INSTRUMENT_VET_FAILURE, PLAN_STATUS_ACTIVE, PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE,
-    PLAN_TYPE_PAID,
+    ACTIVITIES_INVALID_NEXT_TOKEN, ACTIVITY_STATUS_VALUE_SET, INVALID_NEXT_TOKEN,
+    LANGUAGE_CODE_VALUE_SET, PAYMENT_INSTRUMENT_VET_FAILURE, PLAN_STATUS_ACTIVE,
+    PLAN_STATUS_EXPIRED, PLAN_TYPE_FREE, PLAN_TYPE_PAID,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
 
@@ -2550,5 +2554,295 @@ async fn one_clause_form_states_a_service_enforced_bound_and_a_modelled_one() {
         served_after, served_before,
         "case after the refusals: a refused request must leave the listing unchanged, got \
          {served_after} against {served_before}"
+    );
+}
+
+/// One `Dimensions` comparison as the TYPED input a handler is handed, which is the only
+/// way the handler's own re-check is reached: the boundary refuses such a request in FRONT
+/// of `handle`.
+fn typed_comparison(key: &str, values: &[&str], match_options: &[&str]) -> DimensionValues {
+    DimensionValues {
+        key: key.to_string(),
+        values: values.iter().map(|value| (*value).to_string()).collect(),
+        match_options: match_options
+            .iter()
+            .map(|option| (*option).to_string())
+            .collect(),
+    }
+}
+
+/// A `GetFreeTierUsage` input carrying `filter`, as a typed request of the page size the
+/// wire rows above ask for.
+fn typed_usage_request(filter: Expression) -> GetFreeTierUsageInput {
+    GetFreeTierUsageInput {
+        filter: Some(filter),
+        max_results: 10,
+        next_token: None,
+    }
+}
+
+/// One comparison as the whole filter.
+fn at_the_root(comparison: DimensionValues) -> Expression {
+    Expression {
+        dimensions: Some(comparison),
+        ..Expression::default()
+    }
+}
+
+/// The same comparison one level down, under `And`: the same member NAMES, reached at
+/// another dotted path.
+fn under_and(comparison: DimensionValues) -> Expression {
+    Expression {
+        and: Some(vec![at_the_root(comparison)]),
+        ..Expression::default()
+    }
+}
+
+/// `Dimension`'s value set in the order the MODEL declares its members in
+/// (`smithy_query(query="shape",shape="Dimension")`), which is the order the schemas carry
+/// and so the order a clause lists it in: this service publishes no other order for it. It
+/// is pinned below to hold exactly the values the generated constant holds, so this can
+/// only reorder that set.
+const MODELLED_DIMENSIONS: [&str; 7] = [
+    "SERVICE",
+    "OPERATION",
+    "USAGE_TYPE",
+    "REGION",
+    "FREE_TIER_TYPE",
+    "DESCRIPTION",
+    "USAGE_PERCENTAGE",
+];
+
+/// The same for `MatchOption` (`smithy_query(query="shape",shape="MatchOption")`).
+const MODELLED_MATCH_OPTIONS: [&str; 5] = [
+    "EQUALS",
+    "STARTS_WITH",
+    "ENDS_WITH",
+    "CONTAINS",
+    "GREATER_THAN_OR_EQUAL",
+];
+
+/// One enumerated type's value set as a clause lists it, after pinning that order to hold
+/// exactly the values the generated constant holds.
+fn listed_set(enumerated: &str, listed: &[&str], declared: &[&str]) -> String {
+    let mut sorted_listed = listed.to_vec();
+    sorted_listed.sort_unstable();
+    let mut sorted_declared = declared.to_vec();
+    sorted_declared.sort_unstable();
+    assert_eq!(
+        sorted_listed, sorted_declared,
+        "case {enumerated}: the order a clause lists must hold exactly the values the model \
+         declares, got {listed:?} against {declared:?}"
+    );
+    listed.join(", ")
+}
+
+/// RULE: every declared fact a clause states about a member — the shape KIND that decides
+/// whether the clause quotes a value at all (rule 5), the element requirements it nests
+/// (rule 4) and the enumerated value set it lists (rule 8) — is read off the member schemas
+/// ONE resolution of the name the member's dotted path ends in yields, so the three
+/// readings cannot answer one member name differently from each other.
+///
+/// Driven end to end through an operation per reading rather than off that resolution: the
+/// kind reading and the element reading are observable in the boundary's refusal
+/// (`GetFreeTierUsage`'s `values` and `matchOptions`, and `ListAccountActivities`'s
+/// `filterActivityStatuses`, declared by another shape), while the value-set reading is
+/// reached only by the handler's own re-check, which runs behind the boundary and so is
+/// driven with a typed input.
+///
+/// The rows differ along the fact read, the member, the shape declaring it, the operation
+/// carrying it and the dotted path it was reached at — a comparison nested under a logical
+/// operator carries the same member names at a longer path — and each leg carries its
+/// positive control, so a passing row cannot mean "every request is refused".
+#[tokio::test]
+async fn one_resolution_of_a_member_name_answers_every_fact_a_clause_states() {
+    let (router, engine) = harness();
+
+    let overlong = "x".repeat(MAX_VALUE_LENGTH + 1);
+    // The value sets as a clause lists them: the order this SERVICE states each enum in
+    // (`state::stated_enum_value_set`), which is the model's declaration order for the two
+    // enums it publishes no order for.
+    let match_options = listed_set("MatchOption", &MODELLED_MATCH_OPTIONS, MATCH_OPTION_VALUES);
+    let dimensions = listed_set("Dimension", &MODELLED_DIMENSIONS, DIMENSION_VALUES);
+    let statuses = listed_set(
+        "ActivityStatus",
+        &ACTIVITY_STATUS_VALUE_SET,
+        ACTIVITY_STATUS_VALUES,
+    );
+    for probe in ["GOLD", "SERVICE_NAME", "Expiring"] {
+        assert!(
+            !MATCH_OPTION_VALUES.contains(&probe)
+                && !DIMENSION_VALUES.contains(&probe)
+                && !ACTIVITY_STATUS_VALUES.contains(&probe),
+            "case {probe:?}: the probe must be a value no enum of this service declares"
+        );
+    }
+
+    // (case, the operation, the request body, the whole message its refusal states)
+    let wire: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "the shape kind of `values`, from the list's own @length",
+            "GetFreeTierUsage",
+            usage_request(comparison("SERVICE", &[], &["EQUALS"])),
+            "1 validation error detected: Value at 'filter.dimensions.values' failed to \
+             satisfy constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "the shape kind of the same member, reached under And",
+            "GetFreeTierUsage",
+            usage_request(json!({"And": [comparison("SERVICE", &[], &["EQUALS"])]})),
+            "1 validation error detected: Value at 'filter.and.1.member.dimensions.values' \
+             failed to satisfy constraint: Member must have length greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "the element requirements of `values`",
+            "GetFreeTierUsage",
+            usage_request(comparison("SERVICE", &[&overlong], &["EQUALS"])),
+            format!(
+                "1 validation error detected: Value '[{overlong}]' at \
+                 'filter.dimensions.values' failed to satisfy constraint: \
+                 {VALUES_ELEMENT_CONSTRAINTS}"
+            ),
+        ),
+        (
+            "the element value set of `matchOptions`",
+            "GetFreeTierUsage",
+            usage_request(comparison("SERVICE", &["AWSLambda"], &["GOLD"])),
+            format!(
+                "1 validation error detected: Value '[GOLD]' at 'filter.dimensions.matchOptions' \
+                 failed to satisfy constraint: Member must satisfy constraint: [Member must \
+                 satisfy enum value set: [{match_options}]]"
+            ),
+        ),
+        (
+            "the element value set of `filterActivityStatuses`, declared by another shape",
+            "ListAccountActivities",
+            json!({"filterActivityStatuses": ["Expiring"]}),
+            format!(
+                "1 validation error detected: Value '[Expiring]' at 'filterActivityStatuses' \
+                 failed to satisfy constraint: Member must satisfy constraint: [Member must \
+                 satisfy enum value set: [{statuses}]]"
+            ),
+        ),
+    ];
+
+    for (case, operation, body, expected) in &wire {
+        let stated = refusal_message(&router, case, operation, body).await;
+        assert_eq!(
+            &stated, expected,
+            "case {case}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // (case, the typed input the handler is handed, the whole message it refuses with)
+    let typed: Vec<(&str, GetFreeTierUsageInput, String)> = vec![
+        (
+            "the value set of `key`, from the handler's own re-check",
+            typed_usage_request(at_the_root(typed_comparison(
+                "SERVICE_NAME",
+                &["AWSLambda"],
+                &["EQUALS"],
+            ))),
+            format!(
+                "1 validation error detected: Value 'SERVICE_NAME' at 'filter.dimensions.key' \
+                 failed to satisfy constraint: Member must satisfy enum value set: \
+                 [{dimensions}]"
+            ),
+        ),
+        (
+            "the value set of the same member, reached under And",
+            typed_usage_request(under_and(typed_comparison(
+                "SERVICE_NAME",
+                &["AWSLambda"],
+                &["EQUALS"],
+            ))),
+            format!(
+                "1 validation error detected: Value 'SERVICE_NAME' at \
+                 'filter.and.1.member.dimensions.key' failed to satisfy constraint: Member must \
+                 satisfy enum value set: [{dimensions}]"
+            ),
+        ),
+        (
+            "the value set of `matchOptions`' elements, from the same re-check",
+            typed_usage_request(at_the_root(typed_comparison(
+                "SERVICE",
+                &["AWSLambda"],
+                &["GOLD"],
+            ))),
+            format!(
+                "1 validation error detected: Value '[GOLD]' at 'filter.dimensions.matchOptions' \
+                 failed to satisfy constraint: Member must satisfy constraint: [Member must \
+                 satisfy enum value set: [{match_options}]]"
+            ),
+        ),
+    ];
+
+    // The handler is called directly, so the request metadata only stands in for the signed
+    // `POST /` an SDK sends: this operation reads nothing from it.
+    let service = EmulatedService::new(Arc::clone(&engine));
+    let parts = request_parts();
+    let ctx = OperationContext::new(
+        &parts,
+        service.definition().identity(),
+        EmbeddedEmulator::from_router(router.clone()),
+    );
+    let usage = GetFreeTierUsage::new(Arc::clone(&engine));
+
+    for (case, input, expected) in typed {
+        let answered = usage.handle(input, &ctx).await;
+        let stated = match answered {
+            Err(Scaffolded::Modeled(GetFreeTierUsageErrorModeled::ValidationException(
+                refused,
+            ))) => refused.message,
+            other => panic!(
+                "case {case}: expected the handler's own modelled ValidationException, got \
+                 {other:?}"
+            ),
+        };
+        assert_eq!(
+            stated, expected,
+            "case {case}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // The controls, on both legs: a comparison every one of these members satisfies is
+    // served — over the wire, and by the handler's own re-check behind it — so no row above
+    // passes merely because the request was refused.
+    let served = ok(
+        &router,
+        "GetFreeTierUsage",
+        &usage_request(comparison("SERVICE", &["AWSLambda"], &["EQUALS"])),
+    )
+    .await;
+    assert!(
+        served["freeTierUsages"].is_array(),
+        "case the well-formed comparison over the wire: expected a served page, got {served}"
+    );
+    let served = ok(
+        &router,
+        "ListAccountActivities",
+        &json!({"filterActivityStatuses": [ACTIVITY_STATUS_VALUE_SET[0]]}),
+    )
+    .await;
+    assert!(
+        served["activities"].is_array(),
+        "case the declared status over the wire: expected a served page, got {served}"
+    );
+    let answered = usage
+        .handle(
+            typed_usage_request(at_the_root(typed_comparison(
+                "SERVICE",
+                &["AWSLambda"],
+                &["EQUALS"],
+            ))),
+            &ctx,
+        )
+        .await;
+    assert!(
+        answered.is_ok(),
+        "case the well-formed comparison as a typed input: expected the handler to serve it, \
+         got {answered:?}"
     );
 }

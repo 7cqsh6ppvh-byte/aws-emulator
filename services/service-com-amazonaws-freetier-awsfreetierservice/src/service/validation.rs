@@ -431,31 +431,20 @@ fn states_a_count(violation: &Violation) -> bool {
 ///
 /// The shape KIND of a member, which is what tells a clause about a collection's own
 /// `@length` (rule 5, no value to quote) from one about a scalar's (rule 2, the value as
-/// submitted). Read where the boundary walk reads a member's facts, exactly as
-/// [`element_constraints`] and [`declared_enum_values`] read theirs, and resolved the same
-/// way: by the member NAME the path ends in, across every shape a request of this service
-/// carries ([`request_shapes`]), because a [`Violation`] carries a dotted path and no
-/// schema.
+/// submitted). Read where the boundary walk reads a member's facts, off the member schemas
+/// the shared resolver names for the path ([`members_named_by`]), exactly as
+/// [`element_constraints`] and [`declared_enum_values`] read theirs.
 ///
 /// A name no request shape declares, and one two shapes declare with DIFFERENT kinds, is
 /// `false` rather than guessed at: the clause then states what the walk recorded, which is
 /// the framework's own rendering of that violation.
 fn declares_a_collection(member_path: &str) -> bool {
-    let name = member_path.rsplit('.').next().unwrap_or(member_path);
     let mut declared = false;
-    for shape in request_shapes() {
-        for member in shape.members() {
-            if !member
-                .member_name()
-                .is_some_and(|spelled| path::member(spelled) == name)
-            {
-                continue;
-            }
-            if !matches!(member.shape_type(), ShapeType::List | ShapeType::Map) {
-                return false;
-            }
-            declared = true;
+    for member in members_named_by(member_path) {
+        if !matches!(member.shape_type(), ShapeType::List | ShapeType::Map) {
+            return false;
         }
+        declared = true;
     }
     declared
 }
@@ -635,38 +624,24 @@ fn one_clause(violation: &Violation, lists: &HashMap<String, String>) -> String 
 /// requirement sentences a nested clause lists, or `None` when this service's schemas
 /// describe no one set for it.
 ///
-/// Read off the model-derived schemas: codegen attaches a collection member's element
-/// constraints to that member as an `ElementConstraintsTrait`, which is where the
-/// boundary walk reads them too, so this cannot state a bound the walk does not enforce.
-/// The order is the one AWS reports: the length maximum, the length minimum, the numeric
-/// bounds, the pattern, then the value set.
+/// Read off the model-derived schemas, where a collection member carries its elements'
+/// constraints ([`element_traits`]), so this cannot state a bound the walk does not
+/// enforce. The order is the one AWS reports: the length maximum, the length minimum, the
+/// numeric bounds, the pattern, then the value set.
 ///
-/// Resolved by the member NAME the path ends in, across every shape a request of this
-/// service carries ([`request_shapes`]), because this is reached from the violations and
-/// not from the shape they were found in — a [`Violation`] carries a dotted path and no
-/// schema, and a member schema carries its own name and nothing of the shape it targets,
-/// so the path cannot be walked back through the model at runtime. A name two shapes
-/// declare with DIFFERENT element constraints is therefore refused here rather than
+/// Resolved through the shared resolver ([`members_named_by`]) — by the member NAME the
+/// path ends in, across every shape a request of this service carries — because this is
+/// reached from the violations and not from the shape they were found in. A name two
+/// shapes declare with DIFFERENT element constraints is therefore refused here rather than
 /// guessed at: the clause then states the constraint that was broken, which is never
 /// wrong, instead of a set another shape declares.
 fn element_constraints(list_path: &str) -> Option<Vec<String>> {
-    let name = list_path.rsplit('.').next()?;
     let mut resolved: Option<Vec<String>> = None;
-    for shape in request_shapes() {
-        let Some(traits) = shape
-            .members()
-            .iter()
-            .find(|member| {
-                matches!(member.shape_type(), ShapeType::List)
-                    && member
-                        .member_name()
-                        .is_some_and(|declared| path::member(declared) == name)
-            })
-            .and_then(|member| member.traits())
-            .and_then(|traits| traits.get(&ElementConstraintsTrait::TRAIT_ID))
-            .and_then(|wrapper| wrapper.as_any().downcast_ref::<ElementConstraintsTrait>())
-            .map(ElementConstraintsTrait::inner)
-        else {
+    for member in members_named_by(list_path) {
+        if !matches!(member.shape_type(), ShapeType::List) {
+            continue;
+        }
+        let Some(traits) = element_traits(member) else {
             continue;
         };
         let declared = declared_constraints(traits);
@@ -686,44 +661,33 @@ fn element_constraints(list_path: &str) -> Option<Vec<String>> {
 /// declares, as the model-derived schemas hold it, or `None` when this service's request
 /// shapes describe no one set for that member name.
 ///
-/// The counterpart of [`element_constraints`] for a value set, resolved the same way and
-/// for the same reason: it is read where the boundary walk reads it — a scalar member's
-/// own `@enum`, or, for a collection member, the one its ELEMENTS carry — so the set a
-/// handler's own re-check names (rule 8) cannot come from a second reading of the model.
-/// A member name two request shapes declare with DIFFERENT value sets is refused here
-/// rather than guessed at, exactly as [`element_constraints`] refuses one.
+/// The counterpart of [`element_constraints`] for a value set, resolved through the same
+/// shared resolver ([`members_named_by`]) and for the same reason: it is read where the
+/// boundary walk reads it — a scalar member's own `@enum`, or, for a collection member,
+/// the one its ELEMENTS carry ([`element_traits`]) — so the set a handler's own re-check
+/// names (rule 8) cannot come from a second reading of the model. A member name two
+/// request shapes declare with DIFFERENT value sets is refused here rather than guessed
+/// at, exactly as [`element_constraints`] refuses one.
 pub(crate) fn declared_enum_values(member_path: &str) -> Option<&'static [&'static str]> {
-    let name = member_path.rsplit('.').next()?;
     let mut resolved: Option<&'static [&'static str]> = None;
-    for shape in request_shapes() {
-        for member in shape.members() {
-            if !member
-                .member_name()
-                .is_some_and(|declared| path::member(declared) == name)
-            {
-                continue;
-            }
-            let Some(traits) = member.traits() else {
-                continue;
-            };
-            // A collection member carries its elements' constraints in a wrapper, which
-            // is where an element's value set lives for the walk as well.
-            let traits = traits
-                .get(&ElementConstraintsTrait::TRAIT_ID)
-                .and_then(|wrapper| wrapper.as_any().downcast_ref::<ElementConstraintsTrait>())
-                .map_or(traits, ElementConstraintsTrait::inner);
-            let Some(values) = traits
-                .get(&EnumTrait::TRAIT_ID)
-                .and_then(|found| found.as_any().downcast_ref::<EnumTrait>())
-                .map(|declared| declared.values)
-            else {
-                continue;
-            };
-            match resolved {
-                Some(first) if first != values => return None,
-                Some(_) => {}
-                None => resolved = Some(values),
-            }
+    for member in members_named_by(member_path) {
+        let Some(own) = member.traits() else {
+            continue;
+        };
+        // A collection member carries its elements' constraints in a wrapper, which is
+        // where an element's value set lives for the walk as well.
+        let traits = element_traits(member).unwrap_or(own);
+        let Some(values) = traits
+            .get(&EnumTrait::TRAIT_ID)
+            .and_then(|found| found.as_any().downcast_ref::<EnumTrait>())
+            .map(|declared| declared.values)
+        else {
+            continue;
+        };
+        match resolved {
+            Some(first) if first != values => return None,
+            Some(_) => {}
+            None => resolved = Some(values),
         }
     }
     resolved
@@ -776,6 +740,49 @@ fn bound(value: f64) -> String {
     } else {
         format!("{value}")
     }
+}
+
+/// Every member schema the LAST segment of a dotted member path names, across every shape
+/// a request of this service carries ([`request_shapes`]).
+///
+/// THE ONE walk behind every reader of a member's declared facts here — the shape KIND of
+/// rule 5 ([`declares_a_collection`]), the element requirements of rule 4
+/// ([`element_constraints`]) and the value set of rule 8 ([`declared_enum_values`]) — so
+/// they cannot resolve one member name differently from each other. Each reader layers its
+/// own fact extraction, and its own answer to what a name several shapes declare means for
+/// the fact it reads, on top of these schemas.
+///
+/// Resolved by NAME, because this is reached from the violations and not from the shape
+/// they were found in: a [`Violation`] carries a dotted path and no schema, and a member
+/// schema carries its own name and nothing of the shape it targets, so the path cannot be
+/// walked back through the model at runtime. Every shape a request can carry is scanned,
+/// so a name declared in two of them yields both member schemas and no reader has to
+/// guess which one a path meant.
+fn members_named_by(member_path: &str) -> impl Iterator<Item = &'static Schema> {
+    let name = member_path.rsplit('.').next().unwrap_or(member_path).to_string();
+    request_shapes()
+        .into_iter()
+        .flat_map(|shape| shape.members().iter().copied())
+        .filter(move |member| {
+            member
+                .member_name()
+                .is_some_and(|spelled| path::member(spelled) == name)
+        })
+}
+
+/// The traits a COLLECTION member carries for its ELEMENTS, and `None` for a member
+/// carrying none.
+///
+/// Codegen attaches a collection member's element constraints to that member as an
+/// [`ElementConstraintsTrait`] wrapper, which is where the boundary walk reads them too,
+/// so a fact read through this cannot be one the walk does not enforce.
+fn element_traits(member: &'static Schema) -> Option<&'static TraitMap> {
+    member
+        .traits()?
+        .get(&ElementConstraintsTrait::TRAIT_ID)?
+        .as_any()
+        .downcast_ref::<ElementConstraintsTrait>()
+        .map(ElementConstraintsTrait::inner)
 }
 
 /// Every shape a REQUEST of this service carries, as the schemas codegen derives from
