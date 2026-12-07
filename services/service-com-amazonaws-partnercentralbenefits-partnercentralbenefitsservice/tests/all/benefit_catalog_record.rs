@@ -45,6 +45,15 @@
 //!    text, a declared string field written as a number, a document whose own JSON type is
 //!    not the one the schema declares).
 
+// The ALLOCATION side of rule 1 — nothing is allocated against a benefit the catalog no
+// longer offers — is its own suite in the submodule below, so the two halves of one reading
+// of `BenefitStatus` sit together. `tests/all/benefit_catalog_record.rs` is itself loaded by
+// `#[path]` from `tests/all.rs`, so a submodule of it is looked up beside it rather than in
+// a directory named after it: the `#[path]` here is what points at
+// `tests/all/benefit_catalog_record/`.
+#[path = "benefit_catalog_record/allocation_benefit_offered.rs"]
+mod allocation_benefit_offered;
+
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::ops::types::BENEFIT_APPLICATION_STATUS_VALUES;
 use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::state::{

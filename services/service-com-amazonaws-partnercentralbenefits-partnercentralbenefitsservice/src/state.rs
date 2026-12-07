@@ -798,6 +798,23 @@ impl Benefit {
             .any(|offered| offered == fulfillment_type)
     }
 
+    /// Whether the catalog still OFFERS this benefit, which is what its `BenefitStatus`
+    /// says: the status is `ACTIVE | INACTIVE`
+    /// (`smithy_query(query="shape",shape="BenefitStatus")`), and a benefit that is not
+    /// `ACTIVE` is no longer offered, so nothing can be allocated against it and no
+    /// application for it can be served.
+    ///
+    /// The ONE place that reads the status for that rule, so every path applying it —
+    /// granting an allocation of a benefit
+    /// ([`ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState::grant_allocation`]
+    /// and the seeded allocations [`Catalog::seeded`] draws from the same catalog),
+    /// refusing an application for one ([`benefit_not_offered_refusal`]) and listing an
+    /// allocation's applicable benefits ([`applicable_benefit_ids`]) — reads it the same
+    /// way.
+    pub fn is_offered(&self) -> bool {
+        self.status == BENEFIT_STATUS_ACTIVE
+    }
+
     /// The fulfillment type an allocation of this benefit is granted with: the FIRST type it
     /// offers — a benefit offering two is fulfilled with one of them and nothing picks which
     /// — and `None` for a benefit that offers none, which can be fulfilled with nothing at
@@ -1466,15 +1483,18 @@ impl Catalog {
             })
             .collect();
         // Each seeded allocation names the benefit it is based on, so a row whose benefit
-        // is not in the catalog — or one naming a fulfillment type that benefit does not
-        // offer — seeds nothing rather than an allocation no read can make sense of.
+        // is not in the catalog — or one the catalog no longer offers
+        // ([`Benefit::is_offered`]), or one naming a fulfillment type that benefit does not
+        // offer — seeds nothing rather than an allocation no read can make sense of. The
+        // same rule the one other path that creates an allocation applies
+        // ([`ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState::grant_allocation`]).
         let allocations = SEEDED_ALLOCATIONS
             .iter()
             .filter_map(|seed| {
                 let benefit = benefits
                     .values()
                     .find(|benefit| benefit.name == seed.benefit_name)?;
-                if !benefit.offers(seed.fulfillment_type) {
+                if !benefit.is_offered() || !benefit.offers(seed.fulfillment_type) {
                     return None;
                 }
                 let created_at_millis =
@@ -1589,7 +1609,7 @@ fn applicable_benefit_ids(benefits: &BTreeMap<String, Benefit>, base: &Benefit) 
         .values()
         .filter(|candidate| {
             candidate.id == base.id
-                || (candidate.status == BENEFIT_STATUS_ACTIVE
+                || (candidate.is_offered()
                     && candidate
                         .programs
                         .iter()
@@ -2025,7 +2045,8 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
     /// Record an allocation AWS granted for a benefit, and report the id it minted.
     ///
     /// `None` when the catalog does not exist, when it holds no benefit `benefit_identifier`
-    /// names, when `application_identifier` names no application of it, when that benefit
+    /// names, when `application_identifier` names no application of it, when the catalog no
+    /// longer OFFERS that benefit ([`Benefit::is_offered`]), when that benefit
     /// offers no fulfillment type to be fulfilled with, or when the catalog already holds
     /// [`MAX_ALLOCATIONS_PER_CATALOG`] allocations. Both identifiers accept
     /// either form their modelled patterns allow (a bare id or an ARN), resolved exactly as
@@ -2067,6 +2088,15 @@ impl ComAmazonawsPartnercentralbenefitsPartnercentralbenefitsserviceState {
         }
         let stored = self.catalogs.get(catalog)?;
         let benefit = stored.benefits.get(&benefit_id)?.clone();
+        // A benefit the catalog no longer offers is one nothing can be allocated against
+        // ([`Benefit::is_offered`]), so a grant naming it records nothing rather than an
+        // allocation of a benefit the same store reports as not offered — the reading that
+        // also refuses an application for it ([`benefit_not_offered_refusal`]) and keeps it
+        // out of another allocation's `ApplicableBenefitIds` ([`applicable_benefit_ids`]).
+        // Asked BEFORE an id is minted, so a grant that records nothing spends no id.
+        if !benefit.is_offered() {
+            return None;
+        }
         let applicable_benefit_ids = applicable_benefit_ids(&stored.benefits, &benefit);
         // An allocation carries the fulfillment it GOT, which is one of the types its
         // benefit offers ([`Benefit::offered_fulfillment_type`]), so a benefit offering none
@@ -2853,7 +2883,7 @@ pub fn benefit_not_offered_refusal(
     member: &str,
     benefit: &Benefit,
 ) -> Option<crate::ops::types::ValidationException> {
-    if benefit.status == BENEFIT_STATUS_ACTIVE {
+    if benefit.is_offered() {
         return None;
     }
     let requirement = format!(

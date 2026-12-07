@@ -67,11 +67,21 @@ fn clear_fulfillment(harness: &Harness, case: &str, catalog: &str, id: &str) {
     allocation.fulfillment = None;
 }
 
-/// Add a benefit offering `offers` to `catalog`, directly in the store, and report its id.
+/// Add a benefit offering `offers`, in `status`, to `catalog`, directly in the store, and
+/// report its id.
 ///
 /// The catalog is seeded, read-only service data — no operation creates a benefit — so a
-/// benefit whose offer list the seeds do not contain is placed here, exactly as a grant is.
-fn add_benefit(harness: &Harness, catalog: &str, name: &str, offers: &[&str]) -> String {
+/// benefit whose offer list or `BenefitStatus` the seeds do not contain is placed here,
+/// exactly as a grant is. Shared with
+/// `crate::benefit_catalog_record::allocation_benefit_offered`, which places a benefit in
+/// each status the model declares.
+pub(crate) fn add_benefit(
+    harness: &Harness,
+    catalog: &str,
+    name: &str,
+    offers: &[&str],
+    status: &str,
+) -> String {
     // `ben-` + ID_BODY_LEN `[0-9a-z]` characters, the form of the modelled `BenefitId`, so
     // a row's name must fit that body and draw on that alphabet.
     assert!(
@@ -96,7 +106,7 @@ fn add_benefit(harness: &Harness, catalog: &str, name: &str, offers: &[&str]) ->
             programs: Vec::new(),
             fulfillment_types: offers.iter().map(|offer| (*offer).to_string()).collect(),
             benefit_request_schema: None,
-            status: ACTIVE.to_string(),
+            status: status.to_string(),
         },
     );
     id
@@ -256,7 +266,7 @@ async fn a_grant_records_an_allocation_only_with_a_fulfillment_type_its_benefit_
 
     for (name, offers) in &rows {
         let case = format!("a benefit offering {offers:?}");
-        let benefit_id = add_benefit(&harness, CATALOG, name, offers);
+        let benefit_id = add_benefit(&harness, CATALOG, name, offers, ACTIVE);
         let before = stored_ids(&harness, CATALOG);
         let granted = grant(&harness, CATALOG, &benefit_id, None, &case);
 
