@@ -584,23 +584,22 @@ impl ComAmazonawsInvoicingInvoicingState {
         }
     }
 
-    /// Every account this service may be answered about: the account the request is signed
-    /// for, plus the accounts stored configurations link into that requester's
-    /// organization.
+    /// Every account this service may be answered about: the accounts a stored
+    /// configuration records as LINKED accounts of the requester's organization, and
+    /// nothing else.
     ///
     /// `BatchGetInvoiceProfile` is documented "the accounts must be linked accounts under
-    /// the requester management account organization". An account is in the requester's own
-    /// organization two ways: it IS the requester — the account it authenticates as is part
-    /// of the organization it manages, and a caller is always authorized for its own
-    /// account's resources, so it is answerable with no configuration at all
-    /// ([`::engine::emulator_account_id`], the account this emulator presents to every
-    /// caller) — or a stored configuration links it in. An account id outside that set
-    /// belongs to no organization this requester manages, so the requester holds no access
-    /// to it and naming it is what such an operation refuses
-    /// ([`not_authorized_for_account`]).
+    /// the requester management account organization", so what makes an account answerable
+    /// is a stored configuration linking it into that organization. AUTHENTICATING admits
+    /// no account on its own — the account a request is signed for is the management
+    /// account of the organization it manages, which is not a LINKED account of it — so the
+    /// requester's own id is answered exactly like any other: when a configuration links it
+    /// in, and not otherwise. A requester whose organization links nothing therefore holds
+    /// access to no account at all, which is what such an operation refuses
+    /// ([`not_authorized_for_account`]), its own id included.
     ///
-    /// A read never widens the set: membership is the identity the request is signed for
-    /// plus what stored configurations link, so nothing but a write changes it.
+    /// A read never widens the set: membership is what stored configurations link, so
+    /// nothing but a write changes it.
     ///
     /// This service's state names a linked account of that organization in exactly two
     /// places: an invoice unit's `InvoiceReceiver` ("the Amazon Web Services account ID
@@ -616,13 +615,11 @@ impl ComAmazonawsInvoicingInvoicingState {
     ///
     /// Every RETAINED configuration of a unit counts, not only its current one: an
     /// account an update dropped from a rule left that invoice unit, not the
-    /// organization. A deleted invoice unit takes its accounts with it — the requester's
-    /// own account survives either way, because it is the identity the request is signed
-    /// for rather than a stored configuration.
+    /// organization. A deleted invoice unit takes its accounts with it.
     pub fn accounts_the_requester_may_read(&self) -> BTreeSet<String> {
-        // The requester itself, admitted by the identity the request is signed for and so
-        // readable on a store that holds no configuration at all.
-        let mut accounts = BTreeSet::from([::engine::emulator_account_id().to_string()]);
+        // Only what stored configurations link: a store holding no configuration at all
+        // links no account, so it admits none.
+        let mut accounts = BTreeSet::new();
         for unit in self.live_invoice_units() {
             accounts.insert(unit.invoice_receiver.clone());
             for version in std::iter::once(&unit.current).chain(unit.superseded.iter()) {

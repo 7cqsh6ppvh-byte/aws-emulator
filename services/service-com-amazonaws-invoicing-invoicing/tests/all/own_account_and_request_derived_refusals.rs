@@ -6,9 +6,9 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — the account the request is SIGNED FOR, which a caller is authorized for
-//!    with no configuration naming it, plus the accounts this service's state links into its
-//!    organization
+//!    answered for — the accounts this service's state LINKS into its organization, the
+//!    account the request is signed for no differently, authenticating admitting no account
+//!    on its own
 //!    — and reserves the modelled 403 `AccessDeniedException` for any other well-formed
 //!    account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
@@ -156,8 +156,8 @@ async fn create_unit(
 }
 
 /// RULE 1, the positive half: an account a rule names as a linked account resolves to its
-/// invoice profile, and so does the account the caller authenticates as — which needs no
-/// configuration naming it — with every
+/// invoice profile — the account the caller authenticates as among them, once a rule names it
+/// — with every
 /// organization shape beside it: alone, repeated, and interleaved with other linked accounts,
 /// in which case the answer is one profile per account asked about in request order.
 #[tokio::test]
@@ -231,23 +231,13 @@ async fn a_named_linked_account_resolves_to_its_invoice_profile() {
     }
 
     // The bare case: nothing at all in state, which is how a client first meets this
-    // operation — the organization then links no account, so the account the request is
-    // signed for is answered on its own and every other id is refused.
+    // operation — the organization then links no account, so every id is refused, the one the
+    // request is signed for included.
     let router = emulator();
-    let (status, body) = batch_get(&router, std::slice::from_ref(&own)).await;
-    assert_eq!(
-        status, 200,
-        "case empty organization, the caller's own account ({own}): expected HTTP 200, got \
-         {status} {body}"
-    );
-    assert_eq!(
-        reported_accounts(&body),
-        vec![own.clone()],
-        "case empty organization, the caller's own account ({own}): expected one profile for \
-         that account, got {body}"
-    );
-    // Ids the organization does not contain, spanning the `AccountIdString` form.
+    // Ids the organization does not contain, spanning the `AccountIdString` form, plus the
+    // account the request is signed for, which no configuration names here either.
     for (label, refused) in [
+        ("the caller's own account", own.clone()),
         ("a stranger", account(41)),
         ("a repeated-digit id", "111111111111".to_string()),
         ("the largest id", "999999999999".to_string()),
