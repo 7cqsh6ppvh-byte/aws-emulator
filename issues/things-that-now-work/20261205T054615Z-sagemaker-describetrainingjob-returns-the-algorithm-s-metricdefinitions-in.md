@@ -8,8 +8,47 @@ Issue-Trace-Ids: sagemaker-training-job-hyperparameter-numeric-precision-preserv
 Issue-Shape-Id: com.amazonaws.sagemaker#SageMaker
 Issue-Key: sagemaker|DescribeTrainingJob|2xx->2xx|$.AlgorithmSpecification.MetricDefinitions[*]
 Issue-Commit: 2f1dfb5e69fbb08b08a0f6c09cb0cf0e6035a2be
+Issue-Resolution: DECLINED — the order is already a stable property of the algorithm image; the catalogue's own membership and permutation are disclosed only by the recording, so the replay key stays still_failing (see "Resolution" below)
 
 # sagemaker DescribeTrainingJob returns the algorithm's MetricDefinitions in an unstable order instead of the algorithm's own order
+
+## Resolution — the one cause was DECLINED, and no handler changed
+
+The ordering rule the report formulates ("the ORDER being a stable property of the algorithm
+image named in AlgorithmSpecification (equivalently, the order CreateTrainingJob supplied when
+the request carried MetricDefinitions)") is what the service already does, and the report's
+hypothesis for the divergence does not hold: the published set is a static ORDERED slice per
+algorithm (`src/state/builtin_algorithm_metrics.rs`), picked by the one reading of which
+built-in algorithm an image path names (`src/state/built_in_algorithm_image.rs`), written onto
+the stored job by the create only when the request stated no set of its own
+(`src/ops/create_training_job.rs`, `materialise_job`) and replayed from that stored sequence by
+the describe. No map, set or sort sits on that path, so the sequence does not differ between two
+reads of one job, nor between two jobs on one algorithm's image.
+
+What still differs from the recording is the MEMBERSHIP and the permutation of the catalogue the
+algorithm's own container publishes. The model states neither: `MetricDefinitions` is a list of
+`{Name, Regex}` within `@length 0..40` and says nothing about which metrics a built-in algorithm
+emits or in what sequence, and the neighbouring `EnableSageMakerMetricsTimeSeries` only says such
+an algorithm emits its metrics without the flag. The sequence exists in the recording alone, and
+only in part: this report and the two it cites together name 26 of the recorded ~39 entries,
+including metrics no rule here can derive (a per-channel objective loss, a balanced accuracy per
+task family, a top-k accuracy, a macro F-score, a per-channel classification accuracy) while the
+recorded total still fits inside the modelled maximum of 40 — so the recorded set is not the
+cross product of the names it exposes, and neither the remaining entries nor their order follow
+from anything but that one recorded response. Writing the disclosed positions in would be a table
+fitted to the recorded instance and still could not reproduce the entries the recording withholds.
+No refusal and no message is involved: both sides answer 200 with the member present and
+well-formed.
+
+The replay key `sagemaker|DescribeTrainingJob|2xx->2xx|$.AlgorithmSpecification.MetricDefinitions[*]`
+therefore remains `still_failing`. The positional rule is now pinned by
+`services/service-com-amazonaws-sagemaker-sagemaker/tests/all/training_job_published_metric_order.rs`
+(`the_published_metric_sequence_keeps_its_positions_across_reads_and_jobs`), so a change that
+resolves the set from an unordered container, re-sorts it at read time or lets it differ between
+two reads fails the suite; which metrics each published algorithm is reported with stays pinned by
+`tests/all/training_job_built_in_algorithm_image.rs` and
+`tests/all/training_job_algorithm_image_detail.rs`, and a request's own list by
+`tests/all/training_job_metric_definition_read_back.rs`.
 
 > _Note: this issue was identified against the code base at commit `2f1dfb5e69fbb08b08a0f6c09cb0cf0e6035a2be`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
