@@ -759,14 +759,28 @@ fn set_name_part(
     }
 }
 
+/// The rule EVERY container-valued `AttributeValue` of this operation is held to, stated
+/// here once for all of them: a container the operation DOES carry holds between one and
+/// `max` entries, the modelled maximum length of the member being set, because the model
+/// gives each of those members a MINIMUM of 1 — an empty container is refused, and
+/// removal is what the valueless operation is for.
+fn bounded_entry_count(path: &str, count: usize, max: usize) -> Result<(), String> {
+    if !(1..=max).contains(&count) {
+        return Err(format!(
+            "the AttributeValue for {path} carries {count} entries, outside the 1..{max} \
+             the model allows: omit the AttributeValue to remove the attribute"
+        ));
+    }
+    Ok(())
+}
+
 /// The entries of a multi-valued attribute: a full replacement, since the modelled
 /// `AttributePath` cannot name one element of a list.
 ///
 /// An absent value or a `null` leaves the attribute with no entries, which is how it
-/// is reported absent. `max` is the modelled maximum length of the member being set,
-/// and the model gives each of them a MINIMUM of 1, so an array must carry between one
-/// and `max` entries: an empty one is refused, and removal is what the valueless
-/// operation is for.
+/// is reported absent. `max` is the modelled maximum length of the member being set, and
+/// an array the operation does carry is held to [`bounded_entry_count`], the one place
+/// that rule is stated.
 ///
 /// The entries are also held to the rule BETWEEN them: at most one of them may designate
 /// itself the user's primary one ([`crate::state::single_primary_designation`]), which
@@ -795,13 +809,7 @@ fn entries<T: crate::state::PrimaryDesignation>(
             ))
         }
     };
-    if !(1..=max).contains(&items.len()) {
-        return Err(format!(
-            "the AttributeValue for {path} carries {} entries, outside the 1..{max} \
-             the model allows: omit the AttributeValue to remove the attribute",
-            items.len()
-        ));
-    }
+    bounded_entry_count(path, items.len(), max)?;
     let decoded = items
         .iter()
         .map(|item| decode(&object(item, path, shape, members)?, path))
@@ -829,9 +837,9 @@ fn extension_data(
 ///
 /// An absent value or a `null` leaves the user with no extensions, which is how the
 /// member is reported absent. The model gives `Extensions` a length of 1..10, so a map
-/// the request DOES carry holds between one and [`crate::state::MAX_EXTENSIONS_PER_USER`]
-/// entries: an empty object is refused, and removal is what the valueless operation is
-/// for — the same rule the multi-valued attributes above are held to. Each key must be an
+/// the request DOES carry is held to [`bounded_entry_count`] — the same rule, from the
+/// same place, as the multi-valued attributes above — with
+/// [`crate::state::MAX_EXTENSIONS_PER_USER`] as its maximum. Each key must be an
 /// `ExtensionName`, the modelled key type, so an update stores only names a create of the
 /// member could have stored and a later read can ask for.
 fn extensions(
@@ -848,14 +856,11 @@ fn extensions(
             kind(value)
         ));
     };
-    let max = crate::state::MAX_EXTENSIONS_PER_USER;
-    if !(1..=max).contains(&entries.len()) {
-        return Err(format!(
-            "the AttributeValue for {path} carries {} entries, outside the 1..{max} \
-             the model allows: omit the AttributeValue to remove the attribute",
-            entries.len()
-        ));
-    }
+    bounded_entry_count(
+        path,
+        entries.len(),
+        crate::state::MAX_EXTENSIONS_PER_USER,
+    )?;
     entries
         .iter()
         .map(|(name, data)| {

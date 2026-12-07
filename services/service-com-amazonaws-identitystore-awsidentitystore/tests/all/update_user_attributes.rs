@@ -3292,3 +3292,295 @@ async fn an_empty_name_is_reported_the_same_way_whichever_door_produced_it() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// One rule for every CONTAINER-valued `AttributeValue`: a container the operation does
+// carry holds between one and the modelled maximum length of the member being set,
+// because the model gives each of those members a minimum of 1 and removal is the
+// valueless operation. Both doors a container arrives through — the multi-valued list
+// attributes and the `Extensions` map — answer from the one statement of it, so the
+// cases below drive it through each of them and hold both to one status, one code and
+// one sentence.
+// ---------------------------------------------------------------------------
+
+/// The most entries `User$Emails`, `User$Addresses`, `User$PhoneNumbers` and `User$Roles`
+/// admit: each of those members is modelled `length 1..1`
+/// (`smithy_query(query="shape",shape="User")`).
+const SINGLE_ENTRY_MAX: usize = 1;
+
+/// The most entries `User$Photos` admits: modelled `length 1..3` ("Users can have up to 3
+/// photos").
+const PHOTOS_MAX: usize = 3;
+
+/// `count` entries of an `Email` / `PhoneNumber` / `Role` list.
+fn contact_entries(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({ "Value": format!("entry-{index}") }))
+            .collect(),
+    )
+}
+
+/// `count` entries of an `Address` list.
+fn address_entries(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({ "Locality": format!("town-{index}") }))
+            .collect(),
+    )
+}
+
+/// `count` entries of a `Photos` list. `Photo$Value` is the shape's only required member.
+fn photo_entries(count: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|index| json!({ "Value": format!("https://example.invalid/{index}.png") }))
+            .collect(),
+    )
+}
+
+/// An `Extensions` map of `count` entries, keyed by names the modelled `ExtensionName`
+/// pattern admits.
+fn extension_map(count: usize) -> Value {
+    let names = extension_names(count);
+    let entries: Vec<(&str, Value)> = names
+        .iter()
+        .map(|name| (name.as_str(), json!({ "Ou": name })))
+        .collect();
+    extensions(&entries)
+}
+
+/// The sentence a caller is refused with when the container it sent carries a number of
+/// entries the modelled length of the member being set does not admit.
+fn outside_the_modelled_entry_count(path: &str, count: usize, max: usize) -> String {
+    format!(
+        "the AttributeValue for {path} carries {count} entries, outside the 1..{max} \
+         the model allows: omit the AttributeValue to remove the attribute"
+    )
+}
+
+/// A container whose entry count the modelled length of the member does not admit is
+/// refused with one status, one code and one sentence, whichever door it arrived through,
+/// and the stored user is left exactly as it was.
+///
+/// The rows differ along the door the container arrives through (a multi-valued list
+/// attribute, the `Extensions` map), which bound it is outside (none at all, one past the
+/// maximum), the maximum the member declares (one, three, ten), and the spelling of the
+/// path the refusal echoes back.
+#[tokio::test]
+async fn a_container_outside_the_modelled_entry_count_is_refused_the_same_way_at_every_door() {
+    let router = emulator();
+    let case = "container entry counts";
+    let user = create_user(&router, json!({ "UserName": user_name(case, 0) }), case).await;
+    update(&router, &user, set("displayName", json!("Ada Lovelace")), case).await;
+    let before = describe(&router, &user, case).await;
+
+    // (case, AttributePath, AttributeValue, the entries it carries, the modelled maximum
+    // of the member that path names)
+    let rows: Vec<(&str, &str, Value, usize, usize)> = vec![
+        // The multi-valued list attributes: the lower bound, and the upper bound of both
+        // a member modelled `1..1` and the one modelled `1..3`.
+        (
+            "an empty array of emails",
+            "emails",
+            contact_entries(0),
+            0,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "two emails where the model allows one",
+            "emails",
+            contact_entries(SINGLE_ENTRY_MAX + 1),
+            SINGLE_ENTRY_MAX + 1,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "two phone numbers where the model allows one",
+            "phoneNumbers",
+            contact_entries(SINGLE_ENTRY_MAX + 1),
+            SINGLE_ENTRY_MAX + 1,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "an empty array of addresses",
+            "addresses",
+            address_entries(0),
+            0,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "two addresses where the model allows one",
+            "addresses",
+            address_entries(SINGLE_ENTRY_MAX + 1),
+            SINGLE_ENTRY_MAX + 1,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "two roles where the model allows one",
+            "roles",
+            contact_entries(SINGLE_ENTRY_MAX + 1),
+            SINGLE_ENTRY_MAX + 1,
+            SINGLE_ENTRY_MAX,
+        ),
+        (
+            "an empty array of photos",
+            "photos",
+            photo_entries(0),
+            0,
+            PHOTOS_MAX,
+        ),
+        (
+            "four photos where the model allows three",
+            "photos",
+            photo_entries(PHOTOS_MAX + 1),
+            PHOTOS_MAX + 1,
+            PHOTOS_MAX,
+        ),
+        // The path the refusal echoes is the one the request spelled, whichever case it
+        // used.
+        (
+            "an empty array of emails, path in the model's case",
+            "Emails",
+            contact_entries(0),
+            0,
+            SINGLE_ENTRY_MAX,
+        ),
+        // The `Extensions` map: the same two bounds and the same sentence, with the
+        // maximum that member declares.
+        (
+            "an empty extensions map",
+            "extensions",
+            extension_map(0),
+            0,
+            MAX_EXTENSIONS,
+        ),
+        (
+            "eleven extensions where the model allows ten",
+            "extensions",
+            extension_map(MAX_EXTENSIONS + 1),
+            MAX_EXTENSIONS + 1,
+            MAX_EXTENSIONS,
+        ),
+        (
+            "an empty extensions map, path in the model's case",
+            "Extensions",
+            extension_map(0),
+            0,
+            MAX_EXTENSIONS,
+        ),
+    ];
+
+    for (row, path, value, count, max) in &rows {
+        let refusal = refused(
+            &router,
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user,
+                "Operations": set(path, value.clone()),
+            }),
+            400,
+            "ValidationException",
+            row,
+        )
+        .await;
+        let message = error_message(&refusal);
+        let expected = outside_the_modelled_entry_count(path, *count, *max);
+        assert_eq!(
+            message, expected,
+            "case {row:?}: expected the refusal {expected:?}, got {message:?}"
+        );
+        let after = describe(&router, &user, row).await;
+        assert_eq!(
+            after, before,
+            "case {row:?}: expected a refused update to leave the user unchanged"
+        );
+    }
+}
+
+/// A container carrying between one and the modelled maximum number of entries is
+/// accepted at every door and read back entry for entry, so the one bound both doors
+/// consult refuses nothing it has to admit.
+///
+/// The rows differ along the door the container arrives through, the maximum its member
+/// declares and which bound of that maximum the count sits on.
+#[tokio::test]
+async fn a_container_inside_the_modelled_entry_count_is_accepted_at_every_door() {
+    let router = emulator();
+
+    // (case, AttributePath, AttributeValue, the DescribeUser member it lands in)
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "one email, the only count the model allows",
+            "emails",
+            contact_entries(SINGLE_ENTRY_MAX),
+            "Emails",
+        ),
+        (
+            "one phone number",
+            "phoneNumbers",
+            contact_entries(SINGLE_ENTRY_MAX),
+            "PhoneNumbers",
+        ),
+        (
+            "one address",
+            "addresses",
+            address_entries(SINGLE_ENTRY_MAX),
+            "Addresses",
+        ),
+        (
+            "one role",
+            "roles",
+            contact_entries(SINGLE_ENTRY_MAX),
+            "Roles",
+        ),
+        (
+            "one photo, the modelled minimum",
+            "photos",
+            photo_entries(1),
+            "Photos",
+        ),
+        (
+            "three photos, the modelled maximum",
+            "photos",
+            photo_entries(PHOTOS_MAX),
+            "Photos",
+        ),
+        (
+            "one extension, the modelled minimum",
+            "extensions",
+            extension_map(1),
+            "Extensions",
+        ),
+        (
+            "ten extensions, the modelled maximum",
+            "extensions",
+            extension_map(MAX_EXTENSIONS),
+            "Extensions",
+        ),
+    ];
+
+    for (index, (case, path, value, member)) in rows.iter().enumerate() {
+        let user = create_user(&router, json!({ "UserName": user_name(case, index) }), case).await;
+        let (revision, _) = update(&router, &user, set(path, value.clone()), case).await;
+        assert_eq!(
+            revision, "2",
+            "case {case:?}: expected the accepted update to move the revision on"
+        );
+        // `Extensions` is reported only for the names a read asks for ("a map of
+        // explicitly requested attribute extensions"); a list attribute comes back with
+        // the user.
+        if *member == "Extensions" {
+            let names: Vec<String> = value
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case:?}: the row sends an Extensions map"))
+                .keys()
+                .cloned()
+                .collect();
+            assert_extensions(&router, &user, &names, value, case).await;
+        } else {
+            let described = describe(&router, &user, case).await;
+            assert_member(&described, member, value, case);
+        }
+    }
+}
