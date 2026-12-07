@@ -1420,16 +1420,21 @@ pub(super) async fn create_iam_user(
 /// [`retag_iam_user`] rather than here, where every tag the user is to carry is reconciled
 /// at once.
 ///
+/// `PermissionsBoundary` is among them for the same reason it is among a role's
+/// ([`ROLE_IN_PLACE_PROPERTIES`]): IAM publishes the pair of calls that moves one on an
+/// existing user — `PutUserPermissionsBoundary` ("adds or updates the policy that is specified
+/// as the IAM user's permissions boundary") and `DeleteUserPermissionsBoundary` — and neither
+/// touches the user's identity.
+///
 /// `UserName` is deliberately not here: the name IS the resource's physical id, so a
 /// changed one is a different resource to [`super::provisioning::is_same_resource`] and
-/// never reaches [`update_iam_user`] at all. `PermissionsBoundary` is not here either,
-/// because this emulator applies the boundary at CREATE time through `CreateUser` and
-/// claiming to apply a change to it would record a configuration nothing put in force.
+/// never reaches [`update_iam_user`] at all.
 pub(super) const USER_IN_PLACE_PROPERTIES: &[&str] = &[
     "Groups",
     "LoginProfile",
     "ManagedPolicyArns",
     "Path",
+    "PermissionsBoundary",
     "Policies",
     "Tags",
 ];
@@ -1623,6 +1628,31 @@ pub(super) async fn update_iam_user(
                     .map_err(|error| iam_refusal_of(&error))?;
             }
             (None, None) => {}
+        }
+    }
+
+    // The CEILING the declaration puts on the user, exactly as a role's travels: "adds or
+    // updates the policy that is specified as the IAM user's permissions boundary" for a
+    // boundary this deployment states, and the call that removes one for a boundary it no
+    // longer states, so a user stops being capped exactly when its declaration stops capping
+    // it.
+    if is_changed("PermissionsBoundary") {
+        match declared.get("PermissionsBoundary").and_then(scalar_text) {
+            Some(boundary) => client
+                .put_user_permissions_boundary()
+                .user_name(user_name)
+                .permissions_boundary(boundary)
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|error| iam_refusal_of(&error))?,
+            None => client
+                .delete_user_permissions_boundary()
+                .user_name(user_name)
+                .send()
+                .await
+                .map(|_| ())
+                .map_err(|error| iam_refusal_of(&error))?,
         }
     }
 
