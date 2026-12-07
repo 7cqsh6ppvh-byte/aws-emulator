@@ -1961,6 +1961,15 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     // `src/ops/put_service_linked_configuration_recorder.rs`: "creates a
     // service-linked role AWSServiceRoleForConfig in your account".
     ("config.amazonaws.com", "AWSServiceRoleForConfig"),
+    // [model] service-com-amazonaws-connectcampaigns-amazonconnectcampaignservice
+    // `src/state.rs`:
+    // `role/aws-service-role/connect-campaigns.amazonaws.com/AWSServiceRoleForAmazonConnectCampaigns`
+    // — the role Amazon Connect outbound campaigns links to itself, whose name carries
+    // the service's name in mixed case with the hyphen of its principal's label gone.
+    (
+        "connect-campaigns.amazonaws.com",
+        "AWSServiceRoleForAmazonConnectCampaigns",
+    ),
     (
         "custom-resource.application-autoscaling.amazonaws.com",
         "AWSServiceRoleForApplicationAutoScaling_CustomResource",
@@ -2022,6 +2031,17 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     ("fms.amazonaws.com", "AWSServiceRoleForFMS"),
     ("globalaccelerator.amazonaws.com", "AWSServiceRoleForGlobalAccelerator"),
     ("guardduty.amazonaws.com", "AWSServiceRoleForAmazonGuardDuty"),
+    // [model] service-com-amazonaws-imagebuilder-imagebuilder
+    // `src/state/image_build_run.rs`: `CreateImage$executionRole` — "Image Builder uses
+    // the Image Builder service-linked role in your account, and creates it if it doesn't
+    // exist" — filed under `role/aws-service-role/imagebuilder.amazonaws.com/` as
+    // AWSServiceRoleForImageBuilder.
+    ("imagebuilder.amazonaws.com", "AWSServiceRoleForImageBuilder"),
+    // [model] service-com-amazonaws-iottwinmaker-awsiottwinmaker `src/state.rs`:
+    // `role/aws-service-role/iottwinmaker.amazonaws.com/AWSServiceRoleForIoTTwinMaker` —
+    // a name whose capitalisation (`IoTTwinMaker`) the principal's single label carries
+    // nothing of.
+    ("iottwinmaker.amazonaws.com", "AWSServiceRoleForIoTTwinMaker"),
     (
         "kafka.application-autoscaling.amazonaws.com",
         "AWSServiceRoleForApplicationAutoScaling_KafkaCluster",
@@ -2097,6 +2117,14 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
         "neptune.application-autoscaling.amazonaws.com",
         "AWSServiceRoleForApplicationAutoScaling_NeptuneCluster",
     ),
+    // Amazon CloudWatch Network Monitor: "Using service-linked roles for Amazon CloudWatch
+    // Network Monitor" names the role the service creates to publish a monitor's probe
+    // metrics and to reach the VPC subnets a probe measures,
+    // AWSServiceRoleForNetworkMonitor — the feature's own name in mixed case, which the
+    // principal's single all-lower-case label (`networkmonitor`) is no transformation of.
+    // A client that bootstraps the service the way AWS documents establishes this role
+    // before its first monitor, so the create has to be served under this name.
+    ("networkmonitor.amazonaws.com", "AWSServiceRoleForNetworkMonitor"),
     // Amazon OpenSearch Serverless: its role is assumed through a principal that carries
     // the feature ahead of the service's API label (`observability.aoss`), and "Using
     // service-linked roles for Amazon OpenSearch Serverless" names the role the service
@@ -2117,6 +2145,12 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
     ),
     ("ops.apigateway.amazonaws.com", "AWSServiceRoleForAPIGateway"),
     ("organizations.amazonaws.com", "AWSServiceRoleForOrganizations"),
+    // [model] service-com-amazonaws-ram-amazonresourcesharing
+    // `src/ops/enable_sharing_with_aws_organization.rs`: "creates a service-linked role
+    // called AWSServiceRoleForResourceAccessManager" — the role AWS Resource Access
+    // Manager links to itself, named for the service in full rather than for its `ram`
+    // endpoint label.
+    ("ram.amazonaws.com", "AWSServiceRoleForResourceAccessManager"),
     ("rds.amazonaws.com", "AWSServiceRoleForRDS"),
     (
         "rds.application-autoscaling.amazonaws.com",
@@ -2160,6 +2194,10 @@ pub const PUBLISHED_SERVICE_LINKED_ROLE_NAMES: &[(&str, &str)] = &[
         "telemetry-enablement.observabilityadmin.amazonaws.com",
         "AWSServiceRoleForObservabilityAdmin_TelemetryEnablement",
     ),
+    // [model] service-com-amazonaws-transfer-transferservice `src/ops/import_host_key.rs`:
+    // a customer managed key's "key policy must allow the AWSServiceRoleForTransfer" —
+    // the role AWS Transfer Family links to itself under its own `transfer` principal.
+    ("transfer.amazonaws.com", "AWSServiceRoleForTransfer"),
     ("trustedadvisor.amazonaws.com", "AWSServiceRoleForTrustedAdvisor"),
     // Amazon WorkSpaces Instances: the role the service requires in the account before
     // it will launch an instance, so the name every client reads back as that

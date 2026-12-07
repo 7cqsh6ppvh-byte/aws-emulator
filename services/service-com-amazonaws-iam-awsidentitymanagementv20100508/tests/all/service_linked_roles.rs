@@ -487,9 +487,13 @@ async fn a_principal_with_no_registered_service_linked_role_is_refused() {
     }
 
     // Nothing was stored for any of them: no role carries a name built from the
-    // values the refused requests named.
+    // values the refused requests named. (The names below are ones NO service
+    // publishes either, so a 404 here is about the refused create rather than about
+    // the catalog: `networkmonitor.amazonaws.com` — the registered principal the bare
+    // `networkmonitor` row above is a truncation of — publishes a name of its own,
+    // which `tests/all/service_provisioned_roles.rs` is the suite for.)
     for absent in [
-        "AWSServiceRoleForNetworkmonitor",
+        "AWSServiceRoleForNot-a-real-service",
         "AWSServiceRoleForAmazonaws",
         "AWSServiceRoleForMediaconvert",
         "AWSServiceRoleFor",

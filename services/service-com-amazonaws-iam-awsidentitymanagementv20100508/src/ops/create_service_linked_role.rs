@@ -200,8 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A service-linked role is "linked to a specific Amazon Web Services service", and
         // only a service that HAS such a role has one to link: IAM mints one for a service
         // principal that has registered a service-linked role with it, and refuses every
-        // other value as naming no AWS service at all — HTTP 403 `AccessDenied`, since no
-        // modelled client error of this operation covers it. The registry is the catalog of
+        // other value as naming no AWS service at all — HTTP 403 `AccessDenied` with the
+        // sentence above, which is the RECORDED refusal for this operation (the wire corpus
+        // carries the code and the message as one pair) even though no modelled client
+        // error of the operation covers it. The registry is the catalog of
         // the role AWS publishes per service principal
         // (`crate::state::PUBLISHED_SERVICE_LINKED_ROLE_NAMES`), which is the same table
         // that NAMES the role: a principal it does not carry has no registered role to mint
@@ -259,7 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // duplicate role name error"). This operation models no
         // `EntityAlreadyExistsException`
         // (`smithy_query(query="operation", operation="CreateServiceLinkedRole")`),
-        // so the duplicate is refused through `InvalidInputException`.
+        // so the duplicate is refused through `InvalidInputException`, with AWS's own
+        // sentence for a taken service role name: fixed text apart from the name, which
+        // comes from the account's own state, and a full stop closing it.
         //
         // The duplicate is taken against the ACCOUNT's own roles only. A name
         // `crate::state::service_provisioned_role` resolves — the role the owning
@@ -273,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 InvalidInputException {
                     message: Some(format!(
                         "Service role name {role_name} has been taken in this account, \
-                         please try a different suffix"
+                         please try a different suffix."
                     )),
                 },
             )

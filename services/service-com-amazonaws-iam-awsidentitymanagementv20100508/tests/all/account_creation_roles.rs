@@ -370,7 +370,7 @@ async fn a_role_aws_created_with_the_account_can_be_given_up_and_created_again()
             element(&body, "Message"),
             format!(
                 "Service role name {published_name} has been taken in this account, please \
-                 try a different suffix"
+                 try a different suffix."
             ),
             "case {case:?}: expected the taken-name refusal, got {:?}",
             element(&body, "Message")

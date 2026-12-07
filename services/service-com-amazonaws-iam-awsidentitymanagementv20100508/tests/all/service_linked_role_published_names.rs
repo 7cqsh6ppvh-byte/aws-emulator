@@ -254,15 +254,16 @@ async fn each_service_is_assigned_exactly_one_addressable_role_name() {
 /// might have guessed AWS assigned.
 #[tokio::test]
 async fn a_principal_no_service_registered_a_role_under_is_refused() {
-    // Rows: a one-word label, a hyphenated two-word label, and a label carrying a
-    // digit — none of them in the catalog, each paired with a name a reader might
-    // guess AWS had assigned. Each guess differs from the derived name by more than
-    // ASCII case, since IAM names "are not distinguished by case"
-    // (`CreateRole$RoleName`) and a differently-cased spelling is the SAME name.
+    // Rows: a real AWS service that has no service-linked role at all (AWS Elemental
+    // MediaConvert acts through a role the customer creates), a hyphenated two-word
+    // label, and a label carrying a digit — none of them in the catalog, each paired
+    // with a name a reader might guess AWS had assigned. Each guess differs from the
+    // derived name by more than ASCII case, since IAM names "are not distinguished by
+    // case" (`CreateRole$RoleName`) and a differently-cased spelling is the SAME name.
     let unassigned: &[(&str, &str)] = &[
         (
-            "networkmonitor.amazonaws.com",
-            "AWSServiceRoleForCloudWatchNetworkMonitor",
+            "mediaconvert.amazonaws.com",
+            "AWSServiceRoleForAWSElementalMediaConvert",
         ),
         ("vendor-widget.amazonaws.com", "AWSServiceRoleForVendorWidget"),
         ("widget-2.amazonaws.com", "AWSServiceRoleForWidget2"),

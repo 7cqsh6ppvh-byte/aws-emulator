@@ -331,7 +331,10 @@ async fn a_name_no_service_publishes_is_still_not_found() {
         "AWSServiceRoleForBackupReport",
         "AWSServiceRoleForBackupReportss",
         "AWSServiceRoleForReports",
-        "AWSServiceRoleForNetworkmonitor",
+        // The name a mechanical transformation of `mediaconvert.amazonaws.com` produces:
+        // AWS Elemental MediaConvert acts through a role the customer creates, so AWS
+        // publishes no service-linked role name for it.
+        "AWSServiceRoleForMediaconvert",
         "AWSServiceRoleFor",
         "nobody",
         longest.as_str(),
