@@ -1323,6 +1323,32 @@ pub fn message_content_store_full() -> String {
 /// hold. See [`MESSAGE_ASSISTANT_NOT_FOUND`].
 pub const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
+/// The fixed text this endpoint refuses a request that carries a resource ARN in a URI
+/// path LABEL with.
+///
+/// The model's identifier members admit two forms and document the restriction their
+/// pattern cannot express — "Can be either the ID or the ARN. URLs cannot contain the
+/// ARN."
+/// (`smithy_query(query="doc",shape="DeleteContentRequest",member="contentId")`, the same
+/// sentence on `knowledgeBaseId`) — so a label written in its ARN alternative
+/// ([`in_arn_form`]) is not a legal value for that position at all, whatever resource it
+/// names: the request is malformed rather than addressed to something missing, and is
+/// refused before anything is resolved out of the store.
+///
+/// Entirely FIXED text, as the recorded wire answer of this endpoint carries it: it names
+/// neither the member, nor the label, nor the value, so a caller learns only that the URL
+/// it built cannot carry an ARN.
+pub const MESSAGE_INVALID_ARN: &str = "Invalid ARN";
+
+/// The fixed text this endpoint refuses a request parameter it cannot work from with —
+/// one whose value satisfies every bound the model declares for it and that the service
+/// still does not evaluate.
+///
+/// It is the fixed text the recorded wire answers of this endpoint carry for that class:
+/// it names neither the member nor the value, so a caller learns only that the parameter
+/// it sent cannot be used.
+pub const MESSAGE_INVALID_PARAMETER: &str = "Invalid parameter";
+
 /// The sentence a `NotifyRecommendationsReceived` entry carries for a
 /// `recommendationId` the session's feed does not hold.
 ///
@@ -1813,6 +1839,23 @@ fn is_uuid_shaped(value: &str) -> bool {
 /// what an operation that decides authorization before it resolves anything keys on.
 pub fn names_an_account_resource(label: &str) -> bool {
     is_uuid_shaped(resolve_id(label))
+}
+
+/// The scheme every ARN opens with, which is what tells the two alternatives of the
+/// model's id-or-ARN pattern apart: the id alternative is lowercase hex and hyphens
+/// (`^[a-f0-9]{8}-…$`), so only the ARN alternative can start with it.
+const ARN_SCHEME: &str = "arn:";
+
+/// Whether `label` took the ARN alternative of the model's id-or-ARN pattern
+/// (`smithy_query(query="shape",shape="UuidOrArn")`: a bare uuid, or an
+/// `arn:…:wisdom:…` resource ARN) rather than the id one.
+///
+/// A question about the FORM the caller wrote, not about the store and not about whether
+/// the ARN names anything: an ARN of another partition, account or service took the ARN
+/// alternative too. Operations that may not be addressed in that form read it
+/// ([`MESSAGE_INVALID_ARN`]).
+pub fn in_arn_form(label: &str) -> bool {
+    label.starts_with(ARN_SCHEME)
 }
 
 /// A non-tag map field rendered as the modelled map shape, or `None` when it is empty:
@@ -4525,8 +4568,9 @@ const CURSOR_SCOPE: &str = "qconnect-assistants\u{1f}";
 ///
 /// It is the fixed text the recorded wire answer of this endpoint carries for that class:
 /// it names neither the member nor the token, so a caller learns only that the parameter
-/// it sent cannot be used.
-pub const MESSAGE_NEXT_TOKEN_INVALID: &str = "Invalid parameter";
+/// it sent cannot be used — the one sentence this endpoint words every unusable parameter
+/// with ([`MESSAGE_INVALID_PARAMETER`]).
+pub const MESSAGE_NEXT_TOKEN_INVALID: &str = MESSAGE_INVALID_PARAMETER;
 
 /// The identity of ONE paginated sequence, as a cursor of it carries it: the operation
 /// that issues the sequence, the parent resource it is taken under, and the filters and

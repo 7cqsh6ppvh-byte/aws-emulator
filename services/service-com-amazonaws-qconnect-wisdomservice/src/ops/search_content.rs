@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchContent
-//! Implemented: REPORTS a page of the contents of one knowledge base that satisfy every
-//! filter of the search expression, in `contentId` order, out of the records
-//! `CreateContent` persisted. The operation is `@readonly`, so it writes nothing.
+//! Implemented: REPORTS a page of the contents of one knowledge base that satisfy the
+//! search expression's filter, in `contentId` order, out of the records `CreateContent`
+//! persisted. The operation is `@readonly`, so it writes nothing. An expression whose
+//! `filters` list is not the one filter this endpoint evaluates is refused ahead of every
+//! lookup ([`crate::state::MESSAGE_INVALID_PARAMETER`]).
 //!
 //! ## Shape of an operation
 //!
@@ -160,6 +162,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states nothing of the member, the token or the admissible set; so no token outside
         // an enumerated type reaches the match below.
         let _ = ctx;
+        // The expression itself is read FIRST: this endpoint evaluates ONE filter per
+        // search ([`EVALUATED_FILTERS`]), a cardinality `FilterList` does not express, so a
+        // `filters` list of any other size is a parameter the service does not evaluate and
+        // is refused before the knowledge base is resolved and before any page is built.
+        if input.search_expression.filters.len() != EVALUATED_FILTERS {
+            return Err(SearchContentErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::MESSAGE_INVALID_PARAMETER.to_string()),
+            })
+            .into());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
             // hands it to every service.
@@ -248,6 +260,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// How many filters ONE search expression this endpoint evaluates carries.
+///
+/// The model's `FilterList` states no cardinality — it is a plain list of `Filter` — but
+/// the operation it belongs to is documented as the way to "get a specific content
+/// resource by its name"
+/// (`smithy_query(query="operation",operation="SearchContent")`), and the recorded wire
+/// answer to an expression carrying any other number of filters is this endpoint's fixed
+/// refusal of a parameter it does not evaluate
+/// ([`crate::state::MESSAGE_INVALID_PARAMETER`]) rather than a page of matches. So the
+/// filter count is a rule of the service that the shape cannot state, and the only count
+/// a search is evaluated for is this one.
+const EVALUATED_FILTERS: usize = 1;
+
 /// The field a filter selects on: the one value the model's own `FilterField` catalog
 /// carries, taken from that catalog rather than restating its literal, so this handler
 /// stays in step with the model (`smithy_query(query="shape",shape="FilterField")`).
@@ -281,11 +306,12 @@ fn searched_sequence(
     crate::state::cursor_sequence(&parts)
 }
 
-/// Whether `content` satisfies EVERY filter of `expression`.
+/// Whether `content` satisfies the filter of `expression`.
 ///
-/// A search expression is a conjunction of its filters, so an expression carrying no
-/// filter selects the whole collection and one carrying two filters selects only what
-/// both accept.
+/// A search is evaluated for exactly one filter ([`EVALUATED_FILTERS`]) and an expression
+/// carrying any other number never reaches here, so this is that filter's own decision;
+/// written as a conjunction because that is what a list of them means — every filter has
+/// to accept the content for it to be reported.
 fn satisfies_search_expression(
     content: &crate::state::Content,
     expression: &SearchExpression,

@@ -15,14 +15,16 @@
 //!
 //! The refused rows span what the rule generalises over: a token another OPERATION of this
 //! endpoint issued for the same collection, a token this operation issued for another
-//! PARENT, a token this operation issued under different FILTERS, and a value the caller
-//! assembled itself (of each form a caller might assemble: text, hexadecimal, base64).
-//! Answering such a token with a page is the failure this pins: a resumed read that reports
-//! nothing is indistinguishable from a collection that holds nothing.
+//! PARENT, and a value the caller assembled itself (of each form a caller might assemble:
+//! text, hexadecimal, base64). Answering such a token with a page is the failure this pins:
+//! a resumed read that reports nothing is indistinguishable from a collection that holds
+//! nothing.
 //!
 //! The accepted rows are the other half of the same rule: a read resumes its OWN token
 //! exactly where its page ended, and every record of the collection is reported once across
-//! the pages.
+//! the pages. The content SEARCH has no accepted row: it is evaluated for one `NAME`
+//! filter and a content's name is unique in its knowledge base, so a search reports at most
+//! one record and hands back no token at all — which is asserted here too.
 
 use serde_json::{json, Value};
 
@@ -45,14 +47,10 @@ const UNISSUED_TOKENS: [(&str, &str); 4] = [
     ),
 ];
 
-/// A search expression selecting the whole knowledge base: a conjunction of no filters.
-fn every_content() -> Value {
-    json!({ "filters": [] })
-}
-
 /// A search expression selecting the one content named `name`, read off the model's own
 /// catalogs (`smithy_query(query="shape",shape="FilterField,FilterOperator")`: the one
-/// field `NAME` and the one operator `EQUALS`).
+/// field `NAME` and the one operator `EQUALS`). The one `filters` list this endpoint
+/// evaluates, so every search below carries one.
 fn content_named(name: &str) -> Value {
     json!({ "filters": [{ "field": "NAME", "operator": "EQUALS", "value": name }] })
 }
@@ -88,15 +86,26 @@ async fn a_token_issued_for_one_sequence_is_refused_by_every_other() {
         None,
     )
     .await;
-    let searched_first = token_of(
-        &emulator,
-        "POST",
-        &format!("/knowledgeBases/{first}/search?maxResults=1"),
-        Some(json!({ "searchExpression": every_content() })),
-    )
-    .await;
     let listed_knowledge_bases =
         token_of(&emulator, "GET", "/knowledgeBases?maxResults=1", None).await;
+
+    // The search issues no token of its own: it is evaluated for one `NAME` filter, which
+    // selects at most one record, so its first page is also its last.
+    let searched = emulator
+        .send(
+            "POST",
+            &format!("/knowledgeBases/{first}/search?maxResults=1"),
+            Some(json!({ "searchExpression": content_named("first-0") })),
+        )
+        .await;
+    assert_eq!(
+        (searched.status, searched.string("/nextToken")),
+        (200, String::new()),
+        "case \"the search of one name, one record a page\": expected a single page naming \
+         no continuation, got {} with {}",
+        searched.status,
+        searched.body
+    );
 
     // Rows: which read is replayed with which token, and why that token names no position
     // in it. Every one of them is answered with the refusal rather than with a page.
@@ -106,19 +115,20 @@ async fn a_token_issued_for_one_sequence_is_refused_by_every_other() {
                 .to_string(),
             "POST",
             format!("/knowledgeBases/{first}/search?maxResults=1&nextToken={listed_first}"),
-            Some(json!({ "searchExpression": every_content() })),
+            Some(json!({ "searchExpression": content_named("first-0") })),
         ),
         (
-            "the search's token, replayed on the plain listing of the same knowledge base"
-                .to_string(),
-            "GET",
-            format!("/knowledgeBases/{first}/contents?maxResults=1&nextToken={searched_first}"),
-            None,
-        ),
-        (
-            "the search's token, replayed under a different filter".to_string(),
+            "another knowledge base's listing token, replayed on the search".to_string(),
             "POST",
-            format!("/knowledgeBases/{first}/search?maxResults=1&nextToken={searched_first}"),
+            format!("/knowledgeBases/{first}/search?maxResults=1&nextToken={listed_second}"),
+            Some(json!({ "searchExpression": content_named("first-0") })),
+        ),
+        (
+            "the knowledge-base listing's token, replayed on the search".to_string(),
+            "POST",
+            format!(
+                "/knowledgeBases/{first}/search?maxResults=1&nextToken={listed_knowledge_bases}"
+            ),
             Some(json!({ "searchExpression": content_named("first-0") })),
         ),
         (
@@ -147,7 +157,7 @@ async fn a_token_issued_for_one_sequence_is_refused_by_every_other() {
             format!("{case}, on the search"),
             "POST",
             format!("/knowledgeBases/{first}/search?maxResults=1&nextToken={token}"),
-            Some(json!({ "searchExpression": every_content() })),
+            Some(json!({ "searchExpression": content_named("first-0") })),
         ));
         rows.push((
             format!("{case}, on the plain listing"),
@@ -181,8 +191,7 @@ async fn a_token_issued_for_one_sequence_is_refused_by_every_other() {
 }
 
 /// The other half of the rule: a read RESUMES its own token, so the pages of one sequence
-/// report every record of it exactly once — the plain listing, the search of the whole
-/// knowledge base and the listing of the knowledge bases themselves alike.
+/// report every record of it exactly once.
 #[tokio::test]
 async fn a_read_resumes_the_token_it_issued_itself() {
     let emulator = Emulator::new();
@@ -212,20 +221,6 @@ async fn a_read_resumes_the_token_it_issued_itself() {
             format!("/knowledgeBases/{knowledge_base}/contents"),
             None,
             3,
-        ),
-        (
-            "the search of the whole knowledge base, one record a page",
-            "POST",
-            format!("/knowledgeBases/{knowledge_base}/search"),
-            Some(json!({ "searchExpression": every_content() })),
-            1,
-        ),
-        (
-            "the search of the whole knowledge base, two records a page",
-            "POST",
-            format!("/knowledgeBases/{knowledge_base}/search"),
-            Some(json!({ "searchExpression": every_content() })),
-            2,
         ),
     ];
 

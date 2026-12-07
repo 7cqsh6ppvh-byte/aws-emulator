@@ -5,7 +5,9 @@
 //! it, releasing the `clientToken` entry that created it, the asset bytes it held and the
 //! `name` it held — so every later read of that id, and every request following the asset
 //! URL it published, is the modelled not-found, and the 204 carries no document. A label
-//! pair naming no content of that knowledge base is that same `ResourceNotFoundException`.
+//! pair naming no content of that knowledge base is that same `ResourceNotFoundException`,
+//! while a label written in its ARN alternative is no legal value for a URI path label of
+//! this route at all and is refused ahead of every lookup ([`crate::state::MESSAGE_INVALID_ARN`]).
 //!
 //! ## Shape of an operation
 //!
@@ -109,6 +111,21 @@ fn unsupported_plane(message: String) -> DeleteContentError {
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
 pub type DeleteContentError = crate::scaffolded::Scaffolded<DeleteContentErrorModeled>;
 
+/// The modelled `ValidationException` (HTTP 400) a request carrying a resource ARN in one
+/// of this route's URI path labels is refused with.
+///
+/// The model documents the restriction on BOTH labels — "Can be either the ID or the ARN.
+/// URLs cannot contain the ARN." — so the ARN alternative of `UuidOrArn` is a form this
+/// route cannot be addressed in, whatever resource it names: the refusal states the
+/// endpoint's fixed sentence for that class and names nothing of the request, and nothing
+/// is resolved before it.
+fn invalid_arn() -> DeleteContentError {
+    DeleteContentErrorModeled::ValidationException(ValidationException {
+        message: Some(crate::state::MESSAGE_INVALID_ARN.to_string()),
+    })
+    .into()
+}
+
 /// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
 /// addressed — the member the model provides for exactly that.
 fn not_found(message: &str, resource_name: &str) -> DeleteContentError {
@@ -169,6 +186,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reaching here means each is a well-formed id or ARN; whether the pair names a
         // stored record is decided below, out of the store.
         let _ = ctx;
+        // A label the caller wrote in its ARN alternative is refused FIRST, for either
+        // label: the model states on each of them that a URL cannot carry the ARN, so such
+        // a request is malformed rather than addressed to something missing, and nothing of
+        // it is resolved — the knowledge base is not looked up, no content is removed, and
+        // the answer names neither the label nor the resource.
+        if [&input.knowledge_base_id, &input.content_id]
+            .iter()
+            .any(|label| crate::state::in_arn_form(label))
+        {
+            return Err(invalid_arn());
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Unreachable in this emulator: the router builds one `InMemoryEngine` and
             // hands it to every service.

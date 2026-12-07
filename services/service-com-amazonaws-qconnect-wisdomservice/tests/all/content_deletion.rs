@@ -19,7 +19,12 @@
 //!   content of ANOTHER knowledge base — is the modelled not-found naming the resource
 //!   the request addressed, and removes nothing; a label outside the modelled `UuidOrArn`
 //!   pattern is `ValidationException` (HTTP 400) and removes nothing. No request is
-//!   answered by the scaffold's `NotImplemented`.
+//!   answered by the scaffold's `NotImplemented`;
+//! * a label written in its ARN alternative is no legal value for a URI path label of
+//!   this route — the model states on both labels that "URLs cannot contain the ARN" — so
+//!   the request is `ValidationException` (HTTP 400) with the fixed sentence
+//!   [`MESSAGE_INVALID_ARN`], whatever the ARN names and whether or not the content is
+//!   still there, and it removes nothing.
 //!
 //! The store is reached directly in exactly one place — the instant a content's ingestion
 //! falls due, backdated so the "already ingested" branch is reachable without waiting out
@@ -64,6 +69,12 @@ const UNAUTHORIZED: &str = "UnauthorizedException";
 /// The error codes this suite distinguishes.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 const CONFLICT: &str = "ConflictException";
+const VALIDATION: &str = "ValidationException";
+
+/// The fixed sentence this endpoint refuses a URI path label carrying a resource ARN
+/// with, written out here rather than imported from the implementation so the assertions
+/// pin the wire text.
+const MESSAGE_INVALID_ARN: &str = "Invalid ARN";
 
 /// The code a scaffolded operation answers with, which an implemented one never reaches:
 /// no request in this suite may be answered by it.
@@ -418,15 +429,17 @@ struct Row {
     asset: &'static [u8],
     /// The optional members the create names.
     extra: Value,
-    /// Whether the delete addresses the knowledge base by its ARN rather than its id.
+    /// Whether the row first tries the knowledge base's ARN in that half of the route,
+    /// which this route refuses ahead of every lookup.
     knowledge_base_by_arn: bool,
-    /// Whether it addresses the content by its ARN rather than its id.
+    /// Whether it first tries the content's ARN in its half of the route, refused alike.
     content_by_arn: bool,
 }
 
 /// The contents walked through create → read → delete, spanning the media types the model
 /// admits, the optional members a create may name, the asset sizes from empty upwards, and
-/// both label forms of both halves of the route.
+/// the ARN form of each half of the route, which the delete refuses before it resolves
+/// anything.
 fn rows() -> Vec<Row> {
     vec![
         Row {
@@ -532,19 +545,49 @@ async fn a_delete_forgets_the_content_and_every_view_of_it() {
             row.case, asset_before.status, asset_before.body
         );
 
-        let knowledge_base_label = if row.knowledge_base_by_arn {
-            knowledge_base_arn.clone()
-        } else {
-            knowledge_base_id.clone()
-        };
-        let content_label = if row.content_by_arn {
-            content_arn.clone()
-        } else {
-            content_id.clone()
-        };
+        // The ARN form of either half of the route is refused before anything is
+        // resolved, so the content this row goes on to delete is untouched by the attempt.
+        for (form, knowledge_base_label, content_label) in [
+            (
+                row.knowledge_base_by_arn,
+                knowledge_base_arn.clone(),
+                content_id.clone(),
+            ),
+            (
+                row.content_by_arn,
+                knowledge_base_id.clone(),
+                content_arn.clone(),
+            ),
+        ] {
+            if !form {
+                continue;
+            }
+            let refused = emulator
+                .delete_content(&knowledge_base_label, &content_label)
+                .await;
+            assert_eq!(
+                refused.status, 400,
+                "case {:?}: expected HTTP 400 for the ARN form of a path label, got {} \
+                 with {}",
+                row.case, refused.status, refused.body
+            );
+            assert_eq!(
+                refused.string("/message"),
+                MESSAGE_INVALID_ARN,
+                "case {:?}: expected the fixed ARN-in-URL sentence, got {}",
+                row.case,
+                refused.body
+            );
+            let still_there = emulator.get_content(&knowledge_base_id, &content_id).await;
+            assert_eq!(
+                still_there.status, 200,
+                "case {:?}: a refused delete removes nothing, got {} with {}",
+                row.case, still_there.status, still_there.body
+            );
+        }
 
         let deleted = emulator
-            .delete_content(&knowledge_base_label, &content_label)
+            .delete_content(&knowledge_base_id, &content_id)
             .await;
         assert_eq!(
             deleted.status, 204,
@@ -589,13 +632,7 @@ async fn a_delete_forgets_the_content_and_every_view_of_it() {
             (
                 "a repeated delete",
                 emulator
-                    .delete_content(&knowledge_base_label, &content_label)
-                    .await,
-            ),
-            (
-                "a repeated delete in the other label form",
-                emulator
-                    .delete_content(&knowledge_base_arn, &content_arn)
+                    .delete_content(&knowledge_base_id, &content_id)
                     .await,
             ),
         ] {
@@ -626,6 +663,22 @@ async fn a_delete_forgets_the_content_and_every_view_of_it() {
                 reply.body
             );
         }
+
+        // The ARN form is refused BEFORE the route resolves anything, so a delete
+        // addressed that way reads the same after the record is gone as it did while it
+        // was there: the request is malformed, not addressed to something missing.
+        let arn_form = emulator
+            .delete_content(&knowledge_base_arn, &content_arn)
+            .await;
+        assert_eq!(
+            (arn_form.status, arn_form.string("/message")),
+            (400, MESSAGE_INVALID_ARN.to_string()),
+            "case {:?}: expected the ARN-in-URL refusal after the delete too, got {} with \
+             {}",
+            row.case,
+            arn_form.status,
+            arn_form.body
+        );
 
         // The listing and the search select out of the same collection, so neither names
         // it any more.
@@ -951,7 +1004,8 @@ struct Miss {
 
 /// RULE: a label pair naming no content of this account is the modelled not-found, naming
 /// the resource the request addressed; a label outside the modelled `UuidOrArn` pattern
-/// never reaches the store at all. Neither removes anything.
+/// never reaches the store at all, and neither does one written in the ARN alternative a
+/// URL cannot carry. None of them removes anything.
 #[tokio::test]
 async fn a_pair_naming_no_content_removes_nothing() {
     let emulator = Emulator::new();
@@ -991,18 +1045,20 @@ async fn a_pair_naming_no_content_removes_nothing() {
             message: Some(MESSAGE_KNOWLEDGE_BASE_NOT_FOUND),
             resource_name: Some(ABSENT_UUID.to_string()),
         },
+        // Every ARN below satisfies the modelled `UuidOrArn` pattern and is refused for
+        // its FORM, before the route resolves either half: a URL cannot carry the ARN,
+        // whether the ARN names a live resource, an absent one, another account's or
+        // another partition's.
         Miss {
             case: "this account's knowledge base ARN for an absent id",
             knowledge_base_label: format!(
                 "arn:aws:wisdom:{REGION}:{account}:knowledge-base/{ABSENT_UUID}"
             ),
             content_label: live_id.clone(),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_KNOWLEDGE_BASE_NOT_FOUND),
-            resource_name: Some(format!(
-                "arn:aws:wisdom:{REGION}:{account}:knowledge-base/{ABSENT_UUID}"
-            )),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "another account's ARN for the live knowledge base",
@@ -1010,12 +1066,10 @@ async fn a_pair_naming_no_content_removes_nothing() {
                 "arn:aws:wisdom:{REGION}:123456789012:knowledge-base/{first_kb}"
             ),
             content_label: live_id.clone(),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_KNOWLEDGE_BASE_NOT_FOUND),
-            resource_name: Some(format!(
-                "arn:aws:wisdom:{REGION}:123456789012:knowledge-base/{first_kb}"
-            )),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "another partition's ARN for the live knowledge base",
@@ -1023,12 +1077,10 @@ async fn a_pair_naming_no_content_removes_nothing() {
                 "arn:aws-cn:wisdom:{REGION}:{account}:knowledge-base/{first_kb}"
             ),
             content_label: live_id.clone(),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_KNOWLEDGE_BASE_NOT_FOUND),
-            resource_name: Some(format!(
-                "arn:aws-cn:wisdom:{REGION}:{account}:knowledge-base/{first_kb}"
-            )),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "a bare content id this knowledge base does not hold",
@@ -1045,12 +1097,10 @@ async fn a_pair_naming_no_content_removes_nothing() {
             content_label: format!(
                 "arn:aws:wisdom:{REGION}:{account}:content/{first_kb}/{ABSENT_UUID}"
             ),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_CONTENT_NOT_FOUND),
-            resource_name: Some(format!(
-                "arn:aws:wisdom:{REGION}:{account}:content/{first_kb}/{ABSENT_UUID}"
-            )),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "a content of ANOTHER knowledge base, by id",
@@ -1065,19 +1115,19 @@ async fn a_pair_naming_no_content_removes_nothing() {
             case: "a content of ANOTHER knowledge base, by ARN",
             knowledge_base_label: first_kb_arn.clone(),
             content_label: other_arn.clone(),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_CONTENT_NOT_FOUND),
-            resource_name: Some(other_arn.clone()),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "this knowledge base's content ARN under the other knowledge base",
             knowledge_base_label: second_kb.clone(),
             content_label: live_arn.clone(),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_CONTENT_NOT_FOUND),
-            resource_name: Some(live_arn.clone()),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         Miss {
             case: "another account's ARN for the live content",
@@ -1085,12 +1135,10 @@ async fn a_pair_naming_no_content_removes_nothing() {
             content_label: format!(
                 "arn:aws:wisdom:{REGION}:123456789012:content/{first_kb}/{live_id}"
             ),
-            status: 404,
-            code: NOT_FOUND,
-            message: Some(MESSAGE_CONTENT_NOT_FOUND),
-            resource_name: Some(format!(
-                "arn:aws:wisdom:{REGION}:123456789012:content/{first_kb}/{live_id}"
-            )),
+            status: 400,
+            code: VALIDATION,
+            message: Some(MESSAGE_INVALID_ARN),
+            resource_name: None,
         },
         // A path LABEL that is no identifier of the resource it names never reaches that
         // constraint: the front door authorizes the resources the route addresses first,

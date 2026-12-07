@@ -7,17 +7,17 @@
 //! than one recorded request:
 //!
 //! * a search REPORTS the contents of the knowledge base the route names that satisfy
-//!   every filter of the search expression — the summaries being the stored records, equal
+//!   the search expression's filter — the summaries being the stored records, equal
 //!   member for member to the ones the plain listing of the same collection reports;
 //! * a filter selects under its operator: `EQUALS` on `NAME` accepts the content whose
 //!   name is that value and nothing that merely resembles it (another case, a prefix, a
 //!   suffix, surrounding space);
-//! * a search expression is the CONJUNCTION of its filters: no filter selects the whole
-//!   collection, two filters agreeing on a name select that one content, two disagreeing
-//!   select none;
-//! * the matches are ordered by `contentId` and `maxResults`/`nextToken` walk them, over
-//!   every page size the model allows, including both published bounds and one past each,
-//!   while a token this service never minted is refused;
+//! * this endpoint evaluates ONE filter per search, a cardinality `FilterList` does not
+//!   express: a `filters` list of any other size — none, two, three — is refused with the
+//!   fixed parameter sentence instead of being searched;
+//! * a match is reported under every page size the model allows, including both published
+//!   bounds and one past each, a page size outside that range is refused, and so is a
+//!   token this service never minted;
 //! * a knowledge base label this account holds none under is the modelled
 //!   `ResourceNotFoundException` (HTTP 404), and a content of ANOTHER knowledge base is
 //!   never a match;
@@ -56,6 +56,11 @@ const FIELD_NAME: &str = "NAME";
 /// The one `FilterOperator` the model declares
 /// (`smithy_query(query="shape",shape="FilterOperator")`).
 const OPERATOR_EQUALS: &str = "EQUALS";
+
+/// The fixed sentence this endpoint refuses a parameter it does not evaluate with, written
+/// out here rather than imported from the implementation so the assertions pin the wire
+/// text.
+const MESSAGE_INVALID_PARAMETER: &str = "Invalid parameter";
 
 /// One wire answer, reduced to what a client branches on.
 #[derive(Debug)]
@@ -600,51 +605,32 @@ async fn equals_selects_the_value_itself_and_nothing_that_resembles_it() {
     }
 }
 
-/// RULE: a search expression is the conjunction of its filters — every filter must accept
-/// a content for it to be reported — so an expression carrying no filter selects the whole
-/// collection.
+/// RULE: this endpoint evaluates ONE filter per search — the model's `FilterList` states no
+/// cardinality, and the operation is documented as the way to get a specific content by its
+/// name — so a `filters` list of any other size is refused with the fixed sentence this
+/// endpoint words an unusable parameter with, rather than searched.
 #[tokio::test]
-async fn an_expression_conjoins_its_filters() {
+async fn only_a_one_filter_expression_is_evaluated() {
     let emulator = Emulator::new();
-    let (knowledge_base_id, _) = emulator.knowledge_base("conjunction-kb", "CUSTOM").await;
+    let (knowledge_base_id, _) = emulator.knowledge_base("cardinality-kb", "CUSTOM").await;
     let created = create_contents(&emulator, &knowledge_base_id).await;
-    let every_id = {
-        let mut ids: Vec<String> = created
-            .iter()
-            .map(|entry| entry.content_id.clone())
-            .collect();
-        ids.sort();
-        ids
-    };
     let first = created[0].name;
     let second = created[2].name;
-    let only_first = vec![created[0].content_id.clone()];
 
-    let table: [(&str, Value, Vec<String>); 5] = [
-        ("no filter at all", by_names(&[]), every_id.clone()),
+    // The one list size the search is evaluated for, over a filter that matches and one
+    // that matches nothing.
+    for (case, expression, expected) in [
         (
             "one filter naming a stored content",
             by_names(&[first]),
-            only_first.clone(),
+            vec![created[0].content_id.clone()],
         ),
         (
-            "the same filter twice",
-            by_names(&[first, first]),
-            only_first.clone(),
-        ),
-        (
-            "two filters naming different contents",
-            by_names(&[first, second]),
+            "one filter naming no stored content",
+            by_names(&["absent-content"]),
             Vec::new(),
         ),
-        (
-            "three filters, one of them matching nothing",
-            by_names(&[first, first, "absent-content"]),
-            Vec::new(),
-        ),
-    ];
-
-    for (case, expression, expected) in table {
+    ] {
         let reply = emulator
             .search(&knowledge_base_id, expression, "?maxResults=100")
             .await;
@@ -661,85 +647,93 @@ async fn an_expression_conjoins_its_filters() {
             reply.body
         );
     }
+
+    // Every other size, spanning what the rule generalises over: none at all, two that
+    // agree, two that disagree, and more than two.
+    for (case, expression) in [
+        ("no filter at all", by_names(&[])),
+        ("the same filter twice", by_names(&[first, first])),
+        (
+            "two filters naming different contents",
+            by_names(&[first, second]),
+        ),
+        (
+            "three filters, one of them matching nothing",
+            by_names(&[first, first, "absent-content"]),
+        ),
+    ] {
+        let reply = emulator
+            .search(&knowledge_base_id, expression, "?maxResults=100")
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400 rather than a page, got {} with {}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.code(),
+            "ValidationException",
+            "case {case:?}: expected the modelled ValidationException, got {:?} with {}",
+            reply.code(),
+            reply.body
+        );
+        assert_eq!(
+            reply.string("/message"),
+            MESSAGE_INVALID_PARAMETER,
+            "case {case:?}: expected {MESSAGE_INVALID_PARAMETER:?}, got {}",
+            reply.body
+        );
+        assert_eq!(
+            reply.body.pointer("/contentSummaries"),
+            None,
+            "case {case:?}: a refused expression is answered with no envelope, got {}",
+            reply.body
+        );
+    }
 }
 
-/// RULE: the matches are ordered by `contentId` and the page size bounds a page, the
-/// continuation token naming where the next page resumes — over every page size the model
-/// allows (`maxResults` is `range 1..100`), with a value outside that range and a token
-/// this service never minted both refused.
+/// RULE: a page reports at most `maxResults` matches and names a continuation only while
+/// matches remain — over every page size the model allows (`maxResults` is `range 1..100`)
+/// — with a value outside that range and a token this service never minted both refused.
 #[tokio::test]
-async fn the_page_size_and_the_continuation_token_walk_every_match() {
+async fn the_page_size_and_the_continuation_token_bound_the_matches() {
     let emulator = Emulator::new();
     let (knowledge_base_id, _) = emulator.knowledge_base("paging-kb", "CUSTOM").await;
     let created = create_contents(&emulator, &knowledge_base_id).await;
-    let every_id = {
-        let mut ids: Vec<String> = created
-            .iter()
-            .map(|entry| entry.content_id.clone())
-            .collect();
-        ids.sort();
-        ids
-    };
 
-    // No page size, both published bounds of `maxResults` and the sizes in between.
+    // No page size, both published bounds of `maxResults` and the sizes in between. A
+    // content's name is unique in its knowledge base, so the one filter a search is
+    // evaluated for selects at most one record: every admitted page size reports it and
+    // names no continuation.
     for page_size in [None, Some(1), Some(2), Some(3), Some(7), Some(100)] {
-        let case = format!("maxResults {page_size:?}");
-        let mut walked: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        for _ in 0..=every_id.len() {
-            let mut query: Vec<String> = Vec::new();
-            if let Some(size) = page_size {
-                query.push(format!("maxResults={size}"));
-            }
-            if let Some(from) = &token {
-                query.push(format!("nextToken={from}"));
-            }
-            let query = if query.is_empty() {
-                String::new()
-            } else {
-                format!("?{}", query.join("&"))
+        for entry in &created {
+            let case = format!("maxResults {page_size:?}, {}", entry.name);
+            let query = match page_size {
+                Some(size) => format!("?maxResults={size}"),
+                None => String::new(),
             };
             let page = emulator
-                .search(&knowledge_base_id, by_names(&[]), &query)
+                .search(&knowledge_base_id, by_names(&[entry.name]), &query)
                 .await;
             assert_eq!(
                 page.status, 200,
                 "case {case:?}: expected HTTP 200, got {} with {}",
                 page.status, page.body
             );
-            let ids = page.matched_ids();
-            let mut sorted = ids.clone();
-            sorted.sort();
             assert_eq!(
-                ids, sorted,
-                "case {case:?}: the matches are ordered by contentId, got {ids:?}"
+                page.matched_ids(),
+                vec![entry.content_id.clone()],
+                "case {case:?}: expected the one match, got {:?} from {}",
+                page.matched_ids(),
+                page.body
             );
-            if let Some(size) = page_size {
-                assert!(
-                    ids.len() <= size,
-                    "case {case:?}: a page holds at most maxResults matches, got {}",
-                    ids.len()
-                );
-            }
-            walked.extend(ids);
-            token = page
-                .body
-                .pointer("/nextToken")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            if token.is_none() {
-                break;
-            }
+            assert_eq!(
+                page.body.pointer("/nextToken"),
+                None,
+                "case {case:?}: a page holding every match names no continuation, got {}",
+                page.body
+            );
         }
-        assert!(
-            token.is_none(),
-            "case {case:?}: the walk must end without a nextToken, got {token:?}"
-        );
-        assert_eq!(
-            walked, every_id,
-            "case {case:?}: every match is reported exactly once across the pages, got \
-             {walked:?}"
-        );
     }
 
     // One past each published bound is outside `maxResults`' modelled range, and a token
@@ -752,7 +746,7 @@ async fn the_page_size_and_the_continuation_token_walk_every_match() {
         ("a nextToken this service never minted", "?nextToken=not-a-cursor", 400),
     ] {
         let reply = emulator
-            .search(&knowledge_base_id, by_names(&[]), query)
+            .search(&knowledge_base_id, by_names(&[created[0].name]), query)
             .await;
         assert_eq!(
             reply.status, expected,

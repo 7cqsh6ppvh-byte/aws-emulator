@@ -530,19 +530,12 @@ async fn a_search_expression_the_schema_admits_reaches_the_handler() {
     let knowledge_base_id = emulator
         .knowledge_base("door-control-knowledge-base", "CUSTOM").await;
 
-    // Every element the model admits, at each list size the rows above reject a token at: the
+    // Every element the model admits, at the one list size the search is evaluated for: the
     // door passes the body through and the search answers a page out of the (empty)
-    // collection.
-    let admitted: Vec<(&str, Vec<Value>)> = vec![
-        ("one filter the model admits", vec![admitted_filter()]),
-        (
-            "two filters the model admits",
-            vec![
-                admitted_filter(),
-                filter(FIELD_NAME, OPERATOR_EQUALS, "another stored content"),
-            ],
-        ),
-    ];
+    // collection. A longer list satisfies the door too and is refused behind it, by the
+    // handler's own rule about how many filters one search evaluates (`content_search.rs`).
+    let admitted: Vec<(&str, Vec<Value>)> =
+        vec![("one filter the model admits", vec![admitted_filter()])];
     for (case, filters) in admitted {
         let reply = emulator
             .send(
