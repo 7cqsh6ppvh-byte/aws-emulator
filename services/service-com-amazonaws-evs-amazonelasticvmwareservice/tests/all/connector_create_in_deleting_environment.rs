@@ -35,6 +35,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_evs_amazonelasticvmwareservice as evs;
 
+use crate::entitlement_connector::connector_in;
 use crate::environment_lifecycle::{
     call, create_settled, emulator, error_type, secret_arn_of, settle, Emulator,
 };
@@ -78,6 +79,18 @@ fn create_request(
     })
 }
 
+/// A `CreateEntitlement` request. `connectorId` is left empty for the caller to fill in
+/// with the vCenter Server connector of the environment under test, exactly as
+/// `environmentId` is.
+fn entitlement_request(vm_ids: &[&str]) -> Value {
+    json!({
+        "environmentId": "",
+        "connectorId": "",
+        "entitlementType": "WINDOWS_SERVER",
+        "vmIds": vm_ids,
+    })
+}
+
 /// An `AssociateEipToVlan` request for the public HCX VLAN of one environment.
 fn associate_request(environment_id: &str, allocation_id: &str) -> Value {
     json!({
@@ -90,7 +103,7 @@ fn associate_request(environment_id: &str, allocation_id: &str) -> Value {
 /// How many ids this service's store has minted so far — the counter every mint draws
 /// from, and so what says whether a refused call consumed one
 /// (`tests/all/refused_request_mints_no_id.rs` owns that rule).
-fn minted_ids(router: &Emulator) -> u64 {
+pub(crate) fn minted_ids(router: &Emulator) -> u64 {
     let state = evs::state::service_state(&*router.engine)
         .expect("the in-memory engine carries this service's store");
     let store = state.lock();
@@ -98,7 +111,7 @@ fn minted_ids(router: &Emulator) -> u64 {
 }
 
 /// The environment record `GetEnvironment` reports.
-async fn get_environment(router: &Emulator, case: &str, environment_id: &str) -> Value {
+pub(crate) async fn get_environment(router: &Emulator, case: &str, environment_id: &str) -> Value {
     let (status, body) = call(
         router,
         "GetEnvironment",
@@ -115,7 +128,11 @@ async fn get_environment(router: &Emulator, case: &str, environment_id: &str) ->
 /// Every connector record one environment holds, as `ListEnvironmentConnectors` reports
 /// them. The suites here hold far fewer than one page, so a `nextToken` would be a defect
 /// of the list rather than a page to follow.
-async fn listed_connectors(router: &Emulator, case: &str, environment_id: &str) -> Vec<Value> {
+pub(crate) async fn listed_connectors(
+    router: &Emulator,
+    case: &str,
+    environment_id: &str,
+) -> Vec<Value> {
     let (status, body) = call(
         router,
         "ListEnvironmentConnectors",
@@ -142,7 +159,11 @@ async fn listed_connectors(router: &Emulator, case: &str, environment_id: &str) 
 /// ([`hold_transitions`]), so a row is driven inside the `DELETING` window however slow
 /// or loaded the host is. Nothing waits for an instant: an owed transition is made due by
 /// [`settle_held_transitions`].
-async fn delete_and_hold_the_window_open(router: &Emulator, case: &str, environment_id: &str) {
+pub(crate) async fn delete_and_hold_the_window_open(
+    router: &Emulator,
+    case: &str,
+    environment_id: &str,
+) {
     let (status, body) = call(
         router,
         "DeleteEnvironment",
@@ -167,7 +188,7 @@ async fn delete_and_hold_the_window_open(router: &Emulator, case: &str, environm
 /// naming `environmentId` and saying which state the environment is in, reported with the
 /// awsJson front end's HTTP 400 (the body's `__type` is what tells one modelled client
 /// error apart; see `tests/all/error_wire_status.rs`).
-fn assert_refused_for_the_deletion(case: &str, status: u16, body: &Value) {
+pub(crate) fn assert_refused_for_the_deletion(case: &str, status: u16, body: &Value) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} {body}"
@@ -354,10 +375,12 @@ async fn every_operation_that_adds_a_resource_to_an_environment_applies_the_same
     register_elastic_ip(&router.engine, refused_allocation, Some("198.51.100.12"));
 
     // Each row: the case, the operation, the request that is SERVED while the environment
-    // is CREATED, and the request made once its deletion has been accepted. Each
-    // operation of this service that adds a resource TO an environment is a row, because
-    // the rule is about the environment's state and not about one handler.
-    let rows: Vec<(&str, &str, Value, Value)> = vec![
+    // is CREATED, the request made once its deletion has been accepted, and whether the
+    // request addresses a resource THROUGH the environment's vCenter Server connector
+    // (whose id the row's requests carry once it is minted). Each operation of this
+    // service that adds a resource TO an environment is a row, because the rule is about
+    // the environment's state and not about one handler.
+    let rows: Vec<(&str, &str, Value, Value, bool)> = vec![
         (
             "a connector create",
             "CreateEnvironmentConnector",
@@ -368,22 +391,51 @@ async fn every_operation_that_adds_a_resource_to_an_environment_applies_the_same
                 "sddc-manager.evs.example.com",
                 SECRET_NAME,
             ),
+            false,
         ),
         (
             "an Elastic IP association",
             "AssociateEipToVlan",
             associate_request("", served_allocation),
             associate_request("", refused_allocation),
+            false,
+        ),
+        (
+            // An entitlement is a sub-resource of one environment
+            // (`VmEntitlement$environmentId`) exactly as a connector is, so the same gate
+            // answers it; the refused call names a virtual machine the served one did not,
+            // so nothing but the environment's state can refuse it.
+            "an entitlement create",
+            "CreateEntitlement",
+            entitlement_request(&["vm-1"]),
+            entitlement_request(&["vm-2"]),
+            true,
         ),
     ];
 
-    for (case, operation, served, refused) in rows {
+    for (case, operation, served, refused, through_vcenter) in rows {
         // A public HCX VLAN, because that is the VLAN an Elastic IP address is associated
         // with; the connector rows are indifferent to it.
         let environment = create_public_hcx(&router, &format!("deletion-gate-{operation}")).await;
+        // The vCenter Server connector an entitlement is created THROUGH, settled before
+        // the row runs so any later state of it is the deletion's doing.
+        let connector = if through_vcenter {
+            let id = connector_in(&router, case, &environment, "VCENTER").await;
+            settle(&router);
+            Some(id)
+        } else {
+            None
+        };
+        let fill = |request: &Value| {
+            let mut request = request.clone();
+            request["environmentId"] = json!(environment);
+            if let Some(connector) = connector.as_deref() {
+                request["connectorId"] = json!(connector);
+            }
+            request
+        };
 
-        let mut request = served.clone();
-        request["environmentId"] = json!(environment);
+        let request = fill(&served);
         let (status, body) = call(&router, operation, &request).await;
         assert_eq!(
             status, 200,
@@ -394,8 +446,7 @@ async fn every_operation_that_adds_a_resource_to_an_environment_applies_the_same
 
         delete_and_hold_the_window_open(&router, case, &environment).await;
         let before_ids = minted_ids(&router);
-        let mut request = refused.clone();
-        request["environmentId"] = json!(environment);
+        let request = fill(&refused);
         let (status, body) = call(&router, operation, &request).await;
         assert_refused_for_the_deletion(case, status, &body);
         let after_ids = minted_ids(&router);

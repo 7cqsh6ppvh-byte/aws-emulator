@@ -15,6 +15,16 @@
 //! that type through the same connector reports the stored record, while a type that VM
 //! holds no entitlement of through that connector is a record this call mints.
 //!
+//! A create addressed to an environment whose own deletion this service has already
+//! ACCEPTED is refused with the modelled `ValidationException` naming `environmentId`
+//! ([`crate::state::StoredEnvironment::refuse_once_deleting`], the gate every operation
+//! that changes the resources of an environment applies): an entitlement is a resource of
+//! its environment, so the environment's deletion stops its entitlements with it and a
+//! record minted in that window never tracks any usage. Asked BEFORE the connector below,
+//! because an accepted deletion has already moved the environment's connectors out of
+//! their live states, so the environment's deletion — and not a connector the service
+//! still reports — is the reason the create cannot be carried out.
+//!
 //! `connectorId` names the connector the entitlement is created THROUGH, so it is
 //! resolved against the environment's stored connectors before anything is persisted:
 //! "Creates a Windows Server License entitlement for virtual machines in an Amazon EVS
@@ -229,6 +239,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
         let environment_id = environment.environment_id.clone();
+
+        // An entitlement is a resource OF that environment (`VmEntitlement$environmentId`)
+        // and an environment's deletion takes the resources it holds with it ("Amazon EVS
+        // environment deletion also deletes the associated Amazon EVS VLAN subnets",
+        // `DeleteEnvironment` doc): once this service has ACCEPTED the deletion there is
+        // no environment left to track a virtual machine's usage in, and a record minted
+        // in that window is force-stopped the moment the deletion comes due, without ever
+        // reaching CREATED. So the create is refused through the one gate every operation
+        // that changes the resources of an environment applies to a deletion already in
+        // flight ([`crate::state::StoredEnvironment::refuse_once_deleting`]), which also
+        // fixes the member the refusal names and its error class — the same gate
+        // `CreateEnvironmentConnector` and `AssociateEipToVlan` apply to the resource they
+        // would otherwise mint or consume. An environment that has already reached DELETED
+        // is not resolved at all (above); this is the same rule for the one on its way
+        // there.
+        //
+        // Asked BEFORE the connector below, exactly as `AssociateEipToVlan` asks it before
+        // the VLAN it would associate into: the deletion has already moved every connector
+        // of this environment out of its live states
+        // ([`crate::state::StoredEnvironment::start_dependent_deletions`]), so the
+        // connector lookup would otherwise report a connector that is not found while the
+        // same environment still holds and reports the record — the environment's accepted
+        // deletion is the reason, and this is where it is stated.
+        environment
+            .refuse_once_deleting(
+                "its entitlements stop tracking usage with it, so no entitlement can be \
+                 created in it",
+            )
+            .map_err(CreateEntitlementErrorModeled::ValidationException)?;
 
         // The connector the entitlement is created THROUGH has to exist as a resource of
         // that environment: "using the provided vCenter Server connector" (this
