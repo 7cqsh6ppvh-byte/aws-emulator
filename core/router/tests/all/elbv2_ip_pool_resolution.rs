@@ -5,29 +5,34 @@
 //!
 //! RULE: a write that records an IPAM pool on a load balancer — `ModifyIpPools` for the pool
 //! that replaces the one it carries, `CreateLoadBalancer` for the pool it starts with —
-//! records only a pool the account HOLDS and that has a CIDR provisioned to it. An IPAM pool
-//! is Amazon EC2's resource (`IpamPools$Ipv4IpamPoolId`, "the ID of the IPAM pool") and the
-//! addresses a load balancer's network interfaces take come out of the ranges provisioned to
-//! it, so a value that service holds no pool for, and a pool it reports no provisioned range
-//! for, are both refused and nothing is recorded on the load balancer. A load balancer ARN
-//! this service holds nothing for is the modelled `LoadBalancerNotFound`, which is decided
-//! before the pool is looked at.
+//! records only a pool the account HOLDS, that allocates in the Region the load balancer is
+//! in, and that has a CIDR provisioned to it. An IPAM pool is Amazon EC2's resource
+//! (`IpamPools$Ipv4IpamPoolId`, "the ID of the IPAM pool") and the addresses a load balancer's
+//! network interfaces take come out of the ranges provisioned to it, so a value that service
+//! holds no pool for, a pool it reports bound to no Region ("the locale is the Amazon Web
+//! Services Region where this IPAM pool is available for allocations", and "[d]efault is none
+//! and means any locale"), and a pool it reports no provisioned range for are all refused,
+//! each in this service's own words for that precondition, and nothing is recorded on the load
+//! balancer. A load balancer ARN this service holds nothing for is the modelled
+//! `LoadBalancerNotFound`, which is decided before the pool is looked at.
 //!
-//! Only the assembled router can pin this: the pool is created, and its range provisioned,
-//! through Amazon EC2's OWN API, which is the seam the load balancing service reads it over.
+//! Only the assembled router can pin this: the pool is created, its locale set and its range
+//! provisioned, through Amazon EC2's OWN API, which is the seam the load balancing service
+//! reads it over.
 //!
-//! The rows span what the rule generalises over: a pool nothing created, a pool with nothing
-//! provisioned to it, and the same pool once a range has been provisioned — read through both
-//! writes that take one.
+//! The rows span what the rule generalises over: a pool nothing created, a pool bound to no
+//! Region, a pool bound to this Region with nothing provisioned to it, and that same pool once
+//! a range has been provisioned — read through both writes that take one.
 
 use std::time::{Duration, Instant};
 
+use service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::IPAM_POOL_LOCALE_MESSAGE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::elbv2_target_group_write_authorization::{
     as_account, elbv2, error_code, form, router, send, ACCOUNT_KEY, REGION,
 };
-use crate::query_wire::{element, elements, opt_element};
+use crate::query_wire::{element, elements, opt_element, unescape};
 
 /// The ec2Query API version every call below carries.
 const EC2_VERSION: &str = "2016-11-15";
@@ -107,16 +112,31 @@ async fn given_load_balancer(router: &MultiServiceRouter, name: &str) -> String 
 
 /// An IPAM pool of the account with nothing provisioned to it, created through Amazon EC2's
 /// own API; answers the pool id that service minted.
-async fn given_pool(router: &MultiServiceRouter) -> String {
+///
+/// `locale` is the Region the pool allocates in (`CreateIpamPoolRequest$Locale`), or `None`
+/// for a pool bound to no Region — the difference one row of the table below turns on.
+async fn given_pool(router: &MultiServiceRouter, locale: Option<&str>) -> String {
     let ipam = ec2(router, "CreateIpam", &[]).await;
     let scope = element(&ipam, "privateDefaultScopeId");
-    let created = ec2(
-        router,
-        "CreateIpamPool",
-        &[("IpamScopeId", scope.as_str()), ("AddressFamily", "ipv4")],
-    )
-    .await;
+    let mut params = vec![("IpamScopeId", scope.as_str()), ("AddressFamily", "ipv4")];
+    if let Some(locale) = locale {
+        params.push(("Locale", locale));
+    }
+    let created = ec2(router, "CreateIpamPool", &params).await;
     element(&created, "ipamPoolId")
+}
+
+/// The sentence a write naming a pool with no range provisioned to it is refused with: the
+/// pool the request asked for and what it lacks.
+fn no_provisioned_cidr_message(pool: &str) -> String {
+    format!("The IPAM pool {pool} does not have a provisioned CIDR")
+}
+
+/// The `Message` of an answer, which is the sentence a refused caller reads — with the
+/// serializer's XML escaping undone, so an assertion compares the SENTENCE rather than its
+/// encoding (the quotes these sentences carry travel as `&apos;`).
+fn message(body: &str) -> String {
+    unescape(&opt_element(body, "Message").unwrap_or_default())
 }
 
 /// Provision [`POOL_CIDR`] to `pool` and wait until Amazon EC2 reports it provisioned, which
@@ -181,7 +201,8 @@ async fn reported_pool(router: &MultiServiceRouter, arn: &str) -> Option<String>
 async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range() {
     let router = router();
     let load_balancer = given_load_balancer(&router, "ip-pool-probe-alb").await;
-    let pool = given_pool(&router).await;
+    let regional = given_pool(&router, Some(REGION)).await;
+    let unbound = given_pool(&router, None).await;
 
     // A load balancer ARN this service holds nothing for is refused before the pool is
     // looked at, whatever pool the request names.
@@ -194,7 +215,7 @@ async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range(
         "ModifyIpPools",
         &[
             ("LoadBalancerArn", absent.as_str()),
-            ("IpamPools.Ipv4IpamPoolId", pool.as_str()),
+            ("IpamPools.Ipv4IpamPoolId", regional.as_str()),
         ],
     )
     .await;
@@ -206,18 +227,34 @@ async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range(
          {status} with body {body}"
     );
 
-    // (case, the pool the write names)
+    // (case, the pool the write names, the sentence the refusal states)
     //
-    // Both rows are refusals, for the two different things EC2 establishes: it holds no pool
-    // under the id at all, or it holds the pool with no range provisioned to it. The second
-    // becomes the served case below, once a range is provisioned — which is the only
-    // difference between them.
+    // The rows are the three things EC2 establishes about a pool, each refused in this
+    // service's own words for it: it holds no pool under the id at all, it holds one that
+    // allocates in no Region in particular, or it holds one that allocates HERE with no range
+    // provisioned to it. The last becomes the served case below, once a range is provisioned —
+    // which is the only difference between it and a success.
     let unheld = "ipam-pool-00000000000000109";
-    let rows: [(&str, &str); 2] = [
-        ("a pool EC2 holds nothing for", unheld),
-        ("a pool with no provisioned CIDR", pool.as_str()),
+    let rows: [(&str, &str, String); 3] = [
+        // The refusal for a pool EC2 holds none of is EC2's own sentence, which names the id
+        // it would not resolve — that is what tells the caller which value it has to fix.
+        (
+            "a pool EC2 holds nothing for",
+            unheld,
+            unheld.to_string(),
+        ),
+        (
+            "a pool bound to no Region",
+            unbound.as_str(),
+            IPAM_POOL_LOCALE_MESSAGE.to_string(),
+        ),
+        (
+            "a pool of this Region with no provisioned CIDR",
+            regional.as_str(),
+            no_provisioned_cidr_message(&regional),
+        ),
     ];
-    for (case, named) in rows {
+    for (case, named, worded) in rows {
         let (status, body) = elbv2(
             &router,
             ACCOUNT_KEY,
@@ -234,6 +271,11 @@ async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range(
             (400, VALIDATION_ERROR),
             "case {case:?}: expected 400 {VALIDATION_ERROR}, got {status} with body {body}"
         );
+        let read = message(&body);
+        assert!(
+            read.contains(&worded),
+            "case {case:?}: expected the refusal to state {worded:?}, got {read:?}"
+        );
         let reported = reported_pool(&router, &load_balancer).await;
         assert_eq!(
             reported, None,
@@ -241,28 +283,28 @@ async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range(
         );
     }
 
-    // And the same pool, once EC2 reports a range provisioned to it, is recorded — read back
-    // where a client reads it.
-    provision(&router, &pool).await;
+    // And the pool of this Region, once EC2 reports a range provisioned to it, is recorded —
+    // read back where a client reads it.
+    provision(&router, &regional).await;
     let served = as_account(
         &router,
         "ModifyIpPools",
         &[
             ("LoadBalancerArn", load_balancer.as_str()),
-            ("IpamPools.Ipv4IpamPoolId", pool.as_str()),
+            ("IpamPools.Ipv4IpamPoolId", regional.as_str()),
         ],
     )
     .await;
     assert_eq!(
         opt_element(&served, "Ipv4IpamPoolId"),
-        Some(pool.clone()),
+        Some(regional.clone()),
         "case a pool with a provisioned CIDR: expected the write to answer the pool, got \
          {served}"
     );
     let reported = reported_pool(&router, &load_balancer).await;
     assert_eq!(
         reported,
-        Some(pool.clone()),
+        Some(regional.clone()),
         "case a pool with a provisioned CIDR: the load balancer must report it, got \
          {reported:?}"
     );
@@ -271,7 +313,8 @@ async fn an_ip_pool_is_recorded_only_when_ec2_holds_it_with_a_provisioned_range(
 #[tokio::test]
 async fn a_create_takes_an_ip_pool_on_the_same_terms_as_the_modification() {
     let router = router();
-    let pool = given_pool(&router).await;
+    let regional = given_pool(&router, Some(REGION)).await;
+    let unbound = given_pool(&router, None).await;
     let vpc = element(
         &ec2(&router, "CreateVpc", &[("CidrBlock", "10.92.0.0/16")]).await,
         "vpcId",
@@ -291,38 +334,50 @@ async fn a_create_takes_an_ip_pool_on_the_same_terms_as_the_modification() {
         subnets.push(element(&created, "subnetId"));
     }
 
-    // A pool EC2 holds nothing for: refused, and no load balancer of that name is created.
-    let (status, body) = create_with_pool(
-        &router,
-        "ip-pool-create-absent",
-        "ipam-pool-00000000000000109",
-        &subnets,
-    )
-    .await;
-    let code = error_code(&body);
-    assert_eq!(
-        (status, code.as_str()),
-        (400, VALIDATION_ERROR),
-        "case a create naming a pool EC2 holds nothing for: expected 400 {VALIDATION_ERROR}, \
-         got {status} with body {body}"
-    );
+    // The same three rows as the modification, through the create that takes the pool a load
+    // balancer STARTS with: each is refused in the same words, and no load balancer is minted.
+    let unheld = "ipam-pool-00000000000000109";
+    let rows: [(&str, &str, &str, String); 3] = [
+        // As above: the id EC2 would not resolve is what its relayed sentence names.
+        (
+            "a create naming a pool EC2 holds nothing for",
+            "ip-pool-create-absent",
+            unheld,
+            unheld.to_string(),
+        ),
+        (
+            "a create naming a pool bound to no Region",
+            "ip-pool-create-unbound",
+            unbound.as_str(),
+            IPAM_POOL_LOCALE_MESSAGE.to_string(),
+        ),
+        (
+            "a create naming a pool of this Region with no provisioned CIDR",
+            "ip-pool-create-empty",
+            regional.as_str(),
+            no_provisioned_cidr_message(&regional),
+        ),
+    ];
+    for (case, name, pool, worded) in rows {
+        let (status, body) = create_with_pool(&router, name, pool, &subnets).await;
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, VALIDATION_ERROR),
+            "case {case:?}: expected 400 {VALIDATION_ERROR}, got {status} with body {body}"
+        );
+        let read = message(&body);
+        assert!(
+            read.contains(&worded),
+            "case {case:?}: expected the refusal to state {worded:?}, got {read:?}"
+        );
+    }
 
-    // The pool it holds, with nothing provisioned to it: refused on the same terms.
+    // And once a range is provisioned to the pool of this Region, the create is served and
+    // the load balancer reports the pool it was created with.
+    provision(&router, &regional).await;
     let (status, body) =
-        create_with_pool(&router, "ip-pool-create-empty", &pool, &subnets).await;
-    let code = error_code(&body);
-    assert_eq!(
-        (status, code.as_str()),
-        (400, VALIDATION_ERROR),
-        "case a create naming a pool with no provisioned CIDR: expected 400 \
-         {VALIDATION_ERROR}, got {status} with body {body}"
-    );
-
-    // And once a range is provisioned to it, the create is served and the load balancer
-    // reports the pool it was created with.
-    provision(&router, &pool).await;
-    let (status, body) =
-        create_with_pool(&router, "ip-pool-create-served", &pool, &subnets).await;
+        create_with_pool(&router, "ip-pool-create-served", &regional, &subnets).await;
     assert_eq!(
         status, 200,
         "case a create naming a pool with a provisioned CIDR: expected 200, got {status} with \
@@ -332,7 +387,7 @@ async fn a_create_takes_an_ip_pool_on_the_same_terms_as_the_modification() {
     let reported = reported_pool(&router, &arn).await;
     assert_eq!(
         reported,
-        Some(pool.clone()),
+        Some(regional.clone()),
         "case a create naming a pool with a provisioned CIDR: the load balancer must report \
          it, got {reported:?}"
     );

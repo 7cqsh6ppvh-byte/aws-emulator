@@ -709,6 +709,68 @@ pub fn attribute_refusal_spelling(key: &str) -> &str {
     }
 }
 
+/// How Elastic Load Balancing WORDS the refusal of a value outside one target group
+/// attribute's own set: the attribute named in prose, and the values the sentence lists for
+/// it.
+struct EnumeratedAttributeWording {
+    /// The attribute key a request writes the value under.
+    key: &'static str,
+    /// How the sentence NAMES that attribute — its own name in prose rather than the key.
+    subject: &'static str,
+    /// The values the sentence LISTS, in the order and spelling it states them in.
+    ///
+    /// It is the sentence's own list rather than the set this service ADMITS the attribute at,
+    /// which is the attribute's documented one ([`TARGET_GROUP_ATTRIBUTES`]): what a caller
+    /// has to act on is the sentence the service answers, while what a target group may carry
+    /// is what the attribute's documentation states — for the sticky-session kind, the two
+    /// Gateway Load Balancer kinds sit beside the three listed here, bracketed per family
+    /// ([`check_stickiness_type`]).
+    listed: &'static [&'static str],
+}
+
+/// The target group attributes whose value-outside-the-set refusal Elastic Load Balancing
+/// words around the ATTRIBUTE rather than around the key and the value sent (recorded
+/// behaviour): the sticky-session kind and the routing algorithm, each named in prose with its
+/// values listed in brackets.
+///
+/// Every other attribute is refused in the sentence shape the domains share
+/// ([`super::AttributeDomain::check`]) — a boolean among them, whose two values that sentence
+/// states.
+static ENUMERATED_ATTRIBUTE_WORDINGS: &[EnumeratedAttributeWording] = &[
+    EnumeratedAttributeWording {
+        key: STICKINESS_TYPE,
+        subject: "Stickiness type",
+        listed: &["app_cookie", "lb_cookie", "source_ip"],
+    },
+    EnumeratedAttributeWording {
+        key: LOAD_BALANCING_ALGORITHM,
+        subject: "Load balancer algorithm",
+        listed: &[
+            ROUND_ROBIN_ALGORITHM,
+            WEIGHTED_RANDOM_ALGORITHM,
+            "least_outstanding_requests",
+        ],
+    },
+];
+
+/// The sentence a value outside a target group attribute's own set is refused with, for the
+/// attributes Elastic Load Balancing words that refusal its own way
+/// ([`ENUMERATED_ATTRIBUTE_WORDINGS`]), and `None` for every attribute it refuses in the
+/// sentence shape the attribute domains share ([`super::AttributeDomain::check`]).
+///
+/// Such a sentence names the attribute in prose, lists the values it admits in brackets, and
+/// echoes back no value — the value is the caller's own and is the thing being refused.
+pub fn enumerated_attribute_refusal(key: &str) -> Option<String> {
+    let worded = ENUMERATED_ATTRIBUTE_WORDINGS
+        .iter()
+        .find(|wording| wording.key == key)?;
+    Some(format!(
+        "'{}' must be one of [{}]",
+        worded.subject,
+        worded.listed.join(", ")
+    ))
+}
+
 /// Refuse a `stickiness.type` no target group of this PROTOCOL can carry.
 ///
 /// The attribute's own documentation brackets each of its values to one family of load

@@ -2447,25 +2447,36 @@ pub fn security_group_not_found_message(lookup: &network::SecurityGroupLookup) -
 /// The sentence a write that names an unusable IPAM pool is refused with, for the defect
 /// EC2 established about it ([`network::IpamPoolDefect`]).
 ///
-/// Whether a value names an IPAM pool, and whether that pool has a range to hand out, is
-/// EC2's to say, and the read this service made to ask is the caller's own: when that read
-/// was REFUSED, the fault it ran into is what reaches the caller — EC2's sentence, which
-/// names the value at fault, under the clause an SDK renders around a failed call
-/// ([`network::NetworkRefusal::relayed_message`]), exactly as the refusals for a subnet and
-/// for an Elastic IP allocation state it. A pool EC2 HOLDS, with no range provisioned to it,
-/// is no fault of EC2's to relay: that refusal is this service's own sentence, naming the
-/// pool the request asked for and what it lacks.
+/// Whether a value names an IPAM pool, which Region that pool allocates in, and whether it
+/// has a range to hand out, is EC2's to say, and the read this service made to ask is the
+/// caller's own: when that read was REFUSED, the fault it ran into is what reaches the caller
+/// — EC2's sentence, which names the value at fault, under the clause an SDK renders around a
+/// failed call ([`network::NetworkRefusal::relayed_message`]), exactly as the refusals for a
+/// subnet and for an Elastic IP allocation state it. A pool EC2 HOLDS, bound to no Region or
+/// with no range provisioned to it, is no fault of EC2's to relay: those refusals are this
+/// service's own sentences — the locale the pool is bound at
+/// ([`IPAM_POOL_LOCALE_MESSAGE`]), and the pool the request asked for and what it lacks.
 ///
 /// The ONE reading of that wording, for every write that records an IPAM pool on a load
 /// balancer.
 pub fn ipam_pool_refusal_message(pool_id: &str, defect: &network::IpamPoolDefect) -> String {
     match defect {
         network::IpamPoolDefect::Absent(refusal) => refusal.relayed_message(),
+        network::IpamPoolDefect::NoLocale => IPAM_POOL_LOCALE_MESSAGE.to_string(),
         network::IpamPoolDefect::NoProvisionedCidr => {
             format!("The IPAM pool {pool_id} does not have a provisioned CIDR")
         }
     }
 }
+
+/// The sentence a write naming an IPAM pool that is bound to NO Region is refused with, in
+/// Elastic Load Balancing's own wording (recorded behaviour).
+///
+/// Fixed text with no variable part: the clause states the locale the pool it was given is
+/// set at, and the only pool that reaches this sentence is one bound to no Region — whose
+/// locale every read of it reports under that one spelling — so nothing of the request or of
+/// the pool varies in it.
+pub const IPAM_POOL_LOCALE_MESSAGE: &str = "IPAM pool must have locale set to 'None'.";
 
 /// The `LoadBalancerTypeEnum` value a family is named by, for a refusal that states which
 /// kind of load balancer the request asked for.
@@ -2899,8 +2910,14 @@ impl AttributeDomain {
                 }
             })
         };
-        // The sentence a value outside an enumerated set earns, listing what the set holds.
+        // The sentence a value outside an enumerated set earns, listing what the set holds —
+        // except for an attribute Elastic Load Balancing words that refusal its own way,
+        // which is the sentence it answers instead
+        // ([`attribute_catalogs::enumerated_attribute_refusal`]).
         let one_of = |values: &[&str]| -> String {
+            if let Some(worded) = attribute_catalogs::enumerated_attribute_refusal(key) {
+                return worded;
+            }
             let listed: Vec<String> = values.iter().map(|value| format!("'{value}'")).collect();
             format!(
                 "The value of '{key}' must be {}, but was '{value}'",

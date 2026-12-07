@@ -431,11 +431,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The IPAM pool a create names is resolved against the service that OWNS it, the same
         // reading `ModifyIpPools` makes of the pool that REPLACES it: a value EC2 holds no
-        // pool for names no pool of the account, and a pool EC2 reports no provisioned range
-        // for is one nothing could be allocated from, so neither is recorded on a load
-        // balancer this create mints ([`crate::state::network::ipam_pool_defect`]). The model
-        // declares no error shape for either, so both are this service's own
-        // `ValidationError`.
+        // pool for names no pool of the account, a pool EC2 reports no locale for allocates in
+        // no Region in particular, and a pool EC2 reports no provisioned range for is one
+        // nothing could be allocated from, so none of the three is recorded on a load balancer
+        // this create mints ([`crate::state::network::ipam_pool_defect`]). The model declares
+        // no error shape for any of them, so each is this service's own `ValidationError`.
         if let Some(pool) = input
             .ipam_pools
             .as_ref()

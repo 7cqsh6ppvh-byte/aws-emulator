@@ -241,16 +241,16 @@ pub fn check_condition_wildcards(conditions: &[RuleCondition]) -> Result<(), Str
 /// The NAME of the HTTP header a condition matches on has a bound of its own — "the maximum
 /// length is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`) — because it is the
 /// field a condition matches ON rather than a value it matches against, so it is judged
-/// against that number and refused in Elastic Load Balancing's own words for it
-/// ([`http_header_name_length_message`]), which name the FIELD the condition matches on
-/// rather than the member the name arrived under.
+/// against that number ([`http_header_name_length_message`]).
 ///
-/// Each refusal names the MEMBER whose value broke the rule and the maximum THAT member
-/// publishes ([`condition_value_length_message`]), both taken from the request; the value
-/// itself is the caller's own and is not quoted back.
+/// Each refusal names the condition's own `Field` and the maximum the value that field
+/// carries publishes ([`condition_value_length_message`]), both taken from the request: a
+/// rule carries several conditions, and the field is what tells the caller WHICH of them was
+/// rejected. The value itself is the caller's own and is not quoted back.
 pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(), String> {
     for condition in conditions {
         let reported = super::reported_condition(condition);
+        let field = reported.field.clone().unwrap_or_default();
         if let Some(name) = reported
             .http_header_config
             .as_ref()
@@ -260,17 +260,14 @@ pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(),
                 return Err(http_header_name_length_message());
             }
         }
-        // Each member that carries a value the condition is MATCHED by, under the name the
-        // model declares it: the wildcard values and the regular expressions beside them.
-        let matched = [
-            (VALUES_MEMBER, condition_wildcard_values(condition)),
-            (REGEX_VALUES_MEMBER, condition_regex_values(condition)),
-        ];
-        for (member, values) in matched {
-            for value in values {
-                if longer_than(&value, CONDITION_VALUE_CHARS) {
-                    return Err(condition_value_length_message(member, CONDITION_VALUE_CHARS));
-                }
+        // Every value the condition is MATCHED by, under either spelling: the wildcard values
+        // and the regular expressions beside them, which publish the same maximum.
+        let matched = condition_wildcard_values(condition)
+            .into_iter()
+            .chain(condition_regex_values(condition));
+        for value in matched {
+            if longer_than(&value, CONDITION_VALUE_CHARS) {
+                return Err(condition_value_length_message(&field, CONDITION_VALUE_CHARS));
             }
         }
     }
@@ -281,26 +278,13 @@ pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(),
 /// is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`).
 pub const HTTP_HEADER_NAME_CHARS: usize = 40;
 
-/// The refusal a condition whose HTTP header NAME is longer than the published maximum earns,
-/// in Elastic Load Balancing's own wording.
-///
-/// Fixed text stating the FIELD the condition matches on and the maximum that field's name
-/// publishes ([`HTTP_HEADER_NAME_CHARS`]); the name itself is the caller's own and is not
-/// quoted back, exactly as the refusals about a value's length beside it do not quote theirs
-/// ([`condition_value_length_message`]).
+/// The refusal a condition whose HTTP header NAME is longer than the published maximum earns:
+/// the same sentence a value past its own maximum earns, for the field the condition matches
+/// on and the maximum that field's name publishes ([`HTTP_HEADER_NAME_CHARS`]).
 #[must_use]
 pub fn http_header_name_length_message() -> String {
-    format!(
-        "Condition value for '{HTTP_HEADER_FIELD}' cannot contain more than \
-         {HTTP_HEADER_NAME_CHARS} characters"
-    )
+    condition_value_length_message(HTTP_HEADER_FIELD, HTTP_HEADER_NAME_CHARS)
 }
-
-/// The modelled member names a refusal about a condition's lengths states — `RuleCondition`'s
-/// own `Values` and `RegexValues`, which every field's configuration shape spells the same
-/// way.
-const VALUES_MEMBER: &str = "Values";
-const REGEX_VALUES_MEMBER: &str = "RegexValues";
 
 /// Whether `value` holds more characters than `limit`, read through a BOUNDED probe: the
 /// answer never costs more than the published maximum, whatever a caller sent.
@@ -308,13 +292,16 @@ fn longer_than(value: &str, limit: usize) -> bool {
     value.chars().take(limit + 1).count() > limit
 }
 
-/// The refusal a condition value past its published maximum earns: the member that carried
-/// it and the maximum THAT member publishes, which together are what the caller fixes the
-/// request from. The value itself is not quoted back — it is the caller's own, and a value
-/// past the maximum is long.
+/// The refusal a condition value past its published maximum earns, in Elastic Load
+/// Balancing's own wording: the `RuleCondition$Field` the value was written on and the
+/// maximum that field's values publish, which together are what the caller fixes the request
+/// from — a rule may carry several conditions, and the field says which one was rejected.
+///
+/// The value itself is not quoted back: it is the caller's own, and a value past the maximum
+/// is long.
 #[must_use]
-pub fn condition_value_length_message(member: &str, limit: usize) -> String {
-    format!("A '{member}' value can only have '{limit}' characters")
+pub fn condition_value_length_message(field: &str, limit: usize) -> String {
+    format!("Condition value for '{field}' cannot contain more than {limit} characters")
 }
 
 /// Refuse a rule carrying a condition regular expression this service cannot compile.

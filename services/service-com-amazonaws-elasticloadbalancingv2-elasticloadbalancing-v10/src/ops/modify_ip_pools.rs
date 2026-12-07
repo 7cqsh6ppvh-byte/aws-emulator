@@ -199,11 +199,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The pool the request names is RESOLVED against the service that OWNS it, with no
         // store of this one held: an IPAM pool is EC2's resource, and a load balancer draws
         // the addresses of its network interfaces out of the ranges provisioned to that pool.
-        // A value EC2 holds no pool for names no pool of the account, and a pool EC2 reports
-        // no provisioned range for is one nothing could be allocated from — so neither is
-        // recorded on the load balancer ([`crate::state::network::ipam_pool_defect`]). The
-        // model declares no error shape for either, so both are this service's own
-        // `ValidationError`.
+        // A value EC2 holds no pool for names no pool of the account; a pool EC2 reports no
+        // LOCALE for allocates in no Region in particular, which is not where a load balancer
+        // of one Region takes its addresses from; and a pool EC2 reports no provisioned range
+        // for is one nothing could be allocated from — so none of the three is recorded on the
+        // load balancer ([`crate::state::network::ipam_pool_defect`], which judges them in
+        // that order). The model declares no error shape for any of them, so each is this
+        // service's own `ValidationError`.
         if let Some(pool) = input
             .ipam_pools
             .as_ref()

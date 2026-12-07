@@ -57,3 +57,44 @@ Cause 1: create an internal ALB in two subnets, create an HTTP:80 listener with 
 Cause 2: CreateTargetGroup(Protocol=HTTP, TargetType=ip, VpcId=...), then ModifyTargetGroupAttributes(Attributes=[{Key:'stickiness.type', Value:'not-a-stickiness-type'}]) and read Error.Message.
 Cause 3: create an internet-facing ALB across two AZs, create a public-scope IPAM pool with no provisioned CIDR, then ModifyIpPools(LoadBalancerArn=..., IpamPools={Ipv4IpamPoolId:<pool>}) and read Error.Message; then DescribeLoadBalancerAttributes to confirm ipv4.ipam.ipv4pool.id is unset.
 Cause 4: CreateStack with VPC+IGW+2 subnets+SG+internet-facing ALB+listener+one rule at a priority, wait for the stack and for the ALB to serve the rule's fixed response, then UpdateStack adding a second rule at the same Priority and expect the update to be refused.
+
+## Resolution
+
+Causes 1, 2 and 3 are fixed, and the replay reports each of their keys `fixed`:
+
+* **Cause 1** — the over-length condition-value refusal is worded around the condition's own
+  `RuleCondition$Field` and the maximum that field publishes
+  (`Condition value for '<field>' cannot contain more than <max> characters`), for every field and
+  every spelling that carries a matched value, and for the HTTP header NAME with its own smaller
+  maximum — which already used that sentence, so the two readings are now one
+  (`state/condition_regex.rs`). Pinned by
+  `tests/all/condition_value_length_refusal_names_its_field.rs` over a table of the documented
+  fields, each at its maximum and one past it, through `CreateRule` and through the `ModifyRule`
+  that replaces a rule's conditions.
+* **Cause 2** — a target group attribute value outside the set it admits is refused in the sentence
+  Elastic Load Balancing words for THAT attribute: the attribute named in prose with its values in
+  brackets, echoing no value, for the sticky-session kind and the routing algorithm (recorded for
+  both); every other attribute, a boolean among them, keeps the sentence the attribute domains
+  share (`state/attribute_catalogs.rs`, read by `AttributeDomain::check`). Pinned by
+  `tests/all/target_group_attribute_enum_refusal_wording.rs`.
+* **Cause 3** — the IPAM pool a write names is judged on its LOCALE before its ranges: a pool EC2
+  reports bound to no Region allocates in no Region in particular, so a load balancer of one Region
+  draws no address from it, and the refusal states that precondition in this service's own words
+  (`state/network.rs`, `state.rs`). Both writes that take a pool (`ModifyIpPools` and
+  `CreateLoadBalancer`) make the one reading, pinned by
+  `core/router/tests/all/elbv2_ip_pool_resolution.rs` over a pool nothing created, a pool bound to
+  no Region, a pool of this Region with nothing provisioned to it, and that pool once a range is
+  provisioned.
+
+**Cause 4 is NOT closed**, and nothing here re-words it. The emulator SERVES every value that check
+grades — `core/router/tests/all/elbv2_stack_rule_priority_move_is_served_as_settled.rs` deploys the
+same estate on the started binary and drives the colliding move, the rollback and the corrective
+move, and it settles and serves in about 8 s, well inside the 60 s cap — so there is no refusal and
+no missing transition to fix in this service. What the check cannot get past is the address the
+control plane publishes for the load balancer: the one blocker anything observed points at is cause
+1 of the open CRITICAL issue `20261206T204249Z-elbv2-3-net-new-causes-createloadbalancer-publishes-dnsname.md`,
+which carries this same check under the key
+`elbv2.deploy-elbv2-2-rule-priority-collision-update-rejected|_http_get#19|PublishedUrlRejected`
+(46 checks in all) and owns the `DNSName` publishing this one depends on. This report is filed here
+because the three message causes above are fixed and pinned; the fourth is carried by that issue.
+

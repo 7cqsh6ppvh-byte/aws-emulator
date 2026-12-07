@@ -460,16 +460,23 @@ pub async fn absent_allocation_id(
 /// from.
 ///
 /// An IPAM pool is EC2's resource ("the ID of the IPAM pool", `IpamPools$Ipv4IpamPoolId`),
-/// so both verdicts come from that service, and each has its own refusal because the caller
-/// fixes them differently: one by naming another pool, the other by provisioning a range to
-/// the one it named.
+/// so every verdict comes from that service, and each has its own refusal because the caller
+/// fixes them differently: one by naming another pool, one by binding the pool it named to a
+/// Region, the last by provisioning a range to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpamPoolDefect {
     /// EC2 holds no IPAM pool under the id, carrying the refusal it answered — which is what
     /// names that id to the caller.
     Absent(NetworkRefusal),
-    /// It holds the pool, and reports no CIDR provisioned to it, so there is no range for a
-    /// load balancer to take an address out of.
+    /// It holds the pool, and reports it bound to NO Region: "the locale is the Amazon Web
+    /// Services Region where this IPAM pool is available for allocations"
+    /// (`IpamPool$Locale`) and "[d]efault is none and means any locale"
+    /// (`CreateIpamPoolRequest$Locale`), so a pool that names none is available in no Region
+    /// in particular — and a load balancer is a resource OF one Region, whose interfaces take
+    /// their addresses out of a pool that allocates there.
+    NoLocale,
+    /// It holds the pool, bound to a Region, and reports no CIDR provisioned to it, so there
+    /// is no range for a load balancer to take an address out of.
     NoProvisionedCidr,
 }
 
@@ -478,13 +485,29 @@ pub enum IpamPoolDefect {
 /// value that is not a pool id at all. Both say the same thing about an address source.
 const IPAM_POOL_ID_REFUSAL_PREFIX: &str = "InvalidIpamPoolId";
 
+/// How EC2 reports an IPAM pool that is bound to no Region at all: "Default is none and means
+/// any locale" (`CreateIpamPoolRequest$Locale`), which a read of such a pool carries under
+/// `IpamPool$Locale` spelled this way rather than leaving the member out.
+const IPAM_POOL_LOCALE_UNSET: &str = "None";
+
+/// Whether the locale EC2 reports for a pool names a REGION the pool allocates in, rather
+/// than the spelling of a pool bound to none ([`IPAM_POOL_LOCALE_UNSET`]) or no locale at all.
+fn names_a_locale(locale: Option<&str>) -> bool {
+    locale
+        .map(str::trim)
+        .is_some_and(|locale| !locale.is_empty() && locale != IPAM_POOL_LOCALE_UNSET)
+}
+
 /// What EC2 establishes about the IPAM pool `pool_id` names, or `None` when nothing
-/// establishes a defect — the pool is there with a range provisioned to it, or EC2 did not
-/// answer at all, which establishes nothing and so refuses nothing (the same silence every
-/// other fact this module resolves is read under).
+/// establishes a defect — the pool is there, bound to a Region, with a range provisioned to
+/// it, or EC2 did not answer at all, which establishes nothing and so refuses nothing (the
+/// same silence every other fact this module resolves is read under).
 ///
-/// One read answers both questions: EC2 refuses a read of the CIDRs of a pool it holds none
-/// of, and answers an empty set for a pool nothing has been provisioned to.
+/// The two reads answer the pool's eligibility in the order its preconditions are judged in:
+/// WHAT the pool is comes before what it holds, so its locale is read first — a pool that
+/// allocates in no Region in particular is one no load balancer draws from whatever is
+/// provisioned to it — and the ranges provisioned to it are read next, which is also the read
+/// that states the refusal for a pool EC2 holds none of.
 ///
 /// Called with this service's store NOT locked: the answer comes from another service, and
 /// no store of this one is held across the call.
@@ -497,6 +520,9 @@ pub async fn ipam_pool_defect(
 
     if pool_id.is_empty() {
         return None;
+    }
+    if allocates_in_no_region(ctx, region, pool_id).await {
+        return Some(IpamPoolDefect::NoLocale);
     }
     let answer = ec2(ctx, region)
         .get_ipam_pool_cidrs()
@@ -540,6 +566,43 @@ pub async fn ipam_pool_defect(
         "the IPAM pool a request named could not be resolved against EC2"
     );
     None
+}
+
+/// Whether EC2 reports the IPAM pool `pool_id` names bound to NO Region, which is what makes
+/// it a pool no load balancer draws its addresses from.
+///
+/// The first of the two reads [`ipam_pool_defect`] makes, split out so each states what it
+/// establishes. A read that EC2 refused, that reported no such pool, or that could not be made
+/// at all establishes nothing about the pool's locale, so it answers `false` and the read of
+/// the pool's ranges beside it decides — which is also the read that states the refusal for a
+/// pool EC2 holds none of.
+async fn allocates_in_no_region(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    pool_id: &str,
+) -> bool {
+    let answer = ec2(ctx, region)
+        .describe_ipam_pools()
+        .ipam_pool_ids(pool_id)
+        .send()
+        .await;
+    match answer {
+        // The one pool the read named, as EC2 reports it: "the locale of the IPAM pool"
+        // (`IpamPool$Locale`), which every read of a pool carries.
+        Ok(output) => output
+            .ipam_pools()
+            .iter()
+            .find(|pool| pool.ipam_pool_id() == Some(pool_id))
+            .is_some_and(|pool| !names_a_locale(pool.locale())),
+        Err(error) => {
+            ::tracing::debug!(
+                pool = %pool_id,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "the locale of the IPAM pool a request named could not be read against EC2"
+            );
+            false
+        }
+    }
 }
 
 /// The subnets EC2 holds for the ids a request named, in the order EC2 answered, or
