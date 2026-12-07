@@ -64,3 +64,36 @@ Message anatomy: both sentences quoted above are FIXED text in full for their er
 5. Positive control for cause 2: a well-formed but unknown FLE profile id must still answer the profile's absent-resource sentence, and the routes named in open issue 20261201T064113Z (GetFieldLevelEncryptionConfig, GetFieldLevelEncryptionProfile, DeleteFieldLevelEncryptionConfig, DeleteFieldLevelEncryptionProfile, GetAnycastIpList) must not regress.
 6. Confirm the modeled contract with smithy_query(query='operation', operation='GetOriginAccessControl,GetFieldLevelEncryptionProfileConfig', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json').
 7. Re-replay both steps (cloudfront-cfoac-oac-and-distribution-id-crossover#task#3 and cloudfront-field-level-encryption-profile-config-get-and-not-found#task#4); both causes must close before submitting.
+
+## Resolution
+
+Both causes are SERVED by the code base this branch forked from — it has drifted past the commit
+this issue was filed against (`c8d8a2c`) — and both are now pinned by a suite. The replay of the
+two fixtures passes end to end (12 of 12 steps) and both of this issue's keys are reported
+`fixed`.
+
+The rule both routes already keep: an operation addressed by a single resource identifier whose
+model serves ONE not-found code and no argument error decides its MESSAGE from whether the
+submitted value could ever have named a resource of the ADDRESSED kind, before it resolves it — a
+value that could is carried through to the store and the resource the account holds none of under
+it is reported ABSENT, while a value written in no form an identifier of that kind is issued in, or
+one naming a record this account really holds of another kind of the same mint, is the identifier
+the route reports it cannot READ. The one admission rule each kind's routes share words both
+sentences (`state::unresolved_origin_access_control_id` for cause 1, over the identifier alphabet
+and the records; `state::unresolved_field_level_encryption_profile_id` over
+`state::unresolved_field_level_encryption_profile` for cause 2, over the namespace a value of that
+alphabet claims and the records), called from `src/ops/get_origin_access_control.rs` and
+`src/ops/get_field_level_encryption_profile_config.rs` beside their siblings.
+
+What was missing was a check that the two routes this issue names cannot drift apart from their own
+kind's contract again — the regression it reports is one of them wording a class of value the way
+the OTHER kind would. That is now pinned by
+`tests/all/control_read_and_profile_document_read_decide_the_sentence.rs`, which drives the control's
+resource read and the profile's configuration read side by side over one table spanning the class
+(the kind a crossed identifier was really issued for, including each addressed kind's own live
+identifier, which its own route still serves; the leading character; the width above, at and below
+the issued width; and the forms written outside the identifier alphabet) and states, per row, what
+BOTH routes owe it — so the rows where the two kinds read different amounts of the value pin both
+answers at once, neither sentence may swallow the other, no refusal echoes the submitted value, and
+every live resource is still served at its own identifier afterwards at the version token its
+create published.
