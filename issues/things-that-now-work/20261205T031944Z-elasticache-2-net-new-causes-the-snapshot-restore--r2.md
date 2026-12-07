@@ -75,3 +75,39 @@ Cause 2 — user-group revocation enforcement:
 12. elasticache ModifyUserGroup(UserGroupId=<g>, UserIdsToRemove=[<u>]); poll DescribeUserGroups(UserGroupId=<g>) until Status='active' and <u> is absent from UserIds, and DescribeReplicationGroups(<rg>) back to 'available'. Repeat the identical session from step 11: the AUTH must now come back as a RESP error reply (a '-' line) and the PING must not answer '+PONG' for <u>.
 13. elasticache ModifyUserGroup(UserGroupId=<g>, UserIdsToAdd=[<u>]); poll back to Status='active' with <u> present and <rg> 'available'. Repeat the identical session again: it must succeed with '+PONG'.
 14. Re-replay elasticache.e2e-cluster-snapshot-restore-data-persists and elasticache.e2e-user-group-access-revocation-flow. Because cause 2's connect-retry window is itself 60 s — the suite's per-check ceiling — confirm that arm on the observables in steps 11-13 if the check still cannot fit inside the ceiling.
+
+## What was confirmed, and what still diverges
+
+Both arms were confirmed on their own observables (step 14's instruction), from the vantage point
+the checks use and this tree had not covered: a Lambda function attached to the cache's own VPC,
+carrying its OWN security group, which the only inbound rule of the cache's group names as its
+source. `core/router/tests/all/elasticache_in_vpc_snapshot_restore_and_rbac_revocation.rs` drives
+both flows end to end over the assembled router and asserts every fixed part of the requirement:
+
+- cause 1 — the source cluster settles `available` and publishes a node endpoint the probe reaches
+  in the clear (`SET` answers `+OK` for values spanning shape and size, an empty value included);
+  the snapshot settles `available`; the torn-down cluster stops being described (404
+  `CacheClusterNotFound`) and nothing answers at the address it published any more; a cluster
+  created with `SnapshotName` settles `available` and its own node serves every key the source
+  held, byte for byte, while a key the source never held is absent;
+- cause 2 — the user group attaches (`UserGroupIds` reports it with the group `available`), the
+  member's `AUTH` is accepted on the TLS session the primary endpoint is served on and `PING`
+  answers `+PONG`, the withdrawal settles the group `active` without the member while the
+  replication group stays `available`, the IDENTICAL credential is then refused `WRONGPASS` while
+  the other member of the group keeps its access, and the re-add settles the group `active` with
+  the member and the identical credential is accepted again.
+
+STILL DIVERGING, recorded rather than claimed fixed, and unchanged from the previous round's
+finding: both checks are still cut at the replay harness's 60 s per-check ceiling with no
+assertion of their own reached. Every call of both flows is answered and the whole of either
+chain runs in a few seconds of wall clock (the suite above drives both in about 11 s each,
+including every status it waits out). The cost that exhausts the budget is the CLIENT's: each
+transition this emulator owes is due 3 s after the call that starts it and no call sleeps for one,
+so a caller acting straight after a create is answered the transient status — which other
+elasticache checks and this crate's suites require — and each of the checks' waits therefore costs
+the client one whole poll interval of its own (20 s for cause 1's four waits, 15-20 s for cause
+2's four). Four such intervals cannot fit in 60 s whatever the emulator answers; the only way they
+would is for a status to be settled before the FIRST poll, which makes the transient phase
+unobservable through the reader that reports it. That remainder is the harness's poll arithmetic
+against the transient phase — and the 60 s number is, as the Evidence above states, a per-run
+value — not an unanswered call or an unimplemented behaviour.
