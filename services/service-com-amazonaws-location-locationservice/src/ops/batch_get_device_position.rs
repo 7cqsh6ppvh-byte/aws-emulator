@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetDevicePosition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetDevicePosition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetDevicePosition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reads the LATEST stored position (highest `SampleTime`) of each named
+//! device out of the named tracker's histories in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::trackers`], reporting one
+//! `DevicePositions` entry per named device the tracker holds a sample for, in the order
+//! the request named them. A named device the tracker holds no sample for is reported
+//! nowhere: neither as a position nor as an `Errors` entry, so a batch naming only
+//! devices that were never reported answers with both lists empty. An unknown tracker is
+//! a `ResourceNotFoundException`, as for every other name-addressed read of this plane.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +152,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetDevicePosition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetDevicePositionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetDevicePosition"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchGetDevicePositionErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The batch size caps the work one request can ask for. The model bounds
+        // `DeviceIds` at `len 1..10` and the request boundary refuses a violation
+        // before this handler runs, so this re-check is defence in depth rather than
+        // reachable behaviour (which is why no test drives it): it keeps the iteration
+        // below from ever being caller-sized if the boundary check changes.
+        if input.device_ids.len() > crate::state::MAX_BATCH_GET_DEVICE_IDS {
+            return Err(BatchGetDevicePositionErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "DeviceIds must hold at most {} entries; got {}",
+                        crate::state::MAX_BATCH_GET_DEVICE_IDS,
+                        input.device_ids.len()
+                    ),
+                    reason: "FieldValidationFailed".to_string(),
+                    field_list: vec![ValidationExceptionField {
+                        name: "DeviceIds".to_string(),
+                        message: format!(
+                            "at most {} entries are accepted in one batch",
+                            crate::state::MAX_BATCH_GET_DEVICE_IDS
+                        ),
+                    }],
+                },
+            )
+            .into());
+        }
+
+        let store = state.lock();
+        let tracker = store.trackers.get(&input.tracker_name).ok_or_else(|| {
+            BatchGetDevicePositionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::resource_not_found(
+                        crate::state::TRACKER_RESOURCE,
+                        &input.tracker_name,
+                    ),
+                },
+            )
+        })?;
+
+        let mut device_positions = Vec::with_capacity(input.device_ids.len());
+        // The ids already answered for, scanned rather than hashed: the batch holds at
+        // most `MAX_BATCH_GET_DEVICE_IDS` entries, so the scan is bounded by that
+        // figure and needs no ordering of its own.
+        let mut reported: Vec<&str> = Vec::with_capacity(input.device_ids.len());
+        for device_id in &input.device_ids {
+            // "Lists the latest device positions for requested devices": the answer
+            // reports each requested DEVICE's last known position, so a device named
+            // twice in one batch is still the one device, reported once.
+            if reported.contains(&device_id.as_str()) {
+                continue;
+            }
+            reported.push(device_id.as_str());
+            // A device the tracker holds no sample for has no last known position to
+            // report and nothing about the request failed for it, so it is reported
+            // neither as a position nor as an `Errors` entry: the answer is a
+            // projection of what the tracker HOLDS for the devices it was asked
+            // about, not a per-entry reply aligned with `DeviceIds`.
+            let Some(latest) = tracker.latest_position(device_id) else {
+                continue;
+            };
+            // Every position read of this service projects a stored sample the same
+            // way, so the projection is the sample's own
+            // (`StoredPosition::to_device_position`) and this read reports each named
+            // device's newest sample through it.
+            device_positions.push(latest.to_device_position());
+        }
+
+        // Nothing the request asked for failed, so the required `Errors` member is the
+        // empty list; the read leaves the store exactly as it found it.
+        Ok(BatchGetDevicePositionOutput {
+            device_positions,
+            errors: Vec::new(),
+        })
     }
 }

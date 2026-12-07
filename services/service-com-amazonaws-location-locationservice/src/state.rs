@@ -487,6 +487,12 @@ pub const MAX_BATCH_UPDATES: usize = 10;
 /// reason as [`MAX_BATCH_UPDATES`].
 pub const MAX_BATCH_DELETE_DEVICE_IDS: usize = 100;
 
+/// Largest `DeviceIds` batch `BatchGetDevicePosition` accepts, which is the API's own
+/// maximum: the request's `DeviceIds` member is `len 1..10`
+/// (`smithy_query(query="operation",operation="BatchGetDevicePosition")`). Enforced for
+/// the same reason as [`MAX_BATCH_UPDATES`].
+pub const MAX_BATCH_GET_DEVICE_IDS: usize = 10;
+
 /// How long a device's position history is kept, as a span of SAMPLE time.
 ///
 /// Amazon Location Service retains device position history for 30 days
