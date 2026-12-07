@@ -155,6 +155,105 @@ pub const MIN_HEALTH_CHECK_RETRIES: i32 = 1;
 /// See [`MIN_HEALTH_CHECK_RETRIES`].
 pub const MAX_HEALTH_CHECK_RETRIES: i32 = 10;
 
+/// The smallest `HealthCheck$startPeriod` the member publishes: "You can specify between 0
+/// and 300 seconds."
+pub const MIN_HEALTH_CHECK_START_PERIOD: Duration = Duration::from_secs(0);
+
+/// `ClientException$message` for a `healthCheck` member whose value falls BELOW the smallest
+/// the member publishes: Amazon ECS states the member it read, the bound that member
+/// publishes and the container whose check carried the value — the three things the caller
+/// needs to put it right. RECORDED behaviour, with no trailing period.
+pub fn health_check_below_minimum_message(
+    member: &str,
+    minimum: i64,
+    container_name: &str,
+) -> String {
+    format!(
+        "Health check {member} must be greater than or equal to the minimum allowed value \
+         {minimum} for container '{container_name}'"
+    )
+}
+
+/// `ClientException$message` for a `healthCheck` member whose value rises ABOVE the largest
+/// the member publishes — the other end of [`health_check_below_minimum_message`]'s bound,
+/// stated the same way.
+pub fn health_check_above_maximum_message(
+    member: &str,
+    maximum: i64,
+    container_name: &str,
+) -> String {
+    format!(
+        "Health check {member} must be less than or equal to the maximum allowed value \
+         {maximum} for container '{container_name}'"
+    )
+}
+
+/// The refusal a container's `healthCheck` earns when one of its numbers falls outside the
+/// range that member publishes, or `None` when every number it carries is one the member
+/// admits.
+///
+/// Each numeric member of the shape publishes its own range, and the probe this emulator runs
+/// is driven by them, so a value outside one names a probe Amazon ECS would run for no
+/// container: `interval` "You may specify between 5 and 300 seconds"
+/// ([`MIN_HEALTH_CHECK_INTERVAL`]), `timeout` "You may specify between 2 and 60 seconds"
+/// ([`MIN_HEALTH_CHECK_TIMEOUT`]), `retries` "You may specify between 1 and 10 retries"
+/// ([`MIN_HEALTH_CHECK_RETRIES`]) and `startPeriod` "You can specify between 0 and 300
+/// seconds" ([`MAX_HEALTH_CHECK_START_PERIOD`]). The members are weighed in the order the
+/// shape declares them, and each one's lower bound before its upper one, so the refusal a
+/// check earns never depends on anything but its values. A member the check left out carries
+/// the default the member documents, which is inside its own range, so nothing is refused
+/// for it.
+pub fn health_check_violation(container_name: &str, check: Option<&HealthCheck>) -> Option<String> {
+    let check = check?;
+    // (the member as the shape spells it, the value it carries, its published range)
+    let bounded: [(&str, Option<i32>, i64, i64); 4] = [
+        (
+            "interval",
+            check.interval,
+            MIN_HEALTH_CHECK_INTERVAL.as_secs() as i64,
+            MAX_HEALTH_CHECK_INTERVAL.as_secs() as i64,
+        ),
+        (
+            "timeout",
+            check.timeout,
+            MIN_HEALTH_CHECK_TIMEOUT.as_secs() as i64,
+            MAX_HEALTH_CHECK_TIMEOUT.as_secs() as i64,
+        ),
+        (
+            "retries",
+            check.retries,
+            i64::from(MIN_HEALTH_CHECK_RETRIES),
+            i64::from(MAX_HEALTH_CHECK_RETRIES),
+        ),
+        (
+            "startPeriod",
+            check.start_period,
+            MIN_HEALTH_CHECK_START_PERIOD.as_secs() as i64,
+            MAX_HEALTH_CHECK_START_PERIOD.as_secs() as i64,
+        ),
+    ];
+    for (member, declared, minimum, maximum) in bounded {
+        let Some(value) = declared.map(i64::from) else {
+            continue;
+        };
+        if value < minimum {
+            return Some(health_check_below_minimum_message(
+                member,
+                minimum,
+                container_name,
+            ));
+        }
+        if value > maximum {
+            return Some(health_check_above_maximum_message(
+                member,
+                maximum,
+                container_name,
+            ));
+        }
+    }
+    None
+}
+
 /// The first word a `HealthCheck$command` takes to run its arguments directly: "The string
 /// array must start with `CMD` to run the command arguments directly."
 pub const HEALTH_CHECK_EXEC_FORM: &str = "CMD";

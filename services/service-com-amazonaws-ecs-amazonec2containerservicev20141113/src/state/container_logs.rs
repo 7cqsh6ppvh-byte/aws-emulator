@@ -52,8 +52,10 @@ const OPTION_LOG_GROUP: &str = "awslogs-group";
 /// configuration names none.
 const OPTION_LOG_REGION: &str = "awslogs-region";
 
-/// The option naming the prefix of the stream each container's output goes to.
-const OPTION_STREAM_PREFIX: &str = "awslogs-stream-prefix";
+/// The option naming the prefix of the stream each container's output goes to, and the one
+/// option of this driver a revision that REQUIRES Fargate has to carry
+/// ([`fargate_log_configuration_violation`]).
+pub const OPTION_STREAM_PREFIX: &str = "awslogs-stream-prefix";
 
 /// The option that has the driver create the log group as well as the stream.
 const OPTION_CREATE_GROUP: &str = "awslogs-create-group";
@@ -111,6 +113,60 @@ pub const MAX_CONTAINER_LOG_LINES: usize = 10_000;
 /// ceiling.
 pub const MAX_CONTAINER_LOG_BYTES: usize = 4 * 1024 * 1024;
 
+/// The stream prefix `configuration` names, or `None` when it names none.
+///
+/// The ONE reading this service takes of the `awslogs-stream-prefix` option: a
+/// configuration that carries no options at all, that leaves the option out, or that gives
+/// it blank text, names no prefix — which is the case the driver's own documentation
+/// describes as "If you don't specify a prefix with this option", and so is what the stream
+/// naming below falls back from and what a Fargate registration is refused for
+/// ([`fargate_log_configuration_violation`]).
+pub fn awslogs_stream_prefix(configuration: &LogConfiguration) -> Option<&str> {
+    configuration
+        .options
+        .as_ref()?
+        .get(OPTION_STREAM_PREFIX)
+        .map(String::as_str)
+        .filter(|prefix| !prefix.trim().is_empty())
+}
+
+/// `ClientException$message` for a registration that REQUIRES Fargate and leaves a log
+/// option that launch type needs out of a driver's configuration: the one sentence this API
+/// states for the class, naming the OPTION the configuration has to carry and the DRIVER it
+/// is an option of — the two things the caller has to put right, and nothing else of the
+/// request.
+pub fn fargate_log_option_required_message(option: &str, driver: &str) -> String {
+    format!(
+        "Fargate requires log configuration options to include {option} to support log \
+         driver {driver}."
+    )
+}
+
+/// The refusal a registration that REQUIRES the Fargate launch type earns for ONE
+/// container's `logConfiguration`, or `None` when that configuration asks Fargate for
+/// nothing it cannot serve.
+///
+/// `LogConfiguration$options` states the `awslogs` driver's `awslogs-stream-prefix` option
+/// as "Required: Yes, when using Fargate. Optional when using EC2", so a container of a
+/// revision that requires that launch type has to carry it: Amazon ECS runs the driver on
+/// its own capacity, where the container id the driver would otherwise name the stream
+/// after is nothing the caller can reach. A container that configures no logging, and one
+/// whose driver is any other one, declares nothing this rule is about.
+pub fn fargate_log_configuration_violation(
+    configuration: Option<&LogConfiguration>,
+) -> Option<String> {
+    let configuration = configuration?;
+    if configuration.log_driver != LOG_DRIVER_AWSLOGS
+        || awslogs_stream_prefix(configuration).is_some()
+    {
+        return None;
+    }
+    Some(fargate_log_option_required_message(
+        OPTION_STREAM_PREFIX,
+        LOG_DRIVER_AWSLOGS,
+    ))
+}
+
 /// Where one container's output is delivered: the group, the Region and the stream the
 /// driver's options and the task's own identifiers come to.
 #[derive(Debug, Clone)]
@@ -159,11 +215,7 @@ impl AwsLogsTarget {
             Some(_) => return None,
             None => launch_region.to_string(),
         };
-        let log_stream = match options
-            .get(OPTION_STREAM_PREFIX)
-            .map(String::as_str)
-            .filter(|prefix| !prefix.is_empty())
-        {
+        let log_stream = match awslogs_stream_prefix(configuration) {
             Some(prefix) => format!("{prefix}/{container_name}/{task_id}"),
             None => container_id.to_string(),
         };

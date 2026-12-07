@@ -416,6 +416,16 @@ fn template(row: &Row, subnet: &str) -> String {
         Some(prefix) => format!("              awslogs-stream-prefix: {prefix}\n"),
         None => String::new(),
     };
+    // A row that names NO stream prefix does not PIN its revision to Fargate: that option is
+    // "Required: Yes, when using Fargate. Optional when using EC2"
+    // (`LogConfiguration$options`), so a registration requiring that launch type and leaving it
+    // out is one Amazon ECS refuses. The revision still declares the `awsvpc` networking and the
+    // task size Fargate needs, so it is validated against that launch type all the same and the
+    // service the stack declares is placed with it.
+    let requires_compatibilities = match row.stream_prefix {
+        Some(_) => "      RequiresCompatibilities:\n        - FARGATE\n",
+        None => "",
+    };
     format!(
         r#"Resources:
   ExecutionRole:
@@ -448,9 +458,7 @@ fn template(row: &Row, subnet: &str) -> String {
       Cpu: "256"
       Memory: "512"
       NetworkMode: awsvpc
-      RequiresCompatibilities:
-        - FARGATE
-      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+{requires_compatibilities}      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       ContainerDefinitions:
         - Name: {CONTAINER}
           Image: {IMAGE}

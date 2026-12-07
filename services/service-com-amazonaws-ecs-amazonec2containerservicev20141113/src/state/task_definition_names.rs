@@ -19,6 +19,24 @@ use super::*;
 /// own name takes, and echoes nothing of the value — the whole sentence is fixed text.
 pub const VOLUME_NAME_CHARACTERS_MESSAGE: &str = "volume.name contains invalid characters.";
 
+/// `ClientException$message` for a `ContainerDefinition$name` carrying a character the member
+/// does not admit — the same sentence a volume earns, stated for the container's own member
+/// as Amazon ECS spells it.
+pub const CONTAINER_NAME_CHARACTERS_MESSAGE: &str = "Container.name contains invalid characters.";
+
+/// The refusal a container definition earns for being NAMED something the member does not
+/// admit, or `None` when its name is one a container may carry.
+///
+/// `ContainerDefinition$name`: "Up to 255 letters (uppercase and lowercase), numbers,
+/// underscores, and hyphens are allowed" — the same sentence every named resource of this
+/// service carries ([`is_valid_name`]). The name is what the other containers of the revision
+/// reach this one by (the member's own doc: "the `name` of one container can be entered in the
+/// `links` of another container"), so a container named with anything outside it can be
+/// reached by nothing.
+pub fn container_name_violation(name: &str) -> Option<String> {
+    (!is_valid_name(name)).then(|| CONTAINER_NAME_CHARACTERS_MESSAGE.to_string())
+}
+
 /// The refusal a registration's `volumes` earn when one of them is NAMED with something the
 /// member does not admit, weighed in the order the list declares them — `None` when every
 /// name is one a volume may carry.

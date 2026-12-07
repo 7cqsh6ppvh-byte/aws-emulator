@@ -123,7 +123,16 @@ async fn container_collections_are_materialised_in_every_task_definition_respons
             let registered = ok(
                 &router,
                 "RegisterTaskDefinition",
-                json!({ "family": family, "containerDefinitions": containers }),
+                json!({
+                    "family": family,
+                    // The volume a row's `mountPoints` names is declared by the same
+                    // registration, as `MountPoint$sourceVolume` requires ("the name of the
+                    // volume to mount", one of the task definition's own `volumes`): the
+                    // rule under test here is the PROJECTION of the member, so the
+                    // registration carrying it has to be one Amazon ECS accepts.
+                    "volumes": [{ "name": "data" }],
+                    "containerDefinitions": containers,
+                }),
                 &case,
             )
             .await;

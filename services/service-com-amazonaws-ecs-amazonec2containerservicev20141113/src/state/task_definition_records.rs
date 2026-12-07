@@ -86,6 +86,29 @@ fn container_definition_view(stored: &ContainerDefinition) -> ContainerDefinitio
 /// so the default is spelled once.
 pub const DEFAULT_CONTAINER_ESSENTIAL: bool = true;
 
+/// `ClientException$message` for a registration whose containers are every one of them
+/// dispensable. ONE fixed sentence: it names no container of the list, since what the caller
+/// has to change is the list as a whole.
+pub const NO_ESSENTIAL_CONTAINER_MESSAGE: &str =
+    "Task definition doesn't have any essential container.";
+
+/// The refusal a registration earns when NO container of it is essential, or `None` when at
+/// least one is.
+///
+/// `ContainerDefinition$essential`: "All tasks must have at least one essential container" —
+/// the container whose failure stops the task is what makes the task's own end definable, and
+/// a task of none could never end by itself. The member is read with the default a
+/// registration that omitted it carries ([`DEFAULT_CONTAINER_ESSENTIAL`]), so a list that
+/// declares the member nowhere is a list of essential containers, and only one that marks
+/// every container `false` is refused. An EMPTY list is left to the rule about the list
+/// describing no container at all.
+pub fn essential_container_violation(containers: &[ContainerDefinition]) -> Option<String> {
+    let any_essential = containers
+        .iter()
+        .any(|container| container.essential.unwrap_or(DEFAULT_CONTAINER_ESSENTIAL));
+    (!containers.is_empty() && !any_essential).then(|| NO_ESSENTIAL_CONTAINER_MESSAGE.to_string())
+}
+
 /// The `ContainerDefinition$user` Amazon ECS materialises on a task's LOG ROUTER — the
 /// container that carries a `firelensConfiguration`. The FireLens router runs as the root
 /// user, which `user` names by its uid, as the recorded registration carries it.

@@ -295,6 +295,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A field naming a feature Amazon ECS no longer provides is refused whatever else the
+        // request carries: there is no value for it the feature would be provided for
+        // ([`crate::state::retired_feature_violation`]).
+        if let Some(message) =
+            crate::state::retired_feature_violation(input.inference_accelerators.as_deref())
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "If no network mode is specified, the default is bridge."
         let network_mode = input
             .network_mode
@@ -472,6 +486,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
             let name = definition.name.clone().unwrap_or_default();
+            // And the name has to be one the OTHER containers of the revision can reach this
+            // one by ([`crate::state::container_name_violation`]), the character rule the
+            // member documents.
+            if let Some(message) = crate::state::container_name_violation(&name) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             if definition
                 .image
                 .as_deref()
@@ -496,6 +521,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 definition.memory,
                 definition.memory_reservation,
             ) {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+            // And the numbers its `healthCheck` carries, each of which the member publishes
+            // its own range for ([`crate::state::health_check_violation`]): the probe Amazon
+            // ECS runs is driven by them, so a value outside one names a probe it would run
+            // for no container. The same rule, and the same wording, for the daemon
+            // registration's container definitions.
+            if let Some(message) =
+                crate::state::health_check_violation(&name, definition.health_check.as_ref())
+            {
                 return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                     ClientException {
                         message: Some(message),
@@ -545,6 +585,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            // And the OPTIONS that driver needs on Fargate beside the role that calls for
+            // it ([`crate::state::fargate_log_configuration_violation`]): Amazon ECS runs
+            // the driver on capacity of its own, so a stream the driver would have named
+            // after a container id of that capacity names nothing the caller can reach.
+            // Weighed here, before any revision is allocated, so a registration Amazon ECS
+            // refuses advances the family's revision counter by nothing.
+            if wants_fargate {
+                if let Some(message) = crate::state::fargate_log_configuration_violation(
+                    definition.log_configuration.as_ref(),
+                ) {
+                    return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                        ClientException {
+                            message: Some(message),
+                        },
+                    )
+                    .into());
+                }
+            }
             if input.memory.is_none()
                 && definition.memory.is_none()
                 && definition.memory_reservation.is_none()
@@ -554,6 +612,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(format!(
                             "Invalid setting for container '{name}': at least one of \
                              'memory' or 'memoryReservation' must be specified"
+                        )),
+                    },
+                )
+                .into());
+            }
+            // "The `links` parameter allows containers to communicate with each other
+            // without the need for port mappings. This parameter is only supported if the
+            // network mode of a task definition is `bridge`" — a link is a name the
+            // container runtime resolves on the bridge network it attaches both containers
+            // to, which a task in any other mode does not run on. The refusal names the
+            // mode the revision's task would run in, which is the one thing the caller has
+            // to change.
+            if definition
+                .links
+                .as_ref()
+                .is_some_and(|links| !links.is_empty())
+                && network_mode != crate::state::NETWORK_MODE_BRIDGE
+            {
+                return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(format!(
+                            "Links are not supported when networkMode={network_mode}."
                         )),
                     },
                 )
@@ -614,6 +694,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // "All tasks must have at least one essential container": the container whose
+        // failure stops the task is what makes the task's own end definable
+        // ([`crate::state::essential_container_violation`]). Weighed over the whole list,
+        // before any revision is allocated.
+        if let Some(message) =
+            crate::state::essential_container_violation(&input.container_definitions)
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // A port mapping is addressed BY NAME from a service's Service Connect and VPC
@@ -699,6 +794,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) = crate::state::container_credential_violation(
             &credential_views,
             execution_role_arn.as_deref(),
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // And the references a container's own members make INSIDE the registration: the
+        // container it mounts volumes from and the volume one of its mount points mounts are
+        // each declared by this same request, so a reference to a name it does not declare
+        // names nothing ([`crate::state::container_reference_violation`]). Weighed here,
+        // before any revision is allocated.
+        if let Some(message) = crate::state::container_reference_violation(
+            &input.container_definitions,
+            input.volumes.as_deref().unwrap_or_default(),
         ) {
             return Err(RegisterTaskDefinitionErrorModeled::ClientException(
                 ClientException {

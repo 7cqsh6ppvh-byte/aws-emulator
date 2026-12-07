@@ -196,7 +196,10 @@ fn table_template(rows: &[Row]) -> String {
             json!({
                 "Name": row.container,
                 "Image": row.declared.clone(),
-                "Essential": false,
+                // "All tasks must have at least one essential container"
+                // (`ContainerDefinition$essential`), so every row's container is one: which
+                // containers a revision cannot live without is nothing this table is about.
+                "Essential": true,
             })
         })
         .collect();

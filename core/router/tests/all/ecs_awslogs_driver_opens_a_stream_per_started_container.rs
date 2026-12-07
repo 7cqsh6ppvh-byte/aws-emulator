@@ -29,6 +29,14 @@
 //! declares a delivery for, whether a container's program is one this emulator runs or one
 //! its image holds, whether the configuration names a stream prefix at all, and how the
 //! execution role the driver is initialised as is granted the permission that call needs.
+//!
+//! A row whose configuration names NO prefix does not PIN its revision to Fargate:
+//! `LogConfiguration$options` states the `awslogs-stream-prefix` option as "Required: Yes,
+//! when using Fargate. Optional when using EC2", so a registration that requires that launch
+//! type and leaves the option out is one Amazon ECS refuses. Such a row still declares the
+//! `awsvpc` networking and the task size Fargate needs, so the revision is validated against
+//! that launch type all the same and its service is placed with it — which is what the
+//! delivery under test runs on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -137,6 +145,10 @@ struct Row {
     cluster: &'static str,
     family: &'static str,
     service: &'static str,
+    /// Whether the registration PINS the revision to the Fargate launch type
+    /// (`requiresCompatibilities`), which is what Amazon ECS weighs the launch type's own
+    /// registration requirements against — see the module docs for the row that does not.
+    requires_fargate: bool,
 }
 
 /// The program the row that asserts a delivery gives its container, and the line it writes.
@@ -160,6 +172,7 @@ const ROWS: &[Row] = &[
         cluster: "awslogs-single-cluster",
         family: "awslogs-single-task",
         service: "awslogs-single-service",
+        requires_fargate: true,
     },
     Row {
         case: "two containers, one of whose programs this emulator runs",
@@ -186,6 +199,7 @@ const ROWS: &[Row] = &[
         cluster: "awslogs-pair-cluster",
         family: "awslogs-pair-task",
         service: "awslogs-pair-service",
+        requires_fargate: true,
     },
     Row {
         case: "a configuration that names no stream prefix",
@@ -203,6 +217,8 @@ const ROWS: &[Row] = &[
         cluster: "awslogs-unprefixed-cluster",
         family: "awslogs-unprefixed-task",
         service: "awslogs-unprefixed-service",
+        // The option this row leaves out is the one a Fargate registration has to carry.
+        requires_fargate: false,
     },
 ];
 
@@ -831,21 +847,18 @@ async fn a_started_containers_awslogs_driver_opens_its_stream_in_the_configured_
             &json!({ "clusterName": row.cluster }),
         )
         .await;
-        let registered = ecs_ok(
-            &router,
-            case,
-            "RegisterTaskDefinition",
-            &json!({
-                "family": row.family,
-                "networkMode": "awsvpc",
-                "requiresCompatibilities": ["FARGATE"],
-                "cpu": "256",
-                "memory": "512",
-                "executionRoleArn": execution_roles[grant_key(row.grant)],
-                "containerDefinitions": container_definitions(row),
-            }),
-        )
-        .await;
+        let mut registration = json!({
+            "family": row.family,
+            "networkMode": "awsvpc",
+            "cpu": "256",
+            "memory": "512",
+            "executionRoleArn": execution_roles[grant_key(row.grant)],
+            "containerDefinitions": container_definitions(row),
+        });
+        if row.requires_fargate {
+            registration["requiresCompatibilities"] = json!(["FARGATE"]);
+        }
+        let registered = ecs_ok(&router, case, "RegisterTaskDefinition", &registration).await;
         let task_definition = registered["taskDefinition"]["taskDefinitionArn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: no revision ARN in {registered}"))

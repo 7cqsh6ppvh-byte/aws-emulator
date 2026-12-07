@@ -329,13 +329,23 @@ async fn register_logging_revision(
     if let Some(prefix) = row.stream_prefix {
         options["awslogs-stream-prefix"] = json!(prefix);
     }
+    // A row that names NO stream prefix does not PIN its revision to Fargate: that option is
+    // "Required: Yes, when using Fargate. Optional when using EC2"
+    // (`LogConfiguration$options`), so a registration requiring that launch type and leaving it
+    // out is one Amazon ECS refuses. The revision still declares the `awsvpc` networking and the
+    // task size Fargate needs, so it is validated against that launch type all the same and the
+    // placement below runs on it.
+    let requires_compatibilities = match row.stream_prefix {
+        Some(_) => json!(["FARGATE"]),
+        None => json!([]),
+    };
     let registered = ecs_ok(
         router,
         "RegisterTaskDefinition",
         json!({
             "family": row.family,
             "networkMode": "awsvpc",
-            "requiresCompatibilities": ["FARGATE"],
+            "requiresCompatibilities": requires_compatibilities,
             "cpu": "256",
             "memory": "512",
             "executionRoleArn": role_arn,

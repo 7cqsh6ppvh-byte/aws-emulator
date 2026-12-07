@@ -286,6 +286,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+            // And the numbers its `healthCheck` carries, held to the range each member
+            // publishes exactly as the plain registration's own containers are
+            // ([`crate::state::health_check_violation`]) — the shape the two registrations
+            // declare for the member is the same one.
+            if let Some(message) =
+                crate::state::health_check_violation(name, definition.health_check.as_ref())
+            {
+                return Err(RegisterDaemonTaskDefinitionErrorModeled::ClientException(
+                    ClientException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
             // The `linuxParameters` values held to the catalog each member publishes, exactly
             // as the plain registration's own containers are: the daemon's `linuxParameters`
             // is its own shape, and the members these rules read are the same

@@ -471,6 +471,15 @@ pub use container_credentials::*;
 mod container_dependencies;
 pub use container_dependencies::*;
 
+/// The members of one container definition that NAME another part of the same registration:
+/// the container it mounts volumes from, and the volume one of its mount points mounts.
+mod container_references;
+pub use container_references::*;
+
+/// The registration members naming a feature this API no longer provides.
+mod retired_features;
+pub use retired_features::*;
+
 /// The Linux KERNEL CAPABILITIES a container definition adds to or drops from the default
 /// set, and the names those two members take.
 mod kernel_capabilities;
