@@ -462,8 +462,8 @@ pub struct CodeHookStep {
     pub invocation_label: Option<String>,
     /// The messages the step's
     /// `postCodeHookSpecification.successResponse` plays once the function's run
-    /// at this step has left the intent fulfilled; empty when the bot authored
-    /// none, and for a step whose setting carries no such specification at all.
+    /// at this step has SUCCEEDED; empty when the bot authored none, and for a
+    /// step whose setting carries no such response at all.
     pub success_messages: Vec<Message>,
     /// The messages its `failureResponse` plays when that run left the intent
     /// failed. See [`CodeHookStep::success_messages`].
@@ -472,6 +472,19 @@ pub struct CodeHookStep {
     /// inside the budget the turn allowed it. See
     /// [`ModelFulfillment::timeout_messages`].
     pub timeout_messages: Vec<Message>,
+}
+
+/// How the RUN of one code hook ended, which is what decides the branch of the
+/// invoking step's `postCodeHookSpecification` that follows it
+/// ([`CodeHookStep::post_code_hook_messages`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HookRun {
+    /// The function answered and left the dialog standing — which is also where
+    /// a turn whose passes ran nothing stands, nothing having failed.
+    #[default]
+    Succeeded,
+    /// The function answered and left the intent `Failed`.
+    Failed,
 }
 
 impl CodeHookStep {
@@ -488,16 +501,29 @@ impl CodeHookStep {
         }
     }
 
-    /// The messages this step plays for an intent its function's run left in
-    /// `intent_state` — the same reading of an outcome
-    /// [`ModelIntent::post_fulfillment_messages`] makes of the fulfilment's.
-    pub fn outcome_messages(&self, intent_state: Option<&str>) -> Vec<Message> {
-        match intent_state {
-            Some(INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT) => {
-                self.success_messages.clone()
-            }
-            Some(INTENT_STATE_FAILED) => self.failure_messages.clone(),
-            _ => Vec::new(),
+    /// The messages the branch of this step's `postCodeHookSpecification` that
+    /// the function's RUN reached plays.
+    ///
+    /// The specification is required of every `DialogCodeHookInvocationSetting`
+    /// and holds one response per outcome of the invocation it follows, so what
+    /// decides between them is how THAT RUN ended and not how far the dialog got:
+    /// a run that answered and left the intent failed — "the bot failed to fulfil
+    /// the intent" (`Intent$state`) — takes the failure response, and every other
+    /// run that answered succeeded and takes the success response, whether the
+    /// dialog it handed back is still in progress, waiting to be fulfilled or
+    /// already fulfilled. Empty where the bot authored no response for the branch
+    /// the run reached.
+    ///
+    /// This is NOT the reading the fulfilment's own
+    /// `postFulfillmentStatusSpecification` gets
+    /// ([`ModelIntent::post_fulfillment_messages`]): that one is documented to be
+    /// read off the state the intent ended in, because the fulfilment IS the end
+    /// of the dialog, while a dialog code hook runs at a step the dialog carries
+    /// on from.
+    pub fn post_code_hook_messages(&self, run: HookRun) -> Vec<Message> {
+        match run {
+            HookRun::Succeeded => self.success_messages.clone(),
+            HookRun::Failed => self.failure_messages.clone(),
         }
     }
 

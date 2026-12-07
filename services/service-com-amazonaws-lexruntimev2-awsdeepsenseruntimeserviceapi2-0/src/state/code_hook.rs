@@ -50,9 +50,9 @@ use aws_smithy_schema_server::DeserializableStruct;
 use serde_json::{json, Value};
 use service_com_amazonaws_lexmodelsv2_lexmodelbuildingservicev2 as lexmodels;
 
-use super::bot_model::{BotLocaleModel, CodeHookStep};
+use super::bot_model::{BotLocaleModel, CodeHookStep, HookRun};
 use super::nlu;
-use super::nlu::INTENT_STATE_READY_FOR_FULFILLMENT;
+use super::nlu::{INTENT_STATE_FAILED, INTENT_STATE_READY_FOR_FULFILLMENT};
 use super::{
     headers, ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State as RuntimeState,
     SessionKey, Turn,
@@ -411,7 +411,7 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
     request_attributes: Option<&HashMap<String, String>>,
     turn: Turn,
 ) -> Result<Turn, CodeHookFailed> {
-    let (turn, step_response) = run_hook_passes(
+    let (turn, pass) = run_hook_passes(
         engine,
         store,
         ctx,
@@ -433,7 +433,7 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
         key,
         now,
         model,
-        &step_response,
+        &pass,
         turn,
     ))
 }
@@ -442,9 +442,11 @@ pub async fn run_code_hooks<Eng: Send + Sync + 'static>(
 /// asks for, the step the engine decides again for a pass that delegated, and the
 /// fulfilment pass a dialog that reached fulfilment owes.
 ///
-/// Beside the turn they left, they answer with the step the DIALOG pass was taken
-/// at, whose own `postCodeHookSpecification` is what the bot authored for the
-/// outcome of that pass.
+/// Beside the turn they left, they answer with what the passes of this turn came
+/// to ([`DialogPass`]): the step the DIALOG pass was taken at, whose own
+/// `postCodeHookSpecification` is what the bot authored for the outcome of that
+/// pass, how that run ended, and whether any function answered with messages of
+/// its own.
 #[allow(clippy::too_many_arguments)]
 async fn run_hook_passes<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -457,9 +459,10 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     response_content_type: &str,
     request_attributes: Option<&HashMap<String, String>>,
     turn: Turn,
-) -> Result<(Turn, Option<CodeHookStep>), CodeHookFailed> {
+) -> Result<(Turn, DialogPass), CodeHookFailed> {
+    let mut pass = DialogPass::default();
     let Some(hook) = alias_code_hook(engine, &key.bot_id, &key.bot_alias_id, &key.locale_id) else {
-        return Ok((turn, None));
+        return Ok((turn, pass));
     };
     // The intent the turn matched, as the locale declares it: the intent is what
     // says whether a hook is invoked at all, so a name the locale does not hold
@@ -470,7 +473,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
         .as_ref()
         .and_then(|intent| model.intent(&intent.name))
     else {
-        return Ok((turn, None));
+        return Ok((turn, pass));
     };
     let dialog_hook = intent.dialog_by_code_hook;
     let fulfillment_hook = intent.fulfillment_by_code_hook();
@@ -489,7 +492,7 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     // configured nothing for is the dialog hook the intent itself enables.
     let step_invokes = step_invokes(step.as_ref(), dialog_hook);
     if !step_invokes && !fulfillment_hook {
-        return Ok((turn, None));
+        return Ok((turn, pass));
     }
 
     let mut turn = turn;
@@ -499,7 +502,6 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     // How long THIS turn gives one invocation to answer, which the conversation
     // may have bounded ([`invocation_budget`]).
     let budget = invocation_budget(&turn);
-    let mut taken_at = None;
     if step_invokes {
         let answered = invoke_code_hook(
             ctx,
@@ -517,12 +519,25 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
             // Nothing came back inside the budget: the dialog pass is abandoned,
             // so the intent fails and what the STEP authored for a timeout is
             // what the turn says. No later pass is taken — a fulfilment is owed
-            // by a dialog that reached it, and this one did not.
+            // by a dialog that reached it, and this one did not. The step's own
+            // branch for the run is already settled here, which is why the pass
+            // reported carries no step: the three branches of a
+            // `postCodeHookSpecification` are alternatives, so the response for a
+            // run that timed out is not followed by the one for a run that
+            // answered ([`CodeHookStep::post_code_hook_messages`]).
             let played = step
                 .as_ref()
                 .map(super::bot_model::CodeHookStep::timed_out_messages)
                 .unwrap_or_default();
-            return Ok((record_timed_out(store, key, now, played, turn), step));
+            let timed_out = DialogPass {
+                step: None,
+                run: HookRun::Failed,
+                spoke: false,
+            };
+            return Ok((
+                record_timed_out(store, key, now, played, turn),
+                timed_out,
+            ));
         };
         // What the reply names has to be a dialog of the BUILT LOCALE: a slot it
         // elicits has to be one the intent declares
@@ -530,8 +545,17 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
         // reply is applied, so a refused turn writes none of it.
         super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
         let delegated = delegates(&reply);
+        pass.spoke |= reply.messages.is_some();
         turn = record_reply(store, key, now, model, &reply, turn);
-        taken_at = step;
+        pass.step = step;
+        // How that RUN ended, read off the dialog the function handed back and
+        // not off the step the engine goes on to decide: "the bot failed to
+        // fulfill the intent" (`Intent$state`) is the one outcome that is not a
+        // run that succeeded ([`CodeHookStep::post_code_hook_messages`]).
+        pass.run = match turn_intent_state(&turn) {
+            Some(INTENT_STATE_FAILED) => HookRun::Failed,
+            _ => HookRun::Succeeded,
+        };
         // "`Delegate`: the next action is determined by Amazon Lex V2"
         // (`DialogAction$type`): a reply that hands the next step back asks for
         // the step the dialog engine decides, so the engine decides it again over
@@ -571,14 +595,51 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
         let HookAnswer::Replied(reply) = answered else {
             // The fulfilment nothing came back from: the intent failed, and the
             // response the intent authored for a fulfilment that timed out is
-            // what the turn says.
+            // what the turn says — so the step the dialog pass was taken at has
+            // nothing further to play over it.
             let played = intent.fulfillment_timeout_messages();
-            return Ok((record_timed_out(store, key, now, played, turn), taken_at));
+            let timed_out = DialogPass {
+                step: None,
+                run: HookRun::Failed,
+                spoke: false,
+            };
+            return Ok((
+                record_timed_out(store, key, now, played, turn),
+                timed_out,
+            ));
         };
         super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
+        pass.spoke |= reply.messages.is_some();
         turn = record_reply(store, key, now, model, &reply, turn);
     }
-    Ok((turn, taken_at))
+    Ok((turn, pass))
+}
+
+/// What the code-hook passes of ONE turn came to, which is what decides the
+/// response the bot plays for them ([`outcome_response`]).
+#[derive(Debug, Clone, Default)]
+struct DialogPass {
+    /// The step the DIALOG pass was taken at, where it was taken at a step the
+    /// bot configured: the step whose own `postCodeHookSpecification` follows
+    /// that run. `None` where no dialog pass ran, and where the one that ran was
+    /// taken at a step the bot configured nothing for.
+    step: Option<CodeHookStep>,
+    /// How that run ended.
+    run: HookRun,
+    /// Did any pass of this turn answer with MESSAGES of its own? "The messages
+    /// are ordered based on the order that you returned the messages from your
+    /// Lambda function" (`RecognizeTextResponse$messages`) — a function that
+    /// returned any has already said what the turn says, so nothing the bot
+    /// authored for the outcome is played over it.
+    spoke: bool,
+}
+
+/// The state the intent the turn is on is in, where it is on one.
+fn turn_intent_state(turn: &Turn) -> Option<&str> {
+    turn.session_state
+        .intent
+        .as_ref()
+        .and_then(|intent| intent.state.as_deref())
 }
 
 /// How long THIS turn gives one code-hook invocation to answer.
@@ -718,34 +779,43 @@ fn record_step(
 
 /// Play what the bot authored for the OUTCOME the turn's passes reached.
 ///
-/// "If the optional post-fulfillment response is specified, the messages are
-/// returned as follows. Success message - Returned if the Lambda function
-/// completes successfully and the intent state is fulfilled or ready
-/// fulfillment if the message is present. Failed message - The failed message is
-/// returned if the Lambda function throws an exception or if the Lambda function
-/// returns a failed intent state without a message" (`RecognizeText`'s own
-/// documentation): which response plays is read off the state the intent ended
-/// the turn in, and it plays for the turn that has nothing else to say — a
-/// function that answered with messages of its own has already said what the turn
-/// says.
+/// Two settings author such a response, one per pass, and each is read the way
+/// its own documentation says:
 ///
-/// Two settings author such a response, one per pass, and the later pass is the
-/// one whose outcome the turn ended on: the intent's own
-/// `postFulfillmentStatusSpecification` for its fulfilment, and the
-/// `postCodeHookSpecification` of the STEP a dialog pass was taken at for that
-/// pass ([`CodeHookStep::outcome_messages`]). So this covers the fulfilment a
-/// silent function performed, the one a dialog pass closed itself, and the one
-/// NOTHING performed: a fulfilment hook the bot turned off leaves the fulfilment
-/// to nobody, and a fulfilment nobody had to perform did not fail.
+/// * the `postCodeHookSpecification` of the STEP a dialog pass was taken at is
+///   what the bot wired that pass's outcome into, and the branch it takes is
+///   decided by how the RUN ended ([`CodeHookStep::post_code_hook_messages`]).
+///   The dialog carries ON from such a step, so that response LEADS the turn:
+///   the bot plays what the step authored and then whatever the step it moved to
+///   has to say, which is how a hook that validates and delegates is followed by
+///   its configured copy and the next question in one turn.
+/// * the intent's own `postFulfillmentStatusSpecification` is the fulfilment's,
+///   and the fulfilment is the END of the dialog: "if the optional
+///   post-fulfillment response is specified, the messages are returned as
+///   follows. Success message - Returned if the Lambda function completes
+///   successfully and the intent state is fulfilled or ready fulfillment if the
+///   message is present. Failed message - The failed message is returned if the
+///   Lambda function throws an exception or if the Lambda function returns a
+///   failed intent state without a message" (`RecognizeText`'s own
+///   documentation) — read off the state the intent ended the turn in, and played
+///   for the turn that has nothing else to say. So this covers the fulfilment a
+///   silent function performed, the one a dialog pass closed itself, and the one
+///   NOTHING performed: a fulfilment hook the bot turned off leaves the
+///   fulfilment to nobody, and a fulfilment nobody had to perform did not fail.
+///
+/// Neither plays over a function's own words: "the messages are ordered based on
+/// the order that you returned the messages from your Lambda function"
+/// (`RecognizeTextResponse$messages`), so a pass that answered with messages has
+/// already said what the turn says.
 fn outcome_response(
     store: &::engine::ServiceState<RuntimeState>,
     key: &SessionKey,
     now: SystemTime,
     model: &BotLocaleModel,
-    step: &Option<CodeHookStep>,
+    pass: &DialogPass,
     turn: Turn,
 ) -> Turn {
-    if !turn.messages.is_empty() {
+    if pass.spoke {
         return turn;
     }
     let Some(reported) = turn.session_state.intent.as_ref() else {
@@ -755,12 +825,13 @@ fn outcome_response(
         return turn;
     };
     let reached = reported.state.as_deref();
-    let mut played = authored.post_fulfillment_messages(reached);
-    if played.is_empty() {
-        played = step
-            .as_ref()
-            .map(|step| step.outcome_messages(reached))
-            .unwrap_or_default();
+    let mut played = pass
+        .step
+        .as_ref()
+        .map(|step| step.post_code_hook_messages(pass.run))
+        .unwrap_or_default();
+    if played.is_empty() && turn.messages.is_empty() {
+        played = authored.post_fulfillment_messages(reached);
     }
     if played.is_empty() {
         return turn;
@@ -768,7 +839,9 @@ fn outcome_response(
     // Rule 7 ([`nlu::rendered`]): these are the BOT AUTHOR's words, not a
     // function's, so a `{SlotName}` in them stands for the value the dialog this
     // turn reports holds for that slot.
-    let played = nlu::rendered(&played, &reported.slots.clone().unwrap_or_default());
+    let mut played = nlu::rendered(&played, &reported.slots.clone().unwrap_or_default());
+    // What the step the dialog MOVED TO has to say follows it.
+    played.extend(turn.messages.iter().cloned());
     let mut store = store.lock();
     let Some(session) = store.sessions.get_mut(key) else {
         return turn;
@@ -1506,8 +1579,8 @@ mod tests {
 
     /// One configured step: whether it invokes a function, and the label it
     /// reports. Nothing is authored to play for its outcome, which is what
-    /// [`crate::state::bot_model::CodeHookStep::outcome_messages`] answers with
-    /// for a step the bot wrote no response on.
+    /// [`crate::state::bot_model::CodeHookStep::post_code_hook_messages`] answers
+    /// with for a step the bot wrote no response on.
     fn step(enabled: bool, label: Option<&str>) -> CodeHookStep {
         CodeHookStep {
             enabled,
