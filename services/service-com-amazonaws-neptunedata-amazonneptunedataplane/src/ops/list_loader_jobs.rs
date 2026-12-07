@@ -4,7 +4,9 @@
 //!
 //! Reports the load ids of the bulk-load jobs the loader keeps, from the registry in
 //! [`crate::state`]: the jobs it holds, with the queued load requests among them unless
-//! the request excludes them, newest admission first and at most `limit` of them. The
+//! the request excludes them, newest admission first and at most `limit` of them — the
+//! published range of `limit` being a client-side constraint, so a value outside it is
+//! served rather than refused. The
 //! answer is computed from that registry alone, so a job the registry does not hold is
 //! never listed.
 //!
@@ -140,9 +142,6 @@ impl From<ListLoaderJobsErrorModeled> for ListLoaderJobsError {
     }
 }
 
-/// The `limit` input member's wire name, as an error message names it.
-const LIMIT_MEMBER: &str = "limit";
-
 /// The `ListLoaderJobs` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -191,29 +190,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // requests ... by setting the parameter to FALSE. The default value is TRUE" — so
         // an absent member lists the queued requests too.
         let include_queued = input.include_queued_loads.unwrap_or(true);
-        // `limit`: "Must be a positive integer greater than zero and not more than 100
-        // (which is the default)" — the range the model declares for the member. An
-        // absent member is the documented default; a value outside the published range is
-        // refused rather than quietly adjusted, because the answer a caller asked for is
-        // not one this operation can serve.
+        // `limit`: "The number of load IDs to list. Must be a positive integer greater
+        // than zero and not more than 100 (which is the default)". The member's own
+        // documentation is what publishes the ceiling, and it is a constraint on the
+        // CLIENT: this endpoint answers the job list for whatever limit reaches it rather
+        // than turning that ceiling into a server-side refusal. The member is a positive
+        // integer, which the request boundary holds it to before this handler runs, and the
+        // clamp states both ends of that at the cast: an absent member is the documented
+        // default, no page carries more ids than that default, and no limit a caller can
+        // send is lost or turned into "report nothing".
         let max_limit = crate::state::LOADER_JOB_LIST_MAX_LIMIT;
         let min_limit = crate::state::LOADER_JOB_LIST_MIN_LIMIT;
-        let requested = input.limit.unwrap_or(max_limit);
-        if !(min_limit..=max_limit).contains(&requested) {
-            return Err(ListLoaderJobsErrorModeled::InvalidParameterException(
-                crate::state::invalid_parameter_range(
-                    LIMIT_MEMBER,
-                    requested,
-                    min_limit,
-                    max_limit,
-                ),
-            )
-            .into());
-        }
-        // The check above established the value is within 1..=100, and the clamp below
-        // makes that exactness visible at the cast: no limit a caller can send is lost or
-        // turned into "report nothing".
-        let limit = requested.clamp(min_limit, max_limit) as usize;
+        let limit = input
+            .limit
+            .unwrap_or(max_limit)
+            .clamp(min_limit, max_limit) as usize;
 
         // A @readonly operation: the registry is read, never written — bar the terminal
         // status the CLOCK has already made due for a load still in progress, which was

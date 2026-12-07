@@ -122,11 +122,14 @@ pub const LOADER_JOB_LIST_SERVED: &str = "200 OK";
 
 /// The maximum of `ListLoaderJobsInput$limit`, which is also its default — the member's
 /// own documentation states both: "Must be a positive integer greater than zero and not
-/// more than 100 (which is the default)".
+/// more than 100 (which is the default)". The bound is what the endpoint serves at most of,
+/// not a value it refuses a request over: the model publishes the range as a client-side
+/// constraint on the member.
 pub const LOADER_JOB_LIST_MAX_LIMIT: i32 = 100;
 
-/// The minimum of `ListLoaderJobsInput$limit`: the member must be "a positive integer
-/// greater than zero", which the model declares as the range's lower bound.
+/// The minimum of `ListLoaderJobsInput$limit`: the member is "a positive integer greater
+/// than zero", the lower bound its target shape declares, which the request boundary holds
+/// the value to before any handler reads it.
 pub const LOADER_JOB_LIST_MIN_LIMIT: i32 = 1;
 
 /// `ExecuteFastResetOutput$status` for a fast-reset command the engine accepted — the

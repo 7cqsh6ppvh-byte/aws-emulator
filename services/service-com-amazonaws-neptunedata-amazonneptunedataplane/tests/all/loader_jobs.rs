@@ -20,12 +20,15 @@
 //!   reads is the graph the load left behind;
 //! * a job reaches its terminal status when the clock makes it due, so a caller that reads
 //!   it straight away still sees the load in progress;
-//! * `GetLoaderJobStatus` and `CancelLoaderJob` refuse a `loadId` the registry does not
-//!   hold, each through its own modelled error;
+//! * `GetLoaderJobStatus` and `CancelLoaderJob` read the SHAPE of the `loadId` before the
+//!   registry: a value that is not shaped like a load id is refused as an invalid
+//!   `loadId`, and a well-shaped id this engine holds no load under is refused as a load
+//!   that does not exist — a cancel adding that such a job is not active either;
 //! * `ListLoaderJobs` reports the load ids of the loader jobs the registry holds — the
 //!   loads the loader keeps, finished ones among them — with the queued load requests
 //!   among them unless the request excludes them, newest admission first and at most
-//!   `limit` of them.
+//!   `limit` of them, where a `limit` outside the range the model publishes is served
+//!   rather than refused.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -60,9 +63,10 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000001:role/NeptuneLoadFromS3";
 const JOB_LIST_SERVED: &str = "200 OK";
 
 /// The published bounds of `ListLoaderJobsInput$limit`.
-/// Source: smithy_query(query="shape", shape="ListLoaderJobsInput") — `limit` targets
+/// Source: smithy_query(query="operation", operation="ListLoaderJobs") — `limit` targets
 /// PositiveInteger with range {min: 1, max: 100}, and its documentation names 100 as the
-/// default as well as the maximum.
+/// default as well as the maximum. The range is a constraint on the CLIENT, so the
+/// endpoint serves a value outside it.
 const LIMIT_BOUNDS: (i32, i32) = (1, 100);
 
 /// The load statuses the loader reports, spelled out here rather than imported.
@@ -315,30 +319,50 @@ async fn the_list_reports_the_jobs_the_registry_holds() {
     }
 }
 
+/// RULE: the job list answers the page the request asked for — the first `limit` of the
+/// jobs, newest admission first — and the range the model publishes for `limit` is a
+/// constraint on the CLIENT: a value outside it is served rather than refused, so a
+/// request for more ids than the published maximum is answered with at most that many,
+/// exactly as a request for the maximum is.
+///
+/// The rows differ along the VALUE of `limit`: the published minimum, values straddling
+/// the two jobs admitted in the same instant, the published maximum, one past it and far
+/// past it.
 #[tokio::test]
-async fn limit_takes_the_newest_jobs_and_is_bounded_by_the_published_range() {
+async fn the_limit_pages_the_newest_jobs_and_a_value_outside_the_published_range_is_served() {
     let Emulator { router, engine } = emulator();
     seed(&engine);
 
     let newest_first = listed_newest_first(true);
     let (min_limit, max_limit) = LIMIT_BOUNDS;
 
-    // Inside the published range the answer is the first `limit` ids of the same order,
-    // so the newest jobs are the ones a bounded request sees. Both published bounds are
-    // among the rows, and `limit` 2 and 3 straddle the two jobs admitted in the same
-    // instant, so the tie-break decides which of them a bounded request sees.
-    for limit in [min_limit, 2, 3, max_limit] {
+    // Each row: the `limit` the request carries, and how many of the newest-first ids the
+    // answer must carry. Inside the published range the answer is the first `limit` ids of
+    // the same order, so the newest jobs are the ones a bounded request sees; a limit at or
+    // above the published maximum is more than the registry holds, so every job is listed.
+    let cases: [(i32, usize); 6] = [
+        (min_limit, 1),
+        (2, 2),
+        (3, 3),
+        (max_limit, newest_first.len()),
+        (max_limit + 1, newest_first.len()),
+        (max_limit * 10, newest_first.len()),
+    ];
+
+    for (limit, wanted_count) in cases {
         let answer = list_jobs(&router, &format!("?limit={limit}")).await;
         assert_eq!(
             answer.status, 200,
             "case limit={limit}: expected 200, got {} with body {:?}",
             answer.status, answer.body
         );
-        let wanted: Vec<&str> = newest_first
-            .iter()
-            .take(usize::try_from(limit).unwrap_or(0))
-            .copied()
-            .collect();
+        assert_eq!(
+            answer.body["status"].as_str(),
+            Some(JOB_LIST_SERVED),
+            "case limit={limit}: expected the served job-list status, got {:?}",
+            answer.body
+        );
+        let wanted: Vec<&str> = newest_first.iter().take(wanted_count).copied().collect();
         assert_eq!(
             listed_ids(&answer),
             wanted,
@@ -347,35 +371,63 @@ async fn limit_takes_the_newest_jobs_and_is_bounded_by_the_published_range() {
         );
     }
 
-    // One past each published bound is outside the modelled range, so the request is
-    // refused rather than served a guess, and the refusal names the member and the bound
-    // the value missed.
-    for (limit, named_bound) in [(min_limit - 1, min_limit), (max_limit + 1, max_limit)] {
-        let answer = list_jobs(&router, &format!("?limit={limit}")).await;
-        assert_eq!(
-            answer.status, 400,
-            "case limit={limit}: a limit outside {min_limit}..={max_limit} must be refused, got {} with body {:?}",
-            answer.status, answer.body
-        );
-        let message = answer.body["message"]
-            .as_str()
-            .or_else(|| answer.body["detailedMessage"].as_str())
-            .unwrap_or_default();
-        assert!(
-            message.contains("limit") && message.contains(&named_bound.to_string()),
-            "case limit={limit}: the refusal must name the member and the bound {named_bound}, got {:?}",
-            answer.body
-        );
-    }
+    // One past the published maximum is answered exactly as the maximum itself is.
+    let at_bound = list_jobs(&router, &format!("?limit={max_limit}")).await;
+    let past_bound = list_jobs(&router, &format!("?limit={}", max_limit + 1)).await;
+    assert_eq!(
+        (past_bound.status, listed_ids(&past_bound)),
+        (at_bound.status, listed_ids(&at_bound)),
+        "case limit={}: expected the same answer limit={max_limit} gets, got {} with body {:?}",
+        max_limit + 1,
+        past_bound.status,
+        past_bound.body
+    );
 
-    // The refusal left the registry exactly as it was.
+    // Below the minimum the member's target shape publishes the value never reaches the
+    // operation at all: the request boundary holds it, so the endpoint serves no page for
+    // it and the registry is untouched either way.
+    let under_bound = list_jobs(&router, &format!("?limit={}", min_limit - 1)).await;
+    assert_eq!(
+        under_bound.status, 400,
+        "case limit={}: a value below the published minimum must not be served, got {} with \
+         body {:?}",
+        min_limit - 1,
+        under_bound.status,
+        under_bound.body
+    );
+
+    // Paging the list left the registry exactly as it was.
     let listed = list_jobs(&router, "?includeQueuedLoads=true").await;
     assert_eq!(
         listed_ids(&listed),
         newest_first,
-        "a refused limit must not change the jobs the list reports, got {:?}",
+        "a paged read must not change the jobs the list reports, got {:?}",
         listed.body
     );
+}
+
+/// RULE: the same page of a registry that holds NO job is the empty list, whatever `limit`
+/// the request carries — including a value above the published maximum.
+#[tokio::test]
+async fn an_empty_registry_lists_no_load_ids_for_any_limit() {
+    let Emulator { router, .. } = emulator();
+    let (min_limit, max_limit) = LIMIT_BOUNDS;
+
+    for limit in [min_limit, max_limit, max_limit + 1, max_limit * 10] {
+        let answer = list_jobs(&router, &format!("?limit={limit}")).await;
+        assert_eq!(
+            answer.status, 200,
+            "case limit={limit}: expected 200, got {} with body {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            listed_ids(&answer),
+            Vec::<String>::new(),
+            "case limit={limit}: an engine that has admitted no load must list no load ids, \
+             got {:?}",
+            answer.body
+        );
+    }
 }
 
 #[tokio::test]
@@ -1116,16 +1168,108 @@ async fn what_a_load_writes_is_what_a_later_query_reads() {
     }
 }
 
-/// RULE: a `loadId` the registry does not hold names no load, so the operations that
-/// report on and stop a job each refuse the value the request carried — there is no load
-/// to report on or to stop — and nothing is recorded for it.
+/// One `loadId` a request can carry, and whether it is SHAPED like a load id.
+#[derive(Debug, Clone, Copy)]
+struct LoadIdCase {
+    load_id: &'static str,
+    /// Whether the value reads as a load id at all, which is what decides WHICH refusal it
+    /// meets.
+    well_shaped: bool,
+}
+
+/// The rows differ along the SHAPE of the value: hyphenated UUIDs — the form
+/// `StartLoaderJob` hands a load id back in — and values of other shapes: a word that is no
+/// UUID at all, the prefixed short-hex form a client might invent, a UUID one digit short,
+/// the same UUID with its hyphens taken out, one with trailing text, and the URN spelling.
+const LOAD_IDS: [LoadIdCase; 9] = [
+    LoadIdCase {
+        load_id: "9f8f8b6e-0000-4000-8000-00000000abcd",
+        well_shaped: true,
+    },
+    LoadIdCase {
+        load_id: "00000000-0000-0000-0000-000000000000",
+        well_shaped: true,
+    },
+    LoadIdCase {
+        load_id: "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+        well_shaped: true,
+    },
+    LoadIdCase {
+        load_id: "not-a-load-id",
+        well_shaped: false,
+    },
+    LoadIdCase {
+        load_id: "load-0123456789ab",
+        well_shaped: false,
+    },
+    LoadIdCase {
+        load_id: "9f8f8b6e-0000-4000-8000-00000000abc",
+        well_shaped: false,
+    },
+    LoadIdCase {
+        load_id: "9f8f8b6e00004000800000000000abcd",
+        well_shaped: false,
+    },
+    LoadIdCase {
+        load_id: "9f8f8b6e-0000-4000-8000-00000000abcd-1",
+        well_shaped: false,
+    },
+    LoadIdCase {
+        load_id: "urn:uuid:9f8f8b6e-0000-4000-8000-00000000abcd",
+        well_shaped: false,
+    },
+];
+
+/// The two loader operations that address a job by `loadId`.
+#[derive(Debug, Clone, Copy)]
+enum JobCall {
+    /// `GetLoaderJobStatus`, which REPORTS on the job.
+    Status,
+    /// `CancelLoaderJob`, which STOPS it.
+    Cancel,
+}
+
+impl JobCall {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Status => "GetLoaderJobStatus",
+            Self::Cancel => "CancelLoaderJob",
+        }
+    }
+}
+
+/// The refusal a `loadId` meets, as each of the two operations states it.
 ///
-/// The rows differ along the SHAPE of the value: the UUID form the loader mints, another
-/// one, a value that is no UUID at all, and one the registry held under a different
-/// spelling (ids are matched exactly, so a case change names no load).
+/// The value's own form is read first, so a value that is not shaped like a load id is
+/// refused as an invalid `loadId` and nothing else. Only a well-shaped id is read against
+/// the registry, and there each operation answers its own sentence: the one that REPORTS on
+/// a job states that the load does not exist, and the one that STOPS a job adds the second
+/// reading its own answer has — a job that has already finished has nothing left to stop.
+///
+/// The per-operation wording is the RECORDED pair, not a choice of this suite's: the
+/// recorded check for this service asserts the status read's shorter sentence, and the
+/// longer one for the cancel. Replacing the status read's sentence with the cancel's is
+/// what that recorded check rejects.
+fn expected_refusal(call: JobCall, well_shaped: bool, load_id: &str) -> String {
+    if !well_shaped {
+        return format!("Invalid loadId. Supplied loadId: {load_id}");
+    }
+    let no_such_load = format!("The load with id = {load_id} does not exist");
+    match call {
+        JobCall::Status => no_such_load,
+        JobCall::Cancel => format!("{no_such_load} or not active"),
+    }
+}
+
+/// RULE: an operation addressing a bulk-load job by `loadId` reads the value's SYNTAX
+/// before the registry — a value that is not shaped like a load id the loader issues is
+/// refused as an invalid `loadId` naming the value, and only a well-shaped id is read
+/// against the registry, where each operation states the load it found none of in its own
+/// words — so which refusal a request meets is decided by the shape of the id and not by
+/// what the registry happens to hold, and nothing is recorded for either.
 #[tokio::test]
-async fn an_unknown_load_id_is_refused_by_the_status_and_the_cancel() {
-    let Emulator { router, .. } = emulator();
+async fn which_refusal_a_load_id_meets_is_decided_by_its_shape() {
+    let Emulator { router, engine } = emulator();
     create_bucket(&router).await;
     stage(
         &router,
@@ -1147,60 +1291,41 @@ async fn an_unknown_load_id_is_refused_by_the_status_and_the_cancel() {
     .await;
     let issued = load_id_of("an issued load id", &answer);
 
-    let unknown: Vec<String> = vec![
-        "9f8f8b6e-0000-4000-8000-00000000abcd".to_string(),
-        "00000000-0000-4000-8000-000000000000".to_string(),
-        "not-a-load-id".to_string(),
-        issued.to_uppercase(),
-    ];
-    for load_id in &unknown {
-        if load_id == &issued {
-            continue;
-        }
-        let status = job_status(&router, load_id, "").await;
-        assert_eq!(
-            status.status, 400,
-            "case {load_id:?}: expected HTTP 400 from GetLoaderJobStatus, got {} with body {:?}",
-            status.status, status.body
-        );
-        assert_eq!(
-            status.body["code"].as_str(),
-            Some("InvalidParameterException"),
-            "case {load_id:?}: expected InvalidParameterException, got {:?}",
-            status.body
-        );
-        let expected_get = format!("The load with id = {load_id} does not exist");
-        for member in ["message", "detailedMessage"] {
-            assert_eq!(
-                status.body[member].as_str(),
-                Some(expected_get.as_str()),
-                "case {load_id:?}/{member}: expected {expected_get:?}, got {:?}",
-                status.body[member]
-            );
-        }
+    let rows: Vec<(String, bool)> = LOAD_IDS
+        .iter()
+        .map(|case| (case.load_id.to_string(), case.well_shaped))
+        // The id the loader issued, spelled in upper case: a hyphenated UUID, so it is
+        // well shaped, and ids are matched exactly, so it still names no load.
+        .chain(::std::iter::once((issued.to_uppercase(), true)))
+        .filter(|(load_id, _)| load_id != &issued)
+        .collect();
 
-        let cancelled = cancel_load(&router, load_id).await;
-        assert_eq!(
-            cancelled.status, 400,
-            "case {load_id:?}: expected HTTP 400 from CancelLoaderJob, got {} with body {:?}",
-            cancelled.status, cancelled.body
-        );
-        assert_eq!(
-            cancelled.body["code"].as_str(),
-            Some("InvalidParameterException"),
-            "case {load_id:?}: expected InvalidParameterException, got {:?}",
-            cancelled.body
-        );
-        // A cancel acts on a load the loader still owes an outcome, so its refusal states
-        // both readings of what was wrong with the value.
-        let expected_cancel = format!("{expected_get} or not active");
-        for member in ["message", "detailedMessage"] {
+    for (load_id, well_shaped) in &rows {
+        for (call, refused) in [
+            (JobCall::Status, job_status(&router, load_id, "").await),
+            (JobCall::Cancel, cancel_load(&router, load_id).await),
+        ] {
+            let operation = call.name();
+            let expected = expected_refusal(call, *well_shaped, load_id);
             assert_eq!(
-                cancelled.body[member].as_str(),
-                Some(expected_cancel.as_str()),
-                "case {load_id:?}/{member}: expected {expected_cancel:?}, got {:?}",
-                cancelled.body[member]
+                refused.status, 400,
+                "case {load_id:?}/{operation}: expected HTTP 400, got {} with body {:?}",
+                refused.status, refused.body
             );
+            assert_eq!(
+                refused.body["code"].as_str(),
+                Some("InvalidParameterException"),
+                "case {load_id:?}/{operation}: expected InvalidParameterException, got {:?}",
+                refused.body
+            );
+            for member in ["message", "detailedMessage"] {
+                assert_eq!(
+                    refused.body[member].as_str(),
+                    Some(expected.as_str()),
+                    "case {load_id:?}/{operation}/{member}: expected {expected:?}, got {:?}",
+                    refused.body[member]
+                );
+            }
         }
     }
 
@@ -1216,6 +1341,13 @@ async fn an_unknown_load_id_is_refused_by_the_status_and_the_cancel() {
         Some(source_of("unknown/").as_str()),
         "the served job must report the load it was started for, got {:?}",
         served.body
+    );
+    let state = engine.state::<ComAmazonawsNeptunedataAmazonneptunedataplaneState>();
+    assert_eq!(
+        state.lock().loader_jobs.len(),
+        1,
+        "a refused loadId must record no job: only the load that was really started may be \
+         in the registry"
     );
 }
 

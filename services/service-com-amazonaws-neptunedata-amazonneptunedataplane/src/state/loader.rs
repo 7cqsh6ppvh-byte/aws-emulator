@@ -86,6 +86,11 @@ pub fn unusable_iam_role(source: &str, iam_role_arn: &str) -> InvalidParameterEx
 ///
 /// The one variable part is the id the request named, so a caller can see which load the
 /// engine has no record of.
+///
+/// RECORDED BEHAVIOUR: this is the whole sentence the endpoint that REPORTS on a job
+/// answers a well-shaped id it holds no load under; the one that STOPS a job answers it
+/// with [`load_not_active_message`]'s suffix as well. The two readings are the two
+/// operations', not two spellings of one answer.
 #[must_use]
 pub fn load_id_not_found_message(load_id: &str) -> String {
     format!(
@@ -94,7 +99,7 @@ pub fn load_id_not_found_message(load_id: &str) -> String {
     )
 }
 
-/// What a CANCEL answers the same id. A cancel acts on a load the loader still owes an
+/// What a CANCEL answers the same id: a cancel acts on a load the loader still owes an
 /// outcome, so the id of a job that has already finished names nothing left to stop, and
 /// the sentence states both readings of what was wrong with the value.
 #[must_use]
@@ -102,10 +107,10 @@ pub fn load_not_active_message(load_id: &str) -> String {
     format!("{} or not active", load_id_not_found_message(load_id))
 }
 
-/// The `InvalidParameterException` payload for a `loadId` the registry does not hold:
-/// there is no load to report on, so the value the request carried is the thing that was
-/// wrong with it. The error CLASS a client branches on is written from the shape's own name
-/// (see `crate::ops::types::error_message_wire`).
+/// The `InvalidParameterException` payload for a well-shaped `loadId` the registry holds
+/// no load under: the value names a load this engine has no record of, which is what the
+/// operations that REPORT on a job answer. The error CLASS a client branches on is written
+/// from the shape's own name (see `crate::ops::types::error_message_wire`).
 #[must_use]
 pub fn invalid_load_id(load_id: &str) -> InvalidParameterException {
     InvalidParameterException {
@@ -114,12 +119,50 @@ pub fn invalid_load_id(load_id: &str) -> InvalidParameterException {
     }
 }
 
-/// The `InvalidParameterException` payload for a cancel whose `loadId` names no load the
-/// loader still owes an outcome: no such job, or one that has already finished.
+/// The `InvalidParameterException` payload for a well-shaped `loadId` a CANCEL can stop no
+/// load under: one the registry does not hold, or one whose job has already finished.
 #[must_use]
 pub fn inactive_load_id(load_id: &str) -> InvalidParameterException {
     InvalidParameterException {
         detailed_message: load_not_active_message(load_id),
+        request_id: super::new_request_id(),
+    }
+}
+
+/// How many characters a load id has: the loader issues one as a UUID in the hyphenated
+/// form ([`new_load_id`]), eight-four-four-four-twelve hexadecimal digits separated by
+/// four hyphens.
+const LOAD_ID_TEXT_LENGTH: usize = 36;
+
+/// Whether `load_id` is SHAPED like a load id — read from the value alone, before any
+/// lookup.
+///
+/// The loader addresses a job by the id it issued for it, and every one of those is a
+/// hyphenated UUID ([`new_load_id`]), so a value of any other shape names no load this
+/// engine could ever have issued and what is wrong with the request is the value's own
+/// form rather than the job it asks about.
+#[must_use]
+pub fn is_load_id_shaped(load_id: &str) -> bool {
+    load_id.len() == LOAD_ID_TEXT_LENGTH && ::uuid::Uuid::parse_str(load_id).is_ok()
+}
+
+/// What Neptune answers a request whose `loadId` is not shaped like a load id at all.
+///
+/// The one variable part is the value the request carried, so the caller can see the value
+/// that was rejected rather than guess at it.
+#[must_use]
+pub fn malformed_load_id_message(load_id: &str) -> String {
+    format!("Invalid loadId. Supplied loadId: {}", super::echoed(load_id))
+}
+
+/// The `InvalidParameterException` payload for a `loadId` that is not shaped like a load
+/// id ([`is_load_id_shaped`]): the request is refused on the value's form, before the
+/// registry is consulted, so a malformed id is never reported as a load that has gone
+/// away.
+#[must_use]
+pub fn malformed_load_id(load_id: &str) -> InvalidParameterException {
+    InvalidParameterException {
+        detailed_message: malformed_load_id_message(load_id),
         request_id: super::new_request_id(),
     }
 }

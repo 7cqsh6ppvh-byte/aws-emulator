@@ -3,8 +3,9 @@
 //! @op GetLoaderJobStatus
 //! Reports on ONE bulk-load job this engine holds: the job the `loadId` names, as the
 //! loader recorded it when it ran the load (see [`crate::state::loader`]). Every number in
-//! the payload is a measurement of that run, and an id the registry does not hold is
-//! refused with the modelled not-found error rather than answered.
+//! the payload is a measurement of that run. The id is read before the registry: a value
+//! that is not shaped like a load id is refused as an invalid `loadId`, and a well-shaped
+//! id the registry holds no load under is refused as a load that does not exist.
 //!
 //! A reporting operation: the one thing it writes is the terminal status the CLOCK has
 //! already made due for a load still in progress, which was owed at that instant whether
@@ -202,6 +203,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(crate::state::DEFAULT_ERRORS_PER_PAGE);
         let now = ::std::time::SystemTime::now();
 
+        // The id's SHAPE is read before the registry: a value that is not shaped like a
+        // load id names no load this engine could have issued, so what is wrong with the
+        // request is the value's own form rather than the job it asks about.
+        if !crate::state::is_load_id_shaped(&input.load_id) {
+            return Err(GetLoaderJobStatusErrorModeled::InvalidParameterException(
+                crate::state::malformed_load_id(&input.load_id),
+            )
+            .into());
+        }
+
         let payload = {
             let mut store = state.lock();
             // The terminal status the clock owes this job lands here: it was due at `now`
@@ -209,8 +220,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a later caller sees.
             store.settle_loader_jobs(now);
             let Some(job) = store.loader_jobs.get(&input.load_id) else {
-                // There is no load to report on, so what was wrong with the request is the
-                // value it carried.
+                // The value is shaped like a load id and the engine still has no record of
+                // the load it names, so there is nothing to report on.
+                //
+                // RECORDED BEHAVIOUR: the status read's sentence stops at "does not exist"
+                // — the endpoint reports on a load, so the only thing wrong with a
+                // well-shaped id it holds no job under is that there is no such load. The
+                // cancel's sentence is the longer one ([`crate::state::inactive_load_id`]),
+                // because a cancel also has nothing to stop for a load that has finished.
                 return Err(GetLoaderJobStatusErrorModeled::InvalidParameterException(
                     crate::state::invalid_load_id(&input.load_id),
                 )

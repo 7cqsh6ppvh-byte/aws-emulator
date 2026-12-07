@@ -4,8 +4,10 @@
 //! Stops the bulk-load job the `loadId` names: the load the engine still owes an outcome
 //! for is marked cancelled in the loader registry (see [`crate::state::loader`]), so
 //! `ListLoaderJobs` stops reporting it as active and `GetLoaderJobStatus` reports it as
-//! cancelled. An id that names no such load — one the registry does not hold, and one whose
-//! job has already finished — is refused: there is nothing left to stop.
+//! cancelled. The id is read before the registry: a value that is not shaped like a load
+//! id is refused as an invalid `loadId`, and a well-shaped id that names no load left to
+//! stop — one the registry does not hold, and one whose job has already finished — is
+//! refused as a load that does not exist or is not active.
 //!
 //! ## Shape of an operation
 //!
@@ -176,10 +178,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // The id's SHAPE is read before the registry: a value that is not shaped like a
+        // load id names no load this engine could have issued, so what is wrong with the
+        // request is the value's own form rather than the job it asks about.
+        if !crate::state::is_load_id_shaped(&input.load_id) {
+            return Err(CancelLoaderJobErrorModeled::InvalidParameterException(
+                crate::state::malformed_load_id(&input.load_id),
+            )
+            .into());
+        }
         let cancelled = state.lock().cancel_loader_job(&input.load_id, now);
         if cancelled.is_none() {
-            // There is no load to stop — no such job, or one that has already finished — so
-            // what was wrong with the request is the value it carried.
+            // The value is shaped like a load id and there is still no load to stop — no
+            // such job, or one that has already finished.
             return Err(CancelLoaderJobErrorModeled::InvalidParameterException(
                 crate::state::inactive_load_id(&input.load_id),
             )
