@@ -217,14 +217,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A namespace exists either because the instance comes with it
-        // ([`crate::state::PREDEFINED_NAMESPACES`]) or because a caller created it: a
-        // listing addressed to anything else names no namespace of this data lake, so it is
-        // the not-found this operation models rather than an empty page of a namespace that
-        // does not exist.
-        if !crate::state::is_predefined_namespace(&input.namespace)
-            && store
-                .namespace(&input.instance_id, &input.namespace)
-                .is_none()
+        // ([`crate::state::PREDEFINED_NAMESPACES`]) or because a caller created it; the
+        // store holds both, so ONE lookup decides whether this data lake has the namespace
+        // addressed. A listing addressed to anything else names no namespace of this data
+        // lake, so it is the not-found this operation models rather than an empty page of a
+        // namespace that does not exist.
+        if store
+            .namespace(&input.instance_id, &input.namespace)
+            .is_none()
         {
             return Err(ListDataLakeDatasetsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

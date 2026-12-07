@@ -173,6 +173,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answered (the address it reached this emulator at), so it is read once here and
         // handed to the projection.
         let endpoint = crate::state::announced_instance_endpoint(ctx);
+        // The Region this create was addressed to, which every ARN of the resources this
+        // instance comes with carries.
+        let region = crate::state::request_region(ctx);
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateInstanceErrorModeled::InternalServerException(
                 InternalServerException {
@@ -273,6 +276,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing in it can differ from what a later GetInstance reports.
         let instance = record.to_wire(&endpoint);
         store.instances.insert(instance_id.clone(), record);
+        // An instance comes with its data lake's pre-defined namespaces, so they exist from
+        // here on: every operation that resolves a namespace of this instance resolves them
+        // exactly as it resolves one a caller created.
+        store.seed_predefined_namespaces(&instance_id, &region, now);
         if let Some(token) = input.client_token {
             store.idempotency.insert(token, instance_id);
         }

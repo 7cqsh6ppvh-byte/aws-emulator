@@ -2,8 +2,8 @@
 
 //! @op GetDataLakeNamespace
 //! IMPLEMENTED: this operation reports one data lake namespace from the shared store
-//! ([`crate::state`]) — exactly what `CreateDataLakeNamespace` persisted — and writes
-//! nothing of its own.
+//! ([`crate::state`]) — what `CreateDataLakeNamespace` persisted, or the namespace the
+//! instance came with — and writes nothing of its own.
 //!
 //! ## Shape of an operation
 //!
@@ -198,6 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // One resolution for every namespace of this data lake — the ones a caller created
+        // and the ones the instance came with ([`crate::state::PREDEFINED_NAMESPACES`]),
+        // which this operation's `name` member documents as readable through it. A name the
+        // data lake holds no namespace under is the modelled not-found.
         match store.namespace(&input.instance_id, &input.name) {
             Some(record) => Ok(GetDataLakeNamespaceOutput {
                 namespace: record.to_wire(),

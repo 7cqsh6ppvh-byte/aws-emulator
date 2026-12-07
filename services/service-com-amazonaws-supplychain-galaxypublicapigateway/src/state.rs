@@ -476,6 +476,10 @@ impl DataLakeNamespaceRecord {
     ///
     /// `description` and `tags` are left absent/empty for the caller to fill from the
     /// request, so a member the request omitted stays absent rather than being invented.
+    /// A namespace the instance came with carries neither
+    /// ([`ComAmazonawsSupplychainGalaxypublicapigatewayState::seed_predefined_namespaces`]):
+    /// no request named a description for it and nothing this service documents states one,
+    /// so the optional member stays absent rather than being made up.
     pub fn new(instance_id: String, name: String, region: &str, now: SystemTime) -> Self {
         let arn = namespace_arn(region, &instance_id, &name);
         Self {
@@ -529,8 +533,15 @@ pub fn dataset_arn(region: &str, instance_id: &str, namespace: &str, name: &str)
 ///
 /// SOURCE: the `namespace` member's own documentation on the dataset operations — "besides
 /// the custom defined namespace, every instance comes with below pre-defined namespaces:
-/// asc […] default […]". Every other namespace exists only once it has been created, so a
-/// dataset addressed to one that was never created names no namespace at all.
+/// asc […] default […]", and the `name` member of `GetDataLakeNamespaceRequest`, which
+/// documents both of them as names a caller may READ through that operation. Every other
+/// namespace exists only once it has been created, so a dataset addressed to one that was
+/// never created names no namespace at all.
+///
+/// "Comes with" is what
+/// [`ComAmazonawsSupplychainGalaxypublicapigatewayState::seed_predefined_namespaces`] makes
+/// true of the store: each of these is a namespace record of the instance from the moment
+/// the instance is created.
 pub const PREDEFINED_NAMESPACES: [&str; 2] = [SERVICE_DATASET_NAMESPACE, "default"];
 
 /// The namespace AWS Supply Chain keeps its OWN datasets in — the pre-defined `asc`
@@ -1423,9 +1434,18 @@ pub struct ComAmazonawsSupplychainGalaxypublicapigatewayState {
     /// `@idempotent` and its `clientToken` is an `@idempotencyToken`) returns the
     /// instance the first call created instead of creating a second one.
     pub idempotency: HashMap<String, String>,
-    /// Every data lake namespace a caller created, keyed by [`namespace_key`]
+    /// Every data lake namespace of every live instance, keyed by [`namespace_key`]
     /// (`instanceId` then `name`) — the pair that identifies one namespace, as the
     /// create's two `@httpLabel` members do.
+    ///
+    /// It holds the namespaces a caller created AND the ones an instance comes with
+    /// ([`PREDEFINED_NAMESPACES`], put here by [`Self::seed_predefined_namespaces`] when
+    /// the instance is created), because both exist in that instance's data lake: one
+    /// lookup ([`Self::namespace`]) therefore answers for both, and no operation needs a
+    /// second notion of which namespaces are there. What distinguishes a pre-defined
+    /// record is its NAME ([`is_predefined_namespace`]), which is what
+    /// `ListDataLakeNamespaces` leaves out ([`Self::instance_namespaces`]) and what a
+    /// delete refuses ([`predefined_namespace_delete_message`]).
     pub namespaces: BTreeMap<(String, String), DataLakeNamespaceRecord>,
     /// Every live data-lake dataset, keyed by [`DatasetKey`]. A `BTreeMap` so an
     /// instance's datasets are contiguous and in namespace-then-name order.
@@ -1582,18 +1602,63 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .find(|candidate| !self.instances.contains_key(candidate))
     }
 
-    /// The stored namespace `name` of instance `instance_id`, or `None` when this
-    /// instance's data lake holds no namespace under that name.
+    /// The namespace `name` of instance `instance_id`, or `None` when this instance's data
+    /// lake holds no namespace under that name.
+    ///
+    /// The ONE resolution of a namespace a request addresses, so every operation resolves
+    /// one the same way: it answers for a namespace a caller created and for a namespace the
+    /// instance came with ([`Self::seed_predefined_namespaces`]) alike, because both are
+    /// namespaces of that data lake.
     pub fn namespace(&self, instance_id: &str, name: &str) -> Option<&DataLakeNamespaceRecord> {
         self.namespaces.get(&namespace_key(instance_id, name))
     }
 
-    /// Every stored namespace of `instance_id`, in `name` order: the contiguous span of
-    /// the key space that instance's namespaces occupy ([`namespace_key`] puts the
-    /// instance first). That order is the one `ListDataLakeNamespaces` pages through, and
-    /// it holds only namespaces a caller created — the data lake's pre-defined namespaces
-    /// ([`PREDEFINED_NAMESPACES`]) are never stored, which is exactly what that listing
-    /// documents.
+    /// Put the namespaces an instance COMES WITH into its data lake: one record per
+    /// [`PREDEFINED_NAMESPACES`] entry, stamped with the instance's own creation instant,
+    /// because they come into existence with the instance and nothing a caller does creates
+    /// them.
+    ///
+    /// Called by the create of the instance, which is the one site that brings a data lake
+    /// into existence. They are stored rather than conjured at each lookup so that every
+    /// operation resolving a namespace of this instance ([`Self::namespace`]) finds them
+    /// exactly as it finds a created one — the alternative leaves one service answering both
+    /// that such a namespace exists and that it does not. Being records changes neither of
+    /// the two places where a pre-defined namespace is NOT like a created one:
+    /// `ListDataLakeNamespaces` reports only created ones ([`Self::instance_namespaces`]),
+    /// and no caller may create, update or delete one ([`namespace_name_is_reserved`],
+    /// [`predefined_namespace_delete_message`]).
+    ///
+    /// `region` is the Region the create was addressed to, which is the one every ARN of
+    /// that instance's resources carries. Idempotent: a name already held is left as it
+    /// stands, so no replay of a create can reset one.
+    pub fn seed_predefined_namespaces(
+        &mut self,
+        instance_id: &str,
+        region: &str,
+        created: SystemTime,
+    ) {
+        for name in PREDEFINED_NAMESPACES {
+            self.namespaces
+                .entry(namespace_key(instance_id, name))
+                .or_insert_with(|| {
+                    DataLakeNamespaceRecord::new(
+                        instance_id.to_string(),
+                        name.to_string(),
+                        region,
+                        created,
+                    )
+                });
+        }
+    }
+
+    /// Every namespace of `instance_id` a caller CREATED, in `name` order: the contiguous
+    /// span of the key space that instance's namespaces occupy ([`namespace_key`] puts the
+    /// instance first), without the namespaces the instance came with. That order, and that
+    /// selection, is what `ListDataLakeNamespaces` pages through: the listing documents that
+    /// an instance's pre-defined namespaces are not included, and the per-instance create
+    /// cap counts only what creates added ([`Self::namespace_count`]), so both read the data
+    /// lake through here while a namespace LOOKUP ([`Self::namespace`]) sees every namespace
+    /// there is.
     pub fn instance_namespaces<'a>(
         &'a self,
         instance_id: &'a str,
@@ -1602,10 +1667,11 @@ impl ComAmazonawsSupplychainGalaxypublicapigatewayState {
             .range(namespace_key(instance_id, "")..)
             .take_while(move |((instance, _), _)| instance == instance_id)
             .map(|(_, record)| record)
+            .filter(|record| !is_predefined_namespace(&record.name))
     }
 
-    /// How many namespaces `instance_id`'s data lake holds — one range scan over the keys
-    /// that instance's namespaces occupy, which is what
+    /// How many namespaces `instance_id`'s data lake holds that a create added — one range
+    /// scan over the keys that instance's namespaces occupy, which is what
     /// [`MAX_NAMESPACES_PER_INSTANCE`] caps.
     pub fn namespace_count(&self, instance_id: &str) -> usize {
         self.instance_namespaces(instance_id).count()

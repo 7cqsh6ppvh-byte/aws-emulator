@@ -16,6 +16,14 @@
 //! whenever the pair holds no record — a name nobody created and a name a delete removed
 //! alike.
 //!
+//! A create is not the only way a namespace comes to be there: an instance COMES WITH the
+//! data lake's pre-defined namespaces (`PREDEFINED_NAMESPACES`, documented on the `name`
+//! member of `GetDataLakeNamespaceRequest` as names a caller may read through that very
+//! operation), so from the moment the instance exists every operation that resolves a
+//! namespace of it resolves those names too — while the listing reports only created ones
+//! and no caller may create, update or delete one. The suites at the end of this file are
+//! about that half of the rule.
+//!
 //! The tables span what the rule generalises over: the `DataLakeNamespaceName` form and
 //! length (both published bounds), whether a `description` is sent and its length (both
 //! published bounds), how many tags the create carries, which reserved prefix a rejected
@@ -28,7 +36,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
-use service_com_amazonaws_supplychain_galaxypublicapigateway::state::MAX_NAMESPACES_PER_INSTANCE;
+use service_com_amazonaws_supplychain_galaxypublicapigateway::state::{
+    MAX_NAMESPACES_PER_INSTANCE, PREDEFINED_NAMESPACES,
+};
 use service_com_amazonaws_supplychain_galaxypublicapigateway::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -230,6 +240,68 @@ impl Emulator {
             None,
         )
         .await
+    }
+
+    /// The instant `GetInstance` reports `instance_id` was created at.
+    async fn instance_created_time(&self, instance_id: &str) -> f64 {
+        let (status, body) = self
+            .send("GET", &format!("/api/instance/{instance_id}"), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "GetInstance expected 200, got {status} with {body}"
+        );
+        body.get("instance")
+            .and_then(|instance| instance.get("createdTime"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("GetInstance carried no createdTime: {body}"))
+    }
+
+    /// `ListDataLakeNamespaces` for `instance_id`, asking for the largest page the model
+    /// admits (`DataLakeNamespaceMaxResults` is `@range(min: 1, max: 20)`).
+    async fn list_namespaces(&self, instance_id: &str) -> (u16, Value) {
+        self.send(
+            "GET",
+            &format!("/api/datalake/instance/{instance_id}/namespaces?maxResults=20"),
+            None,
+        )
+        .await
+    }
+
+    /// `CreateDataLakeDataset` for `name` in `namespace` of `instance_id`, carrying the
+    /// smallest schema the model admits (`DataLakeDatasetSchema$fields` is
+    /// `@length(min: 1)`), so a case is about the NAMESPACE and nothing else.
+    async fn create_dataset(&self, instance_id: &str, namespace: &str, name: &str) -> (u16, Value) {
+        self.send(
+            "PUT",
+            &format!(
+                "/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets/{name}"
+            ),
+            Some(json!({
+                "schema": {
+                    "name": "MinimalSchema",
+                    "fields": [{ "name": "id", "type": "STRING", "isRequired": true }],
+                },
+            })),
+        )
+        .await
+    }
+
+    /// `ListDataLakeDatasets` for `namespace` of `instance_id`.
+    async fn list_datasets(&self, instance_id: &str, namespace: &str) -> (u16, Value) {
+        self.send(
+            "GET",
+            &format!("/api/datalake/instance/{instance_id}/namespaces/{namespace}/datasets"),
+            None,
+        )
+        .await
+    }
+
+    /// `ListTagsForResource` for `resource_arn`.
+    async fn list_tags(&self, resource_arn: &str) -> (u16, Value) {
+        let encoded =
+            percent_encoding::utf8_percent_encode(resource_arn, percent_encoding::NON_ALPHANUMERIC);
+        self.send("GET", &format!("/api/tags/{encoded}"), None).await
     }
 }
 
@@ -524,7 +596,8 @@ async fn a_name_is_claimed_once_per_instance() {
 /// RULE: a name starting with a prefix the service reserves cannot be created — the refusal
 /// is the modelled `ValidationException` (400) carrying the documented sentence, and nothing
 /// is persisted. The rule is on the PREFIX, so a name that merely begins with one is
-/// refused too.
+/// refused too. (Two of those prefixes are the names an instance COMES WITH, so for them
+/// "nothing is persisted" means the namespace the data lake already had is left as it was.)
 #[tokio::test]
 async fn a_reserved_name_is_refused_and_persists_nothing() {
     let emulator = Emulator::new();
@@ -566,12 +639,28 @@ async fn a_reserved_name_is_refused_and_persists_nothing() {
             "case {name:?}: expected {RESERVED_NAME_SENTENCE:?}, got {message:?}"
         );
 
-        // Nothing came into existence, so the read reports nothing either.
+        // Nothing came into existence: a name the service merely reserves stays
+        // unaddressable, while the two reserved names an instance COMES WITH
+        // (`PREDEFINED_NAMESPACES`) are namespaces of its data lake already and so still
+        // read back — carrying nothing of the request that was refused.
         let (status, body) = emulator.get_namespace(&instance, name).await;
-        assert_eq!(
-            status, 404,
-            "case {name:?}: a refused create must persist nothing, got {status} with {body}"
-        );
+        if PREDEFINED_NAMESPACES.contains(&name) {
+            assert_eq!(
+                status, 200,
+                "case {name:?}: a namespace the instance came with must still read back, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                namespace_of(name, &body).get("description"),
+                None,
+                "case {name:?}: a refused create must persist nothing, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 404,
+                "case {name:?}: a refused create must persist nothing, got {status} with {body}"
+            );
+        }
     }
 
     // The control: a name that is not reserved is created, so the refusals above are about
@@ -1288,5 +1377,434 @@ async fn an_update_naming_an_unknown_instance_is_refused_by_authorization() {
         namespace_of("the live namespace after the refusals", &body),
         stored,
         "a refused update must change nothing, got {body}"
+    );
+}
+
+/// The sentence a delete addressed to a namespace the instance came with is refused with,
+/// written out HERE rather than read from the crate: the wording is the requirement. Its
+/// SOURCE is the `name` member of `DeleteDataLakeNamespaceRequest` — "Noted you cannot delete
+/// pre-defined namespace like asc, default which are only deleted through instance deletion".
+fn predefined_delete_sentence(name: &str) -> String {
+    format!("Cannot delete pre-defined namespace {name}")
+}
+
+/// RULE: the namespaces an instance comes with are namespaces of that instance's data lake,
+/// so the read reports each one — naming the instance it belongs to, with the ARN of that
+/// instance's namespace, no description nobody supplied, and the instant the instance was
+/// created — and reading one changes nothing a later reader sees.
+#[tokio::test]
+async fn a_pre_defined_namespace_reads_back_as_a_namespace_of_its_instance() {
+    let emulator = Emulator::new();
+
+    // Rows differ along the instance the pre-defined namespace belongs to (two instances, so
+    // what a read reports cannot be one record shared by all of them) and along which
+    // pre-defined namespace is addressed (every entry of the catalog the model documents).
+    let first = emulator.given_instance("pre-defined-host-one").await;
+    let second = emulator.given_instance("pre-defined-host-two").await;
+    let instances = [
+        (first.clone(), emulator.instance_created_time(&first).await),
+        (second.clone(), emulator.instance_created_time(&second).await),
+    ];
+
+    for (instance, instance_created) in &instances {
+        for name in PREDEFINED_NAMESPACES {
+            let case = format!("{name} of {instance}");
+            let (status, body) = emulator.get_namespace(instance, name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: GetDataLakeNamespace expected 200, got {status} with {body}"
+            );
+            let reported = namespace_of(&case, &body);
+
+            assert_eq!(
+                reported.get("instanceId").and_then(Value::as_str),
+                Some(instance.as_str()),
+                "case {case:?}: the namespace must name the instance it belongs to, got {reported}"
+            );
+            assert_eq!(
+                reported.get("name").and_then(Value::as_str),
+                Some(name),
+                "case {case:?}: the namespace must carry the name addressed, got {reported}"
+            );
+            let arn = expected_arn(instance, name);
+            assert_eq!(
+                reported.get("arn").and_then(Value::as_str),
+                Some(arn.as_str()),
+                "case {case:?}: expected the ARN {arn:?}, got {reported}"
+            );
+            assert_eq!(
+                reported.get("description"),
+                None,
+                "case {case:?}: no request described this namespace, so it carries no \
+                 description, got {reported}"
+            );
+            // It came with the instance, so it was there when the instance was.
+            let created_time = number_of(&case, &reported, "createdTime");
+            assert_eq!(
+                created_time, *instance_created,
+                "case {case:?}: expected the instance's own creation instant \
+                 {instance_created}, got {created_time}"
+            );
+            assert_eq!(
+                number_of(&case, &reported, "lastModifiedTime"),
+                created_time,
+                "case {case:?}: nothing has modified this namespace, got {reported}"
+            );
+
+            // A read changes nothing a later reader sees.
+            let (status, body) = emulator.get_namespace(instance, name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a second read expected 200, got {status} with {body}"
+            );
+            assert_eq!(
+                namespace_of(&case, &body),
+                reported,
+                "case {case:?}: a second read must report the same namespace, got {body}"
+            );
+        }
+    }
+
+    // The counter-rows: a name that merely EXTENDS a pre-defined one is not one of them, and
+    // no create can bring it into existence (the service reserves the prefix), so nothing
+    // resolves it.
+    for name in ["ascending", "asc_extra", "defaults", "default_2"] {
+        let (status, body) = emulator.get_namespace(&first, name).await;
+        assert_eq!(
+            status, 404,
+            "case {name:?}: a name that only extends a pre-defined one expected 404, got \
+             {status} with {body}"
+        );
+        assert_eq!(
+            error_code(name, &body),
+            "ResourceNotFoundException",
+            "case {name:?}: expected a ResourceNotFoundException envelope, got {body}"
+        );
+        let expected = namespace_not_found_sentence(name);
+        assert_eq!(
+            error_message(name, &body),
+            expected,
+            "case {name:?}: expected {expected:?}, got {body}"
+        );
+    }
+
+    // A pre-defined namespace belongs to an instance, so it is reachable through no
+    // `instanceId` this account holds no instance for: that call is the authorization failure
+    // every other instance-scoped call naming one is.
+    let unknown = "00000000-0000-4000-8000-000000000000";
+    for name in PREDEFINED_NAMESPACES {
+        let case = format!("{name} of an unknown instance");
+        let (status, body) = emulator.get_namespace(unknown, name).await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: expected 403, got {status} with {body}"
+        );
+        let expected = expected_authorization_failure(unknown);
+        assert_eq!(
+            error_message(&case, &body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {body}"
+        );
+    }
+}
+
+/// RULE: a namespace the instance came with is not a caller's to create, update or delete —
+/// each mutation is refused with the modelled `ValidationException` (400) carrying the
+/// sentence its own request documents — and every refusal leaves the namespace exactly as it
+/// was, still readable.
+#[tokio::test]
+async fn a_pre_defined_namespace_survives_every_mutation_a_caller_may_not_make() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("namespace-host").await;
+
+    for name in PREDEFINED_NAMESPACES {
+        let (status, body) = emulator.get_namespace(&instance, name).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: the namespace the instance came with must read back, got {status} \
+             with {body}"
+        );
+        let before = namespace_of(name, &body);
+
+        // Rows: the three mutations of a namespace, each with the refusal its own request
+        // documents.
+        let refusals: Vec<(&str, (u16, Value), String)> = vec![
+            (
+                "create",
+                emulator
+                    .create_namespace(&instance, name, json!({ "description": "mine now" }))
+                    .await,
+                RESERVED_NAME_SENTENCE.to_string(),
+            ),
+            (
+                "update",
+                emulator
+                    .update_namespace(&instance, name, json!({ "description": "mine now" }))
+                    .await,
+                RESERVED_UPDATE_NAME_SENTENCE.to_string(),
+            ),
+            (
+                "delete",
+                emulator.delete_namespace(&instance, name).await,
+                predefined_delete_sentence(name),
+            ),
+        ];
+
+        for (verb, (status, body), expected) in refusals {
+            let case = format!("{verb} {name}");
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&case, &body),
+                "ValidationException",
+                "case {case:?}: expected a ValidationException envelope, got {body}"
+            );
+            let message = error_message(&case, &body);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+
+            // The refusal wrote nothing: the namespace is the one it was, still readable.
+            let (status, body) = emulator.get_namespace(&instance, name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the namespace must still read back, got {status} with {body}"
+            );
+            assert_eq!(
+                namespace_of(&case, &body),
+                before,
+                "case {case:?}: a refused mutation must change nothing, got {body}"
+            );
+        }
+    }
+}
+
+/// RULE: `ListDataLakeNamespaces` reports only the namespaces a create persisted — the
+/// documented restriction is on the LISTING, not on the read — and the per-instance create
+/// cap counts that same set, while the read reports every namespace the data lake has.
+#[tokio::test]
+async fn the_listing_reports_only_created_namespaces_though_the_read_reports_both_kinds() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("namespace-host").await;
+
+    // Rows: an instance whose data lake nobody has added to, and the same instance after two
+    // creates — so the listing is checked both where every namespace there is came with the
+    // instance and where created ones sit beside them.
+    let created = ["orders", "shipments"];
+    let rows: Vec<(&str, &[&str])> = vec![
+        ("an untouched data lake", &[]),
+        ("two created namespaces", &created),
+    ];
+    for (case, create_now) in rows {
+        for name in create_now {
+            let (status, body) = emulator.create_namespace(&instance, name, json!({})).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: CreateDataLakeNamespace {name:?} expected 200, got {status} \
+                 with {body}"
+            );
+        }
+
+        let (status, body) = emulator.list_namespaces(&instance).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListDataLakeNamespaces expected 200, got {status} with {body}"
+        );
+        let listed: Vec<String> = body
+            .get("namespaces")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: the listing carries no `namespaces`: {body}"))
+            .iter()
+            .map(|entry| {
+                entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: a listed namespace carries no name: {entry}")
+                    })
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(
+            listed, create_now,
+            "case {case:?}: the listing must report exactly the created namespaces, got \
+             {listed:?}"
+        );
+        for name in PREDEFINED_NAMESPACES {
+            assert!(
+                !listed.contains(&name.to_string()),
+                "case {case:?}: the listing must not report the namespace {name:?} the instance \
+                 came with, got {listed:?}"
+            );
+            // The same name the listing leaves out is one the READ answers for.
+            let (status, body) = emulator.get_namespace(&instance, name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the read of {name:?} expected 200, got {status} with {body}"
+            );
+        }
+        assert_eq!(
+            emulator.stored_namespaces(&instance),
+            create_now.len(),
+            "case {case:?}: the per-instance create cap counts the created namespaces only"
+        );
+    }
+}
+
+/// RULE: one resolution serves every namespace of a data lake, so a dataset addressed to a
+/// namespace the instance came with is served exactly as one addressed to a created namespace
+/// is, and one addressed to a name the data lake holds no namespace under is the modelled
+/// not-found.
+#[tokio::test]
+async fn a_dataset_resolves_against_a_pre_defined_namespace_as_against_a_created_one() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("namespace-host").await;
+    let (status, body) = emulator
+        .create_namespace(&instance, "orders", json!({}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "the created namespace must exist first, got {status} with {body}"
+    );
+
+    // Rows differ along the namespace a dataset is addressed to: each namespace the instance
+    // came with, one a caller created, and names the data lake holds no namespace under — one
+    // nobody created and one that merely extends a pre-defined name.
+    let mut rows: Vec<(String, &str, u16)> = PREDEFINED_NAMESPACES
+        .iter()
+        .map(|name| {
+            (
+                format!("the namespace {name} the instance came with"),
+                *name,
+                200,
+            )
+        })
+        .collect();
+    rows.push(("a namespace a caller created".to_string(), "orders", 200));
+    rows.push(("a namespace nobody created".to_string(), "forecast", 404));
+    rows.push((
+        "a name extending a pre-defined one".to_string(),
+        "defaults",
+        404,
+    ));
+
+    for (case, namespace, expected) in rows {
+        let (status, body) = emulator.create_dataset(&instance, namespace, "lines").await;
+        assert_eq!(
+            status, expected,
+            "case {case:?}: expected {expected} creating a dataset, got {status} with {body}"
+        );
+        if expected != 200 {
+            continue;
+        }
+        // The dataset is a dataset OF that namespace: its own listing reports it.
+        let (status, body) = emulator.list_datasets(&instance, namespace).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListDataLakeDatasets expected 200, got {status} with {body}"
+        );
+        let names: Vec<&str> = body
+            .get("datasets")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case:?}: the listing carries no `datasets`: {body}"))
+            .iter()
+            .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            names,
+            vec!["lines"],
+            "case {case:?}: the namespace must hold exactly the dataset created, got {names:?}"
+        );
+    }
+}
+
+/// RULE: a namespace the instance came with is addressed by that instance, so it does not
+/// outlive it: once the instance's deletion has settled the call is refused by the gateway's
+/// authorization step, exactly as any other call naming an instance this account holds
+/// nothing for, while another instance keeps its own.
+#[tokio::test]
+async fn a_pre_defined_namespace_does_not_outlive_its_instance() {
+    let emulator = Emulator::new();
+    let doomed = emulator.given_instance("namespace-host-doomed").await;
+    let kept = emulator.given_instance("namespace-host-kept").await;
+
+    let (status, body) = emulator
+        .send("DELETE", &format!("/api/instance/{doomed}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "DeleteInstance expected 200, got {status} with {body}"
+    );
+    wait_until_deleted(&emulator, &doomed).await;
+
+    for name in PREDEFINED_NAMESPACES {
+        let case = format!("{name} of the deleted instance");
+        let (status, body) = emulator.get_namespace(&doomed, name).await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: expected 403 once the deletion settled, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&case, &body),
+            "AccessDeniedException",
+            "case {case:?}: expected an AccessDeniedException envelope, got {body}"
+        );
+
+        let case = format!("{name} of the surviving instance");
+        let (status, body) = emulator.get_namespace(&kept, name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            namespace_of(&case, &body)
+                .get("arn")
+                .and_then(Value::as_str),
+            Some(expected_arn(&kept, name).as_str()),
+            "case {case:?}: the surviving instance's namespace must be its own, got {body}"
+        );
+    }
+}
+
+/// RULE: the same resolution answers a call that addresses a namespace by ARN, so a namespace
+/// the instance came with is a resource that EXISTS for the tagging operations too — reported
+/// with the tags it carries (none, until something tags it) rather than as a not-found.
+#[tokio::test]
+async fn a_pre_defined_namespace_is_a_resource_the_tag_read_resolves() {
+    let emulator = Emulator::new();
+    let instance = emulator.given_instance("namespace-host").await;
+
+    for name in PREDEFINED_NAMESPACES {
+        let arn = expected_arn(&instance, name);
+        let (status, body) = emulator.list_tags(&arn).await;
+        assert_eq!(
+            status, 200,
+            "case {name:?}: ListTagsForResource expected 200 for a namespace the instance came \
+             with, got {status} with {body}"
+        );
+        let tags = body.get("tags").cloned().unwrap_or_else(|| json!({}));
+        assert_eq!(
+            tags,
+            json!({}),
+            "case {name:?}: nothing has tagged this namespace, got {tags}"
+        );
+    }
+
+    // The counter-row: an ARN naming a namespace the data lake holds nothing under is still
+    // the not-found it was.
+    let absent = expected_arn(&instance, "forecast");
+    let (status, body) = emulator.list_tags(&absent).await;
+    assert_eq!(
+        status, 404,
+        "case \"a namespace nobody created\": expected 404, got {status} with {body}"
+    );
+    let expected = namespace_not_found_sentence("forecast");
+    assert_eq!(
+        error_message("a namespace nobody created", &body),
+        expected,
+        "case \"a namespace nobody created\": expected {expected:?}, got {body}"
     );
 }
