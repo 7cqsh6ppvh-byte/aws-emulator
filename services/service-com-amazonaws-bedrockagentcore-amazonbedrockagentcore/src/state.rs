@@ -2705,6 +2705,24 @@ pub fn reported_endpoint_host(region: &str) -> String {
     )
 }
 
+/// The authority a STREAM of this service's own resources is addressed on: the `host[:port]`
+/// of the address this emulator is SERVED at
+/// ([`::service_common::data_plane_addressing::emulator_endpoint_authority`], the authority of
+/// the base `OperationContext::endpoint` reports), and this service's own published endpoint
+/// name ([`reported_endpoint_host`]) for an emulator served at no address at all.
+///
+/// A stream endpoint is DIALLED rather than read: a client "establish[es] a WebSocket
+/// connection to" it, so what the member carries has to be an address this process answers on.
+/// A name of AWS's own resolves at genuine AWS infrastructure rather than here, which sends the
+/// next client out of the emulated environment carrying the credential it holds. It is composed
+/// from the address this process is SERVED at and from nothing the request states — a `Host`
+/// field is the caller's own claim about where it dialled, and a stream endpoint is written into
+/// the record once and read back by callers that addressed this service elsewhere.
+pub fn dialled_stream_host(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+    ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
+        .unwrap_or_else(|| reported_endpoint_host(&request_region(ctx.parts())))
+}
+
 /// The `iss` of a workload access token this service issues: the AgentCore endpoint of
 /// the region the request was signed for, which is the authority that issued it.
 ///

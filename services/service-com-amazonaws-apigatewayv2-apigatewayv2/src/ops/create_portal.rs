@@ -3,10 +3,10 @@
 //! @op CreatePortal
 //! IMPLEMENTED: mints a `PortalId` and its ARN, opens the socket this emulator serves the
 //! portal's website on (`crate::service::portal_socket`) and keeps that socket's `host:port`
-//! as the base of the portal's URL-typed members AND as the default domain the portal
-//! announces (`crate::state::announced_portal_default_domain`, the address this emulator
-//! answers the site at — the AWS-shaped generated name is announced only for a portal served
-//! at no address of this emulator's own),
+//! as the base of the portal's URL-typed members, while the default domain the portal
+//! announces is the NAME generated for it
+//! (`crate::state::announced_portal_default_domain_name` — a domain-name member carries no
+//! port, and this portal's data plane answers for that name host-style),
 //! resolves the endpoint configuration the request asked
 //! for, persists a [`crate::state::Portal`] record under that id, and answers with that STORED
 //! record. This is the ONLY file to touch for this operation.
@@ -352,17 +352,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): it is the ONE
-        // address a consumer of the portal is handed — it builds `https://{value}/` from it and
-        // fetches the site there — so what it carries has to be an address this emulator
-        // ANSWERS the site at, which is the `host:port` of the socket opened for the portal
-        // just above. Nothing on this machine resolves a name of this emulator's own
-        // invention, and this member carries no port of its own beside it, so the whole
-        // address is what it carries; the AWS-shaped generated name is announced only for a
-        // portal this emulator serves at no address of its own
-        // (`crate::state::announced_portal_default_domain`, which states the whole rule).
-        let portal_default_domain_name = crate::state::announced_portal_default_domain(
-            Some(site_base.as_str()),
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is
+        // typed as a DOMAIN NAME and carries no port of its own, so what it holds is the NAME
+        // generated for this portal and never the `host:port` of a socket — an address with a
+        // port goes in the portal's URL-typed members, which carry the socket opened for it
+        // just above (`Preview$PreviewUrl`). The generated name is in the zone this emulator
+        // may announce a name of its own in, and this portal's data plane answers for it
+        // host-style (`crate::state::announced_portal_default_domain_name`, which states the
+        // whole rule).
+        let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
             &portal_id,
             &region,
             ctx.parts(),

@@ -14,20 +14,22 @@
 //! which is [`super::GALLERY_HOST`]) — a name that resolves at the real public registry, which
 //! nothing here answers for.
 //!
-//! So what this registry publishes keeps the SHAPE AWS publishes — the universal prefix those
-//! fixed labels spell, leading the authority — over a zone and a port of THIS process
+//! So what this registry publishes is the address THIS PROCESS IS SERVED AT, whole
 //! ([`published_gallery_authority`], over [`gallery_authority_served_at`] of the base
 //! [`::smithy_server_runtime::OperationContext::endpoint`] reports — "the base URL a later
-//! request addresses… Callers send normally signed requests to it"). The prefix is written over
-//! the zone that address is ANNOUNCED in
-//! (`service_common::data_plane_addressing::announced_zone_of_authority`: the serving host's own
-//! name, or the zone RFC 6761 reserves for the loopback interface the core binds its listeners
-//! on, which a resolver answers with that interface), and the address's own port is kept —
-//! because that is the half of it a registry client cannot assume, this process answering on the
-//! port the core bound rather than on the port a bare registry host implies.
+//! request addresses… Callers send normally signed requests to it"): that base's own
+//! `host[:port]`, host and port together. A published authority is worth something only if a
+//! client can DIAL it, and the base this emulator is served at is the one address it is known
+//! to answer on — the port included, because this process answers on the port the core bound
+//! rather than on the port a bare registry host implies.
 //!
-//! So a client reads the universal prefix the model documents, and what follows it leads back to
-//! this process rather than to the gallery AWS serves.
+//! The fixed labels are NOT written ahead of that address. A name composed that way is one
+//! nothing here is reached by: no listener of this emulator is addressed under it, and a
+//! resolver answers a name under the zone reserved for the loopback interface only where it is
+//! configured to, so a push or a pull aimed at such an authority never connects. What AWS's
+//! shape costs nothing to keep is kept: the registry's alias and the repository's name follow
+//! the authority exactly as AWS composes them, so a client splits a reference it was handed
+//! the same way it splits one of AWS's.
 //!
 //! Two kinds of value are therefore never published (the sibling private registry publishes an
 //! ADDRESS of this emulator for the same reason —
@@ -103,26 +105,24 @@ pub const AWS_GALLERY_ZONE: &str = "aws";
 /// this layout over AWS's own zone ([`AWS_GALLERY_ZONE`]), and a reference a client wrote may
 /// carry it over any other.
 ///
-/// It is the layout for READING a reference written in AWS's spelling, and the one composer of
-/// what this registry PUBLISHES ([`published_gallery_authority`]), which is this layout over the
-/// zone the address this process is served at is announced in.
+/// It is the layout for READING a reference written in AWS's spelling, and never what this
+/// registry PUBLISHES ([`published_gallery_authority`], the address this emulator is served
+/// at): nothing here is reached by a name composed this way, so no URI handed out carries one.
 pub fn gallery_host_in_zone(zone: &str) -> String {
     let [public, ecr] = GALLERY_HOST_LABELS;
     format!("{public}.{ecr}.{zone}")
 }
 
-/// The AUTHORITY every URI this registry publishes is built on: the universal prefix
-/// ([`GALLERY_HOST_LABELS`]) over the zone and the port of the address THIS emulator is SERVED
-/// at ([`gallery_authority_served_at`] of the base
+/// The AUTHORITY every URI this registry publishes is built on: the `host[:port]` of the
+/// address THIS emulator is SERVED at ([`gallery_authority_served_at`] of the base
 /// [`::smithy_server_runtime::OperationContext::endpoint`] reports).
 ///
 /// `Registry$registryUri` is "The URI of a public registry. The URI contains a universal
 /// prefix and the registry alias" and `Repository$repositoryUri` the URI "you can use for
-/// container image `push` and `pull` operations", so the value carries the universal prefix a
-/// client reads a public registry by, and the alias and the repository name are kept in the path
-/// exactly as AWS composes them. The authority is also DIALLED — that is where the image bytes
-/// are moved — so what the prefix is written over is a zone and a port of this process rather
-/// than the zone AWS serves its own gallery in (see the module docs).
+/// container image `push` and `pull` operations", so the alias and the repository name are kept
+/// in the path exactly as AWS composes them. The authority ahead of them is DIALLED — that is
+/// where the image bytes are moved — so it is the address this process answers on, rather than
+/// the gallery AWS serves or any name composed over either (see the module docs).
 ///
 /// It is the same address for every reader and is composed from NOTHING the request states: a
 /// `Host` or `Forwarded` header is the caller's own claim, and a port this process never bound
@@ -135,18 +135,16 @@ pub fn published_gallery_authority(ctx: &::smithy_server_runtime::OperationConte
     gallery_authority_served_at(ctx.endpoint().as_str())
 }
 
-/// The authority published by an emulator served at the base URL `served_base`: the universal
-/// prefix ([`gallery_host_in_zone`]) over the zone that base's own `host[:port]` is announced in
-/// (`service_common::data_plane_addressing::announced_zone_of_authority`), carrying that
-/// address's own port.
+/// The authority published by an emulator served at the base URL `served_base`: that base's
+/// own `host[:port]` (`service_common::data_plane_addressing::served_endpoint_authority`), host
+/// and port together.
 ///
 /// The ONE composer of what this registry publishes, so the registry's URI and every
 /// repository's URI carry one authority. The PORT is kept because it is the half of the address
-/// a registry client cannot assume: this emulator answers on the port the core bound, not on the
-/// port a bare registry host implies. The zone is the one this emulator may announce a name of
-/// its own in — the serving host's own name, or the zone RFC 6761 reserves for the loopback
-/// interface the core binds its listeners on, which a resolver answers with that interface — so
-/// the name published leads back to this process and never to a host AWS serves.
+/// a registry client cannot assume: this emulator answers on the port the core bound, not on
+/// the port a bare registry host implies. Nothing is composed OVER that address: a name written
+/// ahead of it is one no listener here is reached by (see the module docs), while the address
+/// itself is the one a client is already talking to this emulator on.
 ///
 /// `served_base` is the base [`::smithy_server_runtime::OperationContext::endpoint`] reports:
 /// the data port's published URL while this emulator is served on one, and the base an
@@ -157,9 +155,14 @@ pub fn published_gallery_authority(ctx: &::smithy_server_runtime::OperationConte
 /// shared reading of a served address is not called on its own: it answers `None` there, and
 /// this registry publishes an authority in every deployment.
 ///
-/// Composing is IDEMPOTENT, because the prefix is written over the address a value already
-/// carries one over ([`address_under_the_universal_prefix`]): a client that dials what it was
-/// handed is published that very authority again rather than one prefix deeper.
+/// A base that names a host AWS SERVES is the one address not published as it stands — such a
+/// name resolves at genuine AWS infrastructure rather than here
+/// (`service_common::data_plane_addressing::addresses_an_aws_endpoint`, and the gallery's own
+/// universal prefix, [`names_the_public_gallery`]) — so the loopback interface the core binds
+/// its listeners on is published on that base's port instead.
+///
+/// Publishing is IDEMPOTENT: the authority handed out is the authority of a base naming it, so
+/// a client that dials what it was handed is published that very address again.
 pub fn gallery_authority_served_at(served_base: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
 
@@ -168,17 +171,17 @@ pub fn gallery_authority_served_at(served_base: &str) -> String {
             .trim_end_matches('/')
             .to_string()
     });
-    let zone = addressing::announced_zone_of_authority(address_under_the_universal_prefix(&served));
-    // AWS's own gallery zone is never announced, whatever this process is served at: a name
-    // there resolves at the real public registry rather than here.
-    let zone = match zone.eq_ignore_ascii_case(AWS_GALLERY_ZONE) {
-        true => addressing::LOOPBACK_ZONE.to_string(),
-        false => zone,
-    };
-    let host = gallery_host_in_zone(&zone);
+    let host = addressing::host_only(&served);
+    if !addressing::addresses_an_aws_endpoint(host) && !names_the_public_gallery(host) {
+        return served;
+    }
+    // Nothing of AWS's own is ever published: the loopback interface the core binds its
+    // listeners on is the address this process answers at instead, on the very port it is
+    // served on.
+    let loopback = ::std::net::Ipv4Addr::LOCALHOST.to_string();
     match addressing::addressed_port(Some(&served)) {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
+        Some(port) => format!("{loopback}:{port}"),
+        None => loopback,
     }
 }
 
@@ -413,12 +416,12 @@ mod tests {
 
     #[test]
     fn no_address_aws_serves_is_ever_published() {
-        // RULE: the universal prefix is written over a zone of THIS process, so no address AWS
-        // serves can be published — none of them is an endpoint of this process, and a push
-        // aimed at one leaves the emulated environment. The rows span the bases this emulator
-        // can be served at: the socket the core binds, a loopback name on another port, the
-        // base an emulator served on no port reports, and a base spelling the gallery AWS
-        // serves itself — none of which can be published as a host AWS serves.
+        // RULE: what is published is an address of THIS process, so no address AWS serves can
+        // be published — none of them is an endpoint of this process, and a push aimed at one
+        // leaves the emulated environment. The rows span the bases this emulator can be served
+        // at: the socket the core binds, a loopback name on another port, the base an emulator
+        // served on no port reports, and a base spelling the gallery AWS serves itself — none of
+        // which can be published as a host AWS serves.
         let aws_addresses = [
             GALLERY_HOST.to_string(),
             gallery_host_in_zone(AWS_GALLERY_ZONE),
@@ -545,50 +548,29 @@ mod tests {
     }
 
     #[test]
-    fn every_published_authority_is_the_universal_prefix_over_an_address_of_this_emulator() {
-        // RULE: the authority published to a call leads with the universal prefix AWS leads a
-        // public-registry authority with, written over the zone the address THIS process is
-        // served at is announced in — the authority of the base `OperationContext::endpoint`
-        // reports — carrying that address's own port, and composed from nothing the call itself
-        // states.
+    fn every_published_authority_is_the_address_this_emulator_is_served_at() {
+        // RULE: the authority published to a call is the `host[:port]` of the address THIS
+        // process is SERVED at — the authority of the base `OperationContext::endpoint`
+        // reports, host and port together — and is composed from nothing the call itself states.
         //
         // The rows span the forms that base takes: the socket the core binds, a loopback name
         // on a port a caller cannot predict, the bracketed IPv6 loopback literal, a base
         // written with a trailing slash, a base naming no scheme at all, the base an
-        // emulator served on no port at all reports, and a base already carrying the prefix.
+        // emulator served on no port at all reports, and a base carrying no port.
         let unserved = ::service_common::data_plane_addressing::url_authority(
             ::smithy_server_runtime::UNSERVED_URL_BASE,
         );
-        let loopback = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
         let rows: [(&str, String); 7] = [
-            (
-                "https://127.0.0.1:9297",
-                format!("{}:9297", gallery_host_in_zone(loopback)),
-            ),
-            (
-                "https://localhost:39355",
-                format!("{}:39355", gallery_host_in_zone(loopback)),
-            ),
-            (
-                "https://[::1]:38001",
-                format!("{}:38001", gallery_host_in_zone(loopback)),
-            ),
-            (
-                "https://127.0.0.1:9297/",
-                format!("{}:9297", gallery_host_in_zone(loopback)),
-            ),
-            (
-                "127.0.0.1:9297",
-                format!("{}:9297", gallery_host_in_zone(loopback)),
-            ),
+            ("https://127.0.0.1:9297", "127.0.0.1:9297".to_string()),
+            ("https://localhost:39355", "localhost:39355".to_string()),
+            ("https://[::1]:38001", "[::1]:38001".to_string()),
+            ("https://127.0.0.1:9297/", "127.0.0.1:9297".to_string()),
+            ("127.0.0.1:9297", "127.0.0.1:9297".to_string()),
             (
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
-                gallery_host_in_zone(unserved),
+                unserved.to_string(),
             ),
-            (
-                "https://public.ecr.localhost:9297",
-                format!("{}:9297", gallery_host_in_zone(loopback)),
-            ),
+            ("https://127.0.0.1", "127.0.0.1".to_string()),
         ];
         for (served_base, expected) in rows {
             let published = gallery_authority_served_at(served_base);
@@ -597,19 +579,14 @@ mod tests {
                 "case {served_base:?}: expected the published authority {expected:?}, got \
                  {published:?}"
             );
-            // It is an ADDRESS and nothing else — the form a client dials — it leads with the
-            // universal prefix a client reads a public registry by, and it reads back as this
-            // emulator's, so a reference composed on it resolves to this gallery.
+            // It is an ADDRESS and nothing else — the form a client dials — and it reads back
+            // as this emulator's, so a reference composed on it resolves to this gallery.
             assert!(
                 ::service_common::data_plane_addressing::is_host_shaped(&published)
                     && !published.contains('/')
                     && !published.contains('@'),
                 "case {served_base:?}: expected a host[:port] a client can dial, got \
                  {published:?}"
-            );
-            assert!(
-                names_the_public_gallery(&published),
-                "case {served_base:?}: expected the universal prefix on {published:?}"
             );
             assert!(
                 names_this_emulator(&published),
@@ -626,9 +603,9 @@ mod tests {
                 "case {served_base:?}: expected the port this emulator is served on, got \
                  {published:?}"
             );
-            // Composing is idempotent: the authority published is itself the authority of a
+            // Publishing is idempotent: the authority published is itself the authority of a
             // base naming it, so a client that dials what it was handed is published the very
-            // same address again rather than one prefix deeper.
+            // same address again.
             let again = gallery_authority_served_at(&published);
             assert_eq!(
                 again, published,
@@ -636,15 +613,30 @@ mod tests {
                  {again:?}"
             );
         }
-        // An operator that bound a routable address is published the prefix over the zone that
-        // address is announced in — an IP literal names no zone of its own, so the name stands
-        // over the interface the core binds its listeners on — and that bind's own port.
+        // An operator that bound a routable address is published that address whole, host and
+        // port, because that is where this process answers.
         let bound = gallery_authority_served_at("https://10.1.2.3:9297");
         assert_eq!(
-            bound,
-            format!("{}:9297", gallery_host_in_zone(loopback)),
-            "case \"a routable bind\": expected the universal prefix over the zone this \
-             emulator announces a name of its own in, got {bound:?}"
+            bound, "10.1.2.3:9297",
+            "case \"a routable bind\": expected the address this emulator is served at, got \
+             {bound:?}"
         );
+        // A base naming a host AWS SERVES is the one address not published as it stands: the
+        // loopback interface the core binds its listeners on is published on that base's own
+        // port instead, since nothing here answers for a name of AWS's.
+        let loopback = ::std::net::Ipv4Addr::LOCALHOST.to_string();
+        let aws_bases = [
+            format!("https://{GALLERY_HOST}:9297"),
+            "https://api.ecr-public.us-east-1.amazonaws.com:9297".to_string(),
+        ];
+        for served_base in aws_bases {
+            let published = gallery_authority_served_at(&served_base);
+            assert_eq!(
+                published,
+                format!("{loopback}:9297"),
+                "case {served_base:?}: expected the loopback interface this emulator binds, \
+                 got {published:?}"
+            );
+        }
     }
 }

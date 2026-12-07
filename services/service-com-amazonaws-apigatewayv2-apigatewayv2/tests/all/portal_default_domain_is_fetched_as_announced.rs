@@ -1,29 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A consumer holding NOTHING but `endpointConfiguration.portalDefaultDomainName` reaches the
-//! portal's site at it.
+//! A consumer holding `endpointConfiguration.portalDefaultDomainName` reaches the
+//! portal's site by writing it as the host of its request.
 //!
 //! The rule, one level above the recorded cases (a publish/disable probe and an end-to-end
 //! portal-product publish flow, each of which read the member out of the emulator's own
-//! `CreatePortal`/`GetPortal` body and fetched `https://{value}/`):
+//! `CreatePortal`/`GetPortal` body and fetched the site as `https://{value}/`):
 //!
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is the ONE
-//! > address a consumer of the portal is handed, and the consumer builds `https://{value}/`
-//! > from it and FETCHES it: so an announced default domain has to be an address this emulator
-//! > ANSWERS the portal's site at, dialable exactly as announced, with no second value and no
-//! > knowledge of this process's layout needed to reach it. Dialled there, the consumer is
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is a domain
+//! > NAME, so it carries no port of its own: what the consumer builds `https://{value}/` from
+//! > is a name this service's portal plane ANSWERS for, while the `host:port` a client of this
+//! > machine opens a connection to is the one the portal's URL-typed members carry
+//! > (`Preview$PreviewUrl`). Reaching the site with the announced name as its host, the
+//! > consumer is
 //! > served the build of the portal's last settled publish and nothing else: refused while the
 //! > portal has published nothing, served `200` once `PublishPortal` has driven `PublishStatus`
 //! > to `PUBLISHED`, and refused again on every later probe once `DisablePortal` has driven it
 //! > to `DISABLED`.
 //!
-//! Every probe here is a REAL connection, opened to the authority of the URL the announced
-//! value builds and to nothing else — the emulator's own endpoint is used for the control plane
-//! alone — because a value that passes every in-process check and cannot be dialled by the
-//! client that was handed it is exactly the defect this pins.
+//! Every probe here is a REAL connection, opened to the address this emulator serves the
+//! portal's site at and carrying the announced name as its `Host` — the emulator's own endpoint
+//! is used for the control plane alone — because a value that passes every in-process check and
+//! is answered for by nothing is exactly the defect this pins.
 //!
 //! The rows span what the rule generalises over: the endpoint the control-plane client reached
 //! this emulator at (a loopback literal with a port, the loopback NAME with a port, an address
@@ -70,6 +71,11 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// How many times a row probes the announced address after the portal reports `DISABLED`: a
 /// revocation of public access holds, so every probe after it is refused, not just the first.
 const PROBES_AFTER_DISABLE: usize = 3;
+
+/// The `PreviewStatus` a settled preview reports, and the path segment `PreviewPortal` is asked
+/// for at (`smithy_query(query="shape",shape="PreviewStatus")`).
+const PREVIEW_READY: &str = "PREVIEW_READY";
+const PREVIEW_SEGMENT: &str = "preview";
 
 /// One row: the endpoint the row's control-plane calls are addressed at, the Region they are
 /// signed for, the request `CreatePortal` is given, and how many portal products the portal
@@ -214,24 +220,61 @@ fn announced(case: &str, source: &str, body: &Value) -> String {
     value
 }
 
-/// The authority a consumer DIALS for the announced value `value`, read off the URL that
-/// consumer builds from it and from nothing else: `https://{value}/`.
+/// The authority a consumer OPENS A CONNECTION to for the portal `portal_id`: the `host:port`
+/// of the socket this emulator serves that portal's site on, read off the URL-typed member that
+/// sends a client to the site (`Preview$PreviewUrl`, which a `PreviewPortal` settles).
 ///
-/// Asserted to be the URL's own authority, because that is the only thing a client that was
-/// handed the member has to go on — a value carrying a path, a scheme or a port of its own
-/// would make the URL name something else.
-fn dialled_authority(case: &str, value: &str) -> String {
-    let url = format!("https://{value}/");
-    let (authority, path) = url
+/// The announced default domain is a NAME, which carries no port: it is what the consumer
+/// writes as the HOST of the request opened here, and this service's portal plane answers for
+/// it. The wait is for the CONDITION the control plane reports — a preview only STARTS a build —
+/// so the probes below are not racing it.
+async fn served_address(emulator: &MultiServiceRouter, row: &Row, portal_id: &str) -> String {
+    let case = row.case;
+    let (status, body) = control(
+        emulator,
+        row,
+        "POST",
+        &format!("/v2/portals/{portal_id}/{PREVIEW_SEGMENT}"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "case {case:?}: expected 202 from PreviewPortal, got {status} {body}"
+    );
+    let deadline = std::time::Instant::now() + CONDITION_DEADLINE;
+    let url = loop {
+        let (_, read) = publish_status(emulator, row, portal_id).await;
+        let preview = read.get("preview").cloned().unwrap_or(Value::Null);
+        let reported = preview
+            .get("previewStatus")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if reported == PREVIEW_READY {
+            break preview
+                .get("previewUrl")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: {portal_id} never reported {PREVIEW_READY}, last read {read}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    let authority = url
         .strip_prefix("https://")
         .and_then(|rest| rest.split_once('/'))
-        .unwrap_or_else(|| panic!("case {case:?}: {url:?} must name an authority and a path"));
-    assert_eq!(
-        (authority, path),
-        (value, ""),
-        "case {case:?}: expected the announced value to be the whole authority of {url:?}"
+        .map(|(authority, _path)| authority.to_string())
+        .unwrap_or_else(|| panic!("case {case:?}: expected an authority in {url:?}"));
+    assert!(
+        ::service_common::data_plane_addressing::addressed_port(Some(&authority)).is_some(),
+        "case {case:?}: expected the host:port this emulator serves the site at, got \
+         {authority:?}"
     );
-    authority.to_string()
+    authority
 }
 
 /// The `PublishStatus` a portal reports now, read through `GetPortal` — the reader a consumer
@@ -270,9 +313,10 @@ async fn until_publish_status(
     }
 }
 
-/// `GET /` at the announced address, over a real connection opened to it.
-async fn probe(case: &str, authority: &str) -> Answered {
-    request(case, authority, "GET", "/", authority, &[]).await
+/// `GET /` at the address this emulator serves the site at, over a real connection opened to
+/// it, carrying the announced default domain as the request's `Host`.
+async fn probe(case: &str, served_at: &str, announced_host: &str) -> Answered {
+    request(case, served_at, "GET", "/", announced_host, &[]).await
 }
 
 /// Probe the announced address until the answer satisfies `holds`, and answer what it then
@@ -282,19 +326,20 @@ async fn probe(case: &str, authority: &str) -> Answered {
 /// so a fast host and a loaded one observe the same outcome.
 async fn probe_until(
     case: &str,
-    authority: &str,
+    served_at: &str,
+    announced_host: &str,
     wanted: &str,
     holds: impl Fn(&Answered) -> bool,
 ) -> Answered {
     let deadline = std::time::Instant::now() + CONDITION_DEADLINE;
     loop {
-        let answered = probe(case, authority).await;
+        let answered = probe(case, served_at, announced_host).await;
         if holds(&answered) {
             return answered;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "case {case:?}: {authority} never answered {wanted}, last answer {} {}",
+            "case {case:?}: {announced_host} never answered {wanted}, last answer {} {}",
             answered.status,
             answered.body
         );
@@ -359,12 +404,12 @@ async fn a_consumer_holding_only_the_announced_default_domain_reaches_the_portal
              {read}"
         );
 
-        // Nothing is live yet: the address the consumer dials answers the refusal a site with
-        // nothing published earns, which is already an answer OF this service.
-        let authority = dialled_authority(case, &published);
+        // Nothing is live yet: the name the consumer writes as its host answers the refusal a
+        // site with nothing published earns, which is already an answer OF this service.
+        let served_at = served_address(&emulator, &row, &portal_id).await;
         assert_refused(
             &format!("{case}: before the first publish"),
-            &probe(case, &authority).await,
+            &probe(case, &served_at, &published).await,
         );
 
         let (status, body) = control(
@@ -380,10 +425,10 @@ async fn a_consumer_holding_only_the_announced_default_domain_reaches_the_portal
             "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
         );
 
-        // Once the publish has settled, that same address serves the portal's page — and the
+        // Once the publish has settled, that same name serves the portal's page — and the
         // page is the one built for THIS portal.
         until_publish_status(&emulator, &row, &portal_id, PUBLISHED).await;
-        let answered = probe_until(case, &authority, "the portal's page", |answered| {
+        let answered = probe_until(case, &served_at, &published, "the portal's page", |answered| {
             answered.status == SERVED
         })
         .await;
@@ -391,7 +436,7 @@ async fn a_consumer_holding_only_the_announced_default_domain_reaches_the_portal
             answered
                 .body
                 .contains(&format!("data-portal-id=\"{portal_id}\"")),
-            "case {case:?}: the page served at {authority} must name the portal it was built \
+            "case {case:?}: the page served for {published} must name the portal it was built \
              for, got {}",
             answered.body
         );
@@ -414,27 +459,27 @@ async fn a_consumer_holding_only_the_announced_default_domain_reaches_the_portal
         // reports DISABLED, is refused rather than served.
         assert_refused(
             &format!("{case}: straight after the disable"),
-            &probe(case, &authority).await,
+            &probe(case, &served_at, &published).await,
         );
         until_publish_status(&emulator, &row, &portal_id, DISABLED).await;
         for attempt in 0..PROBES_AFTER_DISABLE {
             assert_refused(
                 &format!("{case}: probe {attempt} after the portal reported {DISABLED}"),
-                &probe(case, &authority).await,
+                &probe(case, &served_at, &published).await,
             );
         }
     }
 }
 
-/// RULE's other half: two portals of one account announce two addresses, and each serves its
-/// OWN site — so a consumer handed one portal's address never reaches another's.
+/// RULE's other half: two portals of one account announce two names, and each serves its
+/// OWN site — so a consumer handed one portal's name never reaches another's.
 #[tokio::test(flavor = "multi_thread")]
 async fn each_portal_announces_an_address_that_serves_only_its_own_site() {
     let case = "two portals of one account, both published";
     let row = &rows()[0];
     let emulator = emulator();
 
-    let mut held: Vec<(String, String)> = Vec::new();
+    let mut held: Vec<(String, String, String)> = Vec::new();
     for index in 0..2 {
         let (status, created) = control(
             &emulator,
@@ -455,6 +500,7 @@ async fn each_portal_announces_an_address_that_serves_only_its_own_site() {
         let portal_id = as_str(&created, "portalId");
         let published = announced(case, "CreatePortal", &created);
         assert_announced_default_domain(case, &published, &portal_id);
+        let served_at = served_address(&emulator, row, &portal_id).await;
         let (status, body) = control(
             &emulator,
             row,
@@ -467,17 +513,16 @@ async fn each_portal_announces_an_address_that_serves_only_its_own_site() {
             status, 202,
             "case {case:?}: expected 202 from PublishPortal, got {status} {body}"
         );
-        held.push((portal_id, published));
+        held.push((portal_id, published, served_at));
     }
 
     assert_ne!(
         held[0].1, held[1].1,
-        "case {case:?}: expected each portal to announce an address of its own, got {held:?}"
+        "case {case:?}: expected each portal to announce a name of its own, got {held:?}"
     );
 
-    for (portal_id, published) in &held {
-        let authority = dialled_authority(case, published);
-        let answered = probe_until(case, &authority, "the portal's page", |answered| {
+    for (portal_id, published, served_at) in &held {
+        let answered = probe_until(case, served_at, published, "the portal's page", |answered| {
             answered.status == SERVED
         })
         .await;
@@ -485,15 +530,15 @@ async fn each_portal_announces_an_address_that_serves_only_its_own_site() {
             answered
                 .body
                 .contains(&format!("data-portal-id=\"{portal_id}\"")),
-            "case {case:?}: expected {authority} to serve the site of {portal_id}, got {}",
+            "case {case:?}: expected {published} to serve the site of {portal_id}, got {}",
             answered.body
         );
-        for (other_id, _) in held.iter().filter(|(other, _)| other != portal_id) {
+        for (other_id, _, _) in held.iter().filter(|(other, _, _)| other != portal_id) {
             assert!(
                 !answered
                     .body
                     .contains(&format!("data-portal-id=\"{other_id}\"")),
-                "case {case:?}: expected {authority} to serve no other portal's site, got {}",
+                "case {case:?}: expected {published} to serve no other portal's site, got {}",
                 answered.body
             );
         }

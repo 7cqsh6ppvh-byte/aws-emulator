@@ -6,18 +6,18 @@
 //! ONE rule is under test, because the model states one kind of value twice:
 //! `Registry$registryUri` ("The URI of a public registry. The URI contains a universal
 //! prefix and the registry alias") and `Repository$repositoryUri` ("The URI for the
-//! repository. You can use this URI for container image `push` and `pull` operations") each
-//! LEAD with that universal prefix — the two fixed labels `public` and `ecr` — written over a
-//! zone and a port of THIS emulator: the zone the address it is SERVED at is announced in (the
-//! authority of the base `OperationContext::endpoint` reports, or the zone RFC 6761 reserves for
-//! the loopback interface the core binds on when that address is an IP literal), carrying that
-//! address's own port. Then comes the
+//! repository. You can use this URI for container image `push` and `pull` operations") are
+//! both DIALLED, so each is published on the address THIS emulator is SERVED at: the
+//! `host[:port]` of the base `OperationContext::endpoint` reports, host and port together.
+//! Then comes the
 //! account's primary registry alias
 //! (`RegistryAlias$primaryRegistryAlias`, "displayed in both the repository URL and the image
 //! URI used in the docker pull commands") — the opaque eight-character identifier the registry
 //! was assigned — and, for a repository, its own name. Nothing else belongs in either: the
 //! owning account is reported in `registryId`, and a public registry is global, so no Region
-//! appears either.
+//! appears either. In particular the fixed `public.ecr.` labels are NOT written ahead of the
+//! served address: no listener of this emulator is reached by a name composed that way, so
+//! such an authority is one a push or a pull cannot connect to.
 //!
 //! The PORT of the serving address is carried too, because that is the half of it a client
 //! cannot assume: this emulator answers on the port the core bound, not on the port a bare
@@ -40,7 +40,7 @@
 //! caller wrote over this emulator's own zone, and no `Host` at all —
 //! crossed
 //! with the repository-name forms the modelled `RepositoryName` pattern admits, and every one
-//! of them is published the one authority composed over the address this process answers on. No
+//! of them is published the one address this process answers on. No
 //! row is the
 //! recorded request. The address this process is SERVED at is spanned by the last three tests,
 //! which serve one emulator per form of it and assert that what is published moves with that
@@ -98,12 +98,10 @@ const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 const SERVED_ENDPOINT: &str = "127.0.0.1:9297";
 
 /// The authority published to every call this emulator answers while it is served at
-/// [`SERVED_URL_BASE`]: the universal prefix AWS leads a public-registry authority with, over
-/// the zone that base's own host is announced in — an IP literal names no zone, so the name
-/// stands over the zone RFC 6761 reserves for the loopback interface the core binds on, which a
-/// resolver answers with that interface — carrying the port this emulator is served on. Spelled
-/// out rather than derived, so what is asserted is the value itself.
-const PUBLISHED_SERVED_AUTHORITY: &str = "public.ecr.localhost:9297";
+/// [`SERVED_URL_BASE`]: that base's own `host[:port]`, which is the one address a client is
+/// already reaching this emulator on. Spelled out rather than derived, so what is asserted is
+/// the value itself.
+const PUBLISHED_SERVED_AUTHORITY: &str = "127.0.0.1:9297";
 
 /// The Region every call in this suite is signed for, and the one Region string a published
 /// URI is checked against: a public registry is global, so no Region may appear in one.
@@ -116,8 +114,8 @@ struct Endpoint {
     case: &'static str,
     host: Option<&'static str>,
     uri_authority: Option<&'static str>,
-    /// The authority this registry publishes to such a call — the universal prefix over the
-    /// address this emulator is served at, whatever the row states. Spelled out per row rather
+    /// The authority this registry publishes to such a call — the address this emulator is
+    /// served at, whatever the row states. Spelled out per row rather
     /// than derived, so what is asserted is the address itself and not a recomputation of the
     /// implementation's own reading.
     published: &'static str,
@@ -334,12 +332,12 @@ fn dialled(case: &str, uri: &str) -> (String, String) {
 }
 
 /// Assert every property a published authority has to carry, so no row can pass on a value a
-/// client cannot dial or cannot read as a public registry: it is an ADDRESS and nothing else — a
-/// bare `host[:port]`, no scheme, no path, no userinfo — it LEADS with the universal prefix AWS
-/// leads a public-registry authority with ([`PUBLIC_REGISTRY_LABELS`] over a non-empty zone,
-/// which is how a client tells a public registry URI from a private one), it is none of the
+/// client cannot dial: it is an ADDRESS and nothing else — a
+/// bare `host[:port]`, no scheme, no path, no userinfo — it is none of the
 /// addresses AWS serves (the gallery's own universal-prefix host and every zone AWS publishes
-/// its endpoints in), and it
+/// its endpoints in), it does NOT write the fixed public-registry labels
+/// ([`PUBLIC_REGISTRY_LABELS`]) ahead of an address — a name composed that way is one no
+/// listener of this emulator is reached by — and it
 /// reads back as naming THIS emulator ([`registry_address::names_this_emulator`], the reading
 /// side of the publishing, so a container reference a client composes on what it was handed is
 /// recognised as naming this gallery).
@@ -356,18 +354,17 @@ fn assert_published_authority(case: &str, authority: &str) {
         "case {case:?}: {authority:?} names the real gallery host ({public}.{ecr}.\u{2026}), which \
          this emulator does not answer on"
     );
-    // The universal prefix, read here from the labels themselves rather than through the
-    // service's own predicate: the two fixed labels lead the authority, and a non-empty name
-    // follows them.
+    // The fixed labels, read here from the labels themselves rather than through the service's
+    // own predicate: an authority that leads with them is a name nothing here is reached by,
+    // so none is published.
     let host = service_common::data_plane_addressing::host_only(authority);
     let labels: Vec<&str> = host.split('.').collect();
     assert!(
-        labels.len() > 2
+        !(labels.len() > 2
             && labels[0].eq_ignore_ascii_case(public)
-            && labels[1].eq_ignore_ascii_case(ecr)
-            && labels[2..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected the universal prefix {public}.{ecr}. over a non-empty name, got \
-         {authority:?}"
+            && labels[1].eq_ignore_ascii_case(ecr)),
+        "case {case:?}: expected the address this emulator is served at rather than \
+         {public}.{ecr}. written over one, got {authority:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         // The authority may carry a `:port`, and it is the HOST that says whose endpoint this
@@ -1090,8 +1087,7 @@ struct ServedAt {
 /// span the sockets it can bind — the loopback IPv4 socket, another loopback address and port,
 /// the IPv6 loopback socket, that interface with no port stated — plus the zone RFC 6761
 /// reserves for it, which is how an operator may spell the same socket, and a process served
-/// on no port at all. Each publishes the universal prefix over the zone that address is
-/// announced in, port included.
+/// on no port at all. Each publishes that very address, port included.
 fn served_addresses() -> Vec<ServedAt> {
     vec![
         ServedAt {
@@ -1104,29 +1100,29 @@ fn served_addresses() -> Vec<ServedAt> {
             // port is kept, because that is what a client dials.
             case: "served on another loopback address and port",
             base: Some("https://127.3.2.1:34427"),
-            published: "public.ecr.localhost:34427",
+            published: "127.3.2.1:34427",
         },
         ServedAt {
             case: "served on the loopback IPv6 socket",
             base: Some("https://[::1]:38001"),
-            published: "public.ecr.localhost:38001",
+            published: "[::1]:38001",
         },
         ServedAt {
             case: "served under the zone RFC 6761 reserves for that interface",
             base: Some("https://localhost:39355"),
-            published: "public.ecr.localhost:39355",
+            published: "localhost:39355",
         },
         ServedAt {
             // A base that names no port at all: `https` fixes it at 443, so the authority
             // carries no port either rather than one invented for it.
             case: "served on the loopback interface with no port stated",
             base: Some("https://127.0.0.1"),
-            published: "public.ecr.localhost",
+            published: "127.0.0.1",
         },
         ServedAt {
             case: "served on no port at all",
             base: None,
-            published: "public.ecr.emulator.invalid",
+            published: "emulator.invalid",
         },
     ]
 }
@@ -1269,7 +1265,7 @@ async fn every_published_uri_names_the_address_this_emulator_is_served_at() {
 
 #[tokio::test]
 async fn a_published_uri_names_the_port_and_interface_this_emulator_is_served_on() {
-    // What the rule buys a client: under the universal prefix, the URI it is handed names the
+    // What the rule buys a client: the URI it is handed names the
     // interface and the PORT this emulator is served on — whichever socket of this machine that
     // is, and whatever endpoint the caller itself stated. The rows are one emulator per socket
     // of the same host, ports a caller cannot predict included, each asked once on a socket of
@@ -1278,10 +1274,10 @@ async fn a_published_uri_names_the_port_and_interface_this_emulator_is_served_on
     let reached = "127.0.0.1:35093";
     for (base, published_served) in [
         ("https://127.0.0.1:9297", PUBLISHED_SERVED_AUTHORITY),
-        ("https://127.0.0.1:35093", "public.ecr.localhost:35093"),
-        ("https://127.0.0.1:34427", "public.ecr.localhost:34427"),
-        ("https://localhost:40831", "public.ecr.localhost:40831"),
-        ("https://[::1]:44001", "public.ecr.localhost:44001"),
+        ("https://127.0.0.1:35093", "127.0.0.1:35093"),
+        ("https://127.0.0.1:34427", "127.0.0.1:34427"),
+        ("https://localhost:40831", "localhost:40831"),
+        ("https://[::1]:44001", "[::1]:44001"),
     ] {
         let (router, _engine) = emulator_served_at(Some(base));
         let created = call_addressed(
@@ -1301,7 +1297,7 @@ async fn a_published_uri_names_the_port_and_interface_this_emulator_is_served_on
         assert_eq!(
             repository_uri,
             format!("{published_served}/{}/{name}", registry_alias()),
-            "case {base:?}: expected the universal prefix over the socket this emulator is \
+            "case {base:?}: expected the socket this emulator is \
              served on, whatever endpoint the caller stated"
         );
         assert_published_authority(base, published_served);
@@ -1601,10 +1597,9 @@ async fn assert_published_uris_name_the_published_authority(
 }
 
 #[tokio::test]
-async fn every_published_uri_leads_with_the_universal_prefix_over_the_served_address() {
-    // RULE: every URI this service publishes leads with the universal prefix AWS leads a
-    // public-registry authority with, written over the zone and the port this emulator is
-    // served at — so a client reads the value as a public registry AND anything that DIALS what
+async fn every_published_uri_names_the_served_address_whatever_endpoint_the_caller_states() {
+    // RULE: every URI this service publishes names the address and the port this emulator is
+    // served at — so anything that DIALS what
     // was handed back (a `docker pull` reference composed on it, a gallery link, a policy keyed
     // on the authority) reaches this process.
     // The rows span the endpoint forms a
@@ -1658,9 +1653,9 @@ const DRAWN_DIALLING_CASES: usize = 8;
 /// The hosts a drawn endpoint is built on: the loopback interface in each spelling the core
 /// binds, the unspecified address a wildcard bind answers on, a routable literal, the gallery
 /// AWS serves, a host AWS publishes an endpoint at, a host whose first label the front door
-/// reads as a service, names an operator may point a client at, and the public-registry form
-/// this registry itself publishes — written over this emulator's own zone once and twice, which
-/// is what a client that dials what it was handed arrives on.
+/// reads as a service, names an operator may point a client at, and the public-registry form a
+/// client may hold from an older reference or a hand-written container definition — the fixed
+/// labels over this emulator's own zone once and twice.
 ///
 /// Every one is URI-safe, because a drawn endpoint travels either on the `Host` field or as the
 /// authority of an absolute-form request target.
@@ -1979,16 +1974,17 @@ async fn re_dialling_a_published_authority_publishes_that_very_authority() {
 }
 
 /// Read `uri` the way a client of ECR Public reads one — split the authority off at the first
-/// `/`, then the authority's own DNS labels — and assert the form the model documents: the
-/// universal prefix is the two FIXED labels `public` and `ecr`, a non-empty name follows them,
-/// and the path is the registry `alias` then the repository's own `name`.
+/// `/`, then the authority's own DNS labels — and assert the form this registry publishes: the
+/// authority is an address of THIS emulator rather than the gallery AWS serves or the fixed
+/// `public.ecr.` labels written over an address, and the path is the registry `alias` then the
+/// repository's own `name`.
 ///
 /// Spelled out here from `Registry$registryUri` ("The URI of a public registry. The URI contains
 /// a universal prefix and the registry alias") and `RegistryAlias$primaryRegistryAlias` ("is
 /// displayed in both the repository URL and the image URI used in the `docker pull` commands")
-/// rather than taken from the crate, so a published authority that drops the prefix, or writes
-/// the labels anywhere but in front, fails this suite whatever the implementation reads. The
-/// `port` the emulator is served on is asserted too: the labels name the registry, and the port
+/// rather than taken from the crate, so a published authority that names a host this process is
+/// not served at fails this suite whatever the implementation reads. The
+/// `port` the emulator is served on is asserted too: the host names the interface, and the port
 /// is what a client dials.
 fn assert_reads_as_an_ecr_public_reference(
     case: &str,
@@ -2004,11 +2000,15 @@ fn assert_reads_as_an_ecr_public_reference(
     let host = service_common::data_plane_addressing::host_only(authority);
     let labels: Vec<&str> = host.split('.').collect();
     assert!(
-        labels.len() > 2
+        !(labels.len() > 2
             && labels[0].eq_ignore_ascii_case(public)
-            && labels[1].eq_ignore_ascii_case(ecr)
-            && labels[2..].iter().all(|label| !label.is_empty()),
-        "case {case:?}: expected an authority of {public}.{ecr}.<name>, got {authority:?} in \
+            && labels[1].eq_ignore_ascii_case(ecr)),
+        "case {case:?}: expected an address this emulator is served at rather than \
+         {public}.{ecr}. written over one, got {authority:?} in {uri:?}"
+    );
+    assert!(
+        registry_address::names_this_emulator(authority),
+        "case {case:?}: expected an address this emulator answers on, got {authority:?} in \
          {uri:?}"
     );
     assert_ne!(
@@ -2031,11 +2031,10 @@ fn assert_reads_as_an_ecr_public_reference(
 
 #[tokio::test]
 async fn every_published_uri_is_read_as_an_ecr_public_reference() {
-    // RULE read from the OTHER side, as a client of this API does: every URI published carries
-    // the universal prefix `public.ecr.` ahead of a non-empty name — which is how anything that
-    // parses such a value tells this public registry from a private
-    // `<account>.dkr.ecr.<region>` one or from any other registry — then the registry's alias
-    // and the repository's own name, on the port this emulator is served on.
+    // RULE read from the OTHER side, as a client of this API does: every URI published names an
+    // address this emulator is served at — never the gallery AWS serves, and never the fixed
+    // `public.ecr.` labels written over an address, which nothing here is reached by — then the
+    // registry's alias and the repository's own name, on the port this emulator is served on.
     //
     // The rows span the class the rule generalises over without a per-row literal to compare
     // against: the address this emulator is SERVED at (the sockets the core can bind, the zone

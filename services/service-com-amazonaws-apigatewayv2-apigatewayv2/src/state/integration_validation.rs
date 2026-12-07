@@ -25,8 +25,8 @@ use super::*;
 /// `IntegrationSubtype` names the OPERATION to invoke, and no such operation has any
 /// behaviour for a payload other than 1.0, so API Gateway refuses the operation rather than
 /// the version ([`integration_subtype::unsupported_subtype_operation_message`]); for every
-/// other integration the version member itself is what is unsupported, and the sentence
-/// names it together with the `IntegrationType` that does not support it.
+/// other integration the version member itself is what is unsupported, and the sentence names
+/// the value the request sent for it and nothing else.
 pub fn validate_payload_format_version(
     integration_type: &str,
     integration_subtype: Option<&str>,
@@ -47,14 +47,10 @@ pub fn validate_payload_format_version(
             ));
         }
         // API Gateway's own sentence for this refusal. The FIXED text is
-        // "PayloadFormatVersion " … " is not supported for integration of type "; the two
-        // variable parts are the value the request sent for the member and the
-        // `IntegrationType` that makes it unsupported, so the sentence names both halves of
-        // what was rejected.
-        return Err(format!(
-            "PayloadFormatVersion {version} is not supported for integration of type \
-             {integration_type}"
-        ));
+        // "Unsupported PayloadFormatVersion: "; the one variable part is the value the request
+        // sent for the member, copied as written — the sentence names neither the
+        // `IntegrationType` nor the versions that type supports.
+        return Err(format!("Unsupported PayloadFormatVersion: {version}"));
     }
     Ok(())
 }

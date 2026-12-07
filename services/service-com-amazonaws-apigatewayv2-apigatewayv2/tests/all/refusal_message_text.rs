@@ -379,10 +379,7 @@ async fn an_unsupported_payload_format_version_is_refused_naming_the_operation_o
             // those operations has behaviour for any payload but 1.0, so the refusal is
             // about the operation rather than the version.
             Some(subtype) => unsupported_subtype_operation_message(subtype),
-            None => format!(
-                "PayloadFormatVersion {} is not supported for integration of type {}",
-                row.version, row.integration_type
-            ),
+            None => format!("Unsupported PayloadFormatVersion: {}", row.version),
         };
 
         // The create leg: the refused version never reaches the store.

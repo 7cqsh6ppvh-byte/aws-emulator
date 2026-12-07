@@ -201,8 +201,8 @@ async fn the_version_asked_for_never_changes_the_sentence_a_subtype_is_refused_w
 }
 
 /// The operation named in the sentence is the one the REQUEST named, catalogued or not; an
-/// integration that names no operation at all is refused with the sentence naming the member,
-/// the value and the integration type instead.
+/// integration that names no operation at all is refused with the sentence naming the member
+/// and the value instead.
 #[tokio::test]
 async fn the_sentence_names_the_operation_the_request_asked_for_and_nothing_else() {
     /// One row: the integration written, and the sentence it is refused with.
@@ -235,9 +235,7 @@ async fn the_sentence_names_the_operation_the_request_asked_for_and_nothing_else
                 "integrationUri": "https://example.com/backend",
                 "payloadFormatVersion": "2.0"
             }),
-            expected: "PayloadFormatVersion 2.0 is not supported for integration of type \
-                       HTTP_PROXY"
-                .to_string(),
+            expected: "Unsupported PayloadFormatVersion: 2.0".to_string(),
         },
         Row {
             case: "a Lambda proxy, which names a function rather than an operation",
@@ -247,9 +245,7 @@ async fn the_sentence_names_the_operation_the_request_asked_for_and_nothing_else
                     "arn:aws:lambda:eu-west-1:000000000000:function:handler",
                 "payloadFormatVersion": "9.9"
             }),
-            expected: "PayloadFormatVersion 9.9 is not supported for integration of type \
-                       AWS_PROXY"
-                .to_string(),
+            expected: "Unsupported PayloadFormatVersion: 9.9".to_string(),
         },
     ];
 

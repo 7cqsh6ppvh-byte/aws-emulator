@@ -17,10 +17,12 @@
 //!   conflict because a stopped session cannot be restarted.
 //! * `UpdateBrowserStream` moves the automation stream's status, and that status is what
 //!   every later read reports; the endpoints stay the session's own.
-//! * Both endpoints are addressed on this service's own endpoint host for the region the
-//!   session lives in — the region its start was signed for — whatever host that start
-//!   was addressed at, beneath which the layout, the `wss` automation scheme and the
-//!   `https` live-view scheme are fixed.
+//! * Both endpoints are addressed on the authority this emulator is SERVED at, and on this
+//!   service's own endpoint host for the region the session lives in — the region its start was
+//!   signed for — for an emulator served at no address of its own, which is what every row of
+//!   this suite drives; beneath that authority the layout, the `wss` automation scheme and the
+//!   `https` live-view scheme are fixed. Where the authority comes from is
+//!   `browser_stream_endpoints_address_this_emulator`'s subject.
 //! * Every answer that models a `BrowserSessionStream` reports one populated — the
 //!   `@required` `automationStream` with both of its own `@required` members — for a
 //!   session in EVERY status `BrowserSessionStatus` names and however it reached that

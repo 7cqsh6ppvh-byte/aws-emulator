@@ -23,8 +23,8 @@
 //!
 //! The session's STREAMS are materialised here and persisted with the session, so this
 //! response and [`crate::ops::get_browser_session`] cannot report different ones: an
-//! endpoint per stream on this service's own endpoint host for the region the session is
-//! started in ([`crate::state::reported_endpoint_host`]), with the automation stream
+//! endpoint per stream on the authority this emulator is served at, which is where a client
+//! dials one ([`crate::state::dialled_stream_host`]), with the automation stream
 //! enabled for the session this call makes usable. `UpdateBrowserStream` is what moves
 //! that stream's status afterwards.
 //!
@@ -237,14 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The streams this call materialises are addressed on this service's own endpoint
-        // host for the region the session is started in — where the session's streams
-        // live, which is what every later read of the stored record reports whatever host
-        // that read is addressed at — and never on the address of the one call that
-        // started it. `traceId` / `traceParent` are carried on the request for distributed
-        // tracing and are not part of any response or stored record.
-        let endpoint_host =
-            crate::state::reported_endpoint_host(&crate::state::request_region(ctx.parts()));
+        // The streams this call materialises are addressed on the authority this emulator is
+        // SERVED at — the one address a client of this process can dial a stream at, which is
+        // what every later read of the stored record reports whatever host that read is
+        // addressed at — and never on an address the one call that started the session stated.
+        // `traceId` / `traceParent` are carried on the request for distributed tracing and are
+        // not part of any response or stored record.
+        let endpoint_host = crate::state::dialled_stream_host(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartBrowserSessionErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the shared engine does not carry this service's state".to_string()),

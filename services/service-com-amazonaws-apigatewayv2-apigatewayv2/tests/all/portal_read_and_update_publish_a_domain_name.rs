@@ -10,16 +10,15 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", `@required` and typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is the ONE
-//! > address a consumer of the portal is handed — the consumer builds `https://{value}/` from
-//! > it and fetches the site there — so every view of the portal reports an address this
-//! > emulator ANSWERS that site at: a host of its own interfaces with the port of the listener
-//! > it opened for the portal, with no scheme, no userinfo and no path in it. Nothing on this
-//! > machine resolves a name of this emulator's own invention, and the member publishes no port
-//! > of its own beside it, so the whole address is what it carries — the same address the
-//! > portal's URL-typed members send a client to (`Preview$PreviewUrl`), with the scheme and
-//! > path a URL needs. It is settled once by the create, so no view substitutes the authority
-//! > the reading call happened to reach this emulator at.
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`). It is a domain
+//! > NAME: every view of the portal reports the name this service GENERATED for it — the
+//! > portal's own id, the Region it lives in and the zone this emulator may announce a name of
+//! > its own in — with no scheme, no userinfo, no path and no port in it, because a port is no
+//! > part of a name. The `host:port` of the listener opened for the portal is what the portal's
+//! > URL-typed members send a client to (`Preview$PreviewUrl`), with the scheme and path a URL
+//! > needs, and this service's portal plane answers for the NAME host-style, so a consumer that
+//! > writes it reaches that site. It is settled once by the create, so no view substitutes the
+//! > authority the reading call happened to reach this emulator at.
 //!
 //! The rows span what the rule generalises over: the endpoint the calls reach this emulator at
 //! (a loopback literal with a port, a loopback literal with none, the loopback NAME with a
@@ -136,10 +135,9 @@ fn host_of(value: &str) -> &str {
     ::service_common::data_plane_addressing::host_only(value)
 }
 
-/// Assert `name` is an address this emulator answers on: within the modelled length, carrying
-/// no scheme, userinfo, path or whitespace, over a host of this machine's own interfaces — an
-/// address literal of one of them, or the name RFC 6761 reserves for the loopback interface —
-/// with the port of the listener the portal's site is served on.
+/// Assert `name` is the generated name every view reports: within the modelled length,
+/// carrying no scheme, userinfo, path, whitespace or port — a port is no part of a name, and the
+/// address the site is served at is what the portal's URL-typed members carry.
 fn assert_served_address_shape(case: &str, view: &str, name: &str) {
     let (min, max) = NAME_LENGTH;
     let length = name.chars().count();
@@ -149,19 +147,18 @@ fn assert_served_address_shape(case: &str, view: &str, name: &str) {
     );
     assert!(
         !name.contains("://") && !name.contains('/') && !name.contains('@') && !name.contains(' '),
-        "case {case:?}: {view} must report a bare authority with no scheme, userinfo or path, \
+        "case {case:?}: {view} must report a bare host with no scheme, userinfo or path, \
          got {name:?}"
     );
-    let host = host_of(name).trim_matches(['[', ']']);
     assert!(
-        host.parse::<std::net::IpAddr>().is_ok() || host.eq_ignore_ascii_case(LOOPBACK_ZONE),
-        "case {case:?}: {view} must report a host of this machine's own interfaces, got \
-         {host:?} in {name:?}"
+        !name.contains(':'),
+        "case {case:?}: {view} must report a name with no port of its own, got {name:?}"
     );
-    let port = ::service_common::data_plane_addressing::addressed_port(Some(name));
+    let host = host_of(name);
     assert!(
-        port.is_some_and(|port| port > 0),
-        "case {case:?}: {view} must report the port the portal's site is served on, got {name:?}"
+        host.ends_with(&format!(".{LOOPBACK_ZONE}")),
+        "case {case:?}: {view} must report a name in the zone this emulator announces names \
+         of its own in, got {host:?} in {name:?}"
     );
 }
 
@@ -212,10 +209,10 @@ fn patches(region: &str) -> Vec<(&'static str, Value)> {
 }
 
 /// RULE: every view of a portal — the create, the read, each patch's answer and the collection
-/// — reports the ADDRESS this emulator answers that portal's site at, never the authority of
+/// — reports the NAME this service generated for that portal, never the authority of
 /// the call that read it.
 #[tokio::test]
-async fn every_view_of_a_portal_publishes_the_address_its_site_is_served_at() {
+async fn every_view_of_a_portal_publishes_the_name_generated_for_it() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -223,12 +220,12 @@ async fn every_view_of_a_portal_publishes_the_address_its_site_is_served_at() {
         let published = reported(case, "CreatePortal", &created);
         assert_served_address_shape(case, "CreatePortal", &published);
         assert_announced_default_domain(case, &published, &portal_id);
-        // And it is not the endpoint the call reached this emulator at, which is no portal's
-        // site: a portal is served on a listener of its own.
+        // And it is not the endpoint the call reached this emulator at, which names no portal:
+        // the name is generated from the portal's own id.
         assert_ne!(
             published, row.host,
             "case {case:?}: the endpoint this emulator is reached at is not the portal's own \
-             address, got {published:?}"
+             name, got {published:?}"
         );
 
         // The READ view — cause 1 of the issue: the reader a client that did not make the
@@ -306,24 +303,24 @@ async fn every_view_of_a_portal_publishes_the_address_its_site_is_served_at() {
              {listed}"
         );
 
-        // Two portals of one account publish two addresses: each is served on a listener of
-        // its own, so nothing about the value is shared state.
+        // Two portals of one account publish two names: each is generated from the portal's
+        // own id, so nothing about the value is shared state.
         let (other_id, other_created) = portal_of_row(&emulator, &row, 1).await;
         let other = reported(case, "CreatePortal", &other_created);
         assert_served_address_shape(case, "CreatePortal", &other);
         assert_ne!(
             other, published,
-            "case {case:?}: expected an address of its own for {other_id}, got {other:?} beside \
+            "case {case:?}: expected a name of its own for {other_id}, got {other:?} beside \
              {published:?} for {portal_id}"
         );
     }
 }
 
-/// RULE's other half: the address the read and update views publish is one this service ANSWERS
-/// for — a request addressing it reaches that portal's own site — and it is the same address
-/// the portal's URL-typed member sends a client to.
+/// RULE's other half: the name the read and update views publish is one this service ANSWERS
+/// for — a request carrying it as its host reaches that portal's own site — beside the
+/// URL-typed member that carries the address the site is served at.
 #[tokio::test]
-async fn the_published_address_is_answered_for_and_is_where_the_site_is_served() {
+async fn the_published_name_is_answered_for_and_the_site_is_served_through_it() {
     for row in rows() {
         let case = row.case;
         let emulator = emulator();
@@ -378,9 +375,9 @@ async fn the_published_address_is_answered_for_and_is_where_the_site_is_served()
         let page = fetch_path_until_served(&emulator, case, &read_name, "/").await;
         served(case, &page, &portal_id);
 
-        // The update view publishes that same address, and the URL-typed member that sends a
-        // client to the site is built over it: one address answers for the portal, so the two
-        // members cannot send a consumer to two places.
+        // The update view publishes that same name, while the URL-typed member that sends a
+        // client to the site carries the address it is served at: the two members address one
+        // site.
         let (status, patched) = call_at_host(
             &emulator,
             row.host,
@@ -434,9 +431,9 @@ async fn the_published_address_is_answered_for_and_is_where_the_site_is_served()
             .map(|preview| as_str(preview, "previewUrl"))
             .unwrap_or_default();
         assert!(
-            preview_url.starts_with(&format!("https://{read_name}/")),
-            "case {case:?}: expected the preview URL to be built over the address the portal \
-             publishes, got {preview_url:?} beside {read_name:?}"
+            preview_url.starts_with("https://") && !preview_url.contains(&read_name),
+            "case {case:?}: expected the preview URL on the address this emulator serves the \
+             site at rather than on the generated name, got {preview_url:?} beside {read_name:?}"
         );
     }
 }

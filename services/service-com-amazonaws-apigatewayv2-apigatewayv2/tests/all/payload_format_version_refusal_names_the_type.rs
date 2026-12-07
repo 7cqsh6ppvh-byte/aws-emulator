@@ -7,12 +7,12 @@
 //! integrations, 1.0 is the only supported value"
 //! (`smithy_query(query="doc",shape="CreateIntegrationRequest",member="PayloadFormatVersion")`),
 //! so a write naming a version its integration type does not support is refused HTTP 400
-//! `BadRequestException` with a sentence whose FIXED text is "PayloadFormatVersion " … " is not
-//! supported for integration of type " and whose two VARIABLE parts are the version the REQUEST
-//! sent and the `IntegrationType` the integration HAS. Both writers of an integration are held
-//! to it, and an UPDATE is judged against the MERGED record — so a patch that states only the
-//! version is refused naming the type the stored integration carries, which the patch never
-//! mentioned.
+//! `BadRequestException` with a sentence whose FIXED text is "Unsupported PayloadFormatVersion: "
+//! and whose one VARIABLE part is the version the REQUEST sent, copied as written — the sentence
+//! names neither the `IntegrationType` nor the versions that type supports. Both writers of an
+//! integration are held to it, and an UPDATE is judged against the MERGED record — so a patch
+//! that states only the version is refused for the type the stored integration carries, which
+//! the patch never mentioned.
 //!
 //! The tables below span what the rule generalises over: which integration type the api holds
 //! (every non-Lambda-proxy type both protocols admit), which version was asked for, and which
@@ -38,13 +38,12 @@ const BAD_REQUEST_STATUS: u16 = 400;
 const ONLY_SUPPORTED: &str = "1.0";
 
 /// AWS's sentence for a version the integration's type does not support, built the way the
-/// service builds it: the member, the value the request sent and the type that does not support
-/// it.
-fn unsupported(version: &str, integration_type: &str) -> String {
-    format!(
-        "PayloadFormatVersion {version} is not supported for integration of type \
-         {integration_type}"
-    )
+/// service builds it: the fixed text and the value the request sent.
+///
+/// `integration_type` is the type that does not support it — which the sentence does not name,
+/// and which is kept here so every case still states which type it is about.
+fn unsupported(version: &str, _integration_type: &str) -> String {
+    format!("Unsupported PayloadFormatVersion: {version}")
 }
 
 /// Create one api of `protocol_type` and answer its `ApiId`.

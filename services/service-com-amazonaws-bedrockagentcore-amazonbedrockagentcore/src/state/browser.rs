@@ -6,9 +6,9 @@
 //! registered here by the first `StartBrowserSession` that names it — the same way a
 //! code interpreter is registered by the first session started on it. The record a start
 //! writes ([`BrowserSessionRecord`]) is exactly what `GetBrowserSession` reports back:
-//! its streams ([`BrowserSessionStreamRecord`]) are materialised by the start, on this
-//! service's own endpoint host for the region the session is started in
-//! ([`crate::state::reported_endpoint_host`]), and its
+//! its streams ([`BrowserSessionStreamRecord`]) are materialised by the start, on the
+//! authority this emulator is SERVED at — the address a client dials a stream at
+//! ([`crate::state::dialled_stream_host`]) — and its
 //! status is read off the stop that terminated it or off the clock against the session's
 //! effective time-to-live ([`BrowserSessionRecord::status_as_of`]), so no call is needed
 //! to make a termination that is already due visible.
@@ -158,10 +158,9 @@ pub struct BrowserSessionStreamRecord {
 
 impl BrowserSessionStreamRecord {
     /// The streams a session gets when it is started: an endpoint per stream on
-    /// `endpoint_host` — this service's own endpoint host for the region the session is
-    /// started in, which is the authority a stream of one of its sessions is addressed on
-    /// ([`crate::state::reported_endpoint_host`]) — and an automation stream the started
-    /// session can be driven over.
+    /// `endpoint_host` — the authority this emulator is served at, which is where a client
+    /// dials a stream of one of its sessions ([`crate::state::dialled_stream_host`]) — and an
+    /// automation stream the started session can be driven over.
     ///
     /// The host of an endpoint is the endpoint's; its scheme, its layout and the session
     /// it addresses are the session's.

@@ -3886,12 +3886,13 @@ pub fn portal_default_domain_name(portal_id: &str, region: &str, zone: &str) -> 
 /// the Region it lives in ([`portal_default_domain_name`]), in the zone this emulator may
 /// announce a name of its own in.
 ///
-/// It is what `EndpointConfigurationResponse$PortalDefaultDomainName` carries for a portal
-/// this emulator serves at NO address of its own ([`announced_portal_default_domain`], which
-/// states why the member carries an address wherever there is one): a name in the zone AWS
-/// generates those domains in resolves nowhere near this process, so what is announced there
-/// is a name RFC 6761 reserves for the loopback interface, which the portal data plane claims
-/// host-style for a client that writes it in a `Host` header.
+/// It is what `EndpointConfigurationResponse$PortalDefaultDomainName` carries, wherever this
+/// emulator serves the portal: that member is typed as a DOMAIN NAME and carries no port of
+/// its own, unlike the portal's URL-typed members (`Preview$PreviewUrl`), which carry the
+/// `host:port` of the socket the core opened for the site ([`portal_transport`]). A name in the
+/// zone AWS generates those domains in resolves nowhere near this process, so what is announced
+/// is a name under the zone RFC 6761 reserves for the loopback interface, which the portal data
+/// plane claims host-style for a client that writes it in a `Host` header.
 ///
 /// The zone is the one this emulator may announce a name of its own in (the workspace's
 /// one reading of that question,
@@ -3919,50 +3920,6 @@ pub fn announced_portal_default_domain_name(
         .unwrap_or_default();
     let zone = ::service_common::data_plane_addressing::announced_zone_of_authority(&reached);
     portal_default_domain_name(portal_id, region, &zone)
-}
-
-/// The default domain a portal ANNOUNCES — what
-/// `EndpointConfigurationResponse$PortalDefaultDomainName` carries.
-///
-/// That member is the ONE address a consumer of the portal is handed: it reads the member,
-/// builds `https://{value}/` and fetches the portal's site there, so what it carries has to
-/// be an address this emulator ANSWERS that site at. Nothing in this process resolves a name
-/// of the emulator's own invention — nothing answers for a sub-name of the host this process
-/// is reached at, the reading
-/// `service_com_amazonaws_globalaccelerator_globalaccelerator_v20180706::state::announced_dns`
-/// states for the same question — so a generated name identifies the portal and resolves
-/// nowhere, which leaves the ADDRESS as the only thing the member can carry. The member
-/// carries no port of its own beside it, unlike a plane whose port is published in a member
-/// of its own (`DBCluster$Port`), so the address it carries is the whole `host:port` of the
-/// socket the core opened for the portal ([`portal_transport`]) — a per-resource listener,
-/// which is where the site is served.
-///
-/// `served_site_authority` is that address, and `None` for a portal this emulator serves at
-/// no address of its own: there is then no address of this process to announce, and the member
-/// carries the AWS-shaped name generated from the portal's own id and Region
-/// ([`announced_portal_default_domain_name`]) instead, which the portal data plane claims
-/// host-style for a client that writes it in a `Host` header.
-///
-/// It is settled ONCE, by the create, and stored on the record
-/// (`Portal::endpoint_configuration`), so every later reader of the portal reports that one
-/// value and no later caller's endpoint moves it.
-pub fn announced_portal_default_domain(
-    served_site_authority: Option<&str>,
-    portal_id: &str,
-    region: &str,
-    parts: &::http::request::Parts,
-    served_base: &str,
-) -> String {
-    match served_site_authority
-        .map(str::trim)
-        // An authority a client dials AS GIVEN, so one carrying a PATH is no address for this
-        // member: a path belongs in no domain-name member, and such a portal is served at the
-        // emulator's own endpoint rather than at an address of its own.
-        .filter(|authority| !authority.is_empty() && !authority.contains('/'))
-    {
-        Some(authority) => authority.to_string(),
-        None => announced_portal_default_domain_name(portal_id, region, parts, served_base),
-    }
 }
 
 /// The single path segment a portal's preview is served under, and the one
