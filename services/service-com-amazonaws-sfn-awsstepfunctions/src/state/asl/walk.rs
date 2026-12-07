@@ -4021,6 +4021,14 @@ impl Interpreter<'_> {
     /// ([`Open`]). `units` holds WHERE each unit's own events sit in this walk's list,
     /// in the order that unit recorded them.
     ///
+    /// EVERY unit is torn down this way, the one that FAILED included: what the failure
+    /// caught in flight is a state whose turn had not ended ([`ends_a_state_turn`]), and
+    /// a state whose own expression could not be evaluated never began the work it was
+    /// entered to do — it recorded that failure and nothing of its own outcome — so it
+    /// is in flight exactly as the work of the units it stopped is, and is reported
+    /// aborted beside them. A state whose own WORK reported what became of it, and one
+    /// that left, ended its turn and records nothing here.
+    ///
     /// Each event is judged BY ITS OWN INSTANT rather than by its place in the list,
     /// because a unit's events are not always in clock order: a `Parallel` branch that
     /// runs a `Map` state records the `Map`'s iterations interleaved with each other by
@@ -4048,6 +4056,19 @@ impl Interpreter<'_> {
         // failure that cancelled it.
         let mut dropped: BTreeSet<usize> = BTreeSet::new();
         let mut stopped: Vec<Step> = Vec::new();
+        // The states whose work this walk is still HOLDING the record of: the task a
+        // worker was handed ([`ScheduledActivity`]), the job a state parked at and the
+        // ones a failure has already abandoned ([`ParkedJob`]). Stopping work somebody
+        // else is holding takes a span, so the aborted event of such a state is dated at
+        // the instant that work was really stopped and written by the path that stops the
+        // hand-over ([`Interpreter::run_branches`]) rather than at this instant here.
+        let handed_over: BTreeSet<String> = self
+            .waiting
+            .iter()
+            .map(|task| task.state_name.clone())
+            .chain(self.parked.iter().map(|job| job.state_name.clone()))
+            .chain(self.abandoned.iter().map(|job| job.state_name.clone()))
+            .collect();
         for unit in units {
             let due_by = |index: &usize| {
                 self.steps
@@ -4061,12 +4082,13 @@ impl Interpreter<'_> {
                 .copied()
                 .filter(|index| !due_by(index))
                 .collect();
-            if cut.is_empty() {
-                continue;
-            }
             // What this unit was still doing when the failure reached it: each state it
-            // had entered and not yet left, and each `Map` iteration it had started and
-            // not yet ended, innermost last.
+            // had entered whose turn had not ended, and each `Map` iteration it had
+            // started and not yet ended, innermost last. Asked of EVERY unit, the one
+            // that FAILED included: a state whose own expression could not be evaluated
+            // recorded nothing about work it never began ([`ends_a_state_turn`]), so the
+            // failure left it in flight exactly as it left the work of the units it
+            // stopped.
             let mut open: Vec<Open> = Vec::new();
             for step in kept.iter().filter_map(|index| self.steps.get(*index)) {
                 if let Some(entered) = step.event_type.strip_suffix(STATE_ENTERED) {
@@ -4074,7 +4096,7 @@ impl Interpreter<'_> {
                         state_type: entered,
                         state_name: step.state_name.clone(),
                     });
-                } else if let Some(left) = step.event_type.strip_suffix(STATE_EXITED) {
+                } else if let Some(left) = ends_a_state_turn(step.event_type) {
                     if let Some(index) = open.iter().rposition(|held| held.is_state(left)) {
                         open.remove(index);
                     }
@@ -4092,7 +4114,12 @@ impl Interpreter<'_> {
                     }
                 }
             }
-            stopped.extend(open.iter().rev().filter_map(|held| held.aborted(when)));
+            stopped.extend(
+                open.iter()
+                    .rev()
+                    .filter(|held| !held.is_handed_over(&handed_over))
+                    .filter_map(|held| held.aborted(when)),
+            );
             dropped.extend(cut);
         }
         if !dropped.is_empty() {
@@ -4107,7 +4134,18 @@ impl Interpreter<'_> {
                 .collect();
             self.reword_diagnoses(&moved, failure);
         }
-        self.steps.append(&mut stopped);
+        // Each of those stops is one of the execution's own history events, so it spends
+        // the allowance every event the walk records does
+        // ([`Interpreter::push_detailed`]): a run that has already filled its history
+        // records no stop either, and the event it ENDS on is the one the history ends
+        // with ([`TERMINAL_EVENT_RESERVE`]).
+        for step in stopped {
+            if self.events_left == 0 {
+                break;
+            }
+            self.events_left -= 1;
+            self.steps.push(step);
+        }
         // A Map Run one of THESE units only started after the state had already failed
         // never started: the state it belongs to was not entered. The list also holds
         // the Map Runs of work that finished before these units began — an earlier
@@ -4618,6 +4656,20 @@ impl Open {
         matches!(self, Self::Iteration { state_name: held, .. } if held.as_deref() == state_name)
     }
 
+    /// Whether this is a state whose work the walk is still HOLDING the record of, out of
+    /// the `holding` states named by those records: such a state's abort is dated at the
+    /// instant the work somebody else was holding was really stopped, and is written
+    /// where that hand-over is stopped ([`Interpreter::abort_units`]).
+    fn is_handed_over(&self, holding: &BTreeSet<String>) -> bool {
+        matches!(
+            self,
+            Self::State {
+                state_name: Some(name),
+                ..
+            } if holding.contains(name)
+        )
+    }
+
     /// The event this records for having been stopped at `when`, where the service
     /// models one for it ([`aborted_event`]).
     fn aborted(&self, when: Duration) -> Option<Step> {
@@ -4653,6 +4705,53 @@ const MAP_ITERATION_CLOSURES: &[&str] = &[
     super::super::EVENT_MAP_ITERATION_FAILED,
     super::super::EVENT_MAP_ITERATION_ABORTED,
 ];
+
+/// The events a `Task` state's own WORK ends on, whichever family that work is recorded
+/// under ([`super::work_events::WorkEvents`]): the work answered, the work failed, and
+/// the work running out of the time the state allowed it.
+///
+/// They are what says the state's turn ENDED without an exit of its own
+/// ([`ends_a_state_turn`]): the state reported what became of the work it handed over, so
+/// nothing of it was still in flight when a failure tore the work around it down.
+const TASK_WORK_CLOSURES: &[&str] = &[
+    super::super::EVENT_TASK_SUCCEEDED,
+    super::super::EVENT_TASK_FAILED,
+    super::super::EVENT_TASK_SUBMIT_FAILED,
+    super::super::EVENT_TASK_TIMED_OUT,
+    super::super::EVENT_LAMBDA_FUNCTION_SUCCEEDED,
+    super::super::EVENT_LAMBDA_FUNCTION_FAILED,
+    super::super::EVENT_LAMBDA_FUNCTION_TIMED_OUT,
+    super::super::EVENT_ACTIVITY_SUCCEEDED,
+    super::super::EVENT_ACTIVITY_FAILED,
+    super::super::EVENT_ACTIVITY_TIMED_OUT,
+];
+
+/// The TYPE of the state whose turn the event `event_type` ENDS, and `None` for an event
+/// that ends none.
+///
+/// A state's turn ends with the event that reports what became of it: the exit of a state
+/// that left, the aborted event a teardown already wrote for it ([`aborted_event`]), the
+/// failure a state whose work is other states' records for itself ([`STATE_FAILED`]), and
+/// the event the work a `Task` state handed over ended on ([`TASK_WORK_CLOSURES`]).
+///
+/// An `EvaluationFailed` ends NO state's turn: a state whose own expression could not be
+/// evaluated never began the work it was entered to do, so it is still in flight when the
+/// failure that diagnosis became tears the concurrent work around it down
+/// ([`Interpreter::abort_units`]).
+fn ends_a_state_turn(event_type: &str) -> Option<&str> {
+    for suffix in [
+        STATE_EXITED,
+        super::super::STATE_ABORTED_SUFFIX,
+        STATE_FAILED,
+    ] {
+        if let Some(state_type) = event_type.strip_suffix(suffix) {
+            return Some(state_type);
+        }
+    }
+    TASK_WORK_CLOSURES
+        .contains(&event_type)
+        .then_some(TASK_STATE_TYPE)
+}
 
 /// The largest whole number ONE PAST the 64-bit integer a `MaxConcurrency` the
 /// DEFINITION states is read as, which is what bounds that reading ([`stated_bound`]).

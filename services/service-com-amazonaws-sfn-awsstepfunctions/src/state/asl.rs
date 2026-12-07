@@ -2402,6 +2402,15 @@ struct Unit {
 const STATE_ENTERED: &str = "StateEntered";
 const STATE_EXITED: &str = "StateExited";
 
+/// And the suffix of the event type a state that FAILED records for itself, whose prefix
+/// is that state's own type in the same way: `HistoryEventType` models
+/// `MapStateFailed` and `ParallelStateFailed`
+/// (`smithy_query(query="shape",shape="HistoryEventType")`), the two states whose work is
+/// other states' and which therefore report a failure of their own rather than of work
+/// handed over. It is what says that such a state's turn has ENDED
+/// ([`ends_a_state_turn`]).
+const STATE_FAILED: &str = "StateFailed";
+
 /// What the failure of a state whose concurrent work a SIBLING's failure STOPPED states.
 ///
 /// "If any branch fails, the entire Parallel state is considered to have failed and all

@@ -134,6 +134,22 @@ enum Fails {
     MisevaluatingMap,
 }
 
+impl Fails {
+    /// How many `Task` states the teardown this failure triggers reports as ABORTED.
+    ///
+    /// The hand-over always. And, where what failed beside it is a `Task` state's own
+    /// JSONata field, that state too: it was entered to do work its field was to build,
+    /// recorded no outcome of its own, and so was still in flight when the teardown
+    /// reached it. A `Fail` state is no such state — the language models no aborted event
+    /// for one, because it leaves in the same instant it is entered.
+    fn tasks_aborted(self) -> usize {
+        match self {
+            Self::AtOnce => 1,
+            Self::MisevaluatingMap => 2,
+        }
+    }
+}
+
 /// One row: where the two branches sit, what fails, how deep the hand-over is, and the
 /// error the execution must end with.
 struct Row {
@@ -314,19 +330,27 @@ async fn a_handed_over_task_is_claimable_and_then_aborted_by_a_siblings_failure(
         // it stopped — rather than as a state that scheduled nothing.
         let events = history(&emulator, &execution, json!({})).await;
         let types = event_types(&events);
-        for required in [ACTIVITY_SCHEDULED, ACTIVITY_STARTED, TASK_STATE_ABORTED] {
+        for (required, expected) in [
+            (ACTIVITY_SCHEDULED, 1),
+            (ACTIVITY_STARTED, 1),
+            (TASK_STATE_ABORTED, row.fails.tasks_aborted()),
+        ] {
             assert_eq!(
                 types.iter().filter(|seen| *seen == required).count(),
-                1,
-                "case {case:?}: expected exactly one {required} event, got {types:?}"
+                expected,
+                "case {case:?}: expected exactly {expected} {required} event(s), got {types:?}"
             );
         }
         // The ABORT comes after the claim, which is after the scheduling: the task was
-        // handed over, taken, and only then stopped.
+        // handed over, taken, and only then stopped. The hand-over's own abort is the LAST
+        // of them, because stopping work a worker is holding takes a span, while the
+        // teardown of the branch that failed reported the state whose field misevaluated at
+        // the instant it failed.
         let position = |kind: &str| types.iter().position(|seen| seen == kind);
+        let handed_over_abort = types.iter().rposition(|seen| seen == TASK_STATE_ABORTED);
         assert!(
             position(ACTIVITY_SCHEDULED) < position(ACTIVITY_STARTED)
-                && position(ACTIVITY_STARTED) < position(TASK_STATE_ABORTED),
+                && position(ACTIVITY_STARTED) < handed_over_abort,
             "case {case:?}: expected the hand-over to be scheduled, started and then aborted, \
              got {types:?}"
         );
