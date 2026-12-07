@@ -18,12 +18,17 @@
 //!   onboarding record reads, and an id put back into it is usable again;
 //! * every operation of the class answers that refusal with the same status and the
 //!   same modelled error, so two of them cannot disagree about a request they both
-//!   refuse.
+//!   refuse;
+//! * an operation on a record this service holds OF such an instance follows the
+//!   registry too — its own record is no warrant to report on or to change an instance
+//!   the account gave up — so the two operations on the instance's onboarding job are
+//!   refused alike and the WRITE among them removes nothing.
 //!
 //! The rows differ along what the rule generalises over: which operation of the class
 //! is called (all nine, spanning a write that mints a resource, the writes that
 //! configure the instance, a delete and the pure reads — the reads of the instance's own
-//! configuration and of its own onboarding job among them), how the instance came to be
+//! configuration and of its own onboarding job among them, with the delete of that job
+//! driven by the tables below it), how the instance came to be
 //! missing from the registry (removed after onboarding, or never held at all), the form
 //! of the instance id, and the region the request is signed for.
 
@@ -38,12 +43,13 @@ use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::sta
     onboarding_job_not_found_message,
     ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, StoredInstanceOnboarding,
     INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE,
-    ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND, ONBOARDING_JOB_DURATION, ONBOARDING_STATUS_FAILED,
-    ONBOARDING_STATUS_IN_PROGRESS, ONBOARDING_STATUS_SUCCEEDED,
+    ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND, ONBOARDING_JOB_DURATION,
+    ONBOARDING_JOB_NOT_FAILED_MESSAGE, ONBOARDING_STATUS_FAILED, ONBOARDING_STATUS_IN_PROGRESS,
+    ONBOARDING_STATUS_SUCCEEDED,
 };
 
-use super::common::{call, error_code, onboard_instance, router_with_engine, Harness};
-use super::instance_mutation_audit::limits_body;
+use super::common::{call, error_code, error_message, onboard_instance, router_with_engine, Harness};
+use super::instance_mutation_audit::{audit_capture, field, limits_body, records_for};
 
 /// The region the cases sign for unless they are about more than one.
 const REGION: &str = "us-east-1";
@@ -1072,6 +1078,251 @@ async fn the_onboarding_status_read_follows_the_registry_whatever_the_record_say
             "case {case:?}: expected the re-registered instance's job to report {:?} \
              again, got {status} {body}",
             job.status()
+        );
+    }
+}
+
+/// Write the onboarding record `job` describes for `instance` in `region`, straight into
+/// this service's own store — the state a row needs is "this service holds a record for
+/// an id the registry does not", which no sequence of API calls can reach once the
+/// account has given the id up.
+fn store_onboarding_record(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    instance: &str,
+    job: Job,
+    case: &str,
+) {
+    let (started, failure_code) = job.record();
+    engine
+        .state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>()
+        .lock()
+        .start_instance_onboarding(
+            region,
+            instance,
+            EncryptionConfig::default(),
+            failure_code,
+            started,
+        )
+        .unwrap_or_else(|refused| {
+            panic!("case {case:?}: room for one onboarding record, got {refused:?}")
+        });
+}
+
+/// The status this service's own store reports for `instance`'s onboarding job in
+/// `region` right now, or `None` when it holds no record of one.
+fn held_status(
+    engine: &engine::InMemoryEngine,
+    region: &str,
+    instance: &str,
+) -> Option<&'static str> {
+    engine
+        .state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>()
+        .lock()
+        .instance_onboarding(region, instance)
+        .map(|record| record.status_at(SystemTime::now()))
+}
+
+/// `DELETE /v2/connect-instance/{instance}/onboarding` through `region`'s endpoint.
+async fn delete_onboarding_job(router: &Harness, region: &str, instance: &str) -> (u16, Value) {
+    call(
+        router,
+        region,
+        "DELETE",
+        &format!("/v2/connect-instance/{instance}/onboarding"),
+        &Value::Null,
+    )
+    .await
+}
+
+/// The WRITE on an instance's onboarding job follows the registry exactly as the read of
+/// the same record does: the job is a job OF an Amazon Connect instance, so once the
+/// account no longer holds that instance there is no job to clear — the 404
+/// `ResourceNotFoundException` carrying the sentence this operation's wire states for that
+/// record — and the refusal removes nothing, however this service's own record reads.
+///
+/// Once the account holds the id again the call answers by its OWN status rule, which is
+/// what shows the registry decided only whether there was an instance to act on: a FAILED
+/// job is cleared, and a job in any other status is the modelled conflict.
+///
+/// The rows differ along what the rule generalises over: what this service's store holds
+/// (a job that failed — the one status this operation clears — one that succeeded, one
+/// still in progress, and no record at all), the form of the instance id (`InstanceId`,
+/// len 1..256, pattern `^[-_.a-zA-Z0-9]+$`, from
+/// `smithy_query(query="operation", operation="DeleteInstanceOnboardingJob")`) and the
+/// region the request is signed for.
+#[tokio::test]
+async fn the_onboarding_job_delete_follows_the_registry_whatever_the_record_says() {
+    let rows: Vec<(&str, String, &str, Option<Job>)> = vec![
+        (
+            "a failed job, uuid form",
+            "99999999-aaaa-bbbb-cccc-dddddddddddd".to_string(),
+            REGION,
+            Some(Job::Failed),
+        ),
+        (
+            "a failed job, one character (length minimum)",
+            "f".to_string(),
+            OTHER_REGION,
+            Some(Job::Failed),
+        ),
+        (
+            "a succeeded job, every admitted punctuation",
+            "D-e_1.7".to_string(),
+            REGION,
+            Some(Job::Succeeded),
+        ),
+        (
+            "a job still in progress, 256 characters (length maximum)",
+            "g".repeat(256),
+            OTHER_REGION,
+            Some(Job::InProgress),
+        ),
+        (
+            "no onboarding record at all",
+            "registry-gate-delete-without-a-record".to_string(),
+            REGION,
+            None,
+        ),
+    ];
+
+    for (case, instance, region, job) in rows {
+        let (router, engine) = router_with_engine();
+        router.register_connect_instance(region, &instance);
+        if let Some(job) = job {
+            store_onboarding_record(&engine, region, &instance, job, case);
+        }
+
+        // The account gives the instance up — Amazon Connect's `DeleteInstance` is the
+        // only call that drops an id from the registry.
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the registered instance has a registry record to remove"
+        );
+
+        let (status, body) = delete_onboarding_job(&router, region, &instance).await;
+        assert_instance_not_found(
+            case,
+            status,
+            &body,
+            &onboarding_job_not_found_message(&instance),
+        );
+
+        // The refused delete removed nothing: this service still holds whatever it held,
+        // at the status it held it at.
+        let held = held_status(&engine, region, &instance);
+        let expected = job.map(Job::status);
+        assert_eq!(
+            held, expected,
+            "case {case:?}: expected the refused delete to leave the stored record at \
+             {expected:?}, got {held:?}"
+        );
+
+        // The sibling operation on the very same record refuses the same request the same
+        // way, so the two cannot disagree about an instance neither of them can serve.
+        let path = format!("/v2/connect-instance/{instance}/onboarding");
+        let (read_status, read_body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_eq!(
+            (
+                read_status,
+                error_code(&read_body),
+                error_message(&read_body)
+            ),
+            (status, error_code(&body), error_message(&body)),
+            "case {case:?}: expected GetInstanceOnboardingJobStatus to refuse exactly as \
+             the delete did ({status} {body}), got {read_status} {read_body}"
+        );
+
+        // Put the instance back, and the call answers by its own status rule.
+        router.register_connect_instance(region, &instance);
+        let (status, body) = delete_onboarding_job(&router, region, &instance).await;
+        match job {
+            Some(Job::Failed) => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the re-registered instance's failed job to be \
+                     cleared, got {status} {body}"
+                );
+                let held = held_status(&engine, region, &instance);
+                assert_eq!(
+                    held, None,
+                    "case {case:?}: expected the accepted delete to clear the record, got \
+                     {held:?}"
+                );
+            }
+            Some(Job::Succeeded | Job::InProgress) => {
+                assert_eq!(
+                    status, 409,
+                    "case {case:?}: expected HTTP 409 deleting a job that has not failed, \
+                     got {status} {body}"
+                );
+                assert!(
+                    error_code(&body).ends_with("InvalidStateException"),
+                    "case {case:?}: expected InvalidStateException, got {:?}",
+                    error_code(&body)
+                );
+                assert_eq!(
+                    error_message(&body),
+                    ONBOARDING_JOB_NOT_FAILED_MESSAGE,
+                    "case {case:?}: expected the fixed refusal text of a job that has not \
+                     failed, got {body}"
+                );
+            }
+            None => assert_instance_not_found(
+                case,
+                status,
+                &body,
+                &onboarding_job_not_found_message(&instance),
+            ),
+        }
+    }
+}
+
+/// The refused delete is still an attempt to CHANGE a Connect instance, so it leaves
+/// exactly one audit record, naming the modelled error it answered with rather than the
+/// accepted outcome — and the accepted delete of the same record, once the account holds
+/// the id again, leaves the accepted one.
+///
+/// Its instance ids are this case's own, because the capture the records land in is
+/// process-wide.
+#[tokio::test]
+async fn the_refused_onboarding_job_delete_records_the_error_it_answered_with() {
+    let captured = audit_capture();
+
+    for (case, region, job) in [
+        ("audit-registry-gate-delete-failed", REGION, Job::Failed),
+        (
+            "audit-registry-gate-delete-succeeded",
+            OTHER_REGION,
+            Job::Succeeded,
+        ),
+    ] {
+        let (router, engine) = router_with_engine();
+        router.register_connect_instance(region, case);
+        store_onboarding_record(&engine, region, case, job, case);
+        assert!(
+            router.deregister_connect_instance(case),
+            "case {case:?}: the registered instance has a registry record to remove"
+        );
+
+        let before = records_for(captured, case).len();
+        let (status, body) = delete_onboarding_job(&router, region, case).await;
+        assert_instance_not_found(case, status, &body, &onboarding_job_not_found_message(case));
+
+        let mut after = records_for(captured, case);
+        let added = after.split_off(before);
+        let outcomes: Vec<(String, String)> = added
+            .iter()
+            .map(|record| (field(record, "operation"), field(record, "outcome")))
+            .collect();
+        assert_eq!(
+            outcomes,
+            vec![(
+                "DeleteInstanceOnboardingJob".to_string(),
+                "ResourceNotFoundException".to_string(),
+            )],
+            "case {case:?}: expected one record naming the refusal, got {outcomes:?} \
+             ({added:?})"
         );
     }
 }

@@ -9,6 +9,12 @@
 //! `GetInstanceOnboardingJobStatus` reports and the config
 //! `GetConnectInstanceConfig` projects — untouched.
 //!
+//! The job is a job OF an Amazon Connect instance the account holds, and Connect owns
+//! whether that instance exists (`crate::state::connect_instance_registry_refusal` reads
+//! it), so an id the account's registry no longer holds has no job to clear here either:
+//! the call is refused with the same HTTP 404 the sibling read of that record answers,
+//! and nothing of this service's store is written.
+//!
 //! A job settles FAILED when the dependency it needs is not one the service can use —
 //! the KMS key its encryption config names (see
 //! `crate::state::onboarding_encryption_failure`) — so clearing that record here is
@@ -183,6 +189,58 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The job this clears is the job OF an Amazon Connect instance the account
+        // HOLDS, and Connect owns that half: its `CreateInstance` mints every instance
+        // id and its `DeleteInstance` drops it, so the registry is read first, with no
+        // guard of this service's store held (the lock order that read requires). An id
+        // the account's registry no longer holds has no onboarding job to clear, however
+        // this service's own record still reads — and clearing it would change what the
+        // service holds for an instance the account gave up, towards a fresh onboarding
+        // no later call can reach. The refusal is the sentence this operation's own wire
+        // states about that record, the one its sibling on the same resource states. A
+        // registry that cannot be read answers the existence question not at all, which
+        // is a server fault and not an absent instance.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                // A refused attempt to change the instance is still an attempt to
+                // change it, so it leaves the same record every other exit does.
+                crate::state::audit_onboarding_change(
+                    ctx.parts(),
+                    Self::NAME,
+                    &input.connect_instance_id,
+                    "ResourceNotFoundException",
+                );
+                return Err(
+                    DeleteInstanceOnboardingJobErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::onboarding_job_not_found_message(
+                                &input.connect_instance_id,
+                            ),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    DeleteInstanceOnboardingJobErrorModeled::InternalServerException(
+                        crate::state::instance_server_fault(
+                            ctx.parts(),
+                            Self::NAME,
+                            &input.connect_instance_id,
+                            crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
 
         let now = std::time::SystemTime::now();
         // An onboarding job belongs to the region it was started in, so the delete
