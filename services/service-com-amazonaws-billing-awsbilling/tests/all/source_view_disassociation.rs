@@ -427,9 +427,10 @@ async fn a_view_whose_association_is_not_the_callers_is_refused() {
         "case \"PRIMARY after the refusals\": a service-managed view reports no \
          sourceViewCount, got {primary:?}"
     );
-    // The list read reports the PRIMARY view's own stored list instead — a read
-    // of a stored member, served whatever kind of view holds it. That the record
-    // itself came through untouched is read off both that answer and the store.
+    // The list read reports the PRIMARY view as drawing from itself — the view
+    // the service maintains draws on its own data, and no refused write added
+    // another source to it. That the record itself came through untouched is read
+    // off both that answer and the store.
     let (status, listed) = call(
         &router,
         "ListSourceViewsForBillingView",
@@ -441,10 +442,9 @@ async fn a_view_whose_association_is_not_the_callers_is_refused() {
         "case \"PRIMARY after the refusals\": expected the stored list to be served, \
          got {status} {listed:?}"
     );
-    assert!(
-        listed["sourceViews"]
-            .as_array()
-            .is_none_or(|entries| entries.is_empty()),
+    assert_eq!(
+        listed["sourceViews"].as_array().map(Vec::as_slice),
+        Some([Value::from(PRIMARY_ARN)].as_slice()),
         "case \"PRIMARY after the refusals\": the refused writes associated nothing, \
          got {listed:?}"
     );

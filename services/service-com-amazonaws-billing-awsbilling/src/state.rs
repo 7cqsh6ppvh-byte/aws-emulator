@@ -672,6 +672,47 @@ impl BillingView {
         self.billing_view_type == BILLING_VIEW_TYPE_PRIMARY
     }
 
+    /// The billing views a read of this view's source list reports it as
+    /// drawing its data from — the managed billing views
+    /// `ListSourceViewsForBillingView` answers with.
+    ///
+    /// A view the service maintains on the account's behalf
+    /// ([`BillingView::is_managed`]) draws from ITSELF, so it is reported with
+    /// its own ARN: its data is the account's own default billable data, or one
+    /// billing group's pro forma costs, which is the view's own rather than an
+    /// aggregation of other billing views — and no customer may make it draw
+    /// from one, which is why both writers of [`BillingView::source_views`]
+    /// refuse a managed target and why such a record persists no source at all.
+    /// The modelled answer leaves no room for the other reading: the read's
+    /// `sourceViews` output is `@required` and targets
+    /// `BillingViewSourceViewsList`, whose `@length` minimum is
+    /// [`MIN_SOURCE_VIEWS_PER_VIEW`], so a managed view is reported as drawing
+    /// from at least one view.
+    ///
+    /// A view a CALLER created is reported with exactly the sources persisted on
+    /// it, in the order it stores them: those are the views its data really is
+    /// an aggregation of, and the writers of that field are what put them there.
+    ///
+    /// WHICH view a managed one is reported as drawing from is this emulator's
+    /// choice among the answers the model admits — the view itself is the one
+    /// that needs no fact beyond the record, and no documented sentence names
+    /// another — so a later recording that shows the composition the real
+    /// service reports replaces the branch below and nothing else.
+    ///
+    /// Derived on each read rather than stored, because a view being its own
+    /// data source is not a source RELATIONSHIP between two views and must not
+    /// be read as one: a view is not derived from itself, so `derivedViewCount`
+    /// ([`ComAmazonawsBillingAwsbillingState::derived_view_arns`]),
+    /// `sourceAccountId` ([`BillingView::source_account_id`], reported "if this
+    /// is a derived billing view") and the health a view inherits from the views
+    /// it draws from all keep reading [`BillingView::source_views`] itself.
+    pub fn listed_source_views(&self) -> Vec<&str> {
+        if self.is_managed() {
+            return vec![self.arn.as_str()];
+        }
+        self.source_views.iter().map(String::as_str).collect()
+    }
+
     /// The accounts owning the billing views this one draws its data from, in
     /// the order [`BillingView::source_views`] holds them: the account id each
     /// source ARN embeds, skipping an ARN that embeds none.

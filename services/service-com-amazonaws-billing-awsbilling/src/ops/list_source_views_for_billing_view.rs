@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSourceViewsForBillingView
-//! Reports the source-view ARNs persisted on the billing view the request names,
-//! in the order that view stores them, paginated with `maxResults` and an opaque
+//! Reports the billing views the view the request names draws its data from, in
+//! the order that view stores them, paginated with `maxResults` and an opaque
 //! `nextToken` that resumes at the entry after the last one the previous page
 //! returned — identified by the VALUES the walk has reported and bound to the
 //! view it was minted for, so an association written or removed between two
@@ -11,20 +11,23 @@
 //! rather than taken as a cut point in this view's list.
 //! A request that names no `maxResults` gets the largest page the
 //! model admits, not an unbounded one. The operation is `@readonly`: it only reads
-//! [`crate::state::BillingView::source_views`], so a caller can poll it without
-//! changing what the next caller sees.
+//! the view's record, so a caller can poll it without changing what the next
+//! caller sees.
 //!
-//! The list it reports is the one PERSISTED on the view the `arn` names, whatever
-//! that view's `BillingViewType` is: this is a read of a stored member, so a view
-//! the service maintains on the account's behalf
-//! ([`crate::state::BillingView::is_managed`]) is answered with the list it holds
-//! — the empty one for a view that draws from no other view — rather than
-//! refused for the kind of view it is. The operations that WRITE that list, or
-//! that end the view's life, are the ones a managed target is refused for,
-//! because the change they ask for is one only a customer-created view admits.
-//! An ARN no view is stored under is refused with the modeled
-//! `ResourceNotFoundException`, so "no such view" stays distinguishable from "a
-//! view that draws from nothing".
+//! The list it reports is the one the view the `arn` names draws its data from
+//! ([`crate::state::BillingView::listed_source_views`]), whatever that view's
+//! `BillingViewType` is: the sources PERSISTED on a view a caller created, and
+//! the view ITSELF for one the service maintains on the account's behalf
+//! ([`crate::state::BillingView::is_managed`]), whose data is its own rather
+//! than an aggregation of other views — so a managed view is answered with a
+//! list of its own ARN, never refused for the kind of view it is and never with
+//! an empty one, which the modeled `sourceViews` (`@required`, `@length` 1..10)
+//! admits no answer of. The operations that WRITE that list, or that end the
+//! view's life, are the ones a managed target is refused for, because the change
+//! they ask for is one only a customer-created view admits. An ARN no view is
+//! stored under is refused with the modeled `ResourceNotFoundException`, so "no
+//! such view" stays distinguishable from "a view that draws only on its own
+//! data".
 //!
 //! The caller-account boundary is decided before that lookup, as it is for every
 //! operation that identifies a billing view by ARN: an ARN whose embedded account
@@ -310,7 +313,7 @@ fn decode_page_token(
 /// view's source list keeps it a SET ([`crate::state::add_source_views`]), so a
 /// stored view names each of its sources once and reports it once.
 fn split_reported<'views>(
-    stored: &'views [String],
+    stored: &[&'views str],
     reported: &[String],
 ) -> (Vec<&'views str>, Vec<&'views str>) {
     // A multiset of the ARNs the token names: how many stored occurrences of
@@ -323,12 +326,12 @@ fn split_reported<'views>(
     let mut already: Vec<&str> = Vec::new();
     let mut pending: Vec<&str> = Vec::new();
     for entry in stored {
-        match outstanding.get_mut(entry.as_str()) {
+        match outstanding.get_mut(*entry) {
             Some(count) if *count > 0 => {
                 *count -= 1;
-                already.push(entry.as_str());
+                already.push(*entry);
             }
-            _ => pending.push(entry.as_str()),
+            _ => pending.push(*entry),
         }
     }
     (already, pending)
@@ -408,11 +411,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::unresolved_billing_view_arn(&input.arn),
                 )
             })?;
-        // The view's TYPE decides nothing here: this read reports the
-        // source-view list the record holds, so a view the service maintains is
-        // answered with its own list — empty where it draws from no other view —
-        // exactly as a customer-created one is. Eligibility belongs to the
-        // operations that change the list or the view, not to a read of it.
+        // The view's TYPE decides whose list is reported, not WHETHER one is:
+        // this read answers a view the service maintains exactly as it answers
+        // a customer-created one. Eligibility belongs to the operations that
+        // change the list or the view, not to a read of it. Which views the
+        // answer names is the rule on the record itself
+        // (`state::BillingView::listed_source_views`): the sources persisted on
+        // a view a caller created, and the view itself for one the service
+        // maintains, whose data is its own — which is also why no page of this
+        // walk is empty for such a view.
+        let listed = view.listed_source_views();
 
         // The page resumes strictly AFTER the entries the previous pages
         // reported, keyed by their VALUES rather than by a position in the list,
@@ -426,7 +434,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => decode_page_token(&page_key, Self::NAME, token, &input.arn)?,
             None => Vec::new(),
         };
-        let (already_reported, remaining) = split_reported(&view.source_views, &reported);
+        let (already_reported, remaining) = split_reported(&listed, &reported);
 
         // `maxResults` is the page size; a request that names none gets the
         // largest page this read serves, so the answer is always a page and the
@@ -459,8 +467,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(ListSourceViewsForBillingViewOutput {
             // Derived on every read from the one stored copy of the view, so a
-            // list cannot disagree with what `GetBillingView` reports as
-            // `sourceViewCount`.
+            // page cannot disagree with the sources `GetBillingView` counts as
+            // `sourceViewCount` for the views it reports one for.
             source_views: page.iter().map(|arn| (*arn).to_string()).collect(),
             next_token,
         })

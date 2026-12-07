@@ -12,10 +12,10 @@
 //! * `AssociateSourceViews` adds source views to the stored record of an existing
 //!   CUSTOM view, and refuses any request that would put a view in its own source
 //!   chain (400 `ValidationException`) without storing anything.
-//! * `ListSourceViewsForBillingView` reports that record, so an ARN no view is
-//!   stored under is 404 `ResourceNotFoundException` and one naming a view whose
-//!   sources the service owns rather than the caller is 400
-//!   `ValidationException`.
+//! * `ListSourceViewsForBillingView` reports the views a record draws from, so an
+//!   ARN no view is stored under is 404 `ResourceNotFoundException` while a view
+//!   whose data the service maintains rather than the caller is answered with
+//!   itself.
 //! * `TagResource`/`ListTagsForResource` read and write the view's tag set, refusing
 //!   a managed view with 400 `ValidationException` and an unknown ARN with 404
 //!   `ResourceNotFoundException`.
@@ -489,9 +489,9 @@ async fn list_source_views_tells_a_missing_view_from_a_managed_one() {
     }
 
     // A view that EXISTS and draws from no other view — the account's managed
-    // PRIMARY view — is answered with the list it holds, which is the empty one:
-    // the read reports a stored member, so only the ARN that resolves to nothing
-    // is a refusal at all.
+    // PRIMARY view — is answered with a list naming itself, the view its own
+    // data comes from: only the ARN that resolves to nothing is a refusal at
+    // all.
     let (status, body) = call(
         &router,
         "ListSourceViewsForBillingView",
@@ -502,11 +502,11 @@ async fn list_source_views_tells_a_missing_view_from_a_managed_one() {
         status, 200,
         "case \"a view drawing from nothing\": expected 200, got {status} {body:?}"
     );
-    assert!(
-        body["sourceViews"]
-            .as_array()
-            .is_none_or(|entries| entries.is_empty()),
-        "case \"a view drawing from nothing\": expected the empty stored list, got {body:?}"
+    assert_eq!(
+        body["sourceViews"].as_array().map(Vec::as_slice),
+        Some([Value::from(PRIMARY_ARN)].as_slice()),
+        "case \"a view drawing from nothing\": expected the managed view's own ARN, \
+         got {body:?}"
     );
 
     let listed = list_source_views(&router, &with_sources, None).await;

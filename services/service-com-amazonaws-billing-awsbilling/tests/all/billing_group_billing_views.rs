@@ -354,9 +354,9 @@ async fn a_billing_group_view_reads_back_through_get_and_the_arns_filter() {
             "case {case:?}: arns=[{arn}] must select that view alone, got {got:?}"
         );
 
-        // The view draws from no billing view at all, which the source-view read
-        // answers with an empty list for, exactly as it does for the default
-        // view.
+        // The view draws from no other billing view — its data is the group's
+        // own pro forma costs — so the source-view read answers with the view
+        // itself, exactly as it does for the default view.
         let (status, sources) =
             call(&router, "ListSourceViewsForBillingView", &json!({ "arn": arn })).await;
         assert_eq!(
@@ -365,9 +365,9 @@ async fn a_billing_group_view_reads_back_through_get_and_the_arns_filter() {
              {status} {sources:?}"
         );
         assert_eq!(
-            sources["sourceViews"].as_array().map(Vec::len),
-            Some(0),
-            "case {case:?}: a billing group's view draws from no billing view, got {sources:?}"
+            sources["sourceViews"].as_array().map(Vec::as_slice),
+            Some([Value::from(arn.clone())].as_slice()),
+            "case {case:?}: a billing group's view draws on its own data, got {sources:?}"
         );
     }
 }

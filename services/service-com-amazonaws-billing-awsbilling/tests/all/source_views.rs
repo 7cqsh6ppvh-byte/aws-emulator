@@ -7,9 +7,10 @@
 //! in the order that view stores them, sliced by `maxResults` and resumed by the
 //! `nextToken` the previous page returned — and it reports nothing else, so an
 //! ARN no view is stored under is refused with the modeled
-//! `ResourceNotFoundException`. The view's own `BillingViewType` decides
-//! nothing here: `tests/all/managed_view_source_views.rs` spans every type the
-//! model declares.
+//! `ResourceNotFoundException`. A view the service maintains on the account's
+//! behalf persists no source and is reported as drawing from itself;
+//! `tests/all/managed_view_source_views.rs` spans every managed type the model
+//! declares.
 //!
 //! The table rows differ along what the rule generalises over: how many source
 //! views a view holds (1, the `BillingViewSourceViewsList` minimum, through 10,
@@ -237,12 +238,13 @@ async fn pagination_returns_every_source_view_exactly_once_for_every_page_size()
 }
 
 #[tokio::test]
-async fn a_view_that_draws_from_nothing_is_answered_with_its_empty_list() {
+async fn a_managed_view_is_answered_with_itself_as_its_source() {
     let router = emulator();
 
-    // The account's PRIMARY view draws from no other view, so the list it holds
-    // is the empty one — and the read reports what the record holds, whatever
-    // kind of view it is. Every page size answers the same page.
+    // The account's PRIMARY view is one the service maintains: its data is the
+    // account's own, drawn from no other view, so the view its data comes from
+    // is that view itself and the read answers its own ARN. Every page size
+    // answers the same single-entry page.
     for request in [
         json!({ "arn": PRIMARY_ARN }),
         json!({ "arn": PRIMARY_ARN, "maxResults": 1 }),
@@ -254,9 +256,10 @@ async fn a_view_that_draws_from_nothing_is_answered_with_its_empty_list() {
             status, 200,
             "case {case:?}: expected 200 for a stored view, got {status} {listed:?}"
         );
-        assert!(
-            source_views(&listed).is_empty(),
-            "case {case:?}: expected the empty stored list, got {listed:?}"
+        assert_eq!(
+            source_views(&listed),
+            vec![PRIMARY_ARN.to_string()],
+            "case {case:?}: expected the managed view's own ARN, got {listed:?}"
         );
         assert!(
             listed.get("nextToken").is_none_or(Value::is_null),
