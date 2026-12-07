@@ -756,10 +756,9 @@ async fn a_cached_method_is_answered_from_the_cluster_until_the_entry_it_holds_i
                     "case {case}: expected 202 from FlushStageCache, got {} with {:?}",
                     flushed.status, flushed.body
                 );
-                // A cluster that is being emptied is not one that is up, so it caches
-                // nothing while the flush is outstanding: the row looks until the cluster is
-                // settled again, so what the next request reads is the EMPTIED cluster
-                // rather than one that is mid-flush.
+                // The flush takes away the entries the cluster HOLDS, not the cluster: the
+                // row looks until it is settled again, so what the next request reads is a
+                // cluster the flush emptied whether or not the emptying is still outstanding.
                 settled_cluster(&gateway, &deployed.api, STAGE, case).await;
             }
         }
@@ -1359,9 +1358,9 @@ async fn a_cached_service_integration_is_performed_again_once_the_entry_it_fille
                     "case {case}: expected 202 from FlushStageCache, got {} with {:?}",
                     flushed.status, flushed.body
                 );
-                // A cluster that is being emptied is not one that is up, so the row looks
-                // until it is settled again: what the next request reads is the EMPTIED
-                // cluster rather than one that is mid-flush.
+                // The flush takes away the entries the cluster HOLDS, not the cluster: the row
+                // looks until it is settled again, so what the next request reads is a
+                // cluster the flush emptied whether or not the emptying is still outstanding.
                 settled_cluster(&gateway, &api, STAGE, case).await;
                 invoke(&gateway, &api, "GET", &path, asked).await
             }

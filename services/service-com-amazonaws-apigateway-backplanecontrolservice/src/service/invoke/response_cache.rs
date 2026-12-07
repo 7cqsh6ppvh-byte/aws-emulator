@@ -44,6 +44,27 @@ pub(super) struct CachePlan {
     pub(super) warn: bool,
 }
 
+/// Whether this stage's cache cluster is UP, which is what "a cache cluster must be enabled
+/// on the stage for responses to be cached" (`MethodSetting$cachingEnabled`) asks of it.
+///
+/// A cluster being EMPTIED is one that is up: `FlushStageCache` "flushes a stage's cache", so
+/// what it takes away is the entries the cluster HOLDS
+/// ([`crate::state::StageEntry::flush_response_cache`]) and not the cluster, which goes on
+/// caching — the first request after the flush is a miss, its integration is performed, and
+/// what it answered is what the cluster then holds for the requests after it. The stage
+/// reports that emptying as `FLUSH_IN_PROGRESS` while it is outstanding
+/// ([`crate::state::CACHE_CLUSTER_FLUSH_SPAN`]), which is a report of a cluster that is there.
+///
+/// The statuses that are NOT up are the cluster still being provisioned
+/// (`CREATE_IN_PROGRESS`), the one an `UpdateStage` is tearing down (`DELETE_IN_PROGRESS`) and
+/// the stage that has no cluster at all (`NOT_AVAILABLE`): there is nothing to hold an entry,
+/// so such a stage is served by performing its integration every time.
+fn cluster_is_up(stage: &StageEntry) -> bool {
+    let status = stage.cache_cluster_status();
+    status == crate::state::CACHE_CLUSTER_AVAILABLE
+        || status == crate::state::CACHE_CLUSTER_FLUSH_IN_PROGRESS
+}
+
 /// How the stage's cache serves this call, from the stage's own settings and the
 /// integration's own cache configuration.
 ///
@@ -82,10 +103,8 @@ pub(super) fn cache_plan(
     // cluster must be enabled on the stage for responses to be cached"
     // (`MethodSetting$cachingEnabled`), so a method that asks for caching on a stage whose
     // cluster is not up is served from its integration every time — as it is while the
-    // cluster is still coming up, being torn down, or being flushed.
-    if !settings.caching_enabled
-        || stage.cache_cluster_status() != crate::state::CACHE_CLUSTER_AVAILABLE
-    {
+    // cluster is still coming up and while it is being torn down ([`cluster_is_up`]).
+    if !settings.caching_enabled || !cluster_is_up(stage) {
         return Caching::Off;
     }
     // "Specifies the time to live (TTL), in seconds, for cached responses. The higher the
