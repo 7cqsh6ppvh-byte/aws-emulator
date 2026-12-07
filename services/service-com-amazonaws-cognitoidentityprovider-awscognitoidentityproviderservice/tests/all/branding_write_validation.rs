@@ -493,7 +493,7 @@ async fn the_classic_hosted_ui_logo_is_bounded_by_the_published_size() {
             (
                 400,
                 INVALID_PARAMETER,
-                "Image file size exceeds maximum allowed size of 100KB",
+                "The image must be less than 100KB.",
             ),
             "case {case:?}: expected the size refusal, got {status} with {payload}"
         );

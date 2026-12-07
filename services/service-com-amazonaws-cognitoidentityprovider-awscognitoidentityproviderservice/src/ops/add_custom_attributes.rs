@@ -177,7 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the pool is read at all — the same rule `CreateUserPool`
         // applies to the schema it configures
         // ([`crate::state::schema_declaration_refusal`]).
-        if let Some(refusal) = crate::state::schema_declaration_refusal(&input.custom_attributes) {
+        if let Some(refusal) = crate::state::schema_declaration_refusal(
+            &input.custom_attributes,
+            crate::state::SchemaWriter::Add,
+        ) {
             return Err(invalid_parameter(refusal));
         }
         let mut guard = state.lock();

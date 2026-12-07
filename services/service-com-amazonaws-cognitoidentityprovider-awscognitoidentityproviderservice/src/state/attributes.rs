@@ -625,9 +625,14 @@ pub fn verified_flag_needs_a_value_message(attribute: &str) -> Option<String> {
 /// A verified flag records whether the value of its own attribute was confirmed
 /// ([`verified_flag`]), so a verification needs that value to exist: there is
 /// nothing for the flag to vouch for where the user holds none, and no code
-/// could make such a verification succeed. Amazon Cognito reports that in one
-/// fixed sentence, which names neither the attribute asked for nor the user.
-pub const VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str = "Cannot verify an attribute that is not set";
+/// could make such a verification succeed. Amazon Cognito states that the
+/// attribute cannot be verified and why, naming the attribute the request asked
+/// for as its single variable part — nothing of the user or of the presented
+/// code is quoted into it.
+#[must_use]
+pub fn verify_unset_attribute_message(attribute: &str) -> String {
+    format!("Unable to verify attribute: {attribute} no value set to verify")
+}
 
 /// The message a registration is refused with when the pool's pre-sign-up
 /// function asks for the attribute `attribute` to be taken as verified and the
@@ -635,7 +640,7 @@ pub const VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str = "Cannot verify an attribute tha
 /// in that trigger's response), or `None` for an attribute no such member is
 /// about.
 ///
-/// The same rule as [`VERIFY_UNSET_ATTRIBUTE_MESSAGE`] for the verification the
+/// The same rule as [`verify_unset_attribute_message`] for the verification the
 /// POOL performs itself, worded for the trigger reply that asked for it: Amazon
 /// Cognito states which flag the reply set and that the registration carried no
 /// value for it. Entirely fixed text per attribute — the sentence names the
@@ -1960,55 +1965,130 @@ pub fn canonical_number_constraints(
 ///
 /// The ONE statement of that rule for the operations that write a pool's schema:
 /// the create that configures it and the add that grows it.
-pub fn schema_declaration_refusal(requested: &[SchemaAttributeType]) -> Option<String> {
+///
+/// Amazon Cognito states the finding as the constraints STRUCTURE that carried
+/// the bound — `StringAttributeConstraintsType` or `NumberAttributeConstraintsType`
+/// ([`constraints_shape`]) — and the attribute it was declared for, named by the
+/// name the pool's schema holds that attribute under
+/// ([`stored_schema_attribute_name`]), which is the name a read of the schema
+/// reports. Nothing of the rejected text is quoted back: text that names no
+/// number declares no bound, so there is no bound to report.
+pub fn schema_declaration_refusal(
+    requested: &[SchemaAttributeType],
+    writer: SchemaWriter,
+) -> Option<String> {
     requested.iter().find_map(|attribute| {
-        let name = attribute.name.as_deref().unwrap_or_default();
         let data_type = attribute
             .attribute_data_type
             .as_deref()
             .unwrap_or(DEFAULT_ATTRIBUTE_DATA_TYPE);
-        let declared: [(&str, Option<&str>); 2] = match data_type {
+        let declared: [Option<&str>; 2] = match data_type {
             NUMBER_ATTRIBUTE_DATA_TYPE => {
                 let constraints = attribute.number_attribute_constraints.as_ref();
                 [
-                    (
-                        "MinValue",
-                        constraints.and_then(|held| held.min_value.as_deref()),
-                    ),
-                    (
-                        "MaxValue",
-                        constraints.and_then(|held| held.max_value.as_deref()),
-                    ),
+                    constraints.and_then(|held| held.min_value.as_deref()),
+                    constraints.and_then(|held| held.max_value.as_deref()),
                 ]
             }
             _ => {
                 let constraints = attribute.string_attribute_constraints.as_ref();
                 [
-                    (
-                        "MinLength",
-                        constraints.and_then(|held| held.min_length.as_deref()),
-                    ),
-                    (
-                        "MaxLength",
-                        constraints.and_then(|held| held.max_length.as_deref()),
-                    ),
+                    constraints.and_then(|held| held.min_length.as_deref()),
+                    constraints.and_then(|held| held.max_length.as_deref()),
                 ]
             }
         };
         declared
             .into_iter()
-            .filter_map(|(member, bound)| bound.map(|bound| (member, bound)))
-            .find(|(_, bound)| !names_a_number(bound))
-            .map(|(member, _)| {
-                format!("Invalid schema attribute {name}: {member} must be a number")
+            .flatten()
+            .any(|bound| !names_a_number(bound))
+            .then(|| {
+                format!(
+                    "Invalid {} for schema attribute {}",
+                    constraints_shape(data_type),
+                    stored_schema_attribute_name(attribute, writer)
+                )
             })
     })
+}
+
+/// The name of the constraints structure a schema attribute of `data_type`
+/// declares its bounds in: `NumberAttributeConstraintsType` is "the minimum and
+/// maximum values of an attribute that is of the number type" and
+/// `StringAttributeConstraintsType` "the minimum and maximum length values of an
+/// attribute that is of the string type" (this service's model), the one every
+/// attribute of any other type reports its own bounds in
+/// ([`schema_attribute_constraints`]).
+#[must_use]
+fn constraints_shape(data_type: &str) -> &'static str {
+    match data_type {
+        NUMBER_ATTRIBUTE_DATA_TYPE => "NumberAttributeConstraintsType",
+        _ => "StringAttributeConstraintsType",
+    }
 }
 
 /// Whether `declared` names a number, which is what a schema constraint bound is
 /// ([`numeric_bound_parts`]).
 fn names_a_number(declared: &str) -> bool {
     numeric_bound_parts(declared).is_some()
+}
+
+/// The name a pool's schema holds the CUSTOM attribute `name` under: the
+/// declared name under the prefix its namespace carries
+/// ([`CUSTOM_ATTRIBUTE_PREFIX`], [`DEVELOPER_ONLY_ATTRIBUTE_PREFIX`]), and a
+/// name that already carries one of those prefixes
+/// ([`CUSTOM_ATTRIBUTE_PREFIXES`]) as it is — so a schema read and a re-add
+/// agree on the stored name.
+#[must_use]
+pub fn custom_attribute_stored_name(name: &str, developer_only: bool) -> String {
+    if CUSTOM_ATTRIBUTE_PREFIXES
+        .iter()
+        .any(|carried| name.starts_with(carried))
+    {
+        return name.to_string();
+    }
+    let prefix = if developer_only {
+        DEVELOPER_ONLY_ATTRIBUTE_PREFIX
+    } else {
+        CUSTOM_ATTRIBUTE_PREFIX
+    };
+    format!("{prefix}{name}")
+}
+
+/// WHICH writer of a pool's schema a declaration was submitted to, which is what
+/// decides the name an attribute it names is STORED under.
+///
+/// A create "can add custom attributes and modify the properties of default
+/// attributes" (`CreateUserPool.Schema` in this service's model), so an entry of
+/// its schema that names a standard attribute is that attribute, held under its
+/// own name; every other entry, and every attribute an ADD appends, is a custom
+/// attribute of the pool and is held under the prefix of its namespace
+/// ([`custom_attribute_stored_name`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaWriter {
+    /// The create that configures a new pool's whole schema.
+    Create,
+    /// The add that appends custom attributes to the schema of a pool that
+    /// already exists.
+    Add,
+}
+
+/// The name `writer` STORES the requested schema attribute under, which is the
+/// name every read of the pool's schema reports it by
+/// ([`effective_schema`], [`custom_schema_attribute`]).
+#[must_use]
+pub fn stored_schema_attribute_name(
+    requested: &SchemaAttributeType,
+    writer: SchemaWriter,
+) -> String {
+    let name = requested.name.clone().unwrap_or_default();
+    if name.is_empty() {
+        return name;
+    }
+    if writer == SchemaWriter::Create && is_standard_attribute(&name) {
+        return name;
+    }
+    custom_attribute_stored_name(&name, requested.developer_only_attribute.unwrap_or(false))
 }
 
 /// The `AttributeDataType` a requested custom attribute that names none is
@@ -2041,19 +2121,7 @@ pub fn custom_schema_attribute(
         return None;
     }
     let developer_only = requested.developer_only_attribute.unwrap_or(false);
-    let prefix = if developer_only {
-        DEVELOPER_ONLY_ATTRIBUTE_PREFIX
-    } else {
-        CUSTOM_ATTRIBUTE_PREFIX
-    };
-    let stored_name = if CUSTOM_ATTRIBUTE_PREFIXES
-        .iter()
-        .any(|carried| name.starts_with(carried))
-    {
-        name
-    } else {
-        format!("{prefix}{name}")
-    };
+    let stored_name = custom_attribute_stored_name(&name, developer_only);
     let data_type = requested
         .attribute_data_type
         .clone()

@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // neither a stored value for the attribute nor one the pool is holding pending
         // until this verification confirms it has nothing to verify, which is refused as
         // the unset attribute it is
-        // ([`crate::state::VERIFY_UNSET_ATTRIBUTE_MESSAGE`]) rather than reported as
+        // ([`crate::state::verify_unset_attribute_message`]) rather than reported as
         // something about the code: no code could ever make that verification succeed.
         // Asked BEFORE the presented code is compared, so a request for an attribute the
         // user does not hold is answered for the attribute.
@@ -236,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         if !holds_a_value && crate::state::verified_flag(&attribute).is_some() {
             return Err(invalid_parameter(
-                crate::state::VERIFY_UNSET_ATTRIBUTE_MESSAGE.to_string(),
+                crate::state::verify_unset_attribute_message(&attribute),
             ));
         }
 

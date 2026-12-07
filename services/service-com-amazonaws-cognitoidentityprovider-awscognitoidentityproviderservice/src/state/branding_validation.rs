@@ -24,8 +24,7 @@ pub const MAX_UI_CUSTOMIZATION_IMAGE_BYTES: usize = 100 * 1024;
 /// missed, in the units the limit is published in, and nothing about the file
 /// itself — a file past a maximum is larger than the maximum, so quoting it
 /// would answer a request with the request.
-pub const UI_CUSTOMIZATION_IMAGE_TOO_LARGE_MESSAGE: &str =
-    "Image file size exceeds maximum allowed size of 100KB";
+pub const UI_CUSTOMIZATION_IMAGE_TOO_LARGE_MESSAGE: &str = "The image must be less than 100KB.";
 
 /// The refusal the logo of a classic hosted UI customization earns, or `None`
 /// for a file the level may hold — including a request that carries no file at

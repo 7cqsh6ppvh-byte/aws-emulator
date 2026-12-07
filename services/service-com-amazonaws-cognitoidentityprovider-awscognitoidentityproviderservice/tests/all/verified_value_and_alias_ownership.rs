@@ -54,8 +54,10 @@ const EMULATOR_HOST: &str = "127.0.0.1:9297";
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
 /// The sentence a verification of an attribute the user holds no value for
-/// carries.
-const NOT_SET: &str = "Cannot verify an attribute that is not set";
+/// carries: AWS's fixed text around the attribute the request named.
+fn not_set(attribute: &str) -> String {
+    format!("Unable to verify attribute: {attribute} no value set to verify")
+}
 
 /// The sentence every write refused because the value already names another
 /// account of the pool carries.
@@ -279,7 +281,6 @@ struct UnsetRow {
     attribute: &'static str,
     code: &'static str,
     expected_code: &'static str,
-    expected_message: &'static str,
 }
 
 /// The rows span both attributes a verified flag belongs to — neither of which
@@ -292,21 +293,18 @@ const UNSET_ROWS: &[UnsetRow] = &[
         attribute: "phone_number",
         code: "123456",
         expected_code: "InvalidParameterException",
-        expected_message: NOT_SET,
     },
     UnsetRow {
         case: "the same phone number with another code",
         attribute: "phone_number",
         code: "000000",
         expected_code: "InvalidParameterException",
-        expected_message: NOT_SET,
     },
     UnsetRow {
         case: "an email address the user does not hold",
         attribute: "email",
         code: "123456",
         expected_code: "InvalidParameterException",
-        expected_message: NOT_SET,
     },
 ];
 
@@ -332,9 +330,10 @@ async fn verifying_an_attribute_the_user_holds_no_value_for_is_refused_for_the_a
             false,
         )
         .await;
+        let expected_message = not_set(row.attribute);
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (400, row.expected_code, row.expected_message),
+            (400, row.expected_code, expected_message.as_str()),
             "case {case:?}: expected the refusal for the unset attribute, got {status} with \
              {payload}"
         );

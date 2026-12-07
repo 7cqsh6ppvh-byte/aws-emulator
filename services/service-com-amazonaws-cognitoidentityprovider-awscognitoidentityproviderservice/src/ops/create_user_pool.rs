@@ -328,9 +328,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the pool is built — the same rule `AddCustomAttributes` applies
         // to a schema that grows after the pool exists
         // ([`crate::state::schema_declaration_refusal`]).
-        if let Some(refusal) =
-            crate::state::schema_declaration_refusal(input.schema.as_deref().unwrap_or_default())
-        {
+        if let Some(refusal) = crate::state::schema_declaration_refusal(
+            input.schema.as_deref().unwrap_or_default(),
+            crate::state::SchemaWriter::Create,
+        ) {
             return Err(invalid_parameter(refusal));
         }
         // This emulator holds its pools in memory, so the store is bounded — and
