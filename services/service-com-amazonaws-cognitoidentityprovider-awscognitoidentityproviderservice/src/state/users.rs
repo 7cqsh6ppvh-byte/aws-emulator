@@ -1282,7 +1282,9 @@ pub enum TokenRejection {
     /// An access token whose lifetime the clock is past.
     Expired,
     /// A live access token whose scopes do not authorize the user self-service
-    /// operations ([`TokenRecord::authorizes_user_self_service`]).
+    /// operations ([`TokenRecord::authorizes_user_self_service`]), which is
+    /// refused as the token not authorizing the call at all and says nothing
+    /// about the scopes it carries ([`INVALID_ACCESS_TOKEN_MESSAGE`]).
     MissingRequiredScopes,
     /// The token names a user pool this emulator no longer holds, by the id of
     /// that pool: the resource the refusal reports is the pool itself.
@@ -1313,14 +1315,25 @@ pub enum TokenRejection {
     PasswordResetRequired,
 }
 
-/// The message a self-service operation owes a value it resolves to no access
-/// token of this service at all ([`TokenRejection::NotAnAccessToken`]).
+/// The message a self-service operation owes a presented `AccessToken` that
+/// authorizes it with nothing it can state about the token: a value it resolves
+/// to no access token of this service at all
+/// ([`TokenRejection::NotAnAccessToken`]), and a live access token whose scopes
+/// do not authorize this half of the API
+/// ([`TokenRejection::MissingRequiredScopes`]).
 ///
-/// It names no value from the request, so every such refusal carries this one
-/// sentence; it is told apart from the refusal of a token whose signature this
-/// service could not verify ([`ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE`]) and
-/// from the one a token issued to a user that is no longer there gets
-/// ([`ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE`]).
+/// Amazon Cognito words a refusal of the TOKEN with this one sentence and
+/// discloses nothing further about it — in particular not which scope the token
+/// was missing, which is why a token that carries the wrong scopes is refused
+/// with the same sentence as a value that is no token of this service: a caller
+/// learns that the token does not authorize the call and no more. It names no
+/// value from the request, so every such refusal carries this sentence in full,
+/// and it is told apart from the refusals that report something the service
+/// WILL state — a signature it could not verify
+/// ([`ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE`]), a revoked token
+/// ([`ACCESS_TOKEN_REVOKED_MESSAGE`]), an expired one
+/// ([`ACCESS_TOKEN_EXPIRED_MESSAGE`]) and a token issued to a user that is no
+/// longer there ([`ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE`]).
 pub const INVALID_ACCESS_TOKEN_MESSAGE: &str = "Invalid Access Token";
 
 /// The message a self-service operation owes an access token whose lifetime the
@@ -1355,7 +1368,7 @@ impl TokenRejection {
             Self::SignatureNotVerified => ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE.to_string(),
             Self::Revoked => ACCESS_TOKEN_REVOKED_MESSAGE.to_string(),
             Self::Expired => ACCESS_TOKEN_EXPIRED_MESSAGE.to_string(),
-            Self::MissingRequiredScopes => MISSING_REQUIRED_SCOPES_MESSAGE.to_string(),
+            Self::MissingRequiredScopes => INVALID_ACCESS_TOKEN_MESSAGE.to_string(),
             Self::PoolGone(user_pool_id) => user_pool_not_found_message(user_pool_id),
             Self::ClientGone(client_id) => app_client_not_found_message(client_id),
             Self::UserGone => USER_NOT_FOUND_MESSAGE.to_string(),

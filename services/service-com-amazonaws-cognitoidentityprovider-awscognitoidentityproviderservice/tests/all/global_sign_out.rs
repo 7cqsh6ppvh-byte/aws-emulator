@@ -74,14 +74,12 @@ const ACCESS_TOKEN_REVOKED: &str = "Access Token has been revoked";
 /// The sentence a refresh with a refresh token a sign-out invalidated is refused with.
 const REFRESH_TOKEN_REVOKED: &str = "Refresh Token has been revoked";
 
-/// The sentence a value that resolves to no access token of this service is refused
-/// with.
+/// The sentence every refusal of the presented token itself is worded with: a value
+/// that resolves to no access token of this service, and a live access token whose
+/// scopes do not authorize the user self-service surface — each of those operations
+/// "must include the scope `aws.cognito.signin.user.admin`" (this service's model),
+/// and a token without it is told only that it does not authorize the call.
 const INVALID_ACCESS_TOKEN: &str = "Invalid Access Token";
-
-/// The sentence a live access token whose scopes do not authorize the user
-/// self-service surface is refused with: each of those operations "must include the
-/// scope `aws.cognito.signin.user.admin`" (this service's model).
-const MISSING_REQUIRED_SCOPES: &str = "Access Token does not have required scopes";
 
 /// The error class and sentence a live access token of a user Amazon Cognito is
 /// waiting on a new password from is refused with.
@@ -727,7 +725,7 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         case: "the machine-to-machine access token of an app client",
         presented: Presented::MachineToMachine,
         error_code: NOT_AUTHORIZED,
-        message: Refusal::Fixed(MISSING_REQUIRED_SCOPES),
+        message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
 ];
 

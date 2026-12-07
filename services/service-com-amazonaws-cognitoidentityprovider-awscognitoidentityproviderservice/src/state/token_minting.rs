@@ -32,9 +32,12 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     /// AUTHORIZES: each of these operations "must include the scope
     /// `aws.cognito.signin.user.admin`" (this service's model), so a live access
     /// token whose scopes do not carry it — the machine-to-machine token of an
-    /// app client, whose scopes authorize resource servers — is told apart from a
-    /// value that resolves to no access token at all
-    /// ([`TokenRecord::authorizes_user_self_service`]).
+    /// app client, whose scopes authorize resource servers, or a token a pre
+    /// token generation trigger suppressed the scope out of — authorizes none of
+    /// them ([`TokenRecord::authorizes_user_self_service`]). The caller is told
+    /// that the token does not authorize the call and nothing about the scopes it
+    /// carries ([`TokenRejection::MissingRequiredScopes`], which carries the
+    /// sentence every refusal of the token itself does).
     ///
     /// A PURE read: a token the clock has already expired is refused where it
     /// stands rather than swept, so asking changes nothing a later caller sees.

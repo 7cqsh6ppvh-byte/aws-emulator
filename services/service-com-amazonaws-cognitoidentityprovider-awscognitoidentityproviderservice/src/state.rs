@@ -638,13 +638,6 @@ pub const SUB_ATTRIBUTE: &str = "sub";
 /// self-service operations".
 pub const USER_ADMIN_SCOPE: &str = "aws.cognito.signin.user.admin";
 
-/// The message a self-service operation owes a live access token whose scopes do
-/// not authorize it ([`TokenRejection::MissingRequiredScopes`]). It names no
-/// value from the request, so every such refusal carries this one sentence, and
-/// every operation that checks a token's scopes reads it here so the two cannot
-/// disagree.
-pub const MISSING_REQUIRED_SCOPES_MESSAGE: &str = "Access Token does not have required scopes";
-
 /// The message a self-service operation owes an access token this emulator issued
 /// and has since REVOKED ([`TokenRejection::Revoked`]).
 ///
