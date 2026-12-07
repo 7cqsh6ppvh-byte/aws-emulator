@@ -6,10 +6,12 @@
 //! The rule under test: a parameter whose value the cache node type fixes is
 //! reported in `CacheNodeTypeSpecificParameters` — never among the plain
 //! `Parameters`, which carry one value each — with one
-//! `CacheNodeType`/`Value` pair for EVERY cache node type this service
-//! publishes, each pair computed from that node type's published capacity. The
-//! node types are the ones the published node-type catalogue names (see
-//! [`published_node_types`]). Two catalogs that name a subset of those node
+//! `CacheNodeType`/`Value` pair for every cache node type the family's own
+//! engine line can run, each pair computed from that node type's published
+//! capacity. The node types are the ones the published node-type catalogue
+//! names (see [`published_node_types`]) that the line reaches the release of,
+//! which is [`crate::node_type_availability_per_line`] and whose expectation
+//! this suite reads from there. Two catalogs that name a subset of those node
 //! types do not gate the list: the reserved-cache-node offering catalog prices
 //! some of them, and the parameter's own `AllowedValues` bounds what a customer
 //! may SET it to, so a node type whose published capacity sits above that range
@@ -34,6 +36,7 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::describe_cache_parameters::{create_group, describe_ok, numeric_terms, one, reported};
 use crate::harness::Emulator;
+use crate::node_type_availability_per_line::expected_node_types;
 
 /// The families this suite reads the catalog of: both engine catalogs (Memcached
 /// and the Redis OSS-compatible one) and the generations whose node-type-scoped
@@ -155,7 +158,12 @@ pub(crate) fn published_node_types() -> BTreeSet<String> {
 /// The node-type-scoped parameters `family` publishes, read off the persisted
 /// catalog so the rule is asserted on every one of them rather than on a list
 /// written down twice.
-fn scoped_parameters(family: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the reason [`published_node_types`] is: the suite that
+/// asserts the per-LINE coverage of that list
+/// ([`crate::node_type_availability_per_line`]) reads the same parameters, and a
+/// second copy of this reader would be a second thing to keep correct.
+pub(crate) fn scoped_parameters(family: &str) -> Vec<String> {
     state::family_default_parameters(family)
         .unwrap_or_else(|| panic!("case {family}: a published family has a catalog"))
         .values()
@@ -167,9 +175,11 @@ fn scoped_parameters(family: &str) -> Vec<String> {
 #[tokio::test]
 async fn every_published_node_type_carries_a_value_in_every_node_type_scoped_parameter() {
     let emulator = Emulator::new();
-    let published = published_node_types();
 
     for (index, family) in FAMILIES.into_iter().enumerate() {
+        // The node types the family's own line runs, which is every node type
+        // the catalogue publishes for a line that reaches each one's release.
+        let published = expected_node_types(family);
         // The three groups of one family: its default, its cluster-mode-on
         // default where it publishes one, and one created from it.
         let own = format!("node-type-rule-{index}");

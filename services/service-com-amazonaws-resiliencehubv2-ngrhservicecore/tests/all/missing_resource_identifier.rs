@@ -180,9 +180,18 @@ async fn a_refusal_names_the_minted_identifier_of_a_deleted_service() {
         let arn = create_service(&router, case, &name).await;
         let identifier = minted_identifier(&arn).to_string();
         // The minted field is the id and nothing else: the type token and the name stay out
-        // of it.
+        // of it. Asserted on the SEGMENT the ARN carries — `service/<name>:<minted id>`, so
+        // the qualifier and the name both sit BEFORE the field the refusal names — rather
+        // than by looking for the name inside the id: a minted id is six characters drawn
+        // from an alphabet of thirty-six (`state::MINTED_ID_LEN`), whose letters can spell a
+        // two-character name by chance, which is a coincidence and not the defect this rule
+        // guards against.
+        let segment = format!("service/{name}:{identifier}");
         assert!(
-            !identifier.contains('/') && !identifier.contains(&name),
+            arn.ends_with(&segment)
+                && !identifier.is_empty()
+                && !identifier.contains('/')
+                && identifier != name,
             "case {case:?}: expected the minted field of {arn:?} to be the id alone, got \
              {identifier:?}"
         );

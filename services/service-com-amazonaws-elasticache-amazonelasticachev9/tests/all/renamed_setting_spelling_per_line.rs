@@ -10,7 +10,9 @@
 //! never neither. A renamed setting whose value the cache node type fixes is
 //! reported in `CacheNodeTypeSpecificParameters` under either spelling, with the
 //! same value per node type, because the rename changed the name and not the
-//! value.
+//! value — for every node type both lines RUN, since the node types a line
+//! reports are the ones it can run
+//! ([`crate::node_type_availability_per_line`]).
 //!
 //! The second rule under test: the `MinimumEngineVersion` a family reports for a
 //! setting older than its own line is the line's floor, and a floor is a release
@@ -30,12 +32,13 @@
 //! family) and the node TYPE — so the one family a recorded call happens to name
 //! is one row of many.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::describe_cache_parameters::{create_group, describe_ok, one, reported};
 use crate::harness::Emulator;
+use crate::node_type_availability_per_line::expected_node_types;
 
 /// One renamed setting: the spelling the engine used before the rename, the
 /// spelling it uses after it, the release the setting was INTRODUCED at, the
@@ -188,10 +191,6 @@ async fn each_line_publishes_the_spelling_its_own_engine_release_uses() {
 async fn a_renamed_node_type_scoped_setting_reports_the_same_values_under_either_spelling() {
     let emulator = Emulator::new();
 
-    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
-        .iter()
-        .map(|(node_type, _, _)| *node_type)
-        .collect();
     for (before, after, introduced, renamed_at, node_type_scoped) in RENAMED {
         if !node_type_scoped {
             continue;
@@ -199,8 +198,12 @@ async fn a_renamed_node_type_scoped_setting_reports_the_same_values_under_either
         // One family on each side of the rename, read through its default
         // group: the values a node type fixes are the same in both, because the
         // rename renamed the setting rather than changing what a node type
-        // makes of it.
-        let mut seen: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        // makes of it. The node types the two lines RUN need not be the same —
+        // a node type family the service publishes from a later release onward
+        // is reported by the lines that reach it and by no line below it — so
+        // what is asserted across the rename is the value each node type both
+        // lines run fixes.
+        let mut seen: Vec<(String, BTreeMap<String, String>)> = Vec::new();
         for family in redis_families() {
             if !line_covers(family, introduced) {
                 continue;
@@ -223,22 +226,28 @@ async fn a_renamed_node_type_scoped_setting_reports_the_same_values_under_either
                 .iter()
                 .map(|(node_type, _)| node_type.as_str())
                 .collect();
+            let line_runs = expected_node_types(family);
+            let published: BTreeSet<&str> = line_runs.iter().map(String::as_str).collect();
             assert_eq!(
                 node_types, published,
-                "case {case}: expected a value for every published node type, got {values:?}"
+                "case {case}: expected a value for every node type this line runs, got {values:?}"
             );
-            seen.push((case, values));
+            seen.push((case, values.into_iter().collect()));
         }
         let (first_case, first_values) = seen
             .first()
             .cloned()
             .unwrap_or_else(|| panic!("case {before}: the published families are not empty"));
         for (case, values) in &seen {
-            assert_eq!(
-                values, &first_values,
-                "case {case}: the same setting fixes the same value per node type as in \
-                 {first_case}, got {values:?}"
-            );
+            for (node_type, value) in values {
+                if let Some(first) = first_values.get(node_type) {
+                    assert_eq!(
+                        value, first,
+                        "case {case}/{node_type}: the same setting fixes the same value per node \
+                         type as in {first_case}, got {value}"
+                    );
+                }
+            }
         }
     }
 }

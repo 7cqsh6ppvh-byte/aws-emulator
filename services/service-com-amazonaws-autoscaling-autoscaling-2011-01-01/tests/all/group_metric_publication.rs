@@ -762,16 +762,28 @@ async fn only_the_collected_subset_is_published() {
     let case = format!("{group} stopped collecting {dropped}");
     published_count(&router, group, added, &case).await;
     // And a metric enabled later lands on the SAME minute lattice as the one the group was
-    // already publishing, so a reader finds the two at one time stamp.
-    let kept_minutes = series(&router, group, kept).await;
-    let added_minutes = series(&router, group, added).await;
-    assert!(
-        added_minutes
+    // already publishing, so a reader finds the two at one time stamp. Looked for again until
+    // it holds, never once: each series opens on the whole minute its own enable fell in and
+    // catches up with the present as the clock makes its minutes due, so two enables that fell
+    // in different minutes reach a minute they share — a CONDITION nothing inside the emulator
+    // sleeps for, like every other wait in this suite.
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let kept_minutes = series(&router, group, kept).await;
+        let added_minutes = series(&router, group, added).await;
+        if added_minutes
             .keys()
-            .any(|stamp| kept_minutes.contains_key(stamp)),
-        "case {case:?}: a metric enabled later must share a minute with the metric already \
-         collected, got {added_minutes:?} against {kept_minutes:?}"
-    );
+            .any(|stamp| kept_minutes.contains_key(stamp))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: a metric enabled later must share a minute with the metric already \
+             collected, got {added_minutes:?} against {kept_minutes:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
     assert_eq!(
         enabled_metrics(&router, group).await,
         vec![kept.to_string(), added.to_string()],

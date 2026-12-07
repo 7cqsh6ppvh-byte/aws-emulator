@@ -10,7 +10,8 @@
 //! for one the line itself introduced — and reports every parameter whose value
 //! the cache node type fixes among the cache-node-type-specific parameters, as a
 //! populated member that carries the range the engine bounds that value to and
-//! one `CacheNodeType`/`Value` pair per cache node type the service publishes.
+//! one `CacheNodeType`/`Value` pair per cache node type the family's own engine
+//! line can run.
 //!
 //! Every assertion goes over the wire through the same router the production
 //! emulator mounts, reusing the harness in [`crate::harness`] and the response
@@ -32,6 +33,7 @@ use crate::describe_cache_parameters::{
     create_group, describe_ok, numeric_terms, one, reported, unpaged_names,
 };
 use crate::harness::{Emulator, Reply};
+use crate::node_type_availability_per_line::expected_node_types;
 
 /// One version row: the family, a parameter its catalog publishes, and the
 /// `MinimumEngineVersion` that family must report it under.
@@ -171,15 +173,18 @@ async fn no_family_reports_a_parameter_from_below_its_own_line_floor() {
 async fn every_family_reports_its_node_type_scoped_parameters_as_a_populated_list() {
     let emulator = Emulator::new();
 
-    // The node types a node-type-scoped parameter reports are every one this
-    // service publishes a capacity for, which is what that value IS a share of;
-    // the reserved-offering price list stocks a subset of them and does not
-    // decide which node types have parameters.
-    let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
-        .iter()
-        .map(|(node_type, _, _)| *node_type)
-        .collect();
+    // The node types a node-type-scoped parameter reports are the ones this
+    // service publishes a capacity for that the family's own engine line can
+    // RUN, which is what that value is a share of; the reserved-offering price
+    // list stocks a subset of them and does not decide which node types have
+    // parameters.
     for family in state::PARAMETER_GROUP_FAMILIES {
+        let line_runs = expected_node_types(family);
+        let published: BTreeSet<&str> = state::NODE_TYPE_CAPACITIES
+            .iter()
+            .map(|(node_type, _, _)| *node_type)
+            .filter(|node_type| line_runs.contains(*node_type))
+            .collect();
         let group = default_group(family);
         let reply = describe_whole(&emulator, &group).await;
         let scoped: Vec<_> = reported(&reply)

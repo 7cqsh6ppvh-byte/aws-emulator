@@ -457,24 +457,37 @@ pub fn validate_node_type(node_type: &str) -> Result<(), String> {
     }
 }
 
+/// The release the catalogue's gated families need of `engine`, or `None` when
+/// every version of that engine is past it.
+///
+/// THE ONE selection of that floor, so the gate a scale list answers and the
+/// gate a parameter catalog's per-node-type list is projected through
+/// ([`crate::state::node_type_on_line`]) cannot come to disagree. The engine is
+/// matched case-insensitively: ElastiCache stores the name lowercased, and a
+/// stored engine is whatever the create supplied.
+pub fn version_gated_floor(engine: &str) -> Option<&'static str> {
+    match engine.to_ascii_lowercase().as_str() {
+        "memcached" => Some(VERSION_GATED_MIN_MEMCACHED),
+        // The catalogue's note names a Redis OSS floor; Valkey forked from a
+        // later Redis OSS line, so every Valkey version is past it.
+        "valkey" => None,
+        _ => Some(VERSION_GATED_MIN_REDIS),
+    }
+}
+
 /// True when a cluster running `engine` at `engine_version` can run the node
 /// types of `family`.
 ///
 /// Versions are ordered through [`crate::state::version_sort_key`], the one
 /// version ordering this crate has, so the gate and the published engine-version
-/// catalogue cannot come to disagree about which version is newer. The engine is
-/// matched case-insensitively: ElastiCache stores the name lowercased, and a
-/// stored engine is whatever the create supplied.
+/// catalogue cannot come to disagree about which version is newer. The floor is
+/// [`version_gated_floor`]'s.
 pub fn family_runs_engine(family: &NodeTypeFamily, engine: &str, engine_version: &str) -> bool {
     if !family.version_gated {
         return true;
     }
-    let floor = match engine.to_ascii_lowercase().as_str() {
-        "memcached" => VERSION_GATED_MIN_MEMCACHED,
-        // The catalogue's note names a Redis OSS floor; Valkey forked from a
-        // later Redis OSS line, so every Valkey version is past it.
-        "valkey" => return true,
-        _ => VERSION_GATED_MIN_REDIS,
+    let Some(floor) = version_gated_floor(engine) else {
+        return true;
     };
     crate::state::version_sort_key(engine_version) >= crate::state::version_sort_key(floor)
 }

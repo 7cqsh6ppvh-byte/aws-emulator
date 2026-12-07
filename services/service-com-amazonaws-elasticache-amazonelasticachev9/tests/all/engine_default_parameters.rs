@@ -9,7 +9,8 @@
 //! source, data type, allowed values, modifiability, minimum engine version and
 //! change type; a parameter whose value depends on the cache node type is
 //! reported among the cache-node-type-specific parameters with one value per
-//! node type the service publishes; the answer is paged at the `MaxRecords`
+//! node type the family's own engine line can run; the answer is paged at the
+//! `MaxRecords`
 //! window the member documents with a resumable `Marker` — over the RECORDS of
 //! both lists, which are the family's catalog rows in its one published order
 //! split by the kind of each row, the marker naming the record a page ended at;
@@ -29,6 +30,7 @@ use std::collections::BTreeSet;
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
 use crate::harness::{params, Emulator, Reply};
+use crate::node_type_availability_per_line::expected_node_types;
 
 /// The published families of each engine catalog, in version order
 /// (`state::FAMILY_LINES`). A later family's line covers every version an
@@ -556,6 +558,16 @@ async fn a_node_type_specific_parameter_carries_one_value_per_published_node_typ
         .map(|(node_type, _, _)| *node_type)
         .collect();
     for (family, expected) in cases {
+        // The node types the family's own line runs: a node type family the
+        // service publishes from a later release onward is reported by the
+        // lines that reach it and by no line below it, so the count and the set
+        // below are the line's and not the whole capacity table's.
+        let line_runs = expected_node_types(family);
+        let published: BTreeSet<&str> = published
+            .iter()
+            .copied()
+            .filter(|node_type| line_runs.contains(*node_type))
+            .collect();
         let reply = describe_defaults(&emulator, family, &[]).await;
         assert_eq!(
             reply.status, 200,

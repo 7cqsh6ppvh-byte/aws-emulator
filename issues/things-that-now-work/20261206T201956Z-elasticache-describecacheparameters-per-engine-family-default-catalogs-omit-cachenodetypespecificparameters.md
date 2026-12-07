@@ -135,3 +135,44 @@ Model evidence (smithy_query, model_path services/service-com-amazonaws-elastica
 11. Cause 9: replay step task#18 ('8.0.0'); compare CacheNodeTypeSpecificParameters (4 entries) and Parameters[26..64]. task#19 is in the same cluster.
 12. Cause 10: replay step task#20 ('9.0.0'); compare CacheNodeTypeSpecificParameters (4 entries) and Parameters[23..65]. task#21 is in the same cluster.
 13. Every step above answers HTTP 200 in both the recording and the emulator; the divergence is entirely in the body.
+
+## Resolution
+
+The `CacheNodeTypeSpecificParameters` member itself is served, and has been since
+20261121T135312Z, so "the response carries NO CacheNodeTypeSpecificParameters list at all" no
+longer reproduces: every family reports the parameters its cache node type fixes, with the entry
+counts each cause states (2 for the Memcached catalog, 3 up to the 6.0.5 line, 4 from the 7.0.0
+line), the `AllowedValues` each cause pins (`1-100000` for the Memcached row, `0-` for the Redis
+OSS-compatible ones), the `MinimumEngineVersion` each family's line floor gives an older setting,
+and the per-node-type values the bundle quotes (6573, 158355, 13248 and 12590 mebibytes for the
+Memcached row; 689259315, 43702157312 and 685454275 bytes for the replica output-buffer row).
+
+What this change fixes, for all ten causes, is WHICH cache node types those entries carry a value
+for. The rule: **a parameter whose value the cache node type fixes reports one
+`CacheNodeType`/`Value` pair per cache node type the family's own engine LINE can run**, so a node
+type family the service publishes only from a given engine release onward is reported by the lines
+that reach that release and by no line below it — which is why a current line's coverage is wider
+than a legacy line's, as cause 7 records, rather than every family answering with one list. The
+releases are the model's own, through the one reading this crate holds of them: the node-type
+catalogue (`ops::list_allowed_node_type_modifications::NODE_TYPE_FAMILIES`) flags the families
+`CreateCacheClusterMessage$CacheNodeType` gates — M6g, R6g and T4g, "available only for Redis OSS
+engine version 5.0.6 onward and for Memcached engine version 1.5.16 onward" — and gates no other
+family, so every line reports the rest. The projection behind both reads that carry the list
+(`DescribeCacheParameters` and `DescribeEngineDefaultParameters`) now filters the published
+capacity table through that same gate, so the Memcached 1.4 line and the Redis OSS lines up to 4
+report 61 node types where the current lines report 78.
+
+Declined residual, so it is not lost, for all ten causes, on the ground the resolved
+20261203T040249Z and 20261129T101236Z record:
+
+* the per-family plain `Parameters` INVENTORY — its row set, its length and its per-row
+  `Description` text. That dataset is recorded behaviour only (nothing in the model enumerates a
+  catalog's contents), the recording is not readable from here, and `state::ParameterRow` records
+  that a row is finished by transcribing the published wording and never by composing a sentence
+  about the parameter — so closing the gap by authoring prose would add more emulator-authored
+  text, which is the defect itself. The trace sweep re-files this residue under its own replay key
+  (`$...Parameters.Parameter[*]`) for as long as it stands.
+* the `cache.c7gn.*`, `cache.c8gn.*` and `cache.caspianr1g.*` generations the recorded value lists
+  additionally carry: the model's own node-type vocabulary
+  (`CreateCacheClusterMessage$CacheNodeType`) does not name them, and this crate publishes no
+  capacity for them.

@@ -1611,8 +1611,9 @@ pub(super) const MEMCACHED_PARAMETERS: &[ParameterRow] = &[
 /// reports the same ones.
 ///
 /// This table is the list of cache node types a NODE-TYPE-SPECIFIC parameter
-/// reports a value for: a parameter whose value the node type fixes publishes
-/// one value per node type the service publishes a capacity for (see
+/// can report a value for: a parameter whose value the node type fixes
+/// publishes one value per node type the service publishes a capacity for AND
+/// the family's own engine line can run ([`node_type_on_line`], see
 /// [`family_default_parameters`]). The reserved-cache-node offering catalog
 /// prices a SUBSET of these names ([`OFFERING_NODE_TYPES`]) and does not gate
 /// them: what a node type costs to reserve and what its parameters are are two
@@ -1735,6 +1736,51 @@ pub(super) fn node_type_capacity(cache_node_type: &str) -> Option<(i64, i64)> {
         .map(|(_, memory_bytes, vcpus)| (*memory_bytes, *vcpus))
 }
 
+/// Whether a parameter group family of `engine` on `line` publishes a value for
+/// `cache_node_type`: it does unless that node type's family is one the
+/// node-type catalogue gates on an engine version and the line does not reach
+/// the release that gate names.
+///
+/// The gate is the catalogue's, not a second reading of it: whether a node type
+/// family has a floor at all is
+/// [`crate::ops::list_allowed_node_type_modifications::NodeTypeFamily::version_gated`]
+/// and the release is
+/// [`crate::ops::list_allowed_node_type_modifications::version_gated_floor`]'s,
+/// the same selection the gate on what a CLUSTER of an engine version may run
+/// answers from (`family_runs_engine`) — so what a cluster may run and what a
+/// line's catalog reports a value for cannot come to disagree. A family the
+/// catalogue gives no floor runs on every line this service publishes.
+///
+/// A family's catalog has no version finer than its LINE, so the comparison is
+/// the line's own ([`version_rank`]): a line that CONTAINS the gated release
+/// reaches it — the Memcached 1.5 line carries 1.5.16 and the Redis OSS 5 line
+/// carries 5.0.6 — and a line below it does not.
+///
+/// The size is not part of the question — a floor belongs to the whole node type
+/// family — so the comparison is on the family prefix the name starts with, up
+/// to the separator before the size, which is what keeps a family whose prefix
+/// EXTENDS another's (the data tiering `cache.r6gd` beside `cache.r6g`) from
+/// borrowing that one's floor.
+pub(super) fn node_type_on_line(cache_node_type: &str, engine: &str, line: (i32, i32)) -> bool {
+    use crate::ops::list_allowed_node_type_modifications::{
+        version_gated_floor, NODE_TYPE_FAMILIES,
+    };
+
+    NODE_TYPE_FAMILIES
+        .iter()
+        .find(|family| {
+            cache_node_type
+                .strip_prefix(family.prefix)
+                .is_some_and(|size| size.starts_with('.'))
+        })
+        .is_none_or(|family| {
+            if !family.version_gated {
+                return true;
+            }
+            version_gated_floor(engine).is_none_or(|floor| version_rank(floor) <= line)
+        })
+}
+
 /// The value the parameter `name` takes on a node type of this capacity, or
 /// `None` when that parameter's value does not depend on the node type.
 ///
@@ -1813,8 +1859,9 @@ pub struct ParameterRecord {
     /// `Parameter$ChangeType`: [`CHANGE_TYPE_IMMEDIATE`] or
     /// [`CHANGE_TYPE_REQUIRES_REBOOT`].
     pub change_type: String,
-    /// `(CacheNodeType, Value)` for every node type this service publishes —
-    /// non-empty exactly for a parameter whose value is per cache node type.
+    /// `(CacheNodeType, Value)` for every node type the family this record
+    /// belongs to can run ([`node_type_on_line`]) — non-empty exactly for a
+    /// parameter whose value is per cache node type.
     pub node_type_values: Vec<(String, String)>,
 }
 
@@ -2251,7 +2298,9 @@ pub(super) fn published_on_line(name: &str, line: (i32, i32)) -> bool {
 /// parameters the later versions introduced. Each row is reported with the
 /// minimum engine version it has INSIDE this family, which is the family's line
 /// floor for a parameter older than the line — see
-/// [`family_minimum_engine_version`].
+/// [`family_minimum_engine_version`] — and a row whose value the cache node
+/// type fixes carries one value per node type that line can RUN, so two
+/// families of one engine differ there too ([`node_type_on_line`]).
 pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, ParameterRecord>> {
     let (engine, line, floor) = family_line(family)?;
     let rows = if engine == PARAMETER_ENGINE_MEMCACHED {
@@ -2260,6 +2309,23 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
         REDIS_PARAMETERS
     };
     let mut parameters = BTreeMap::new();
+    // The node types a node-type-specific parameter carries a value for are the
+    // node types this service publishes a capacity for ([`NODE_TYPE_CAPACITIES`])
+    // that this family's engine LINE can run ([`node_type_on_line`]), because
+    // the value IS that capacity or a published share of it: a node type family
+    // the service publishes only from a later release onwards has no value on a
+    // line below it, which is why an older line's list is narrower than a newer
+    // one's. It depends on the family alone, so it is taken once here. The
+    // parameter's own `AllowedValues` bounds what a customer may SET, not what a
+    // node type fixes, so a node type whose capacity sits above that range still
+    // reports it; and the reserved-cache-node offering catalog, which prices a
+    // subset of these node types, does not decide which of them have parameters
+    // either.
+    let published: Vec<(&'static str, i64, i64)> = NODE_TYPE_CAPACITIES
+        .iter()
+        .filter(|(cache_node_type, _, _)| node_type_on_line(cache_node_type, engine, line))
+        .copied()
+        .collect();
     for row in rows {
         let ParameterRow(
             name,
@@ -2281,15 +2347,9 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             continue;
         }
         // The node types a node-type-specific parameter carries a value for are
-        // every node type this service publishes a capacity for
-        // ([`NODE_TYPE_CAPACITIES`]), because the value IS that capacity or a
-        // published share of it. The parameter's own `AllowedValues` bounds what
-        // a customer may SET, not what a node type fixes, so a node type whose
-        // capacity sits above that range still reports it; and the
-        // reserved-cache-node offering catalog, which prices a subset of these
-        // node types, does not decide which of them have parameters either.
+        // `published` above, taken once for the family.
         let node_type_values: Vec<(String, String)> = if node_type_specific {
-            let values: Vec<(String, String)> = NODE_TYPE_CAPACITIES
+            let values: Vec<(String, String)> = published
                 .iter()
                 .filter_map(|(cache_node_type, memory_bytes, vcpus)| {
                     let value = node_type_specific_value(name, *memory_bytes, *vcpus)?;
@@ -2304,10 +2364,11 @@ pub fn family_default_parameters(family: &str) -> Option<BTreeMap<String, Parame
             // anything a request can ask for — the same reading as
             // [`offering_rate_share`]'s `expect`s.
             assert!(
-                values.len() == NODE_TYPE_CAPACITIES.len(),
+                values.len() == published.len(),
                 "the node-type-specific parameter {name} must carry a value for every node \
-                 type of NODE_TYPE_CAPACITIES, got {}",
-                values.len()
+                 type the line of {family} runs, got {} of {}",
+                values.len(),
+                published.len()
             );
             values
         } else {
