@@ -28,8 +28,8 @@
 //!   [`role_arn_authorization`]), and so is a call that references a resource this endpoint
 //!   resolves to nothing (see [`resource_authorization`]).
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. THIS SERVICE takes it: a member ABSENT from the request is
-//!   stated with no value token at all; see [`validation`].
+//!   before any handler ran. THIS SERVICE takes it: every clause of its validation report
+//!   states the member path and the requirement and no value at all; see [`validation`].
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -167,12 +167,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // This service states a member ABSENT from the request with no value token at all —
-        // there was no value to state — and every other clause with the value the request
-        // carried. The rendering, and the envelope around it, are the shared ones in
-        // `service_common::validation_message` — see [`validation`]. Code and message are
-        // replaced together, and the code stays the modelled `ValidationException` (HTTP 400)
-        // a client branches on.
+        // This service states every clause of that report with no value token at all — the
+        // member path it broke a constraint at and the requirement that position has to
+        // satisfy, and neither the value a present member submitted nor the `null` the
+        // framework writes for an absent one. The rendering, and the envelope around it, are
+        // the shared ones in `service_common::validation_message` — see [`validation`]. Code
+        // and message are replaced together, and the code stays the modelled
+        // `ValidationException` (HTTP 400) a client branches on.
         validation::refused(refusal)
     }
 

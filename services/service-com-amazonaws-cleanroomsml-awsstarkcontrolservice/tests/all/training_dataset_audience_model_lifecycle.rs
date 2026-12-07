@@ -1454,3 +1454,100 @@ async fn the_audience_model_store_is_bounded() {
         full_again.status, full_again.body
     );
 }
+
+/// A member outside its modelled constraints is refused with the position in the request
+/// and the requirement that position has to satisfy, and with NO value: the clause names
+/// the member path and the requirement and nothing else, whichever member broke a
+/// constraint and whichever class it broke — including a member that was not sent at all,
+/// whose absence is not stated as the `null` the framework writes for it either.
+///
+/// The rows differ along what the rule generalises over: which member broke a constraint
+/// (a top-level one, a list, and one nested inside a list element), and which class it
+/// broke (both `@length` bounds, a `@pattern`, a collection's `@length` floor and
+/// `@required`).
+#[tokio::test]
+async fn a_refused_member_is_reported_without_the_value_that_broke_its_constraint() {
+    let router = emulator();
+    // `NameString`'s `@length(min: 1, max: 63)` and `IamRoleArn`'s own pattern, from
+    // `smithy_query(query="operation", operation="CreateTrainingDataset")`.
+    let over_long_name = "n".repeat(64);
+    let rows: Vec<(&str, Value, &str, String)> = vec![
+        (
+            "a name over NameString's ceiling",
+            json!({
+                "name": over_long_name,
+                "roleArn": ROLE_ARN,
+                "trainingData": [training_data("interactions", "demo_db", None, 1)],
+            }),
+            "name",
+            "Member must have length less than or equal to 63".to_string(),
+        ),
+        (
+            "an empty name",
+            minimal_dataset(""),
+            "name",
+            "Member must have length greater than or equal to 1".to_string(),
+        ),
+        (
+            "a role ARN naming something other than a role",
+            json!({
+                "name": "ds-refusal-role",
+                "roleArn": format!("arn:aws:iam::{ACCOUNT}:user/not-a-role"),
+                "trainingData": [training_data("interactions", "demo_db", None, 1)],
+            }),
+            "roleArn",
+            "Member must satisfy regular expression pattern: \
+             arn:aws[-a-z]*:iam::[0-9]{12}:role/.+"
+                .to_string(),
+        ),
+        (
+            "no training data at all in the list",
+            json!({
+                "name": "ds-refusal-empty-list",
+                "roleArn": ROLE_ARN,
+                "trainingData": [],
+            }),
+            "trainingData",
+            "Member must have length greater than or equal to 1".to_string(),
+        ),
+        (
+            "a required member the request does not carry",
+            json!({
+                "roleArn": ROLE_ARN,
+                "trainingData": [training_data("interactions", "demo_db", None, 1)],
+            }),
+            "name",
+            "Member must not be null".to_string(),
+        ),
+    ];
+
+    for (case, request, member, requirement) in rows {
+        let refused = create_dataset(&router, request).await;
+
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            refused.body
+        );
+        let expected = format!(
+            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+             {requirement}"
+        );
+        let actual = refused.text("message");
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains("Value '") && !actual.contains("Value null"),
+            "case {case:?}: no clause states a value, got {actual:?}"
+        );
+    }
+}
+

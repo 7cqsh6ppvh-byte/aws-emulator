@@ -356,9 +356,11 @@ async fn a_call_that_names_no_role_is_refused_as_an_authorization_failure() {
     );
 }
 
-/// A required member the request OMITS is stated with no value token at all, and a member the
-/// request carried is still stated with its value. The rows span the required members of both
-/// creates, a member nested inside a list element, and a value-carrying refusal as the control.
+/// A required member the request OMITS is stated with no value token at all, and so is a
+/// member the request DID carry outside its bounds: a clause of this service's validation
+/// report names the member path and the requirement and nothing else. The rows span the
+/// required members of both creates, a member nested inside a list element, and a member that
+/// was present but over its `@length` ceiling.
 #[tokio::test]
 async fn an_absent_required_member_is_stated_with_no_value() {
     let router = emulator();
@@ -441,8 +443,8 @@ async fn an_absent_required_member_is_stated_with_no_value() {
          inputConfig, got {message:?}"
     );
 
-    // The control: a member the request DID carry keeps its value in the clause, so the token
-    // that is dropped belongs to the absence and to nothing else.
+    // A member the request DID carry is stated the same way: the value it submitted is not in
+    // the clause either, so what the report tells a caller is the position and the requirement.
     let too_long = "n".repeat(64);
     let (status, payload) = create_dataset(
         &router,
@@ -450,15 +452,20 @@ async fn an_absent_required_member_is_stated_with_no_value() {
     )
     .await;
     let message = error_message(&payload);
+    let case = "a name one character past NameString's maximum";
     assert_eq!(
         status, 400,
-        "case \"a name one character past NameString's maximum\": expected HTTP 400, got \
-         {status} {payload}"
+        "case {case:?}: expected HTTP 400, got {status} {payload}"
+    );
+    let expected = "1 validation error detected: Value at 'name' failed to satisfy constraint: \
+                    Member must have length less than or equal to 63";
+    assert_eq!(
+        message, expected,
+        "case {case:?}: expected {expected:?}, got {message:?}"
     );
     assert!(
-        message.contains(&format!("Value '{too_long}' at 'name'")),
-        "case \"a name one character past NameString's maximum\": expected the submitted \
-         value in the clause, got {message:?}"
+        !message.contains(&too_long),
+        "case {case:?}: the submitted name is not stated back, got {message:?}"
     );
 }
 
