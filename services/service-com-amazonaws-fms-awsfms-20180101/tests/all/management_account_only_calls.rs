@@ -62,6 +62,12 @@
 //! Organizations does not record it as belonging to that organization, and
 //! nothing is written for it.
 //!
+//! The account `PutAdminAccount`'s own `AdminAccount` names is admitted by the
+//! same state and documented by the same kind of sentence ("The account must be
+//! a member of the organization that was onboarded to Firewall Manager by
+//! AssociateAdminAccount"), and that half is the child suite
+//! [`put_admin_account_organization_membership`], declared below.
+//!
 //! Those tests range over: WHICH organization the caller belongs to (one it
 //! manages, whose whole roster Organizations holds; one another account manages,
 //! of which Organizations records the caller and that organization's management
@@ -86,9 +92,23 @@ use crate::administrator_gate_clock_reading::association;
 use crate::administrator_gated_operations::{associate_admin, error_message, with_store};
 use crate::policy_lifecycle::{call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 
+// The same per-account membership state decides the admission of the account
+// `PutAdminAccount`'s own `AdminAccount` names, which this suite declares as a
+// child of its own: a suite file directly under `tests/all/` has to be declared
+// in `tests/all.rs`, and that is the one file of this crate a fix may not touch,
+// while a directory under `tests/all/` with no `mod.rs` is declared by its
+// parent module instead. The `#[path]` is what points the declaration into this
+// suite's own directory: a module this test target reaches through a `#[path]`
+// of its own resolves its children beside itself, not under its name.
+#[path = "management_account_only_calls/put_admin_account_organization_membership.rs"]
+mod put_admin_account_organization_membership;
+
 /// A second Region, to assert the refusal does not depend on which Region the
 /// request is signed for.
-const OTHER_REGION: &str = "eu-central-1";
+///
+/// `pub(crate)` so the child suite below asserts the same independence through
+/// this one constant rather than a second copy of it.
+pub(crate) const OTHER_REGION: &str = "eu-central-1";
 
 /// A 12-digit account id other than the caller's, well formed under the model's
 /// `AWSAccountId` (`^[0-9]+$`, length 1..1024).
@@ -419,7 +439,7 @@ async fn a_refused_management_account_only_call_writes_nothing() {
 /// organization the calling account belongs to, and which account manages it, is
 /// that service's own per-account state, and this service's handlers read it
 /// there — so a test puts the caller in an organization the same way.
-fn with_organization<R>(
+pub(crate) fn with_organization<R>(
     engine: &Arc<engine::InMemoryEngine>,
     body: impl FnOnce(
         &mut organizations::ComAmazonawsOrganizationsAwsorganizationsv20161128State,
@@ -635,6 +655,12 @@ async fn the_organizations_management_account_is_served_the_same_calls() {
 
     let mut expected = vec![ACCOUNT.to_string()];
     for account in [OTHER_ACCOUNT, SHORTEST_ACCOUNT] {
+        // An account `PutAdminAccount` onboards "must be a member of the
+        // organization that was onboarded to Firewall Manager by
+        // AssociateAdminAccount" (`PutAdminAccountRequest$AdminAccount`), and
+        // membership is Organizations' own state, so the organization is told
+        // about the account there before the write names it.
+        record_member_account(&engine, account);
         onboard_delegated_administrator(&router, account).await;
         expected.push(account.to_string());
 
@@ -708,14 +734,19 @@ fn non_member_accounts() -> Vec<String> {
 /// account of the caller's organization that names an account the organization
 /// does not hold. The fixed text is the requirement; the member the account was
 /// sent in and the account id itself come from the request.
-fn non_member_account_refusal(member: &str, account: &str) -> String {
+///
+/// `pub(crate)` here, and on the two organization helpers below, so the child
+/// suite that pins the same rule for `PutAdminAccount`'s own `AdminAccount`
+/// words the refusal and seeds membership through these rather than keeping a
+/// second copy of them.
+pub(crate) fn non_member_account_refusal(member: &str, account: &str) -> String {
     format!("{member} names account {account}, which is not a member of your organization")
 }
 
 /// Record `account` as a member account of the organization the caller manages,
 /// the way AWS Organizations holds its roster: who belongs to the organization
 /// is that service's state, so a test puts an account in the organization there.
-fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account: &str) {
+pub(crate) fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account: &str) {
     with_organization(engine, |store| {
         let organization = store
             .organization

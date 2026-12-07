@@ -43,7 +43,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::fms_admin_scope_is_the_management_accounts_read::{
     build_member_router, build_router_with_engine, caller, error_code, error_message, fms,
     join_an_organization_managed_by_another_account, leave_every_organization,
-    management_account_refusal, organizations, reported_management_account, REGIONS,
+    management_account_refusal, organizations, record_member_account,
+    reported_management_account, REGIONS,
 };
 
 /// Delegated administrator accounts, spanning the forms the model's `AWSAccountId` admits
@@ -214,7 +215,7 @@ async fn a_member_account_is_refused_every_management_account_only_call() {
 /// administrator and the enumeration reports every administrator the organization holds.
 #[tokio::test]
 async fn the_management_account_is_served_the_organizations_administrators() {
-    let (router, _engine) = build_router_with_engine();
+    let (router, engine) = build_router_with_engine();
     become_the_management_account(&router).await;
     associate_default_administrator(&router, "an organization of the caller's own").await;
 
@@ -227,6 +228,12 @@ async fn the_management_account_is_served_the_organizations_administrators() {
     );
 
     for account in DELEGATED_ACCOUNTS {
+        // An account `PutAdminAccount` onboards "must be a member of the
+        // organization that was onboarded to Firewall Manager by
+        // AssociateAdminAccount" (`PutAdminAccountRequest$AdminAccount`), and
+        // which accounts the organization holds is Organizations' own state, so
+        // the organization is told about the account there first.
+        record_member_account(&engine, account);
         let (status, body) = fms(
             &router,
             "PutAdminAccount",
@@ -268,6 +275,8 @@ async fn an_administered_organization_is_not_enumerated_by_a_member_account() {
 
     let mut expected = vec![caller().to_string()];
     for account in DELEGATED_ACCOUNTS {
+        // As above: the organization holds the account before the write names it.
+        record_member_account(&engine, account);
         let (status, body) = fms(
             &router,
             "PutAdminAccount",

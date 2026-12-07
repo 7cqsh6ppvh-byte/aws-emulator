@@ -1942,6 +1942,13 @@ impl ComAmazonawsFmsAwsfms20180101State {
     ///   operation resolves against Organizations before it writes the
     ///   association, so this account is one the organization holds whenever
     ///   Organizations records an organization for the caller;
+    /// * every account `PutAdminAccount` onboarded as a delegated administrator
+    ///   — documented the same way ("The account must be a member of the
+    ///   organization that was onboarded to Firewall Manager by
+    ///   `AssociateAdminAccount`") and resolved against Organizations by that
+    ///   operation before it writes the administrator, so these accounts too are
+    ///   ones the organization holds whenever Organizations records an
+    ///   organization for the caller;
     /// * every account id a stored policy names under the
     ///   [`SCOPE_ID_TYPE_ACCOUNT`] key of its `IncludeMap` or `ExcludeMap` —
     ///   `CustomerPolicyScopeMap`'s accounts are the organization's accounts the
@@ -1971,8 +1978,11 @@ impl ComAmazonawsFmsAwsfms20180101State {
         // Every account `PutAdminAccount` onboarded as an administrator: that
         // operation documents that the account "must be a member of the
         // organization that was onboarded to Firewall Manager by
-        // AssociateAdminAccount", so the store was told about it as a member of
-        // the organization.
+        // AssociateAdminAccount", and it resolves the account against
+        // Organizations' own roster ([`caller_organization_accounts`], refused
+        // with [`not_an_organization_member`]) before it writes the
+        // administrator, so an account recorded here is one the organization
+        // holds.
         accounts.extend(self.organization_admins.keys().cloned());
         for record in self.policies.values() {
             for scope_map in [&record.policy.include_map, &record.policy.exclude_map]

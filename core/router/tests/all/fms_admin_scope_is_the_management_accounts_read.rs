@@ -126,6 +126,50 @@ pub(crate) fn leave_every_organization(engine: &Arc<engine::InMemoryEngine>) {
     handle.lock().clear_membership();
 }
 
+/// Record `account` as a member account of the organization the caller manages, through the
+/// store of the service that OWNS that fact — the roster Firewall Manager resolves an
+/// account against when a request member is documented to name one of the organization's
+/// accounts (`PutAdminAccountRequest$AdminAccount`: "The account must be a member of the
+/// organization that was onboarded to Firewall Manager by AssociateAdminAccount").
+///
+/// Written into that store rather than sent as a request for the same reason
+/// [`join_an_organization_managed_by_another_account`] is: an account joins an organization
+/// by being created in it or by accepting an invitation, and neither `CreateAccount` nor
+/// `InviteAccountToOrganization` is implemented yet (each is tracked by its own stub issue),
+/// while the emulator presents a single account.
+///
+/// `pub(crate)` so the sibling suites of this test target put an account in the
+/// organization through this one helper rather than keeping a second copy of it.
+pub(crate) fn record_member_account(engine: &Arc<engine::InMemoryEngine>, account: &str) {
+    use service_com_amazonaws_organizations_awsorganizationsv20161128::state;
+    let handle = state::service_state(&**engine).expect("the AWS Organizations store");
+    let mut store = handle.lock();
+    let organization = store
+        .organization
+        .as_ref()
+        .expect("the caller manages an organization")
+        .id
+        .clone();
+    store.accounts.insert(
+        account.to_string(),
+        state::AccountRecord {
+            id: account.to_string(),
+            // The ARN form Organizations itself records, built from that crate's own
+            // constants rather than spelled out a second time here.
+            arn: engine::emulator_arn(
+                state::ARN_SERVICE,
+                state::ARN_REGION,
+                &format!("account/{organization}/{account}"),
+            ),
+            email: format!("{account}@example.com"),
+            name: format!("Member {account}"),
+            status: state::ACCOUNT_STATUS_ACTIVE.to_string(),
+            joined_method: state::ACCOUNT_JOINED_METHOD_CREATED.to_string(),
+            joined_timestamp: ::aws_smithy_types::DateTime::from(std::time::SystemTime::now()),
+        },
+    );
+}
+
 /// One awsJson1_1 call, returning `(http status, parsed body)`.
 async fn call(
     router: &MultiServiceRouter,

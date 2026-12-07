@@ -57,7 +57,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::fms_admin_scope_is_the_management_accounts_read::{
     build_router_with_engine, caller, error_code, error_message, fms,
     join_an_organization_managed_by_another_account, leave_every_organization,
-    management_account_refusal, reported_management_account, REGIONS,
+    management_account_refusal, record_member_account, reported_management_account, REGIONS,
 };
 use crate::fms_organization_administration_enumeration::{
     associate_default_administrator, become_the_management_account, enumerated_administrators,
@@ -184,6 +184,12 @@ async fn seed_administration(
     become_the_management_account(router).await;
     associate_default_administrator(router, administration).await;
     for account in SETUP_DELEGATED_ACCOUNTS {
+        // An account `PutAdminAccount` onboards "must be a member of the
+        // organization that was onboarded to Firewall Manager by
+        // AssociateAdminAccount" (`PutAdminAccountRequest$AdminAccount`), and
+        // which accounts the organization holds is Organizations' own state, so
+        // the organization is told about the account there first.
+        record_member_account(engine, account);
         let (status, body) = fms(
             router,
             "PutAdminAccount",
@@ -343,6 +349,9 @@ async fn the_management_account_writes_the_administration_and_reads_it_back() {
 
     let mut expected = vec![caller().to_string()];
     for account in SUBJECT_ACCOUNTS {
+        // As in the setup above: the organization holds the account before the
+        // write names it as its administrator.
+        record_member_account(&engine, account);
         let (status, body) = fms(
             &router,
             "PutAdminAccount",

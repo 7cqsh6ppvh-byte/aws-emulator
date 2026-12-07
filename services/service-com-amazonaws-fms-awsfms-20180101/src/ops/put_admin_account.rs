@@ -45,14 +45,17 @@
 //!
 //! The account this operation onboards is documented as "a member of the
 //! organization that was onboarded to Firewall Manager by
-//! `AssociateAdminAccount`" — which is a fact about THAT organization, and this
-//! service records no identity for it, so this call does not resolve the account
-//! against an organization roster; what it does enforce is that the
-//! organization IS onboarded (below), and the account the onboarding itself
-//! named is resolved where it is written
-//! ([`crate::state::non_member_account_refusal`], taken by
-//! `AssociateAdminAccount`). The onboarded account IS recorded as one of the
-//! organization's member accounts from then on
+//! `AssociateAdminAccount`", and both halves of that sentence are enforced
+//! before anything is written: the organization IS onboarded (below), and the
+//! account the payload names is one AWS Organizations records as belonging to
+//! the organization the caller belongs to
+//! ([`crate::state::caller_organization_accounts`], refused with
+//! [`crate::state::not_an_organization_member`] — the one wording this service
+//! gives the class, which `AssociateAdminAccount` takes for its own
+//! `AdminAccount` through [`crate::state::non_member_account_refusal`]). An
+//! account that organization does not hold is refused as a bad parameter rather
+//! than recorded, which is what lets the store report the administrators it
+//! holds as member accounts of the organization
 //! ([`crate::state::ComAmazonawsFmsAwsfms20180101State::member_accounts`]).
 //!
 //! "Only the organization's management account can create an Firewall Manager
@@ -275,6 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(PutAdminAccountErrorModeled::InvalidOperationException(refusal).into());
         }
 
+        // The accounts AWS Organizations records as belonging to the caller's
+        // organization, read HERE for the same lock-order reason: the read takes
+        // that service's store lock, so it is made before this store's guard is
+        // taken. `None` is "unknown", not "empty" — Organizations records no
+        // organization for this caller, so there is no roster for the payload's
+        // account to be resolved against. The decision it feeds is taken below,
+        // once the organization is known to be onboarded.
+        let organization_accounts = crate::state::caller_organization_accounts(&*self.engine);
+
         let mut store = state.lock();
         // The second half of the same refusal: the organization must have been
         // onboarded to Firewall Manager by `AssociateAdminAccount` for there to
@@ -290,6 +302,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let default_admin = default_admin.account_id;
+
+        // "The account must be a member of the organization that was onboarded
+        // to Firewall Manager by AssociateAdminAccount"
+        // (`PutAdminAccountRequest$AdminAccount`). Who belongs to that
+        // organization is Organizations' own state, so the payload's account is
+        // resolved against the roster read above, and one the organization does
+        // not hold is refused as a bad parameter instead of becoming this
+        // service's administrator — the same resolution `AssociateAdminAccount`
+        // makes for the account IT writes, worded in the one place this service
+        // words the class ([`crate::state::not_an_organization_member`]).
+        //
+        // Taken after the organization is known to be onboarded, because the
+        // documented precondition is membership of the organization that
+        // onboarding established: while there is none, this call is the refusal
+        // above whatever account the payload names.
+        if organization_accounts
+            .as_ref()
+            .is_some_and(|accounts| !accounts.contains(&input.admin_account))
+        {
+            return Err(PutAdminAccountErrorModeled::InvalidInputException(
+                crate::state::not_an_organization_member("AdminAccount", &input.admin_account),
+            )
+            .into());
+        }
 
         // The default administrator's scope is the whole organization, and this
         // operation is the only way a scope is configured — so there is nothing
