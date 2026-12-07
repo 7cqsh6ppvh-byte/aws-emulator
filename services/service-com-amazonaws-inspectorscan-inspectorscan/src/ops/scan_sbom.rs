@@ -379,24 +379,6 @@ const CWE_EMBEDDED_MALICIOUS_CODE: u32 = 506;
 /// is the condition that failed, one clause per [`SbomDefect`].
 const SBOM_VALIDATION_PREFIX: &str = "Input SBOM failed validation: ";
 
-/// The classification a refusal of a document nothing can be read out of
-/// carries, from the model's own `ValidationExceptionReason` enum
-/// (`super::types::VALIDATION_EXCEPTION_REASON_VALUES`).
-const REASON_CANNOT_PARSE: &str = "CANNOT_PARSE";
-
-/// The classification a refusal of a document STATING a BOM format or revision
-/// this operation does not scan carries, from the same enum.
-const REASON_UNSUPPORTED_SBOM_TYPE: &str = "UNSUPPORTED_SBOM_TYPE";
-
-/// The classification a refusal of one member's value carries, from the same
-/// enum: the member is named in the shape's own `fields` list beside the
-/// sentence.
-const REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
-
-/// The CycloneDX member the component ceiling bounds, and so the member a
-/// refusal for exceeding it names.
-const COMPONENTS_MEMBER: &str = "components";
-
 /// The request's own member naming the format a report is asked in.
 const OUTPUT_FORMAT_MEMBER: &str = "outputFormat";
 
@@ -428,8 +410,7 @@ enum SbomDefect<'m> {
 
 impl SbomDefect<'_> {
     /// The condition that failed: the clause [`SBOM_VALIDATION_PREFIX`] is
-    /// followed by in the refusal `message`, and the clause the member the
-    /// defect was found at is listed with ([`refused`]).
+    /// followed by in the refusal `message`.
     fn condition(self) -> String {
         match self {
             Self::CannotParse => "Invalid json".to_string(),
@@ -446,82 +427,30 @@ impl SbomDefect<'_> {
     fn message(self) -> String {
         format!("{SBOM_VALIDATION_PREFIX}{}", self.condition())
     }
-
-    /// How the refusal CLASSIFIES this class of defect: the
-    /// `ValidationExceptionReason` value a client branches on, which is the
-    /// same distinction the variants draw — a document nothing reads as a BOM
-    /// at all, a document stating a BOM type no scan reads, and a member whose
-    /// value failed the specification's own rule for it.
-    fn reason(self) -> &'static str {
-        match self {
-            Self::CannotParse => REASON_CANNOT_PARSE,
-            Self::UnsupportedFormat(_) => REASON_UNSUPPORTED_SBOM_TYPE,
-            Self::InvalidValue(_) | Self::TooManyComponents(_) => REASON_FIELD_VALIDATION_FAILED,
-        }
-    }
-
-    /// The members that failed, as the refusal lists them: the one member the
-    /// defect was found at, named as CycloneDX spells it, with the clause
-    /// stating what failed there — or nothing at all for a document no member
-    /// could be located in, where the defect is the document itself.
-    fn failed_fields(self) -> Option<Vec<ValidationExceptionField>> {
-        let member = match self {
-            Self::CannotParse => return None,
-            Self::UnsupportedFormat(member) | Self::InvalidValue(member) => member,
-            // The ceiling is a bound on the `components` member, so that is
-            // the member a document carrying more entries than it may hold
-            // failed at.
-            Self::TooManyComponents(_) => COMPONENTS_MEMBER,
-        };
-        Some(vec![failed_field(member, self.condition())])
-    }
 }
 
 /// Refuse the submitted SBOM with `ValidationException` (HTTP 400), the status
-/// and error code the model gives that failure, classified and located from the
-/// class of defect alone.
+/// and error code the model gives that failure, stating the class of defect
+/// alone.
 fn invalid(defect: SbomDefect<'_>) -> ScanSbomError {
-    refused(defect.reason(), defect.message(), defect.failed_fields())
-}
-
-/// One entry of the modeled `fields` list: the member whose value failed, named
-/// as the specification spells it, and the clause stating what failed at it.
-fn failed_field(member: &str, message: String) -> ValidationExceptionField {
-    ValidationExceptionField {
-        name: member.to_string(),
-        message,
-    }
+    refused(defect.message())
 }
 
 /// Refuse the request with this service's OWN modeled `ValidationException`
 /// (HTTP 400, error code `ValidationException`).
 ///
-/// The shape declares `message` and `reason` required and `fields` optional
-/// (`smithy_query(query="shape", shape="ValidationException")`), so a refusal
-/// carries all three: the sentence the caller fixes the request from, the
-/// classification it branches on, and — where the defect is located at a named
-/// member — the member it was found at. Rendering the refusal through the
-/// framework's own message-only channel instead would answer a shape missing a
-/// member the model guarantees a client.
-fn refused(
-    reason: &str,
-    message: impl Into<String>,
-    fields: Option<Vec<ValidationExceptionField>>,
-) -> ScanSbomError {
+/// The refusal carries `message` and NOTHING else: this operation answers a
+/// refused request through the service's message-only error channel, so the
+/// sentence the caller fixes the request from is the whole body. The classifying
+/// and member-locating members the shape also declares are left unserialized
+/// ([`ValidationException`]) rather than filled with a classification the
+/// response does not carry — a client branching on their presence must take the
+/// same branch here as it does against the service.
+fn refused(message: impl Into<String>) -> ScanSbomError {
     ScanSbomErrorModeled::ValidationException(ValidationException {
         message: message.into(),
-        reason: reason.to_string(),
-        fields,
     })
     .into()
-}
-
-/// Refuse the request for ONE member whose value failed validation: the
-/// `FIELD_VALIDATION_FAILED` classification, with that member named in the
-/// shape's own field list beside the sentence stating what failed at it.
-fn field_validation_failed(member: &str, condition: String) -> ScanSbomError {
-    let field = failed_field(member, condition.clone());
-    refused(REASON_FIELD_VALIDATION_FAILED, condition, Some(vec![field]))
 }
 
 /// The operation's own modeled HTTP path (`POST /scan/sbom`,
@@ -2537,7 +2466,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "{OUTPUT_FORMAT_MEMBER} must be one of {}, got \"{requested}\"",
                     super::types::OUTPUT_FORMAT_VALUES.join(", ")
                 );
-                field_validation_failed(OUTPUT_FORMAT_MEMBER, condition)
+                refused(condition)
             })?,
         };
 

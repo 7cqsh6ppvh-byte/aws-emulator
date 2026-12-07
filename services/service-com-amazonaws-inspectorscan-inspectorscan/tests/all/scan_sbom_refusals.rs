@@ -8,11 +8,8 @@
 //! naming the CLASS of defect (never an index, a member path, or a value read
 //! back out of the submitted document).
 //!
-//! The refusal body carries that sentence beside the members the modeled
-//! `ValidationException` declares — the `reason` classifying the defect and the
-//! `fields` entry naming the member it was found at — as
-//! `scan_sbom_refusal_reason.rs` and `scan_sbom_refusal_classification.rs` pin
-//! over the same classes of defect.
+//! The refusal body carries that sentence and nothing beside it, as
+//! `scan_sbom_refusal_member_set.rs` pins over the same classes of defect.
 //!
 //! The table below is that rule's cases, grouped by class. Each class is
 //! exercised in several forms — an absent member and a wrongly-valued one, a
@@ -374,12 +371,10 @@ async fn every_class_of_input_defect_is_refused_with_the_services_own_sentence()
             case.what,
             case.expect
         );
-        // The body carries the members the modeled shape declares and nothing
-        // beside them. `__type` is the protocol's error discriminator, not a
-        // member of the shape; the optional field list is there exactly when
-        // the defect was located at a member, and WHICH classification and
-        // which member each class carries is pinned in
-        // `scan_sbom_refusal_classification.rs`.
+        // The sentence is the whole body: `__type` is the protocol's error
+        // discriminator, not a member of the shape, and the member set a
+        // refusal states is pinned over this same table in
+        // `scan_sbom_refusal_member_set.rs`.
         let members: BTreeSet<String> = response
             .as_object()
             .map(|body| {
@@ -389,11 +384,8 @@ async fn every_class_of_input_defect_is_refused_with_the_services_own_sentence()
                     .collect()
             })
             .unwrap_or_default();
-        let mut expected_members: BTreeSet<String> =
-            ["message", "reason"].into_iter().map(str::to_string).collect();
-        if case.expect != cannot_parse() {
-            expected_members.insert("fields".to_string());
-        }
+        let expected_members: BTreeSet<String> =
+            ["message"].into_iter().map(str::to_string).collect();
         assert_eq!(
             members, expected_members,
             "case {:?}: expected the members {expected_members:?}, got {members:?} in \
