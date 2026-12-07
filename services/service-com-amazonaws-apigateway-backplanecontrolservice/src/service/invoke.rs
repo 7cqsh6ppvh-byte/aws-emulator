@@ -1555,6 +1555,14 @@ async fn serving<Eng: Send + Sync + 'static>(
             // or an authorizer's policy can be written about. The same reading
             // [`call_context`] gives `$context.httpMethod`, for the same reason.
             let addressed_verb = wire_verb(req.method());
+            // What the authenticated principal answers for the condition keys naming it \u2014 its
+            // ARN, its account, its unique id and the class of credential it signed with \u2014
+            // read ONCE, so the api's own document and the caller's identity-based policies
+            // decide a clause over the calling principal alike.
+            let caller_conditions = signing
+                .as_ref()
+                .map(execute_api_authorization::SigningCaller::conditions)
+                .unwrap_or_default();
             let call_of = resource_policy::Call {
                 // The api's own Region, from the record: an api lives in exactly one
                 // Region, so the ARN a statement names its methods by carries the Region
@@ -1583,6 +1591,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     Some(signing) => resource_policy::Caller::Signed {
                         named: &signing.arn,
                         spellings: signing.spellings(),
+                        conditions: &caller_conditions,
                     },
                     None => resource_policy::Caller::Anonymous,
                 },

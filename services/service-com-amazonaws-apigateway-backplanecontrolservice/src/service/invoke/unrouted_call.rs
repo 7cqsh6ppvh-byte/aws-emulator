@@ -134,6 +134,10 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
     if let Some(message) = execute_api_authorization::expired_refusal(&caller) {
         return access_denied(message);
     }
+    // What the authenticated principal answers for the condition keys naming it, read ONCE so
+    // the api's own document and the caller's identity-based policies decide a clause over the
+    // calling principal alike.
+    let caller_conditions = caller.conditions();
     // The verb the REQUEST used, which is what the ARN a grant would have to name carries —
     // there is no deployed method to read one off.
     let verb = req.method().to_ascii_uppercase();
@@ -152,6 +156,7 @@ pub(super) fn refusal<Eng: Send + Sync + 'static>(
         caller: resource_policy::Caller::Signed {
             named: &caller.arn,
             spellings: caller.spellings(),
+            conditions: &caller_conditions,
         },
     };
     let stated = resource_policy::invoke_decision(unrouted.policy, &call);

@@ -31,11 +31,12 @@
 //!   method's own ARN and the `execute-api:/{stage}/{verb}/{path}` form API Gateway's own
 //!   policy examples are written in — where a value matching EITHER is about this call,
 //!   while an identity-based statement names it by the ARN alone;
-//! * the condition keys an invoke of this emulator can answer for ([`PUBLISHED_KEYS`]): the
-//!   VPC endpoint the request arrived through and the ADDRESS the request came from, the two
-//!   properties of a request this data plane reads off the connection it arrived on. A clause
-//!   over any other key is one this evaluation cannot decide, and an undecided clause never
-//!   grants while it still refuses;
+//! * the condition keys an invoke of this emulator can answer for: the VPC endpoint the
+//!   request arrived through and the ADDRESS the request came from ([`PUBLISHED_KEYS`]), the
+//!   two properties of a request this data plane reads off the connection it arrived on, and
+//!   the keys naming the PRINCIPAL the method authenticated, which the caller itself answers
+//!   for ([`Caller::Signed`]). A clause over any other key is one this evaluation cannot
+//!   decide, and an undecided clause never grants while it still refuses;
 //! * who the request speaks for: a request to a method that authorizes nobody speaks for
 //!   nobody, which is the [`ANONYMOUS_PRINCIPAL`] a refusal names, and only a statement
 //!   whose `Principal` is the whole-element `"*"` is about it ([`Caller`]). An authenticated
@@ -88,9 +89,11 @@ pub const SOURCE_IP_KEY: &str = "aws:SourceIp";
 ///
 /// The source VPC endpoint and the source address, because the endpoint host a request was
 /// addressed on and the connection it arrived over are the properties this data plane can
-/// read. Every other key AWS publishes for an invoke (the source VPC, the caller's own
-/// tags) is one this evaluation cannot answer, so a clause over it is left undecided rather
-/// than guessed at.
+/// read. The keys naming the PRINCIPAL the method authenticated are published too, but they
+/// are the CALLER's to answer rather than this list's ([`Caller::Signed`]), because a request
+/// that authenticates nobody carries no value for any of them. Every other key AWS publishes
+/// for an invoke (the source VPC, the caller's own tags) is one this evaluation cannot answer,
+/// so a clause over it is left undecided rather than guessed at.
 const PUBLISHED_KEYS: &[&str] = &[SOURCE_VPCE_KEY, SOURCE_IP_KEY];
 
 /// The principal a request to a method that authorizes nobody speaks for, as AWS names it
@@ -122,6 +125,20 @@ pub enum Caller<'a> {
         /// statement naming a role is about every session of that role. Empty where the
         /// caller has no spelling but the one it is named by.
         spellings: &'a [String],
+        /// The condition keys that name this PRINCIPAL, as the gate that authenticated the
+        /// credential answers them
+        /// ([`super::invoke::execute_api_authorization::SigningCaller::conditions`]): the ARN
+        /// of the identity whose policies are in force, the account that identity belongs to,
+        /// its unique id and the class of credential it signed with.
+        ///
+        /// Handed in rather than resolved here, because the emulator ALREADY knows each of
+        /// them for a method authorized by IAM — and a key the decision does not answer for is
+        /// a clause it cannot decide, which never grants while it still refuses: an
+        /// account-scoped `Deny` written over the calling principal's account would otherwise
+        /// refuse the very caller it was written to admit. Every key carried here is published
+        /// ([`decision`]), so its clause decides; empty for a credential the gate resolved
+        /// nobody for.
+        conditions: &'a [(String, String)],
     },
 }
 
@@ -280,8 +297,19 @@ impl Call<'_> {
     fn principals(&self) -> Vec<String> {
         match self.caller {
             Caller::Anonymous => Vec::new(),
-            Caller::Signed { named, spellings: [] } => vec![named.to_string()],
+            Caller::Signed { named, spellings: [], .. } => vec![named.to_string()],
             Caller::Signed { spellings, .. } => spellings.to_vec(),
+        }
+    }
+
+    /// What the PRINCIPAL this request speaks for answers for the condition keys naming it
+    /// ([`Caller::Signed`]), and nothing at all for a method that authenticates nobody: such a
+    /// request resolves no principal, so there is no identity for a clause over the calling
+    /// principal to be decided against.
+    fn caller_conditions(&self) -> &[(String, String)] {
+        match self.caller {
+            Caller::Anonymous => &[],
+            Caller::Signed { conditions, .. } => conditions,
         }
     }
 }
@@ -431,18 +459,32 @@ fn refuses(stated: Decision, call: &Call<'_>) -> bool {
 fn decision(policy: &str, call: &Call<'_>, action: &str) -> Decision {
     let document = PreparedDocument::read(policy);
     let principals = call.principals();
-    let context: Vec<(String, String)> = [
+    // What this call answers for: the two properties read off the connection, and what the
+    // principal the method authenticated answers for the keys naming it ([`Caller::Signed`]).
+    let mut context: Vec<(String, String)> = [
         (SOURCE_VPCE_KEY, call.source_vpce),
         (SOURCE_IP_KEY, call.source_ip),
     ]
     .into_iter()
     .filter_map(|(key, value)| value.map(|value| (key.to_string(), value.to_string())))
     .collect();
+    context.extend(call.caller_conditions().iter().cloned());
+    // The keys the decision DECLARES it models: the connection's two, whose absence means the
+    // request really carries no value for them, and every key the caller answered — read
+    // through the one reader of a context's keys this crate keeps, so the identity-based gate
+    // beside this module publishes the same keys for the same caller.
+    let published: Vec<&str> = PUBLISHED_KEYS
+        .iter()
+        .copied()
+        .chain(
+            super::invoke::execute_api_authorization::published_keys(call.caller_conditions()),
+        )
+        .collect();
     let mut allowed = false;
     for resource in [call.method_arn(), call.scoped_resource()] {
         let request = iam::Request::new(action, &resource, &principals)
             .with_context(&context)
-            .with_published_keys(PUBLISHED_KEYS);
+            .with_published_keys(&published);
         match iam::resource_outcome_prepared(&document, &request).decision {
             Decision::Denied => return Decision::Denied,
             Decision::Allowed => allowed = true,
@@ -510,6 +552,7 @@ mod tests {
         Caller::Signed {
             named: PRINCIPAL,
             spellings,
+            conditions: &[],
         }
     }
 
@@ -635,6 +678,7 @@ mod tests {
         let signed = Caller::Signed {
             named: PRINCIPAL,
             spellings: &[],
+            conditions: &[],
         };
         // Rows differ along the effect the document states about this call and along the
         // method's own authorization — the two things the reading depends on.
@@ -938,6 +982,7 @@ mod tests {
         let signed = Caller::Signed {
             named: PRINCIPAL,
             spellings: &[],
+            conditions: &[],
         };
         // Rows differ along what the document states about the INVALIDATION action — the
         // action itself, another action of the same service, every action, nothing, an

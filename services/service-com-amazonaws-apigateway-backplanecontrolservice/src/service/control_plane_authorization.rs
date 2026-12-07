@@ -52,7 +52,9 @@ use ::service_common::iam_authorization::{self as iam, Decision};
 use ::smithy_server_runtime::OperationContext;
 
 use crate::ops::types::UnauthorizedException;
-use crate::service::invoke::execute_api_authorization::{refusing_reason, signing_caller};
+use crate::service::invoke::execute_api_authorization::{
+    published_keys, refusing_reason, signing_caller,
+};
 
 /// The action namespace this service's operations are published under, which is also its
 /// SigV4 signing name: a policy statement spells one of them `apigateway:<HTTP method>`.
@@ -140,12 +142,11 @@ pub fn denial<Eng: Send + Sync + 'static>(
         return Some(unauthorized(&caller.arn, &action, &resource, EXPIRED));
     }
     // The decision rests on the action, the resource the request addressed, the principal
-    // spellings — and the CLASS of the credential presented, which the caller answers for
-    // (`SigningCaller::conditions`), so a statement conditioned on `aws:PrincipalType`
-    // decides here exactly as it does on the data plane beside it.
+    // spellings — and what the credential presented ANSWERS for the keys naming the calling
+    // principal, which the caller answers for (`SigningCaller::conditions`), so a statement
+    // conditioned on one of them decides here exactly as it does on the data plane beside it.
     let context = caller.conditions();
-    let published =
-        [::service_common::temporary_credential_classes::PRINCIPAL_TYPE_CONDITION_KEY];
+    let published = published_keys(&context);
     let request = iam::Request::new(&action, &resource, caller.spellings())
         .with_context(&context)
         .with_published_keys(&published);

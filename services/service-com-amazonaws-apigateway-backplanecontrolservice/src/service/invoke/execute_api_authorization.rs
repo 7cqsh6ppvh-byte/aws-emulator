@@ -104,6 +104,21 @@ use super::super::resource_policy::{self, INVOKE_ACTION};
 /// refuses such a credential before this is reached.
 const EXPIRED_CREDENTIAL_MESSAGE: &str = "The security token included in the request is expired";
 
+/// The global condition keys that name the PRINCIPAL a request was signed by: "aws:PrincipalArn
+/// — the ARN of the principal that made the request", "aws:PrincipalAccount — the account the
+/// principal belongs to" and "aws:userid — the unique identifier of the principal making the
+/// request" (AWS General Reference, *Global condition context keys*).
+///
+/// "For IAM roles, the request context returns the ARN of the role, not the ARN of the user
+/// that assumed the role" (`aws:PrincipalArn`), so a request signed by an assumed-role session
+/// answers that key with the ROLE's ARN — the identity whose policies are in force
+/// ([`SigningCaller::principal_arn`]) — while the ARN a refusal NAMES stays the session's, which
+/// is what STS reports for that credential. The unique id is the credential's own, so a
+/// statement pinned to ONE named session decides for that session and no other.
+const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
+const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
+const USER_ID_KEY: &str = "aws:userid";
+
 /// The clause IAM closes a refusal with when a readable identity-based document DENIES the
 /// action rather than merely not allowing it: adding a grant will not lift such a deny, which
 /// is exactly what the clause tells whoever reads the refusal.
@@ -132,6 +147,13 @@ pub struct SigningCaller {
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what the api's resource
     /// policy matches and what a refusal names.
     pub arn: String,
+    /// The ARN of the identity whose POLICIES are in force on this request: the IAM role behind
+    /// an assumed-role session, the user behind a long-term key, else the principal's own ARN.
+    ///
+    /// The value [`PRINCIPAL_ARN_KEY`] answers, which is why it is held apart from
+    /// [`Self::arn`]: the ARN a refusal names is the session's, and the ARN a condition over
+    /// the calling principal is decided against is the role's.
+    principal_arn: String,
     /// Every spelling of the principal a policy may name it by: the session ARN STS reports,
     /// and the ARN of the IAM role behind an assumed-role session.
     spellings: Vec<String>,
@@ -200,15 +222,39 @@ impl SigningCaller {
 
     /// The condition context every decision about this caller is taken over: the CLASS of the
     /// credential it signed with, which is what a statement conditioned on `aws:PrincipalType`
-    /// selects on. Empty for a credential this gate resolved nobody for.
+    /// selects on, and WHO that credential speaks for — the ARN of the identity whose policies
+    /// are in force ([`PRINCIPAL_ARN_KEY`]), the account that identity belongs to
+    /// ([`PRINCIPAL_ACCOUNT_KEY`]) and the principal's own unique id ([`USER_ID_KEY`]).
+    ///
+    /// Those are properties of the credential this gate ALREADY resolved, so a clause over one
+    /// of them is decided rather than left standing — and an undecided clause never grants
+    /// while it still refuses, which would make an account-scoped `Deny` refuse the very
+    /// caller it was written to admit. Empty for a credential this gate resolved nobody for,
+    /// which carries no value for any of them.
     ///
     /// `pub` for the reason [`Self::spellings`] is: the CONTROL plane's gate decides over the
-    /// same caller this module resolves, so the two planes answer the key alike.
+    /// same caller this module resolves, so the two planes answer the keys alike.
     #[must_use]
     pub fn conditions(&self) -> Vec<(String, String)> {
-        ::service_common::temporary_credential_classes::principal_type_conditions(
+        let mut context = ::service_common::temporary_credential_classes::principal_type_conditions(
             self.principal_type,
-        )
+        );
+        if !self.identity.user_id.is_empty() {
+            context.push((USER_ID_KEY.to_string(), self.identity.user_id.clone()));
+        }
+        if self.principal_arn.is_empty() {
+            return context;
+        }
+        context.push((PRINCIPAL_ARN_KEY.to_string(), self.principal_arn.clone()));
+        // The account comes out of that ARN through the tree's one ARN parse, so an ARN
+        // carrying none reports no account rather than a guess.
+        if let Some(account) = ::service_common::arn::parse(&self.principal_arn)
+            .map(|parsed| parsed.account.to_string())
+            .filter(|account| !account.is_empty())
+        {
+            context.push((PRINCIPAL_ACCOUNT_KEY.to_string(), account));
+        }
+        context
     }
 
     /// Whether nothing the identity-based decision found can refuse this caller once no
@@ -249,11 +295,17 @@ impl SigningCaller {
     }
 
     /// Read what the IAM identity `identity_arn` names may do, through IAM's own accessors.
+    ///
+    /// That identity is also the one a condition over the calling principal is decided against
+    /// ([`PRINCIPAL_ARN_KEY`]): IAM answers the key with the ARN of the entity whose policies
+    /// govern the request, which for an assumed-role session is the role rather than the
+    /// session.
     fn read_policies_of(
         &mut self,
         store: &::service_com_amazonaws_iam_awsidentitymanagementv20100508::ComAmazonawsIamAwsidentitymanagementv20100508State,
         identity_arn: &str,
     ) {
+        self.principal_arn = identity_arn.to_string();
         if let Some(policies) = store.principal_policies(identity_arn) {
             self.documents = policies.documents;
             // An attachment the collection resolved no document for is an entry of AWS's own
@@ -311,6 +363,7 @@ pub fn signing_caller<Eng: Send + Sync + 'static>(
             let _ = expired;
             return SigningCaller {
                 arn: String::new(),
+                principal_arn: String::new(),
                 spellings: Vec::new(),
                 documents: Vec::new(),
                 boundary: None,
@@ -334,6 +387,10 @@ pub fn signing_caller<Eng: Send + Sync + 'static>(
     let mut caller = SigningCaller {
         account_credential: identity_arn == sts_store::ambient_identity().arn,
         spellings: vec![identity_arn.clone()],
+        // Until the IAM store resolves the identity whose POLICIES are in force below, the
+        // principal a condition over the caller is decided against is the one the credential
+        // itself speaks for.
+        principal_arn: identity_arn.clone(),
         arn: identity_arn,
         documents: Vec::new(),
         boundary: None,
@@ -365,6 +422,7 @@ pub fn signing_caller<Eng: Send + Sync + 'static>(
         if long_term.arn != sts_store::ambient_identity().arn {
             caller.account_credential = false;
             caller.arn = long_term.arn.clone();
+            caller.principal_arn = long_term.arn.clone();
             caller.spellings = vec![long_term.arn.clone()];
             caller.identity = long_term;
         }
@@ -384,6 +442,22 @@ pub fn signing_caller<Eng: Send + Sync + 'static>(
         caller.read_policies_of(&store, &user_arn);
     }
     caller
+}
+
+/// The condition keys a decision over `context` DECLARES it models: every key that context
+/// carries a value for.
+///
+/// A key a request holds a value for is one the evaluation can decide, and declaring it is
+/// what gives IAM's empty-set reading something to decide under a set qualifier. A key the
+/// context does NOT carry is left out, so a clause the absence of its key would satisfy stays
+/// undecided rather than being read as a request that deliberately carried nothing.
+///
+/// One reading for both planes of this service and for the api's own document beside them
+/// ([`resource_policy`]), so the keys a caller answers cannot be published on one decision and
+/// withheld from another.
+#[must_use]
+pub fn published_keys(context: &[(String, String)]) -> Vec<&str> {
+    context.iter().map(|(key, _)| key.as_str()).collect()
 }
 
 /// The sentence an invoke whose credential the clock has already run out on is refused with, or
@@ -426,14 +500,13 @@ pub fn refusal(
     // The resource the SENTENCE reports is the masked one the endpoint publishes, while the
     // DECISION is taken about the method's own ARN — which is what a statement names it by.
     let reported = call.reported_resource();
-    // The decision rests on the action, the method ARN, the principal spellings — and the
-    // CLASS of the credential presented, which is what a statement conditioned on
-    // `aws:PrincipalType` selects on. That key is answered, and declared answered, for every
-    // request whose credential this gate resolved, so such a clause decides rather than
+    // The decision rests on the action, the method ARN, the principal spellings — and what the
+    // credential presented ANSWERS for the keys naming the calling principal
+    // ([`SigningCaller::conditions`]). Each of those is answered, and declared answered, for
+    // every request whose credential this gate resolved, so such a clause decides rather than
     // standing undecided.
     let context = caller.conditions();
-    let published =
-        [::service_common::temporary_credential_classes::PRINCIPAL_TYPE_CONDITION_KEY];
+    let published = published_keys(&context);
     let request = iam::Request::new(INVOKE_ACTION, &method_arn, &caller.spellings)
         .with_context(&context)
         .with_published_keys(&published);
@@ -552,6 +625,7 @@ mod tests {
             caller: resource_policy::Caller::Signed {
                 named: &spellings[0],
                 spellings,
+                conditions: &[],
             },
         }
     }
@@ -562,6 +636,9 @@ mod tests {
         SigningCaller {
             arn: "arn:aws:sts::000000000000:assumed-role/pool-authenticated/CognitoIdentity"
                 .to_string(),
+            // The ROLE behind the session, which is the identity whose policies are in force
+            // and the value a condition over the calling principal is decided against.
+            principal_arn: "arn:aws:iam::000000000000:role/pool-authenticated".to_string(),
             spellings: vec![
                 "arn:aws:sts::000000000000:assumed-role/pool-authenticated/CognitoIdentity"
                     .to_string(),
