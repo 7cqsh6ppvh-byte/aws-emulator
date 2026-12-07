@@ -268,18 +268,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The ARN this location is addressed by from here on, minted once every
+            // refusal above has been ruled out: the secret DataSync manages for the
+            // location is named for it.
+            let (location_arn, seq) = store.mint_location_arn(&region);
+
             // Where this location's credential ends up. The secret key itself is
             // neither stored nor reported: DataSync keeps it in a Secrets Manager
             // secret, and the location record holds only that secret's ARN.
             let secret = store.location_secret(
                 &region,
+                &location_arn,
                 &crate::state::LocationSecret::None,
                 crate::state::carries_credential(input.secret_key.as_deref()),
                 input.cmk_secret_config.as_ref(),
                 input.custom_secret_config.as_ref(),
             );
 
-            let (location_arn, seq) = store.mint_location_arn(&region);
             store.locations.insert(
                 location_arn.clone(),
                 crate::state::Location {

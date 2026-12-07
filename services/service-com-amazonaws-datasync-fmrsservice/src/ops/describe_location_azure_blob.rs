@@ -198,40 +198,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Exactly one of the three secret members describes where the location's
         // credential lives, so the other two are absent; a location that needs no
-        // stored credential reports none of them.
+        // stored credential reports none of them. The one projection every
+        // `DescribeLocation*` of this service shares, so each reports the location's own
+        // secret the same way.
         let (managed_secret_config, cmk_secret_config, custom_secret_config) =
-            match &azure_blob.secret {
-                crate::state::LocationSecret::None => (None, None, None),
-                crate::state::LocationSecret::Managed { secret_arn } => (
-                    Some(ManagedSecretConfig {
-                        secret_arn: Some(secret_arn.clone()),
-                    }),
-                    None,
-                    None,
-                ),
-                crate::state::LocationSecret::ManagedWithCustomerKey {
-                    secret_arn,
-                    kms_key_arn,
-                } => (
-                    None,
-                    Some(CmkSecretConfig {
-                        secret_arn: Some(secret_arn.clone()),
-                        kms_key_arn: kms_key_arn.clone(),
-                    }),
-                    None,
-                ),
-                crate::state::LocationSecret::Customer {
-                    secret_arn,
-                    secret_access_role_arn,
-                } => (
-                    None,
-                    None,
-                    Some(CustomSecretConfig {
-                        secret_arn: secret_arn.clone(),
-                        secret_access_role_arn: secret_access_role_arn.clone(),
-                    }),
-                ),
-            };
+            azure_blob.secret.reported();
 
         Ok(DescribeLocationAzureBlobOutput {
             location_arn: Some(location.arn.clone()),

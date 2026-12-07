@@ -363,6 +363,22 @@ impl LocationSecret {
         }
     }
 
+    /// The ARN of the secret this credential lives in when DataSync is the service that
+    /// MANAGES that secret, and `None` when the location has no credential or keeps it in
+    /// a secret the caller manages.
+    ///
+    /// A DataSync-managed secret belongs to the location it holds the credential for, so a
+    /// request that replaces the credential inside it — or that re-encrypts it under a
+    /// customer-managed key — has to ask which secret that is rather than taking a new one.
+    pub fn managed_secret_arn(&self) -> Option<&str> {
+        match self {
+            Self::Managed { secret_arn } | Self::ManagedWithCustomerKey { secret_arn, .. } => {
+                Some(secret_arn)
+            }
+            Self::None | Self::Customer { .. } => None,
+        }
+    }
+
     /// This credential as the three mutually exclusive secret members a
     /// `DescribeLocation*` reports it through: the DataSync-managed secret, the
     /// DataSync-managed secret encrypted with the caller's KMS key, and the secret the
@@ -1117,29 +1133,6 @@ impl ComAmazonawsDatasyncFmrsserviceState {
         (emulator_arn(region, &format!("task/task-{seq:017x}")), seq)
     }
 
-    /// Mint the ARN of the DataSync-managed Secrets Manager secret that holds a
-    /// location's access credential.
-    ///
-    /// The secret lives in Secrets Manager and DataSync manages it on the caller's
-    /// behalf, so the ARN has both halves of the form such a secret's ARN carries: a name
-    /// in the namespace the managing service reserves for its own secrets
-    /// ([`MANAGED_SECRET_NAME_PREFIX`]), and the hyphen and six characters Secrets Manager
-    /// "automatically adds … after the secret name" in every ARN it hands out. That
-    /// suffix is part of the ARN a client parses or passes back, so a client that resolves
-    /// the reported ARN, or strips the six characters to recover the secret's name, reads
-    /// the same shape it would have read from Secrets Manager itself.
-    pub fn mint_managed_secret_arn(&mut self, region: &str) -> String {
-        ::engine::emulator_arn(
-            SECRETS_MANAGER_ARN_NAMESPACE,
-            region,
-            &format!(
-                "secret:{MANAGED_SECRET_NAME_PREFIX}{name}-{suffix}",
-                name = ::uuid::Uuid::new_v4().hyphenated(),
-                suffix = secrets_manager_arn_suffix(),
-            ),
-        )
-    }
-
     /// Mint the next `TaskExecutionArn`, which the model nests under its task's ARN, and
     /// its creation sequence — the order `ListTaskExecutions` pages over.
     pub fn mint_execution_arn(&mut self, task_arn: &str) -> (String, u64) {
@@ -1460,9 +1453,15 @@ impl ComAmazonawsDatasyncFmrsserviceState {
     /// of location — an object storage system's secret key, an SMB file server's password,
     /// an HDFS cluster's Kerberos key table — since the rule is the same whichever member
     /// of the request carries it.
+    ///
+    /// A secret DataSync manages is the LOCATION's own secret, named for the location
+    /// `location_arn` addresses ([`managed_secret_arn`]): a request that puts a fresh
+    /// credential in it replaces what is INSIDE that secret, so the location keeps the one
+    /// handle it has always reported.
     pub fn location_secret(
-        &mut self,
+        &self,
         region: &str,
+        location_arn: &str,
         current: &LocationSecret,
         credential: bool,
         cmk_secret_config: Option<&CmkSecretConfig>,
@@ -1475,23 +1474,19 @@ impl ComAmazonawsDatasyncFmrsserviceState {
             };
         }
         if let Some(cmk) = cmk_secret_config {
-            let held = current.secret_arn().filter(|_| !credential);
-            let secret_arn = match held {
-                Some(secret_arn) => secret_arn.to_string(),
-                None => self.mint_managed_secret_arn(region),
-            };
             return LocationSecret::ManagedWithCustomerKey {
-                secret_arn,
+                secret_arn: managed_secret_of(region, location_arn, current),
                 kms_key_arn: cmk.kms_key_arn.clone(),
             };
         }
         if credential {
             return LocationSecret::Managed {
-                secret_arn: self.mint_managed_secret_arn(region),
+                secret_arn: managed_secret_of(region, location_arn, current),
             };
         }
         current.clone()
     }
+
 
     /// The location stored under `arn`, projected through `pick` — the accessor for the
     /// kind of location the asking operation reports.
@@ -1651,15 +1646,74 @@ pub fn credential_parameter_rule(operation: &str) -> String {
     )
 }
 
-/// The six characters Secrets Manager ends a secret's ARN with.
+/// The ARN of the DataSync-managed Secrets Manager secret that holds the access
+/// credential of the location `location_arn` addresses, in `region`.
 ///
-/// Drawn from the ASCII letters and digits that service's own suffixes carry, from the
-/// random bytes of a version-4 UUID, so two secrets minted in a row carry unrelated
-/// suffixes the way Secrets Manager's do.
-fn secrets_manager_arn_suffix() -> String {
+/// One location has one DataSync-managed secret, so this handle is a function of the
+/// LOCATION and not of the moment it was asked for: every read of the location reports the
+/// same ARN, and a request that puts a fresh credential in that secret, or re-encrypts it
+/// under a customer-managed key, leaves the handle where it is. That is what makes the
+/// reported ARN usable — a client grants access to it in a policy, audits it, or passes it
+/// back in a secret-configuration member — because a secret named afresh per call would
+/// name a secret the location no longer admits to holding.
+///
+/// The ARN carries both halves of the form such a secret's ARN has: a name in the
+/// namespace the managing service reserves for its own secrets
+/// ([`MANAGED_SECRET_NAME_PREFIX`]) followed by the identifier that tells one location's
+/// secret from another's, and the hyphen and six characters Secrets Manager "automatically
+/// adds … after the secret name" in every ARN it hands out — so a client that strips those
+/// six characters recovers the secret's name, and the only hyphen in the resource is the
+/// one that precedes them. The identifier is minted name-based over the location's own ARN,
+/// so it is opaque, one per location, and the same on every boot.
+pub fn managed_secret_arn(region: &str, location_arn: &str) -> String {
+    let name = ::uuid::Uuid::new_v5(&MANAGED_SECRET_NAMESPACE, location_arn.as_bytes()).simple();
+    ::engine::emulator_arn(
+        SECRETS_MANAGER_ARN_NAMESPACE,
+        region,
+        &format!(
+            "secret:{MANAGED_SECRET_NAME_PREFIX}{name}-{suffix}",
+            suffix = secrets_manager_arn_suffix(location_arn),
+        ),
+    )
+}
+
+/// The DataSync-managed secret of the location `location_arn` addresses: the one it is
+/// already recorded as holding, or — for a location that holds none yet, or holds its
+/// credential in a secret the CALLER manages — the secret of its own
+/// ([`managed_secret_arn`]).
+///
+/// Preferring the recorded handle is what keeps a location's reported secret identical
+/// across requests however they are signed: the ARN was stored with the credential scope
+/// of the request that first put a credential in it.
+fn managed_secret_of(region: &str, location_arn: &str, current: &LocationSecret) -> String {
+    current
+        .managed_secret_arn()
+        .map(str::to_string)
+        .unwrap_or_else(|| managed_secret_arn(region, location_arn))
+}
+
+/// The namespace this service mints the names of its managed secrets in: one fixed
+/// identifier of its own, so a location's secret is named the same on every boot.
+const MANAGED_SECRET_NAMESPACE: ::uuid::Uuid =
+    ::uuid::Uuid::from_u128(0x7f31_6c0a_52d4_4b8e_9a67_0c15_3ed8_b472);
+
+/// The namespace the six characters at the end of a managed secret's ARN are minted in: a
+/// second fixed identifier, because that suffix is Secrets Manager's to choose rather than
+/// a re-spelling of the name it follows.
+const MANAGED_SECRET_SUFFIX_NAMESPACE: ::uuid::Uuid =
+    ::uuid::Uuid::from_u128(0x2c84_f1b6_7e05_4a39_8d12_46ab_90c7_e5f3);
+
+/// The six characters Secrets Manager ends the ARN of the secret of the location
+/// `location_arn` addresses with.
+///
+/// Drawn from the ASCII letters and digits that service's own suffixes carry, over an
+/// identifier minted name-based from the location's ARN, so the suffix belongs to the
+/// secret for as long as that secret exists and is the same on every read.
+fn secrets_manager_arn_suffix(location_arn: &str) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     const SUFFIX_LEN: usize = 6;
-    ::uuid::Uuid::new_v4().as_bytes()[..SUFFIX_LEN]
+    ::uuid::Uuid::new_v5(&MANAGED_SECRET_SUFFIX_NAMESPACE, location_arn.as_bytes()).as_bytes()
+        [..SUFFIX_LEN]
         .iter()
         .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
         .collect()

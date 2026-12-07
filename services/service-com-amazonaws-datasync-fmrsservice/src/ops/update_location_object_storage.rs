@@ -256,11 +256,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // Resolved before the location is borrowed for writing, because minting a
-        // DataSync-managed secret draws on the same store. An update that names none
-        // of the credential members leaves the secret the location already has.
+        // Resolved before the location is borrowed for writing. An update that names none
+        // of the credential members leaves the secret the location already has, and one
+        // that replaces the credential keeps the secret DataSync manages FOR this
+        // location, because that secret is the location's own.
         let secret = store.location_secret(
             &region,
+            &input.location_arn,
             &current_secret,
             crate::state::carries_credential(input.secret_key.as_deref()),
             input.cmk_secret_config.as_ref(),

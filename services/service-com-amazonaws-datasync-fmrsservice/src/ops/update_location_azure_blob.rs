@@ -217,7 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.agent_arns.is_some() && agentless {
             return Err(invalid_request(
                 "Invalid parameter: Updating AgentArns is not permitted for agentless \
-                 Azure Blob Storage locations."
+                 Azure Blob locations."
                     .to_string(),
             ));
         }
@@ -239,16 +239,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(current_authentication_type);
 
         // Where the location's credential ends up. Resolved before the location is
-        // borrowed for writing, because minting a DataSync-managed secret draws on the
-        // same store. An update naming none of the credential members leaves the secret
-        // the location already has — and an update that moves the location to an
-        // authentication method needing no credential of DataSync's takes its secret
-        // away, because there is nothing left for DataSync to hold.
+        // borrowed for writing. An update naming none of the credential members leaves the
+        // secret the location already has; one that supplies a fresh shared access
+        // signature replaces the credential INSIDE the secret DataSync manages for this
+        // location, so the location keeps the one handle it reports; and an update that
+        // moves the location to an authentication method needing no credential of
+        // DataSync's takes its secret away, because there is nothing left for DataSync to
+        // hold.
         let secret = if crate::state::azure_blob_authentication_carries_credential(
             &authentication_type,
         ) {
             store.location_secret(
                 &region,
+                &input.location_arn,
                 &current_secret,
                 crate::state::carries_credential(
                     input

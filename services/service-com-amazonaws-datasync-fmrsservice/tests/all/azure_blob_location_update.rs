@@ -14,7 +14,10 @@
 //!
 //! RULE: a DataSync-managed secret is a secret in Secrets Manager, so the ARN reported for
 //! it has the form that service hands out — `secret:<name>-<six characters>` — whichever
-//! kind of location holds it.
+//! kind of location holds it, and it belongs to the location whose credential it holds: one
+//! location reports one managed-secret ARN for as long as it holds a DataSync-held
+//! credential, so an update that replaces that credential changes what is inside the secret
+//! and not which secret it is.
 //!
 //! Every case goes through the same front door a client uses: `POST /` with
 //! `X-Amz-Target: FmrsService.<Operation>` and an `awsJson1_1` body, dispatched by the
@@ -187,13 +190,12 @@ fn assert_secrets_manager_arn(arn: &str, case: &str) {
 /// row's update, and how its value relates to the one before.
 #[derive(Clone, Copy, Debug)]
 enum ExpectedSecret {
-    /// The DataSync-managed secret the location already held: the same member carrying
-    /// the same ARN, because this update named no credential of its own.
-    ManagedAsBefore,
-    /// A DataSync-managed secret freshly minted for the token this update carried, so a
-    /// different ARN from the one before.
-    ManagedFresh,
-    /// A DataSync-managed secret encrypted with the caller's KMS key.
+    /// The DataSync-managed secret of this location: the same member carrying the same ARN
+    /// as every earlier read, whether this update put a fresh credential in that secret or
+    /// named no credential at all.
+    Managed,
+    /// That same DataSync-managed secret, now encrypted with the caller's KMS key: the
+    /// credential did not move, so the handle did not either.
     CustomerKey,
     /// The secret the caller manages, by the ARN the request named.
     Customer,
@@ -203,8 +205,8 @@ enum ExpectedSecret {
 
 impl ExpectedSecret {
     /// Assert `described` reports this secret, with the other two members absent, and
-    /// answer the DataSync-managed secret ARN now in force (so the next row can tell an
-    /// unchanged secret from a fresh one).
+    /// answer the DataSync-managed secret ARN now in force (so the next row can check the
+    /// location is still reporting its own secret).
     fn assert_reported(
         self,
         described: &Value,
@@ -215,28 +217,14 @@ impl ExpectedSecret {
         let cmk = &described["CmkSecretConfig"];
         let custom = &described["CustomSecretConfig"];
         match self {
-            Self::ManagedAsBefore | Self::ManagedFresh => {
+            Self::Managed => {
                 let secret = string(managed, "SecretArn", case);
                 assert_secrets_manager_arn(&secret, case);
                 assert!(
                     cmk.is_null() && custom.is_null(),
                     "case {case:?}: expected only ManagedSecretConfig, got {described}"
                 );
-                if matches!(self, Self::ManagedAsBefore) {
-                    assert_eq!(
-                        Some(&secret),
-                        previous,
-                        "case {case:?}: expected the secret the location already held, \
-                         got {secret:?}"
-                    );
-                } else {
-                    assert_ne!(
-                        Some(&secret),
-                        previous,
-                        "case {case:?}: expected a secret of its own for the new token, \
-                         got {secret:?} again"
-                    );
-                }
+                assert_managed_secret_unchanged(&secret, previous, case);
                 Some(secret)
             }
             Self::CustomerKey => {
@@ -251,7 +239,8 @@ impl ExpectedSecret {
                     managed.is_null() && custom.is_null(),
                     "case {case:?}: expected only CmkSecretConfig, got {described}"
                 );
-                None
+                assert_managed_secret_unchanged(&secret, previous, case);
+                Some(secret)
             }
             Self::Customer => {
                 assert_eq!(
@@ -278,6 +267,23 @@ impl ExpectedSecret {
                 None
             }
         }
+    }
+}
+
+/// Assert `secret` is the DataSync-managed secret the location was already reporting, if
+/// any read of it has reported one yet.
+///
+/// RULE: a DataSync-managed secret belongs to the location whose credential it holds, so
+/// the handle a location reports is its own for as long as it holds a DataSync-held
+/// credential — an update that replaces that credential, or that re-encrypts it under a
+/// customer-managed key, changes what is INSIDE the secret and not which secret it is.
+fn assert_managed_secret_unchanged(secret: &str, previous: Option<&String>, case: &str) {
+    if let Some(previous) = previous {
+        assert_eq!(
+            secret, previous,
+            "case {case:?}: expected the location's own managed secret {previous:?}, \
+             got {secret:?}"
+        );
     }
 }
 
@@ -316,7 +322,7 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "HOT",
-            expected_secret: ExpectedSecret::ManagedAsBefore,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
             case: "another virtual directory and a colder tier",
@@ -325,7 +331,7 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "COOL",
-            expected_secret: ExpectedSecret::ManagedAsBefore,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
             case: "the same virtual directory spelled with trailing slashes",
@@ -334,7 +340,7 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "COOL",
-            expected_secret: ExpectedSecret::ManagedAsBefore,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
             case: "the archive tier, leaving the virtual directory where it is",
@@ -343,7 +349,7 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "ARCHIVE",
-            expected_secret: ExpectedSecret::ManagedAsBefore,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
             case: "the blob type and the hot tier together",
@@ -352,16 +358,17 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "HOT",
-            expected_secret: ExpectedSecret::ManagedAsBefore,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
-            case: "a rotated token, which DataSync keeps in a secret of its own",
+            case: "a rotated token, which replaces the credential inside the location's \
+                   own secret",
             update: json!({ "SasConfiguration": { "Token": ROTATED_SAS_TOKEN } }),
             expected_uri: "azure-blob://updates.blob.core.windows.net/transfer-in/backups/weekly/",
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "HOT",
-            expected_secret: ExpectedSecret::ManagedFresh,
+            expected_secret: ExpectedSecret::Managed,
         },
         Row {
             case: "the token moved under a customer-managed key",
@@ -419,7 +426,9 @@ async fn azure_blob_location_updates_are_reported_from_state() {
             expected_authentication_type: "SAS",
             expected_blob_type: "BLOCK",
             expected_access_tier: "COOL",
-            expected_secret: ExpectedSecret::ManagedFresh,
+            // A location that holds a DataSync-held credential again is handed the secret
+            // that belongs to IT, not a stranger's: the handle is the location's own.
+            expected_secret: ExpectedSecret::Managed,
         },
     ];
 
@@ -446,11 +455,8 @@ async fn azure_blob_location_updates_are_reported_from_state() {
         creation_time.is_number(),
         "expected the created location to report a CreationTime, got {before}"
     );
-    let mut managed_secret = ExpectedSecret::ManagedFresh.assert_reported(
-        &before,
-        None,
-        "the created location",
-    );
+    let mut managed_secret =
+        ExpectedSecret::Managed.assert_reported(&before, None, "the created location");
 
     for row in &rows {
         let case = row.case;
@@ -641,7 +647,7 @@ async fn refused_azure_blob_location_updates_change_nothing() {
             case: "agents named for an agentless location",
             update: json!({ "LocationArn": agentless_arn, "AgentArns": agents.clone() }),
             message: "Invalid parameter: Updating AgentArns is not permitted for agentless \
-                      Azure Blob Storage locations."
+                      Azure Blob locations."
                 .to_string(),
             error_code: Some(INVALID_PARAMETER),
         },

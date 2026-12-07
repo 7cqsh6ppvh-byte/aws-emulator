@@ -258,6 +258,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The ARN this location is addressed by from here on, minted once every
+            // refusal above has been ruled out. The secret DataSync manages for the
+            // location is named for it, so the ARN is in hand before the credential is
+            // resolved.
+            let (location_arn, seq) = store.mint_location_arn(&region);
+
             // Where this location's credential ends up. The SAS token itself is neither
             // stored nor reported: DataSync keeps it in a Secrets Manager secret, and
             // the location record holds only that secret's ARN. A location whose
@@ -275,18 +281,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             } else if let Some(cmk) = input.cmk_secret_config {
                 crate::state::LocationSecret::ManagedWithCustomerKey {
-                    secret_arn: store.mint_managed_secret_arn(&region),
+                    secret_arn: crate::state::managed_secret_arn(&region, &location_arn),
                     kms_key_arn: cmk.kms_key_arn,
                 }
             } else if input.sas_configuration.is_some() {
                 crate::state::LocationSecret::Managed {
-                    secret_arn: store.mint_managed_secret_arn(&region),
+                    secret_arn: crate::state::managed_secret_arn(&region, &location_arn),
                 }
             } else {
                 crate::state::LocationSecret::None
             };
 
-            let (location_arn, seq) = store.mint_location_arn(&region);
             store.locations.insert(
                 location_arn.clone(),
                 crate::state::Location {

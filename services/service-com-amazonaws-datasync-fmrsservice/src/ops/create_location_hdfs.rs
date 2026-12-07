@@ -270,11 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The ARN this location is addressed by from here on, minted once every
+            // refusal above has been ruled out: the secret DataSync manages for the
+            // location is named for it.
+            let (location_arn, seq) = store.mint_location_arn(&region);
+
             // Where this location's credential ends up — the key table a request
             // authenticating with Kerberos supplies, or the secret a request names
             // instead.
             let secret = store.location_secret(
                 &region,
+                &location_arn,
                 &crate::state::LocationSecret::None,
                 input
                     .kerberos_keytab
@@ -284,7 +290,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.custom_secret_config.as_ref(),
             );
 
-            let (location_arn, seq) = store.mint_location_arn(&region);
             store.locations.insert(
                 location_arn.clone(),
                 crate::state::Location {
