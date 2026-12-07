@@ -23,9 +23,11 @@
 //! 2. A delete answers the `BaselineId` the request handed over, in the spelling it handed it
 //!    over in. The rows differ along that spelling and along whether a baseline was held
 //!    under it at all.
-//! 3. A baseline carries an available-security-updates compliance status whether or not the
-//!    write that persisted it chose one. The rows differ along which write set it and along
-//!    which value.
+//! 3. A baseline carries the available-security-updates compliance status the write that
+//!    persisted it specified, and the one Patch Manager assigns of its own accord where that
+//!    write specified none and the baseline is of the operating system the preference is
+//!    supported for. The rows differ along which write set it, along which value, along the
+//!    operating system, and along the write that clears it.
 //! 4. A patch-group listing's `NAME_PREFIX` filter selects on the name of the thing the
 //!    listing enumerates — the patch GROUP — while `OPERATING_SYSTEM` selects on the
 //!    baseline the group resolves to. The rows differ along which name a prefix is of.
@@ -59,14 +61,17 @@ const BASELINE_ID_EXPRESSION: &str = "^(pb-[0-9a-f]{17})|(arn.*)$";
 const BASELINE_ID_MIN: usize = 20;
 const BASELINE_ID_MAX: usize = 128;
 
-/// The status a baseline whose write named none assigns the security patches that are
-/// available but were not approved — one of the two `PatchComplianceStatus` values
-/// (`smithy_query(query="shape", shape="PatchComplianceStatus")`: `COMPLIANT` |
-/// `NON_COMPLIANT`).
-const DEFAULT_SECURITY_UPDATES_STATUS: &str = "NON_COMPLIANT";
+/// One of the two `PatchComplianceStatus` values a write may assign the security patches
+/// that are available but were not approved (`smithy_query(query="shape",
+/// shape="PatchComplianceStatus")`: `COMPLIANT` | `NON_COMPLIANT`), and the one Patch Manager
+/// assigns of its own accord for a baseline of the operating system the preference is
+/// supported for — "Supported for Windows Server managed nodes only"
+/// (`smithy_query(query="doc", shape="CreatePatchBaselineRequest",
+/// member="AvailableSecurityUpdatesComplianceStatus")`).
+const NON_COMPLIANT_SECURITY_UPDATES_STATUS: &str = "NON_COMPLIANT";
 
 /// The other one, which a write may choose instead.
-const CHOSEN_SECURITY_UPDATES_STATUS: &str = "COMPLIANT";
+const COMPLIANT_SECURITY_UPDATES_STATUS: &str = "COMPLIANT";
 
 /// A patch id a create names among its approved patches, so a baseline satisfies "Approved
 /// Patches and Approval Rule, at least one must be non empty" without a case having to pick
@@ -448,29 +453,44 @@ async fn a_delete_answers_the_identifier_the_request_named() {
     }
 }
 
-/// RULE 3: every baseline the account writes carries an available-security-updates compliance
-/// status — the one the write chose, and the default where it chose none — and a read of the
-/// baseline reports it.
+/// RULE 3: a baseline carries the available-security-updates compliance status its own write
+/// specified, and the one Patch Manager assigns of its own accord where the write specified
+/// none and the baseline is one of the operating system the preference is supported for — so a
+/// read reports the member for those baselines and reports it not at all for a baseline of
+/// another operating system that no write specified it for.
 #[tokio::test]
-async fn a_baseline_carries_a_security_updates_compliance_status_whatever_the_write_named() {
+async fn a_baseline_carries_the_security_updates_compliance_status_its_write_specified() {
     let router = router();
 
-    // (case, the create's own members, the status a read must then report)
-    let cases: Vec<(&str, Value, &str)> = vec![
+    // (case, the create's own members, the status a read must then report, or `None` where
+    // the read must report no such member at all)
+    let cases: Vec<(&str, Value, Option<&str>)> = vec![
         (
-            "a create that named no status",
+            // The one operating system the preference is supported for: Patch Manager
+            // assigns a status whether or not the create chose one.
+            "a Windows create that named no status",
             create_body("Status.Defaulted", "WINDOWS"),
-            DEFAULT_SECURITY_UPDATES_STATUS,
+            Some(NON_COMPLIANT_SECURITY_UPDATES_STATUS),
         ),
         (
-            "a create that named the default status itself",
+            "a Linux create that named no status",
+            create_body("Status.Linux", "AMAZON_LINUX_2023"),
+            None,
+        ),
+        (
+            "a create for another operating system that named no status",
+            create_body("Status.Ubuntu", "UBUNTU"),
+            None,
+        ),
+        (
+            "a create that named one of the two statuses",
             json!({
                 "Name": "Status.Stated",
                 "OperatingSystem": "WINDOWS",
                 "ApprovedPatches": [APPROVED_PATCH],
-                "AvailableSecurityUpdatesComplianceStatus": DEFAULT_SECURITY_UPDATES_STATUS,
+                "AvailableSecurityUpdatesComplianceStatus": NON_COMPLIANT_SECURITY_UPDATES_STATUS,
             }),
-            DEFAULT_SECURITY_UPDATES_STATUS,
+            Some(NON_COMPLIANT_SECURITY_UPDATES_STATUS),
         ),
         (
             "a create that named the other status",
@@ -478,9 +498,9 @@ async fn a_baseline_carries_a_security_updates_compliance_status_whatever_the_wr
                 "Name": "Status.Chosen",
                 "OperatingSystem": "WINDOWS",
                 "ApprovedPatches": [APPROVED_PATCH],
-                "AvailableSecurityUpdatesComplianceStatus": CHOSEN_SECURITY_UPDATES_STATUS,
+                "AvailableSecurityUpdatesComplianceStatus": COMPLIANT_SECURITY_UPDATES_STATUS,
             }),
-            CHOSEN_SECURITY_UPDATES_STATUS,
+            Some(COMPLIANT_SECURITY_UPDATES_STATUS),
         ),
     ];
     for (case, body, expected) in &cases {
@@ -488,40 +508,66 @@ async fn a_baseline_carries_a_security_updates_compliance_status_whatever_the_wr
         let reported = get_ok(&router, case, &baseline_id).await;
         assert_eq!(
             reported["AvailableSecurityUpdatesComplianceStatus"].as_str(),
-            Some(*expected),
+            *expected,
             "case {case:?}: expected the status {expected:?}, got {reported}"
         );
     }
 
     // What an UPDATE leaves behind: the status it names, the one the baseline already carried
-    // when it names none, and the default when a replacing update names none — the reading
-    // every member of an update of this service follows.
-    // (case, the update's members, the status a read must then report)
-    let updates: Vec<(&str, Value, &str)> = vec![
+    // when it names none, and the nothing a replacing update leaves a member it left out —
+    // the reading every member of an update of this service follows.
+    // (case, the create's own members, the update's members, the status a read must then
+    // report, or `None` where it must report no such member)
+    let updates: Vec<(&str, Value, Value, Option<&str>)> = vec![
         (
-            "an update that names the other status",
-            json!({ "AvailableSecurityUpdatesComplianceStatus": CHOSEN_SECURITY_UPDATES_STATUS }),
-            CHOSEN_SECURITY_UPDATES_STATUS,
+            "an update that names a status where the create named none",
+            create_body("Status.Updated.Set", "WINDOWS"),
+            json!({ "AvailableSecurityUpdatesComplianceStatus": COMPLIANT_SECURITY_UPDATES_STATUS }),
+            Some(COMPLIANT_SECURITY_UPDATES_STATUS),
         ),
         (
-            "an update that names none",
+            "an update that names none where the create named one",
+            json!({
+                "Name": "Status.Updated.Kept",
+                "OperatingSystem": "WINDOWS",
+                "ApprovedPatches": [APPROVED_PATCH],
+                "AvailableSecurityUpdatesComplianceStatus": NON_COMPLIANT_SECURITY_UPDATES_STATUS,
+            }),
             json!({ "Description": "a write that names no status" }),
-            DEFAULT_SECURITY_UPDATES_STATUS,
+            Some(NON_COMPLIANT_SECURITY_UPDATES_STATUS),
         ),
         (
-            "a replacing update that names none",
+            "a replacing update of a Windows baseline that names none, which leaves the one \
+             Patch Manager assigns",
+            json!({
+                "Name": "Status.Updated.Cleared",
+                "OperatingSystem": "WINDOWS",
+                "ApprovedPatches": [APPROVED_PATCH],
+                "AvailableSecurityUpdatesComplianceStatus": COMPLIANT_SECURITY_UPDATES_STATUS,
+            }),
             json!({ "Name": "Status.Replaced", "ApprovedPatches": [APPROVED_PATCH], "Replace": true }),
-            DEFAULT_SECURITY_UPDATES_STATUS,
+            Some(NON_COMPLIANT_SECURITY_UPDATES_STATUS),
+        ),
+        (
+            "a replacing update of a Linux baseline that names none, which clears it",
+            json!({
+                "Name": "Status.Updated.Linux",
+                "OperatingSystem": "AMAZON_LINUX_2023",
+                "ApprovedPatches": [APPROVED_PATCH],
+                "AvailableSecurityUpdatesComplianceStatus": COMPLIANT_SECURITY_UPDATES_STATUS,
+            }),
+            json!({ "Name": "Status.Replaced.Linux", "ApprovedPatches": [APPROVED_PATCH], "Replace": true }),
+            None,
+        ),
+        (
+            "an update of a Linux baseline that names none where the create named none either",
+            create_body("Status.Updated.Never", "AMAZON_LINUX_2023"),
+            json!({ "Description": "a write that names no status either" }),
+            None,
         ),
     ];
-    for (case, update, expected) in &updates {
-        let baseline_id = create_ok(
-            &router,
-            case,
-            REGION,
-            &create_body(&format!("Status.Updated{}", update["Replace"]), "WINDOWS"),
-        )
-        .await;
+    for (case, created, update, expected) in &updates {
+        let baseline_id = create_ok(&router, case, REGION, created).await;
         let mut body = update.clone();
         body["BaselineId"] = json!(baseline_id);
         let (status, answered) =
@@ -532,13 +578,13 @@ async fn a_baseline_carries_a_security_updates_compliance_status_whatever_the_wr
         );
         assert_eq!(
             answered["AvailableSecurityUpdatesComplianceStatus"].as_str(),
-            Some(*expected),
+            *expected,
             "case {case:?}: expected the update to answer {expected:?}, got {answered}"
         );
         let reported = get_ok(&router, case, &baseline_id).await;
         assert_eq!(
             reported["AvailableSecurityUpdatesComplianceStatus"].as_str(),
-            Some(*expected),
+            *expected,
             "case {case:?}: expected the read to report {expected:?}, got {reported}"
         );
     }

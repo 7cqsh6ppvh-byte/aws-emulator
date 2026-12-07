@@ -283,7 +283,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The targets are bound to one of the resolved runbook's own parameters, so the name
         // they name is judged against what that runbook declares.
         if let Some(why) = crate::state::automation::undeclared_target_parameter_rejection(
-            &document.name,
             &version.parsed.parameters,
             target_parameter_name,
         ) {

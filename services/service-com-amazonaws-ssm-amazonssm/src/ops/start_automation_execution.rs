@@ -291,7 +291,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let target_maps = input.target_maps.clone().unwrap_or_default();
         let target_parameter_name = non_empty(input.target_parameter_name.as_deref());
         if let Some(why) = crate::state::automation::target_rejection(
-            &document.name,
             &version.parsed.parameters,
             target_parameter_name,
             &targets,

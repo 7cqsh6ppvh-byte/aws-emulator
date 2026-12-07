@@ -316,11 +316,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.description =
             updated_optional_member(input.description, record.description, replace);
         record.sources = updated_member(input.sources, record.sources, Vec::new(), replace);
+        // "Indicates the status you want to assign to security patches that are available but
+        // not approved": the status this update specified, what the baseline already carried
+        // where it specified none, and — under `Replace` — what a create of this baseline's
+        // own operating system that specified none would carry, which for every operating
+        // system the preference is not supported for is nothing at all.
+        let cleared_available_status =
+            crate::state::patch_baselines::default_available_security_updates_status(
+                &record.operating_system,
+            );
         record.available_security_updates_compliance_status = updated_member(
-            input.available_security_updates_compliance_status,
+            input
+                .available_security_updates_compliance_status
+                .map(Some),
             record.available_security_updates_compliance_status,
-            crate::state::patch_baselines::DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS
-                .to_string(),
+            cleared_available_status,
             replace,
         );
         record.modified_date = now;
@@ -373,9 +383,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             modified_date: Some(crate::state::wire_instant(record.modified_date)),
             description: record.description.clone(),
             sources: Some(record.sources.clone()),
-            available_security_updates_compliance_status: Some(
-                record.available_security_updates_compliance_status.clone(),
-            ),
+            available_security_updates_compliance_status: record
+                .available_security_updates_compliance_status
+                .clone(),
         };
         store.insert_patch_baseline(record);
         Ok(output)

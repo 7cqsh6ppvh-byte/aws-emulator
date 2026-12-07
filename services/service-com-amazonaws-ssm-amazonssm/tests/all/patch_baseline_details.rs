@@ -75,10 +75,12 @@ const DEFAULT_COMPLIANCE_LEVEL: &str = "UNSPECIFIED";
 /// (`CreatePatchBaselineRequest$RejectedPatchesAction`).
 const DEFAULT_REJECTED_PATCHES_ACTION: &str = "ALLOW_AS_DEPENDENCY";
 
-/// The status a baseline whose write named none assigns the security patches that are
-/// available but were not approved: Patch Manager assigns one whether or not the write chose
-/// it, so a read of a baseline reports a status either way. One of the two
-/// `PatchComplianceStatus` values (`smithy_query(query="shape",
+/// The status a write of a WINDOWS baseline that named none assigns the security patches
+/// that are available but were not approved: the preference is "Supported for Windows Server
+/// managed nodes only" (`smithy_query(query="doc", shape="CreatePatchBaselineRequest",
+/// member="AvailableSecurityUpdatesComplianceStatus")`), so Patch Manager assigns one of its
+/// own accord for such a baseline and none at all for a baseline of any other operating
+/// system. One of the two `PatchComplianceStatus` values (`smithy_query(query="shape",
 /// shape="PatchComplianceStatus")`: `COMPLIANT` | `NON_COMPLIANT`).
 const DEFAULT_AVAILABLE_SECURITY_UPDATES_STATUS: &str = "NON_COMPLIANT";
 
@@ -329,15 +331,27 @@ fn expected_members(body: &Value) -> Map<String, Value> {
     // A patch group is included in a baseline by registering it there, and this create
     // registered none.
     expected.insert("PatchGroups".to_string(), json!([]));
+    // "Supported for Windows Server managed nodes only": the preference belongs to the
+    // operating system the baseline applies to, so a write of a Windows baseline that named
+    // no status carries the one Patch Manager assigns of its own accord and a write of any
+    // other baseline that named none carries nothing at all.
+    let windows = expected
+        .get("OperatingSystem")
+        .and_then(Value::as_str)
+        .is_some_and(|operating_system| operating_system == DEFAULT_OPERATING_SYSTEM);
     expected.insert(
         "AvailableSecurityUpdatesComplianceStatus".to_string(),
-        defaulted(
-            "AvailableSecurityUpdatesComplianceStatus",
-            json!(DEFAULT_AVAILABLE_SECURITY_UPDATES_STATUS),
-        ),
+        match (
+            body.get("AvailableSecurityUpdatesComplianceStatus"),
+            windows,
+        ) {
+            (Some(status), _) => status.clone(),
+            (None, true) => json!(DEFAULT_AVAILABLE_SECURITY_UPDATES_STATUS),
+            (None, false) => Value::Null,
+        },
     );
-    // The one member with no default of any kind: reported exactly when the create supplied
-    // one, and reported by nothing when it did not.
+    // The member with no default of any kind: reported exactly when the write supplied one,
+    // and reported by nothing when it did not.
     expected.insert("Description".to_string(), supplied("Description"));
     expected
 }

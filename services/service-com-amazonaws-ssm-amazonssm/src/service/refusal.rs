@@ -543,6 +543,31 @@ fn states_no_value(operation: Option<&str>) -> bool {
     operation.is_some_and(|operation| VALUELESS_OPERATIONS.contains(&operation))
 }
 
+/// The operations of [`VALUELESS_OPERATIONS`] whose clause stated at a COLLECTION member
+/// still quotes the collection the request carried.
+///
+/// Withholding the value and quoting the COLLECTION a grouped clause is stated at are two
+/// decisions, and an operation can take them differently: the value half of a clause about a
+/// member is what rule 3 withholds, while a grouped clause's value is the whole collection
+/// the elements belong to — a different thing from the element that broke the set.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.modify-document-permission-validation-rejected`): a `ModifyDocumentPermission` whose
+/// `AccountIdsToAdd` carries a value that is no account id is refused
+/// `1 validation error detected: Value '[123]' at 'accountIdsToAdd' failed to satisfy
+/// constraint: Member must satisfy constraint: [ … ]` — the collection QUOTED — while the same
+/// operation's clause about the account list's own `@length` states no value at all (corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-document-permission-remove-list-bound` step `task#4`,
+/// which is why the operation is in the list above).
+const COLLECTION_QUOTING_OPERATIONS: &[&str] = &["ModifyDocumentPermission"];
+
+/// Whether a clause of a refusal of `operation` stated at a collection member quotes that
+/// collection even though the operation's other clauses state no value
+/// ([`COLLECTION_QUOTING_OPERATIONS`]).
+fn quotes_its_collections(operation: Option<&str>) -> bool {
+    operation.is_some_and(|operation| COLLECTION_QUOTING_OPERATIONS.contains(&operation))
+}
+
 /// `violation` as this service states it: the accepted value set in place of the declared
 /// one (rule 2), listed in this service's order (rule 1), with the value half dropped where
 /// the operation states none (rule 3).
@@ -676,7 +701,7 @@ pub(super) fn validation_refusal(
         &Refusal::Invalid(stated.clone()),
         stated_constraints::quoted_pattern,
         |collection| {
-            if valueless {
+            if valueless && !quotes_its_collections(operation) {
                 return None;
             }
             submitted.lists.get(collection).cloned()

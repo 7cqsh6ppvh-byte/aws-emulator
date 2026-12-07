@@ -7,11 +7,12 @@
 //! expression the service publishes, in that order — rather than only the constraint this
 //! checkout's model happens to declare. The set belongs to the account id, so the same three
 //! requirements are nested whichever account list carried the value, however many of its
-//! elements are outside the form, and whatever way a value is outside it. The clause states
-//! NO value: the sharing call is one of the operations whose refusals quote nothing of what
-//! the caller sent (recorded behaviour, corpus `simparity-wire-aws-v1`, fixture
-//! `ssm-document-permission-remove-list-bound` step `task#4`), and that holds for the clause
-//! stated at a collection member as it does for every other clause of it.
+//! elements are outside the form, and whatever way a value is outside it. The clause QUOTES
+//! the collection: the account list as the request carried it (recorded behaviour, corpus
+//! `simparity-behavioral-aws-v1`, check `ssm.modify-document-permission-validation-rejected`),
+//! where a clause about a member of this operation states no value at all — the value half of
+//! a member's clause and the collection a grouped clause is stated at are two different
+//! halves.
 //!
 //! This is the collection-grouping rule of `all/constraint_set_refusal_wording` applied to
 //! the one shape of this service whose published set the model under-declares at a
@@ -31,7 +32,7 @@
 use serde_json::{json, Value};
 
 use crate::constraint_set_refusal_wording::{
-    at_least, at_most, detected, element_set, pattern, refusal, valueless_clause,
+    at_least, at_most, clause, detected, element_set, pattern, refusal, valueless_clause,
 };
 use crate::parameter_store::{call, error_code, error_message, router};
 
@@ -114,7 +115,9 @@ async fn an_account_list_states_the_whole_published_set() {
         } else {
             "accountIdsToRemove"
         };
-        let expected = detected(&[valueless_clause(path, &account_id_element_set())]);
+        // The collection as a clause quotes one: the elements the request carried, in order.
+        let quoted = format!("[{}]", ids.join(", "));
+        let expected = detected(&[clause(&quoted, path, &account_id_element_set())]);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -124,9 +127,55 @@ async fn an_account_list_states_the_whole_published_set() {
             "case {case:?}: a grouped clause names the account list, not an element, got \
              {stated:?}"
         );
-        assert!(
-            !stated.contains("Value '"),
-            "case {case:?}: no clause of this call quotes a value, got {stated:?}"
+    }
+}
+
+/// RULE, the two halves apart: the GROUPED clause of this operation quotes the collection,
+/// while a clause about a member of it — the account list's own published count, and the
+/// shared version it carries — states no value at all.
+///
+/// The rows differ along which member is broken and along the constraint class it broke, so
+/// the two halves are pinned against each other on one operation rather than on one request.
+#[tokio::test]
+async fn a_member_clause_of_the_same_call_states_no_value() {
+    // The published ceiling of an account list (`smithy_query(query="shape",
+    // shape="AccountIdList")`: `length 0..20`).
+    const MAX_ACCOUNT_IDS: usize = 20;
+
+    // (case, the body the call carries, the clause the refusal states)
+    let cases: Vec<(&str, Value, String)> = vec![
+        (
+            "the account list past its published count",
+            json!({
+                "Name": UNKNOWN_DOCUMENT,
+                "PermissionType": SHARE,
+                "AccountIdsToRemove": vec![ACCOUNT; MAX_ACCOUNT_IDS + 1],
+            }),
+            valueless_clause(
+                "accountIdsToRemove",
+                &format!("Member must have length less than or equal to {MAX_ACCOUNT_IDS}"),
+            ),
+        ),
+        (
+            "the shared version the call names, outside its expression",
+            json!({
+                "Name": UNKNOWN_DOCUMENT,
+                "PermissionType": SHARE,
+                "SharedDocumentVersion": "7",
+            }),
+            valueless_clause(
+                "sharedDocumentVersion",
+                &pattern("([$]LATEST|[$]DEFAULT|[$]ALL)"),
+            ),
+        ),
+    ];
+
+    for (case, body, expected) in cases {
+        let stated = refusal(case, "ModifyDocumentPermission", &body).await;
+        let expected = detected(&[expected]);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
 }

@@ -249,12 +249,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "Indicates the compliance status of managed nodes for which
                 // security-related patches are available but were not approved. This
                 // preference is specified when the CreatePatchBaseline or
-                // UpdatePatchBaseline commands are run": the write of this baseline
-                // persisted one, defaulted where it named none, so a read of it always
-                // reports a status.
-                available_security_updates_compliance_status: Some(
-                    record.available_security_updates_compliance_status.clone(),
-                ),
+                // UpdatePatchBaseline commands are run": a read reports the status the write
+                // of this baseline specified, and reports the member not at all for a
+                // baseline no write specified one for.
+                available_security_updates_compliance_status: record
+                    .available_security_updates_compliance_status
+                    .clone(),
             });
         }
 

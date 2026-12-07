@@ -1409,7 +1409,7 @@ impl AutomationExecutionRecord {
     /// Opening a step runs NOTHING of its action: what the action does is
     /// [`Self::start_step`]'s, and a step a stop ends is opened and never run.
     fn open_step(&mut self, index: usize, now: SystemTime) -> Result<Map<String, Value>, Walked> {
-        let variables = self.variables(now);
+        let variables = self.variables_at(index, now);
         let Some(definition) = self.steps.get(index).map(|step| step.definition.clone()) else {
             return Err(Walked::Moved(None));
         };
@@ -1880,7 +1880,7 @@ impl AutomationExecutionRecord {
             return self.finish_loop(index, now);
         }
         if let Some(condition) = &run.declared.condition {
-            let variables = self.variables(now);
+            let variables = self.variables_at(index, now);
             let resolved = match runbook::resolve(&Value::Object(condition.clone()), &variables) {
                 Ok(resolved) => resolved,
                 Err(why) => return self.fail_step(index, now, why),
@@ -2340,6 +2340,46 @@ impl AutomationExecutionRecord {
                 variables.insert("global:DATE".to_string(), date.to_string());
             }
             variables.insert("global:DATE_TIME".to_string(), stamped);
+        }
+        variables
+    }
+
+    /// The values a `{{ … }}` reference of the step at `index` resolves against: this
+    /// execution's own ([`Self::variables`]), plus the value every loop that step runs
+    /// INSIDE is on — bound under that loop step's own name
+    /// ([`runbook::LOOP_ITERATOR_VALUE_VARIABLE`]).
+    ///
+    /// A step of a loop's body runs once per iteration and reads the item that iteration is
+    /// for, so the binding belongs to the step being opened rather than to the execution: a
+    /// step outside every loop resolves no such reference, and a step inside nested loops
+    /// resolves one per enclosing loop, each under its own loop's name. The value is the one
+    /// this iteration was materialised with ([`ParentStep::iterator_value`]), so it is the
+    /// loop's own item and never a value recomputed here; a loop that iterates on a
+    /// condition binds nothing, because such a loop is on no value.
+    fn variables_at(&self, index: usize, now: SystemTime) -> BTreeMap<String, String> {
+        let mut variables = self.variables(now);
+        let mut enclosing = self.steps.get(index).and_then(|step| step.parent.clone());
+        let mut depth = 0usize;
+        while let Some(parent) = enclosing {
+            depth += 1;
+            if depth > MAX_LOOP_NESTING {
+                break;
+            }
+            if let Some(value) = parent.iterator_value.clone() {
+                // The INNERMOST loop that binds a name wins, which is the loop the step is
+                // in: an outer loop of the same name cannot shadow it.
+                variables
+                    .entry(format!(
+                        "{}.{}",
+                        parent.step_name,
+                        runbook::LOOP_ITERATOR_VALUE_VARIABLE
+                    ))
+                    .or_insert(value);
+            }
+            enclosing = self
+                .steps
+                .get(parent.step_index)
+                .and_then(|step| step.parent.clone());
         }
         variables
     }
@@ -3005,18 +3045,29 @@ impl ComAmazonawsSsmAmazonssmState {
 ///
 /// The reading is the one every document-running operation applies
 /// ([`super::commands::parameter_mismatch`]); what belongs to the Automation plane is the
-/// WORDING of a value outside a parameter's own `allowedValues`, which states the parameter,
-/// the value that was refused and the values the runbook enumerates — so a caller sees which
-/// value was refused and what the document accepts
-/// ([`parameter_not_allowed_message`]). Every other mismatch is worded the one way this
-/// service words it.
+/// WORDING of two of those mismatches: an execution input the runbook declares no parameter
+/// of, stated as the set of such inputs ([`undefined_execution_inputs_message`]), and a value
+/// outside a parameter's own `allowedValues`, which states the parameter, the value that was
+/// refused and the values the runbook enumerates — so a caller sees which value was refused
+/// and what the document accepts ([`parameter_not_allowed_message`]). Every other mismatch is
+/// worded the one way this service words it.
 pub fn parameter_rejection(
     document_name: &str,
     document: &super::ParsedDocumentContent,
     supplied: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
+    // Every input the runbook does not declare is stated TOGETHER, in the one sentence this
+    // plane words for them ([`undefined_execution_inputs_message`]), because that sentence
+    // names a SET: a start naming two such inputs is one refusal listing both.
+    let undefined = undefined_execution_inputs(document, supplied);
+    if !undefined.is_empty() {
+        return Some(undefined_execution_inputs_message(&undefined));
+    }
     let mismatch = super::commands::parameter_mismatch(document, supplied)?;
     Some(match &mismatch {
+        super::commands::ParameterMismatch::Undeclared(name) => {
+            undefined_execution_inputs_message(&[(*name).to_string()])
+        }
         super::commands::ParameterMismatch::NotAllowed {
             name,
             value,
@@ -3030,6 +3081,55 @@ pub fn parameter_rejection(
         held => super::commands::parameter_mismatch_message(document_name, held),
     })
 }
+
+/// The execution inputs a start named that `document` declares no parameter of, in the order
+/// the request's own inputs are read in.
+///
+/// An execution input is a parameter of the runbook — "a key-value map of execution
+/// parameters, which match the declared parameters in the Automation runbook" — so a name the
+/// runbook does not declare is an input the runbook defines nothing for, whichever member of
+/// the start named it ([`named_parameters`] collects all three).
+fn undefined_execution_inputs(
+    document: &super::ParsedDocumentContent,
+    supplied: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    supplied
+        .keys()
+        .filter(|name| !declares_parameter(&document.parameters, name))
+        .cloned()
+        .collect()
+}
+
+/// Whether `declared` holds a parameter of the name `name`, which is how an execution input
+/// is matched to the runbook's own declaration.
+fn declares_parameter(declared: &[crate::ops::types::DocumentParameter], name: &str) -> bool {
+    declared
+        .iter()
+        .any(|parameter| parameter.name.as_deref() == Some(name))
+}
+
+/// How the Automation plane states that a start named execution inputs the runbook declares
+/// no parameter of: `Undefined execution inputs: [<the names>].`
+///
+/// Fixed text — `Undefined execution inputs: [` and `].` — around the names the REQUEST
+/// supplied, listed as this plane lists a set of inputs. Nothing of the runbook is in it: the
+/// sentence is about the inputs the caller named, so it names neither the document nor what
+/// the document does declare.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.rate-control-target-parameter-the-runbook-lacks-rejected`): a rate-controlled
+/// `StartAutomationExecution` whose `TargetParameterName` names a parameter the runbook does
+/// not declare is refused `InvalidAutomationExecutionParametersException` with this sentence
+/// and the undeclared name between the brackets.
+pub fn undefined_execution_inputs_message(names: &[String]) -> String {
+    format!(
+        "Undefined execution inputs: [{}].",
+        names.join(UNDEFINED_INPUT_SEPARATOR)
+    )
+}
+
+/// How the sentence above separates two names of one set.
+const UNDEFINED_INPUT_SEPARATOR: &str = ", ";
 
 /// How the Automation plane states that a value supplied for a parameter is not of the type
 /// the runbook declares for it.
@@ -3233,15 +3333,13 @@ pub const TARGETS_AND_TARGET_MAPS_MESSAGE: &str =
 /// target's value is bound to, so a name the runbook does not declare names nothing to
 /// bind.
 pub fn target_rejection(
-    document_name: &str,
     declared: &[crate::ops::types::DocumentParameter],
     target_parameter_name: Option<&str>,
     targets: &[Target],
     target_maps: usize,
 ) -> Option<String> {
-    target_member_rejection(target_parameter_name, targets, target_maps).or_else(|| {
-        undeclared_target_parameter_rejection(document_name, declared, target_parameter_name)
-    })
+    target_member_rejection(target_parameter_name, targets, target_maps)
+        .or_else(|| undeclared_target_parameter_rejection(declared, target_parameter_name))
 }
 
 /// The half of [`target_rejection`] that is about the REQUEST alone: why
@@ -3276,20 +3374,17 @@ pub fn target_member_rejection(
 ///
 /// A target parameter is one of the runbook's own parameters — it is the parameter each
 /// target's value is bound to — so a name the runbook does not declare names nothing to
-/// bind. Judged only once a runbook has resolved, because its declaration is what it is
-/// judged against.
+/// bind: it is an execution input the runbook defines nothing for, and it is stated as one
+/// ([`undefined_execution_inputs_message`]), exactly as a name the start's own `Parameters`
+/// carried would be. Judged only once a runbook has resolved, because its declaration is
+/// what it is judged against.
 pub fn undeclared_target_parameter_rejection(
-    document_name: &str,
     declared: &[crate::ops::types::DocumentParameter],
     target_parameter_name: Option<&str>,
 ) -> Option<String> {
     let name = target_parameter_name?;
-    let declares = declared
-        .iter()
-        .any(|parameter| parameter.name.as_deref() == Some(name));
-    (!declares).then(|| {
-        format!("Document {document_name} doesn't support a parameter named {name}")
-    })
+    (!declares_parameter(declared, name))
+        .then(|| undefined_execution_inputs_message(&[name.to_string()]))
 }
 
 /// Every parameter of the runbook a start or a preview SUPPLIES a value for: the ones it

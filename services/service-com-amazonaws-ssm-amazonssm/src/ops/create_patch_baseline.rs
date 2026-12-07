@@ -249,6 +249,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
+        // "Indicates the status you want to assign to security patches that are available but
+        // not approved": the status the create specified, and the one Patch Manager assigns
+        // of its own accord where the create specified none and this baseline's operating
+        // system is one the preference is supported for
+        // (`crate::state::patch_baselines::default_available_security_updates_status`) — so a
+        // baseline of any other operating system that was never given a status carries none.
+        let available_security_updates_compliance_status = input
+            .available_security_updates_compliance_status
+            .clone()
+            .or_else(|| {
+                crate::state::patch_baselines::default_available_security_updates_status(
+                    &operating_system,
+                )
+            });
         let mut store = state.lock();
 
         let mut record = crate::state::patch_baselines::PatchBaselineRecord {
@@ -282,12 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
             description: input.description,
             sources: input.sources.unwrap_or_default(),
-            available_security_updates_compliance_status: input
-                .available_security_updates_compliance_status
-                .unwrap_or_else(|| {
-                    crate::state::patch_baselines::DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS
-                        .to_string()
-                }),
+            available_security_updates_compliance_status,
             client_token: input.client_token,
             tags: crate::state::to_btree_map(input.tags),
             created_date: now,

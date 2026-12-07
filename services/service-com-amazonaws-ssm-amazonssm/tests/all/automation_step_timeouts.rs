@@ -178,6 +178,107 @@ async fn a_step_that_outlives_its_timeout_ends_timed_out() {
     }
 }
 
+/// A step that FINISHES inside the window its own `timeoutSeconds` gave it ends `Success`,
+/// and the execution ends `Success` with it — the other side of the rule the suite's first
+/// case pins, so a step is not held to its window by having been read.
+///
+/// The rows differ along the span the step waits out and the window the runbook gives it,
+/// including a wait at the window's own edge; the clock is moved to the instant the wait is
+/// due rather than waited out, so nothing here depends on how fast the host runs.
+#[tokio::test]
+async fn a_step_that_finishes_inside_its_window_ends_success() {
+    let (router, engine) = router_with_engine();
+
+    // (case, the span the step waits out, the window the step declares, whether the step is
+    // still running before the clock reaches the instant the wait is due)
+    let rows: Vec<(&str, &str, i64, bool)> = vec![
+        ("a wait well inside its window", "PT1S", 10, true),
+        ("a wait of no span at all", "PT0S", 1, false),
+        ("a longer wait inside a longer window", "PT30S", 600, true),
+    ];
+
+    for (case, wait, window, still_running) in rows {
+        let name = format!(
+            "Inside-{}",
+            case.chars()
+                .map(|letter| if letter.is_ascii_alphanumeric() { letter } else { '-' })
+                .collect::<String>()
+        );
+        let content = json!({
+            "schemaVersion": "0.3",
+            "parameters": {"Pause": {"type": "String", "default": wait}},
+            "mainSteps": [
+                {
+                    "name": "hold",
+                    "action": "aws:sleep",
+                    "inputs": {"Duration": "{{ Pause }}"},
+                    "timeoutSeconds": window,
+                },
+                {"name": "after", "action": "aws:sleep", "inputs": {"Duration": "PT0S"}},
+            ],
+        });
+        runbook(&router, &name, &content).await;
+        let id = started(
+            &router,
+            case,
+            &json!({"DocumentName": name, "Parameters": {"Pause": [wait]}}),
+        )
+        .await;
+        pick_up(&engine);
+
+        // Inside the window and before the wait is due, the step is simply running; a wait
+        // of no span at all is due at once and has nothing to be read mid-run.
+        if still_running {
+            let running = read(&router, case, &id).await;
+            assert_eq!(
+                text(&running, "AutomationExecutionStatus"),
+                "InProgress",
+                "case {case:?}: expected the step to be running inside its window, got {running}"
+            );
+        }
+        // The wait keeps the value the runbook asked for, so the case moves the clock to the
+        // instant it is due instead of sleeping for it.
+        finish_waits(&engine);
+        let execution = at_rest(&router, case, &id).await;
+        let statuses = (
+            text(&execution, "AutomationExecutionStatus"),
+            text(&step(&execution, "hold"), "StepStatus"),
+            text(&step(&execution, "after"), "StepStatus"),
+        );
+        assert_eq!(
+            statuses,
+            (
+                "Success".to_string(),
+                "Success".to_string(),
+                "Success".to_string()
+            ),
+            "case {case:?}: expected the step inside its window, the step after it and the \
+             execution to succeed, got {statuses:?} in {execution}"
+        );
+    }
+}
+
+/// Let the clock reach the instant every running wait of this Region is due at.
+///
+/// The span an `aws:sleep` step waits out is the one the runbook asked for and keeps its
+/// value, so a case that asserts what the step comes to AFTER it moves the clock to that
+/// instant through the store ([`close_windows`] does the same for a step's own window).
+fn finish_waits(engine: &Arc<engine::InMemoryEngine>) {
+    let long_ago = SystemTime::now() - Duration::from_secs(3_600);
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    for ((held, _), execution) in store.automation_executions.iter_mut() {
+        if held != REGION {
+            continue;
+        }
+        for step in execution.steps.iter_mut() {
+            if step.due_at.is_some() {
+                step.due_at = Some(long_ago);
+            }
+        }
+    }
+}
+
 /// A step that declares no `timeoutSeconds` has no window to outlive: closing every window
 /// leaves it running.
 #[tokio::test]

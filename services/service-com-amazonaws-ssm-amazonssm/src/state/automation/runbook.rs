@@ -515,6 +515,16 @@ pub const LOOP_MIN_ITERATIONS: usize = 1;
 /// instant the loop began.
 pub const LOOP_DEFERRED_INPUTS: &[&str] = &[LOOP_STEPS_INPUT, LOOP_CONDITION_INPUT];
 
+/// What a step INSIDE a loop reads the value its iteration is running for as: the loop
+/// step's own name followed by this, which is the reference the `aws:loop` action publishes
+/// for it ("you can reference the value of the current iteration using
+/// `{{ <loop step name>.CurrentIteratorValue }}`", the `aws:loop` action reference).
+///
+/// It is the loop STEP that binds it, so a step of a loop's body — and a step of a loop
+/// nested inside it — resolves one such reference per enclosing loop, each under that
+/// loop's own name.
+pub const LOOP_ITERATOR_VALUE_VARIABLE: &str = "CurrentIteratorValue";
+
 /// The loop an `aws:loop` step's inputs declare: the steps one iteration runs, and what
 /// decides whether another iteration runs.
 #[derive(Debug, Clone)]

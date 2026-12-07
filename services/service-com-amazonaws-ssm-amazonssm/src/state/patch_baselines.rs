@@ -73,10 +73,10 @@ pub const DEFAULT_OPERATING_SYSTEM: &str = "WINDOWS";
 /// modelled `PatchComplianceLevel` values.
 pub const DEFAULT_APPROVED_PATCHES_COMPLIANCE_LEVEL: &str = "UNSPECIFIED";
 
-/// The compliance status a baseline reports for the security patches that are available but
-/// were not approved, when the write that persisted the baseline named none: Patch Manager
-/// assigns one whether or not a caller chose it, so every baseline the account writes
-/// carries a status and a read of one reports it.
+/// The compliance status a WRITE of a baseline leaves behind for the security patches that
+/// are available but were not approved, when that write named none: Patch Manager assigns
+/// one of its own accord for the operating system the preference is SUPPORTED for
+/// ([`supports_available_security_updates`]), and none at all for every other one.
 ///
 /// `NON_COMPLIANT` is the status Patch Manager assigns of its own accord — a security patch
 /// a baseline leaves unapproved makes the nodes it applies to non-compliant unless the
@@ -85,8 +85,37 @@ pub const DEFAULT_APPROVED_PATCHES_COMPLIANCE_LEVEL: &str = "UNSPECIFIED";
 ///
 /// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
 /// `ssm-patch-baseline-global-filter-value-count-bounds` step `task#2`): a `GetPatchBaseline`
-/// of a baseline whose create named no status reports `NON_COMPLIANT`.
+/// of a WINDOWS baseline whose create named no status reports `NON_COMPLIANT`.
 pub const DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS: &str = "NON_COMPLIANT";
+
+/// Whether the available-security-updates preference is one Patch Manager keeps for a
+/// baseline of `operating_system`: "Supported for Windows Server managed nodes only"
+/// (`smithy_query(query="doc", shape="CreatePatchBaselineRequest",
+/// member="AvailableSecurityUpdatesComplianceStatus")`), and [`DEFAULT_OPERATING_SYSTEM`] is
+/// the one `OperatingSystem` value naming Windows Server.
+#[must_use]
+pub fn supports_available_security_updates(operating_system: &str) -> bool {
+    operating_system == DEFAULT_OPERATING_SYSTEM
+}
+
+/// The available-security-updates compliance status a write of a baseline for
+/// `operating_system` leaves behind when the write specified none.
+///
+/// The preference belongs to the operating systems it is supported for, so a write of a
+/// baseline for one of those is assigned the default above and a write of any other
+/// baseline is assigned nothing — which is what makes a read of such a baseline report the
+/// member not at all.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+/// `ssm.patch-baseline-amazon-linux-2023-echo-and-invalid-filter-key-rejected`): a
+/// `GetPatchBaseline` of an `AMAZON_LINUX_2023` baseline created without the member echoes
+/// exactly the members the create carried and omits it, where the WINDOWS baseline of the
+/// fixture above carries the default.
+#[must_use]
+pub fn default_available_security_updates_status(operating_system: &str) -> Option<String> {
+    supports_available_security_updates(operating_system)
+        .then(|| DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS.to_string())
+}
 
 /// What Patch Manager does with a rejected patch when the create named no action: "This
 /// is the default action if no option is specified"
@@ -553,8 +582,9 @@ pub fn predefined_baseline_record(region: &str, baseline: &PredefinedBaseline) -
         rejected_patches_action: DEFAULT_REJECTED_PATCHES_ACTION.to_string(),
         description: None,
         sources: Vec::new(),
-        available_security_updates_compliance_status:
-            DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS.to_string(),
+        // No write was ever run for a baseline Patch Manager predefines, so it carries no
+        // status of its own.
+        available_security_updates_compliance_status: None,
         client_token: None,
         tags: BTreeMap::new(),
         created_date: SystemTime::UNIX_EPOCH,
@@ -692,11 +722,21 @@ pub struct PatchBaselineRecord {
     /// "Information about the patches to use to update the managed nodes", in the
     /// create's order.
     pub sources: Vec<PatchSource>,
-    /// "Indicates the status you want to assign to security patches that are available
-    /// but not approved", defaulted to
-    /// [`DEFAULT_AVAILABLE_SECURITY_UPDATES_COMPLIANCE_STATUS`] for a write that named
-    /// none — Patch Manager assigns a status whether or not the write chose one.
-    pub available_security_updates_compliance_status: String,
+    /// "Indicates the status you want to assign to security patches that are available but
+    /// not approved", as the write of this baseline left it: the status that write specified,
+    /// the default Patch Manager assigns for the operating system the preference is supported
+    /// for ([`default_available_security_updates_status`]), or `None`.
+    ///
+    /// The preference is "specified when the CreatePatchBaseline or UpdatePatchBaseline
+    /// commands are run" and is "supported for Windows Server managed nodes only", so a
+    /// baseline of another operating system whose write specified none carries no status and a
+    /// read of it reports the member not at all.
+    ///
+    /// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, check
+    /// `ssm.patch-baseline-amazon-linux-2023-echo-and-invalid-filter-key-rejected`): a
+    /// `GetPatchBaseline` of an `AMAZON_LINUX_2023` baseline created without the member echoes
+    /// exactly the members the create carried and omits it.
+    pub available_security_updates_compliance_status: Option<String>,
     /// The "user-provided idempotency token" the create carried, or `None` when it
     /// carried none: what makes a retry of that create report the baseline it already
     /// minted rather than minting a second one.
@@ -780,7 +820,9 @@ impl PatchBaselineRecord {
             self.approved_patches_enable_non_security,
             self.rejected_patches.join(","),
             self.rejected_patches_action,
-            self.available_security_updates_compliance_status,
+            self.available_security_updates_compliance_status
+                .as_deref()
+                .unwrap_or_default(),
         );
         rendered.push_str("global_filters=");
         render_filter_group(&mut rendered, self.global_filters.as_ref());
