@@ -19,7 +19,10 @@
 //!   which names it by the identifier the request carried rather than by an ARN and calls
 //!   it a prepared data source ([`prepared_data_source_not_found_message`]), so an
 //!   ingestion call's miss on the data set reads differently from a data-set-keyed call's
-//!   ([`data_set_not_found_message`]);
+//!   ([`data_set_not_found_message`]). An ingestion id that data set holds no record of is
+//!   not a missing resource but a lookup key the refresh path has nothing under, so it is
+//!   reported as that lookup rather than as a named resource
+//!   ([`ingestion_no_record_message`]);
 //! * a namespace is named by the name the request carried; the refusal a namespace WRITE
 //!   reports closes with a clause naming the call that failed — its operation's verb, the
 //!   namespace and the account — so a client can tell which call failed apart from a plain
@@ -250,16 +253,16 @@ pub fn ingestion_exists_message(
 
 /// The miss an ingestion operation reports for an `IngestionId` the data set holds no
 /// ingestion under — the same text whether the call reads the ingestion or cancels it.
-pub fn ingestion_not_found_message(
-    region: &str,
-    aws_account_id: &str,
-    data_set_id: &str,
-    ingestion_id: &str,
-) -> String {
-    arn_not_found_message(
-        INGESTION,
-        &ingestion_arn(region, aws_account_id, data_set_id, ingestion_id),
-    )
+///
+/// This is not a miss on a resource the caller addressed: the data set the ingestion
+/// hangs on resolved, and only the refresh RUN the call named has no record. The refresh
+/// path words that as a lookup in its own record keeping — the fixed text
+/// `"No record with datasetId "` and `" and ingestionId "` — and names both halves of the
+/// lookup key by the identifiers the request's path labels carried, so nothing of the
+/// emulator's own region or account rendering, and no ARN built around them, reaches the
+/// caller.
+pub fn ingestion_no_record_message(data_set_id: &str, ingestion_id: &str) -> String {
+    format!("No record with datasetId {data_set_id} and ingestionId {ingestion_id}")
 }
 
 /// The refusal a cancel reports for an ingestion that has already reached a terminal

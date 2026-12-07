@@ -186,7 +186,21 @@ impl Harness {
         name: &str,
         kind: &str,
     ) -> (u16, Value) {
-        self.call(
+        self.create_data_source_in(REGION, account, id, name, kind).await
+    }
+
+    /// [`Harness::create_data_source`], signed for `region`: the one copy of the create's
+    /// request body, so a case that drives two regions sends the same document to both.
+    async fn create_data_source_in(
+        &self,
+        region: &str,
+        account: &str,
+        id: &str,
+        name: &str,
+        kind: &str,
+    ) -> (u16, Value) {
+        self.call_in_region(
+            region,
             "POST",
             &format!("/accounts/{account}/data-sources"),
             Some(json!({
@@ -224,7 +238,23 @@ impl Harness {
         import_mode: &str,
         physical_table_map: Value,
     ) -> (u16, Value) {
-        self.call(
+        self.create_data_set_in(REGION, account, id, name, import_mode, physical_table_map)
+            .await
+    }
+
+    /// [`Harness::create_data_set`], signed for `region`: the one copy of the create's
+    /// request body, so a case that drives two regions sends the same document to both.
+    async fn create_data_set_in(
+        &self,
+        region: &str,
+        account: &str,
+        id: &str,
+        name: &str,
+        import_mode: &str,
+        physical_table_map: Value,
+    ) -> (u16, Value) {
+        self.call_in_region(
+            region,
             "POST",
             &format!("/accounts/{account}/data-sets"),
             Some(json!({
@@ -263,7 +293,20 @@ impl Harness {
 
     /// The data source ARN a created source has, as the create response reported it.
     async fn data_source_fixture(&self, account: &str, id: &str, kind: &str) -> String {
-        let (status, body) = self.create_data_source(account, id, "fixture source", kind).await;
+        self.data_source_fixture_in(REGION, account, id, kind).await
+    }
+
+    /// [`Harness::data_source_fixture`], created by a call signed for `region`.
+    async fn data_source_fixture_in(
+        &self,
+        region: &str,
+        account: &str,
+        id: &str,
+        kind: &str,
+    ) -> String {
+        let (status, body) = self
+            .create_data_source_in(region, account, id, "fixture source", kind)
+            .await;
         assert_eq!(status, 202, "fixture {id}: create returned {status}: {body}");
         body["Arn"]
             .as_str()
@@ -1438,13 +1481,9 @@ async fn describe_ingestion(
     data_set_id: &str,
     ingestion_id: &str,
 ) -> (u16, Value) {
-    harness
-        .call(
-            "GET",
-            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
-            None,
-        )
-        .await
+    let (status, body, _) =
+        ingestion_call_in_region(harness, REGION, "GET", account, data_set_id, ingestion_id).await;
+    (status, body)
 }
 
 async fn cancel_ingestion(
@@ -1453,13 +1492,10 @@ async fn cancel_ingestion(
     data_set_id: &str,
     ingestion_id: &str,
 ) -> (u16, Value) {
-    harness
-        .call(
-            "DELETE",
-            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
-            None,
-        )
-        .await
+    let (status, body, _) =
+        ingestion_call_in_region(harness, REGION, "DELETE", account, data_set_id, ingestion_id)
+            .await;
+    (status, body)
 }
 
 /// Create a data source and a data set of `import_mode` under `account`, so a row has a
@@ -1471,11 +1507,24 @@ async fn data_set_to_refresh(
     data_set_id: &str,
     import_mode: &str,
 ) {
+    data_set_to_refresh_in(harness, REGION, account, data_set_id, import_mode).await;
+}
+
+/// [`data_set_to_refresh`], created by calls signed for `region`, so a row that addresses
+/// the data set from another region creates it there first.
+async fn data_set_to_refresh_in(
+    harness: &Harness,
+    region: &str,
+    account: &str,
+    data_set_id: &str,
+    import_mode: &str,
+) {
     let source_arn = harness
-        .data_source_fixture(account, &format!("src-{data_set_id}"), "ATHENA")
+        .data_source_fixture_in(region, account, &format!("src-{data_set_id}"), "ATHENA")
         .await;
     let (status, body) = harness
-        .create_data_set(
+        .create_data_set_in(
+            region,
             account,
             data_set_id,
             "Sales",
@@ -1485,7 +1534,7 @@ async fn data_set_to_refresh(
         .await;
     assert_eq!(
         status, 200,
-        "fixture {data_set_id} ({import_mode}): create returned {status} with {body}"
+        "fixture {data_set_id} ({import_mode}) in {region}: create returned {status} with {body}"
     );
 }
 
@@ -1715,12 +1764,20 @@ async fn a_refresh_of_a_data_set_that_is_not_held_in_spice_is_refused() {
                  label the data set it declined to refresh: {body}"
             );
 
-            // The refused call started nothing: there is no ingestion to read.
+            // The refused call started nothing: the data set holds no record under that
+            // id, which is a different refusal from the data set itself being absent.
             let (status, read) =
                 describe_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id).await;
             assert_eq!(
-                status, 404,
+                status, 400,
                 "case {case}: a refused refresh must start no ingestion, got {status} with {read}"
+            );
+            assert_eq!(
+                read["Message"],
+                json!(format!(
+                    "No record with datasetId {data_set_id} and ingestionId {ingestion_id}"
+                )),
+                "case {case}: the read must report no record for that id: {read}"
             );
         }
     }
@@ -1881,11 +1938,18 @@ async fn the_refusal_of_a_refresh_of_a_data_set_not_held_in_spice_labels_that_da
             "case {name}: the refusal must not name the import mode, got {message:?}"
         );
 
-        // The refused call started nothing: there is no ingestion to read.
+        // The refused call started nothing: the data set holds no record under that id.
         let (status, read) = describe_ingestion(&harness, account, &data_set_id, &ingestion_id).await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {name}: a refused refresh must start no ingestion, got {status} with {read}"
+        );
+        assert_eq!(
+            read["Message"],
+            json!(format!(
+                "No record with datasetId {data_set_id} and ingestionId {ingestion_id}"
+            )),
+            "case {name}: the read of a run that was never started must report no record: {read}"
         );
     }
 }
@@ -2140,9 +2204,9 @@ async fn every_ingestion_call_on_a_data_set_the_account_does_not_hold_is_refused
     );
 
     // And the data set another account does hold still serves its refresh, so those
-    // refusals came from the address the call named rather than from a broken path. (A
-    // miss on the INGESTION of a data set that IS held is a different refusal, named by
-    // the ingestion's own ARN and classified as one:
+    // refusals came from the address the call named rather than from a broken path. (An
+    // ingestion id a data set that IS held has no record of is a different refusal
+    // entirely — an unusable parameter value, not an absent resource:
     // `a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused` below.)
     let (status, body) =
         create_ingestion(&harness, OTHER_ACCOUNT, "dset-elsewhere", "ing-1", None).await;
@@ -2168,6 +2232,11 @@ async fn a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused(
 
     // Rows: an id no data set holds, on a SPICE data set and on a direct-query one; and
     // an id a SIBLING data set of the same account holds, which this one does not.
+    //
+    // The data set resolves in every row, so nothing the call addressed is absent: only
+    // the refresh RUN the id names has no record, which the refresh path refuses as an
+    // unusable parameter value (400 `InvalidParameterValueException`) naming the lookup
+    // key by the request's own two path labels.
     for (data_set_id, ingestion_id) in [
         ("dset-spice", "ing-unknown"),
         ("dset-direct", "ing-unknown"),
@@ -2175,32 +2244,38 @@ async fn a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused(
     ] {
         let case = format!("{data_set_id}/{ingestion_id}");
         let expected = json!(format!(
-            "Ingestion {} is not found",
-            ingestion_arn(ACCOUNT, data_set_id, ingestion_id)
+            "No record with datasetId {data_set_id} and ingestionId {ingestion_id}"
         ));
-        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
-        assert_eq!(
-            status, 404,
-            "case {case}: describe expected 404, got {status} with {body}"
-        );
-        assert_eq!(
-            body["Message"], expected,
-            "case {case}: describe must name the ingestion the path addressed: {body}"
-        );
-        assert_eq!(
-            body["ResourceType"],
-            json!("INGESTION"),
-            "case {case}: the miss is about an ingestion: {body}"
-        );
-        let (status, body) = cancel_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
-        assert_eq!(
-            status, 404,
-            "case {case}: cancel expected 404, got {status} with {body}"
-        );
-        assert_eq!(
-            body["Message"], expected,
-            "case {case}: cancel must name the ingestion the path addressed: {body}"
-        );
+        for (operation, (status, body)) in [
+            (
+                "DescribeIngestion",
+                describe_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await,
+            ),
+            (
+                "CancelIngestion",
+                cancel_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await,
+            ),
+        ] {
+            assert_eq!(
+                status, 400,
+                "case {case}/{operation} expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                body["__type"],
+                json!("InvalidParameterValueException"),
+                "case {case}/{operation}: expected InvalidParameterValueException, got {body}"
+            );
+            assert_eq!(
+                body["Message"], expected,
+                "case {case}/{operation}: expected {expected:?}, got {:?}",
+                body["Message"]
+            );
+            assert!(
+                body.get("ResourceType").is_none(),
+                "case {case}/{operation}: this refusal carries no ResourceType, got {:?}",
+                body.get("ResourceType")
+            );
+        }
     }
 
     // The ingestion the sibling data set holds is untouched by any of that.
@@ -2209,6 +2284,209 @@ async fn a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused(
         status, 200,
         "the held ingestion must still read back, got {status} with {body}"
     );
+}
+
+/// One address an ingestion lookup misses at: the data set exists, the `IngestionId` the
+/// request carries has no record under it.
+struct NoIngestionRecord {
+    /// The region the call is signed for.
+    region: &'static str,
+    /// The account holding the data set.
+    account: &'static str,
+    /// The data set, varied over the forms a `DataSetId` takes — `DataSetId` targets
+    /// `String` with no pattern and no length bound.
+    /// Source: `smithy_query(query="operation", operation="DescribeIngestion")`.
+    data_set_id: String,
+    /// The import mode the data set is held in, so the rule is exercised both where an
+    /// ingestion COULD have been recorded (`SPICE`) and where one never can
+    /// (`DIRECT_QUERY`).
+    import_mode: &'static str,
+    /// Another `IngestionId` the same data set does hold a record under, or `None`.
+    recorded_ingestion_id: Option<&'static str>,
+    /// The `IngestionId` the lookup misses on, varied over the forms the model's grammar
+    /// admits — `@length` 1..128 over `@pattern` `^[a-zA-Z0-9-_]+$`.
+    /// Source: `smithy_query(query="shape", shape="IngestionId")`.
+    ingestion_id: String,
+}
+
+/// Rows spanning what the rule generalises over: the signed region, the account, the form
+/// and length of both identifiers, the import mode the data set is held in, and whether
+/// the data set holds other ingestion records at all. The `IngestionId` rows include both
+/// published bounds of its length (1 and 128); one past the maximum is a different
+/// refusal — the identifier's own grammar, covered by `refusal_messages`.
+fn no_ingestion_record_cases() -> Vec<NoIngestionRecord> {
+    vec![
+        NoIngestionRecord {
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-spice-empty".to_string(),
+            import_mode: "SPICE",
+            recorded_ingestion_id: None,
+            ingestion_id: "ing-never-started".to_string(),
+        },
+        NoIngestionRecord {
+            region: REGION,
+            account: ACCOUNT,
+            data_set_id: "dset-spice-busy".to_string(),
+            import_mode: "SPICE",
+            // A data set that DOES hold a run: the miss is on the id, not on the path.
+            recorded_ingestion_id: Some("ing-held"),
+            ingestion_id: "Ingestion_Other-7".to_string(),
+        },
+        NoIngestionRecord {
+            region: OTHER_REGION,
+            account: ACCOUNT,
+            // A direct-query data set can never hold a run, so every id misses on it.
+            data_set_id: "dset_direct_query".to_string(),
+            import_mode: "DIRECT_QUERY",
+            recorded_ingestion_id: None,
+            // The minimum length the model admits.
+            ingestion_id: "i".to_string(),
+        },
+        NoIngestionRecord {
+            region: "ap-southeast-2",
+            account: OTHER_ACCOUNT,
+            data_set_id: "d".to_string(),
+            import_mode: "DIRECT_QUERY",
+            recorded_ingestion_id: None,
+            // The maximum length the model admits.
+            ingestion_id: "i".repeat(128),
+        },
+        NoIngestionRecord {
+            region: "us-east-1",
+            account: "999999999999",
+            data_set_id: format!("Sales_Orders-2024-{}", "x".repeat(80)),
+            import_mode: "SPICE",
+            recorded_ingestion_id: Some("RUN_1"),
+            ingestion_id: "run-0_A9".to_string(),
+        },
+    ]
+}
+
+/// `GET`/`DELETE` on `/accounts/{a}/data-sets/{d}/ingestions/{i}`, signed for `region`
+/// and reporting the response headers so a row can read the error class off
+/// `x-amzn-errortype`.
+async fn ingestion_call_in_region(
+    harness: &Harness,
+    region: &str,
+    method: &str,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> (u16, Value, http::HeaderMap) {
+    harness
+        .call_reporting_headers(
+            region,
+            method,
+            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
+            None,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_ingestion_id_an_existing_data_set_has_no_record_of_is_refused_as_an_invalid_value() {
+    let harness = Harness::new();
+
+    for case in no_ingestion_record_cases() {
+        let NoIngestionRecord {
+            region,
+            account,
+            data_set_id,
+            import_mode,
+            recorded_ingestion_id,
+            ingestion_id,
+        } = case;
+        let name = format!("{region}/{account}/{data_set_id}/{ingestion_id}");
+        data_set_to_refresh_in(&harness, region, account, &data_set_id, import_mode).await;
+        if let Some(recorded) = recorded_ingestion_id {
+            let (status, body, _) =
+                create_ingestion_in_region(&harness, region, account, &data_set_id, recorded, None)
+                    .await;
+            assert_eq!(
+                status, 200,
+                "case {name}: the fixture run expected 200, got {status} with {body}"
+            );
+        }
+
+        // Both operations addressed at that URI — the read and the cancel — classify the
+        // same lookup the same way.
+        let expected = format!(
+            "No record with datasetId {data_set_id} and ingestionId {ingestion_id}"
+        );
+        for method in ["GET", "DELETE"] {
+            let (status, body, headers) = ingestion_call_in_region(
+                &harness,
+                region,
+                method,
+                account,
+                &data_set_id,
+                &ingestion_id,
+            )
+            .await;
+            assert_eq!(
+                status, 400,
+                "case {name} ({method}): an id the data set holds no record under expected \
+                 400, got {status} with {body}"
+            );
+            assert_eq!(
+                headers.get("x-amzn-errortype").and_then(|v| v.to_str().ok()),
+                Some("InvalidParameterValueException"),
+                "case {name} ({method}): the refused class travels in x-amzn-errortype, got \
+                 {headers:?}"
+            );
+            let stated = body["Message"].as_str().unwrap_or_default();
+            assert_eq!(
+                stated, expected,
+                "case {name} ({method}): expected {expected:?}, got {stated:?}"
+            );
+            // The two identifiers travel exactly as the request's path labels carried
+            // them: nothing of the emulator's own ARN, region or account rendering enters
+            // the sentence.
+            assert!(
+                !stated.contains("arn:")
+                    && !stated.contains(region)
+                    && !stated.contains(account),
+                "case {name} ({method}): the message must carry the two bare ids alone, got \
+                 {stated:?}"
+            );
+            assert!(
+                body.get("ResourceType").is_none(),
+                "case {name} ({method}): this refusal carries no ResourceType, got {:?}",
+                body.get("ResourceType")
+            );
+        }
+
+        // Neither call wrote anything: the run the data set does hold still reads back,
+        // and the missed id still has no record.
+        if let Some(recorded) = recorded_ingestion_id {
+            let (status, body, _) =
+                ingestion_call_in_region(&harness, region, "GET", account, &data_set_id, recorded)
+                    .await;
+            assert_eq!(
+                status, 200,
+                "case {name}: the run the data set holds must still read back, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                body["Ingestion"]["IngestionId"],
+                json!(recorded),
+                "case {name}: the read must report the run it was asked for: {body}"
+            );
+        }
+    }
+
+    // The data-set-absent branch is the OTHER refusal and stays where it is: 404
+    // `ResourceNotFoundException`, naming the prepared data source the refresh would have
+    // loaded.
+    assert_prepared_data_source_not_found(
+        &harness,
+        "an id no data set is held under",
+        REGION,
+        ACCOUNT,
+        "dset-absent",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -2302,8 +2580,13 @@ async fn an_ingestion_type_outside_the_models_enum_is_refused_and_stores_nothing
         );
         let (status, read) = describe_ingestion(&harness, ACCOUNT, "dset-spice", "ing-1").await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {ingestion_type}: a refused create must store nothing, got {status} with {read}"
+        );
+        assert_eq!(
+            read["Message"],
+            json!("No record with datasetId dset-spice and ingestionId ing-1"),
+            "case {ingestion_type}: the read must report no record for that id: {read}"
         );
     }
 

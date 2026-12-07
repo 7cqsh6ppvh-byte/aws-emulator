@@ -153,9 +153,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let region = crate::state::request_region(ctx.parts());
+        // No refusal here BUILDS an ARN — the one a terminal-status refusal reports is the
+        // one stored on the record — so nothing in this handler needs the serving region.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CancelIngestionErrorModeled::InternalFailureException(
                 InternalFailureException {
@@ -190,22 +191,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The data set resolved, so nothing the caller addressed is missing: the
+        // ingestion id is simply a key the refresh path holds no record under, which it
+        // reports as an unusable parameter value rather than as an absent resource.
         let Some(record) = store.ingestion_mut(
             &input.aws_account_id,
             &input.data_set_id,
             &input.ingestion_id,
         ) else {
-            return Err(CancelIngestionErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::ingestion_not_found_message(
-                        &region,
-                        &input.aws_account_id,
+            return Err(CancelIngestionErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::ingestion_no_record_message(
                         &input.data_set_id,
                         &input.ingestion_id,
                     )),
-                    resource_type: Some(
-                        crate::state::EXCEPTION_RESOURCE_TYPE_INGESTION.to_string(),
-                    ),
                     request_id: Some(request_id),
                 },
             )
