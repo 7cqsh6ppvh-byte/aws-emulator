@@ -39,6 +39,10 @@
 
 use super::*;
 
+/// The width a row states its published reporting period at; see
+/// [`super::Report::period_fraction`].
+use ::service_common::date_time_json::FractionalSeconds;
+
 /// The series AWS publishes every accessibility-conformance report under, as the recorded
 /// catalog entries for this class name it.
 const ACCESSIBILITY_SERIES: &str = "ACR";
@@ -145,6 +149,12 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Connect.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Connect-Term.txt",
+        // INFERRED, not transcribed: the corpus discloses this id's entry but neither its
+        // published title nor its period text, and a boundary of this row has been served at
+        // both widths without matching, so the recorded period of this row is an instant this
+        // catalog does not hold. Millisecond resolution is what the other rows published in
+        // the same batch carry; a later reading of the published record decides it.
+        period_fraction: FractionalSeconds::Milliseconds,
         versions: &[published_in(1, BATCH_2023), published_in(2, BATCH_2024)],
     },
     SeedReport {
@@ -160,6 +170,10 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-Amazon-Polly.pdf",
         term_object: "Accessibility-Conformance-Report-Amazon-Polly-Term.txt",
+        // Published at SECOND resolution: the recorded entry for this id reports
+        // `periodStart` as `2025-10-01T00:00:00Z`, with no fractional group, while the
+        // rows below and above it carry one.
+        period_fraction: FractionalSeconds::Canonical,
         versions: &[
             published_in(1, BATCH_2023),
             published_in(2, BATCH_2024),
@@ -175,6 +189,11 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,
         document_object: "Accessibility-Conformance-Report-AWS-Transfer-Family.pdf",
         term_object: "Accessibility-Conformance-Report-AWS-Transfer-Family-Term.txt",
+        // Published at MILLISECOND resolution: the recorded entry for this id reports
+        // `periodStart` as `2024-11-01T00:00:00.000Z` — the same instant another row of
+        // the catalog reports without any fractional group, which is why the width cannot
+        // be read off the instant.
+        period_fraction: FractionalSeconds::Milliseconds,
         versions: &[published_in(1, BATCH_2024)],
     },
 ];

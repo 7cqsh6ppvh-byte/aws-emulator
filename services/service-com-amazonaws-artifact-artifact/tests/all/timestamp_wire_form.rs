@@ -35,13 +35,17 @@
 //! reported over HTTP by `PutComplianceInquiryFeedback`, and its end-to-end row lives in
 //! `implemented_inquiry_operations.rs`, beside that operation's other rows.
 //!
-//! The date-time is rendered at the precision this service answers: RFC 3339 with a
-//! THREE-DIGIT fractional-seconds component, whatever sub-second part the instant holds, so
-//! an instant on the second closes `.000Z` (`2024-11-01T00:00:00.000Z`, as a recorded
-//! catalog entry shows) and a finer instant is reported to its millisecond. That is a
-//! property of the service's rendering, not of any one member, so every row below asserts
-//! it, and [`a_date_time_carries_a_three_digit_fractional_second`] asserts it over a table
-//! of instants spanning both.
+//! The date-time is rendered at the precision this service answers for an instant it names
+//! itself: RFC 3339 with a THREE-DIGIT fractional-seconds component, whatever sub-second
+//! part the instant holds, so such an instant on the second closes `.000Z` and a finer one
+//! is reported to its millisecond. That is a property of the service's rendering, not of any
+//! one member, and [`a_date_time_carries_a_three_digit_fractional_second`] asserts it over a
+//! table of instants spanning both.
+//!
+//! A PUBLISHED reporting-period boundary (`ReportSummary`/`ReportDetail`
+//! `periodStart`/`periodEnd`) is the exception: its width is content of the report that
+//! states the period, so the rows below assert only its FORM and
+//! `crate::report_period_fraction` asserts its width.
 
 use std::sync::Arc;
 
@@ -802,10 +806,14 @@ fn rendering(case: &str, named: &DateTime) -> String {
 }
 
 /// The same rule end to end, over every operation of this service that reports an instant
-/// the stored record holds ON the second: the published catalog's reporting periods and
-/// publication instants, and the account's customer-agreement effective dates. Each of
-/// those is a calendar instant (see this service's period constants in `src/state.rs`), so
-/// each is reported with the zero millisecond fraction this service's rendering writes.
+/// THIS SERVICE named and that falls ON the second: when it published a version of a report,
+/// and the account's customer-agreement effective dates. Each of those is a calendar instant
+/// (see this service's period constants in `src/state.rs`), so each is reported with the
+/// zero millisecond fraction this service's rendering writes.
+///
+/// A published reporting period is not among them: `periodStart`/`periodEnd` are the
+/// PUBLISHER's and are reported at the width the stored report carries, which
+/// `crate::report_period_fraction` asserts.
 #[tokio::test]
 async fn a_catalog_instant_is_reported_with_a_zero_millisecond_fraction() {
     let router = emulator();
@@ -815,11 +823,6 @@ async fn a_catalog_instant_is_reported_with_a_zero_millisecond_fraction() {
         .as_str()
         .expect("the catalog publishes at least one report")
         .to_string();
-    let versions = get(
-        &router,
-        &format!("/v1/report/listVersions?reportId={report_id}"),
-    )
-    .await;
     let metadata = get(
         &router,
         &format!("/v1/report/getMetadata?reportId={report_id}"),
@@ -828,26 +831,12 @@ async fn a_catalog_instant_is_reported_with_a_zero_millisecond_fraction() {
     let agreements = get(&router, "/v1/customer-agreement/list").await;
 
     // (case, the list of records, the members of a record that name a stored instant).
-    let listed: Vec<(&str, &Value, &str, &[&str])> = vec![
-        (
-            "ListReports/ReportSummary",
-            &reports,
-            "reports",
-            &["periodStart", "periodEnd"],
-        ),
-        (
-            "ListReportVersions/ReportSummary",
-            &versions,
-            "reports",
-            &["periodStart", "periodEnd"],
-        ),
-        (
-            "ListCustomerAgreements/CustomerAgreementSummary",
-            &agreements,
-            "customerAgreements",
-            &["effectiveStart", "effectiveEnd"],
-        ),
-    ];
+    let listed: Vec<(&str, &Value, &str, &[&str])> = vec![(
+        "ListCustomerAgreements/CustomerAgreementSummary",
+        &agreements,
+        "customerAgreements",
+        &["effectiveStart", "effectiveEnd"],
+    )];
 
     let mut asserted = 0usize;
     for (case, body, list, members) in listed {
@@ -877,7 +866,7 @@ async fn a_catalog_instant_is_reported_with_a_zero_millisecond_fraction() {
         }
     }
 
-    for member in ["periodStart", "periodEnd", "createdAt", "lastModifiedAt"] {
+    for member in ["createdAt", "lastModifiedAt"] {
         let value = at(&metadata, &format!("/reportDetails/{member}"));
         if value.is_null() {
             continue;

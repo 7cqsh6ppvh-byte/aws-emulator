@@ -30,14 +30,20 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// Assert one `TimestampAttribute` member's wire form and answer the instant it names.
 ///
-/// The ONE date-time form assertion of this crate's suites — the form is one service-wide
+/// The ONE date-time FORM assertion of this crate's suites — the form is one service-wide
 /// rule, so a suite checking a member's wire form builds on this rather than on a copy of
 /// it: a JSON STRING (never restJson1's default epoch-seconds number) closed by `Z` that
-/// the `date-time` format parses, and in this service's own rendering of the instant it
-/// names — RFC 3339 at MILLISECOND precision, three fractional-second digits whatever
-/// sub-second part the instant holds. So a whole second is reported as
-/// `2024-11-01T00:00:00.000Z`, the form this service's responses carry, and the three
-/// digits are never dropped.
+/// the `date-time` format parses, and in one of this service's renderings of the instant it
+/// names.
+///
+/// The WIDTH of the fractional-seconds component is not settled here, because it is not one
+/// value service-wide: this service reports an instant it names itself at millisecond
+/// precision (three digits, an instant on the second included) and a published
+/// reporting-period boundary at the width the report that states it carries
+/// (`crate::report_period_fraction`). Both are renderings of the instant the member names
+/// — what this rejects is text that is neither, i.e. a rendering of some other instant or
+/// of none. A suite that knows which record a member belongs to asserts that record's width
+/// on top of this.
 ///
 /// A suite's own extra expectations about the instant are asserted by the suite, over the
 /// value this hands back.
@@ -61,16 +67,31 @@ pub fn assert_rendered_date_time(case: &str, member: &str, value: &Value) -> Dat
         text.ends_with('Z'),
         "case {case:?}: {member} must be a UTC date-time closed by Z, got {text:?}"
     );
-    let rendered = date_time_text_with(&parsed, FractionalSeconds::Milliseconds)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: {member} must name a renderable instant, got {text:?}")
-        });
-    assert_eq!(
-        text, rendered,
-        "case {case:?}: {member} must be this service's date-time rendering of the instant it \
-         names (three fractional-second digits, always), expected {rendered:?}, got {text:?}"
+    let renderings: Vec<String> = [FractionalSeconds::Milliseconds, FractionalSeconds::Canonical]
+        .into_iter()
+        .filter_map(|width| date_time_text_with(&parsed, width))
+        .collect();
+    assert!(
+        !renderings.is_empty(),
+        "case {case:?}: {member} must name a renderable instant, got {text:?}"
+    );
+    assert!(
+        renderings.iter().any(|rendering| rendering == text),
+        "case {case:?}: {member} must be one of this service's date-time renderings of the \
+         instant it names, expected one of {renderings:?}, got {text:?}"
     );
     parsed
+}
+
+/// How many fractional-second digits one reported date-time carries — `0` for text with no
+/// fractional group at all.
+///
+/// Here rather than in one suite because both the width suites read it: the width a member
+/// carries is asserted by several rules (the service's own instants, and a published
+/// reporting period's).
+pub fn fraction_digits(text: &str) -> usize {
+    text.rsplit_once('.')
+        .map_or(0, |(_, tail)| tail.trim_end_matches('Z').len())
 }
 
 /// The endpoint host every request of this harness is addressed to — and therefore the
@@ -125,6 +146,20 @@ pub struct Expected {
     pub category: &'static str,
     /// One of `AcceptanceType`'s values (`EXPLICIT` | `PASSTHROUGH`).
     pub acceptance_type: &'static str,
+    /// How many fractional-second digits this report's PUBLISHED reporting-period
+    /// boundaries are reported with — `3` for a row published at millisecond resolution
+    /// and `0` for one published at second resolution. Catalog content of the row, which is
+    /// why it is spelled per row here: the published catalog carries both, two rows whose
+    /// boundaries fall on the same instant included.
+    ///
+    /// [`Expected::period_width_is_recorded`] says whether the corpus disclosed this row's
+    /// width or the catalog inferred it.
+    pub period_fraction_digits: usize,
+    /// Whether a recording discloses the width above for this row. `false` marks a row whose
+    /// published period text the corpus never showed, so the width beside it is the
+    /// catalog's inference and this table only pins that the WIRE agrees with the stored
+    /// record — not that the record is right.
+    pub period_width_is_recorded: bool,
     /// Every published version of this report, ascending.
     pub versions: &'static [i64],
 }
@@ -178,7 +213,8 @@ pub fn a_gated_report() -> &'static Expected {
 /// `@pattern` (a bound on what a REQUEST may send) does not admit.
 ///
 /// The rows differ along everything the rules generalise over: report series, category and
-/// how many versions a report has (one, two, three and seven). The catalog holds both of
+/// how many versions a report has (one, two, three and seven), and the width its published
+/// reporting period is stated at (none and three digits). The catalog holds both of
 /// the classes AWS publishes: one row per compliance programme, and one row per product
 /// evaluated for accessibility conformance (the `ACR` series).
 pub const CATALOG: &[Expected] = &[
@@ -188,6 +224,8 @@ pub const CATALOG: &[Expected] = &[
         series: "AWS Services",
         category: "Alignment Documents",
         acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
         versions: &[1, 2, 3],
     },
     Expected {
@@ -196,6 +234,8 @@ pub const CATALOG: &[Expected] = &[
         series: "ACR",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: false,
         versions: &[1, 2],
     },
     Expected {
@@ -204,6 +244,8 @@ pub const CATALOG: &[Expected] = &[
         series: "ACR",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: true,
         versions: &[1, 2, 3],
     },
     Expected {
@@ -213,6 +255,8 @@ pub const CATALOG: &[Expected] = &[
         series: "UAE TDRA IAR",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 0,
+        period_width_is_recorded: true,
         versions: &[1, 2, 3, 4, 5, 6, 7],
     },
     Expected {
@@ -221,6 +265,8 @@ pub const CATALOG: &[Expected] = &[
         series: "ACR",
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
+        period_fraction_digits: 3,
+        period_width_is_recorded: true,
         versions: &[1],
     },
 ];

@@ -36,6 +36,10 @@
 
 use super::*;
 
+/// The width a row states its published reporting period at; see
+/// [`super::Report::period_fraction`].
+use ::service_common::date_time_json::FractionalSeconds;
+
 /// The compliance-programme rows of the catalog this emulator serves.
 ///
 /// Each report publishes its OWN term document, so a term grant minted for one report
@@ -62,6 +66,12 @@ pub(super) const SEED: &[SeedReport] = &[
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "AWS-Outposts-Rack-Information-Security-FAQ.pdf",
         term_object: "AWS-Outposts-Rack-Information-Security-FAQ-Term.txt",
+        // INFERRED, not transcribed: the corpus discloses this id's entry but not its period
+        // text, and a boundary of this row has been served at both widths without matching, so
+        // the recorded period of this row is an instant this catalog does not hold. Second
+        // resolution is what the rest of this class carries; a later reading of the published
+        // record decides it.
+        period_fraction: FractionalSeconds::Canonical,
         versions: &[
             SeedVersion {
                 version: 1,
@@ -107,6 +117,9 @@ pub(super) const SEED: &[SeedReport] = &[
         acceptance_type: ACCEPTANCE_TYPE_PASSTHROUGH,
         document_object: "UAE-TDRA-IAR.pdf",
         term_object: "UAE-TDRA-IAR-Term.txt",
+        // Published at SECOND resolution, as the recorded entry for this id reports its
+        // period (`2024-11-01T00:00:00Z` / `2025-10-31T00:00:00Z`, no fractional group).
+        period_fraction: FractionalSeconds::Canonical,
         // This assessment is published on the ANNUAL November cycle: a version covers 1
         // November to 31 October of the following year, which is the window the recorded
         // catalog entry carries for the version it reports, and its earlier versions carry

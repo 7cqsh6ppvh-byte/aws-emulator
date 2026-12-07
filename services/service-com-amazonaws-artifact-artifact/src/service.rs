@@ -37,8 +37,11 @@
 //!
 //! A sixth seam, `override_protocol`, is the one this service also takes: every timestamp
 //! member of this model declares the `date-time` form, so the codec that reads and writes
-//! one is the workspace's shared [`service_common::date_time_json::DateTimeRestJson`], in its
-//! millisecond rendering — the model's own `restJson1` in every other respect.
+//! one is the workspace's shared [`service_common::date_time_json::DateTimeRestJson`] — the
+//! model's own `restJson1` in every other respect. Its millisecond rendering is what this
+//! service answers for the instants it names itself; a published reporting-period boundary
+//! is rendered at the width the report that states it carries, which is read off the stored
+//! record ([`report_period_protocol`]).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -859,6 +862,28 @@ fn split_uri(uri: &str) -> (String, String) {
     }
 }
 
+/// This service's wire protocol: the shared `restJson1` date-time codec, reading each
+/// reporting-period boundary's fractional-second width off the stored report that states
+/// it ([`crate::state::PublishedPeriodWidths`]) and rendering every other instant at the
+/// width this service answers.
+///
+/// Built from the engine the service was handed, so the widths come from the SAME store the
+/// handlers read. An engine this service's state cannot be reached through serves no report
+/// at all, so there is no record to read a width from and the service's own width stands
+/// for every instant.
+fn report_period_protocol<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+) -> ::service_common::date_time_json::DateTimeRestJson {
+    use ::service_common::date_time_json::DateTimeRestJson;
+
+    match crate::state::service_state(&**engine) {
+        Some(store) => DateTimeRestJson::per_record(Arc::new(
+            crate::state::PublishedPeriodWidths::new(store),
+        )),
+        None => DateTimeRestJson::milliseconds(),
+    }
+}
+
 /// The value `name` carries in a URL query string, decoded. `None` when the query string
 /// does not carry it.
 ///
@@ -915,8 +940,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             invalid_input: ConstraintRefusal {
                 engine: PhantomData,
             },
+            protocol: report_period_protocol(&engine),
             documents: Documents { engine },
-            protocol: ::service_common::date_time_json::DateTimeRestJson::milliseconds(),
         }
     }
 

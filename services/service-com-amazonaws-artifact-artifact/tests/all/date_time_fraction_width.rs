@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How wide a fractional-seconds component this service writes onto a date-time it reports.
+//! How wide a fractional-seconds component this service writes onto a date-time it NAMES
+//! ITSELF.
 //!
 //! RULE: every timestamp member of this service targets
 //! `com.amazonaws.artifact#TimestampAttribute`, which the model marks
 //! `@timestampFormat("date-time")` (`smithy_query(query="shape",shape="TimestampAttribute")`).
 //! RFC 3339 makes the fractional-seconds component optional and leaves its WIDTH to the
 //! writer, so the format alone does not settle a member's text; this service writes THREE
-//! digits on every date-time it reports, whatever sub-second part the instant holds. An
-//! instant stored on the second is therefore reported `...T00:00:00.000Z` rather than
-//! `...T00:00:00Z`, and the digits are part of the rendering rather than of any one instant.
+//! digits on every instant it names itself — when it published a version of a report, when
+//! an agreement became effective, when an inquiry was written — whatever sub-second part the
+//! instant holds. An instant stored on the second is therefore reported `...T00:00:00.000Z`
+//! rather than `...T00:00:00Z`, and the digits are part of the rendering rather than of any
+//! one instant.
+//!
+//! A published reporting-period boundary is NOT one of those instants: its width is content
+//! of the report that states the period, so it is reported at the width that record carries
+//! and is asserted by `crate::report_period_fraction`.
 //!
 //! The suite asserts that over a SET of inputs rather than one response: the rows differ
 //! along operation, shape, member, whether the member is `@required` or optional-and-set,
-//! whether the instant is a STORED calendar instant (the catalog's reporting periods and
-//! publication instants, an agreement's effective dates) or one the CLOCK named when a
-//! compliance inquiry was written, and — for the paged catalog — the page size the
-//! enumeration was walked at, so an entry reached on a later page is held to the same
-//! rendering as one on the first.
+//! and whether the instant is a STORED calendar instant (a report version's publication
+//! instants, an agreement's effective dates) or one the CLOCK named when a compliance
+//! inquiry was written.
 //!
 //! The form is one service-wide rule, so each row is judged by the crate's one wire-form
 //! assertion ([`crate::harness::assert_rendered_date_time`]) and this suite adds the width
@@ -27,30 +32,21 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    assert_rendered_date_time, call, emulator, get, get_compliance_inquiry_metadata,
-    get_report_metadata, list_report_versions, page_size_case, settled_inquiry_status,
-    walk_reports, CATALOG,
+    assert_rendered_date_time, call, emulator, fraction_digits, get,
+    get_compliance_inquiry_metadata, get_report_metadata, settled_inquiry_status, CATALOG,
 };
 
 /// How many digits of a second every date-time this service reports carries.
 const FRACTION_DIGITS: usize = 3;
-
-/// The page sizes the catalog enumeration is walked at: the operation's own default (no
-/// `maxResults`), the smallest page `MaxResultsAttribute`'s `@range 1..300` admits, and a
-/// size that cuts the catalog into several pages without being its length.
-const PAGE_SIZES: &[Option<i32>] = &[None, Some(1), Some(3)];
 
 /// Assert one reported date-time is in this service's rendering AND carries exactly
 /// [`FRACTION_DIGITS`] fractional-second digits.
 fn assert_fraction_width(case: &str, member: &str, value: &Value) {
     assert_rendered_date_time(case, member, value);
     let text = value.as_str().unwrap_or_default();
-    let fraction = text
-        .rsplit_once('.')
-        .map(|(_, tail)| tail.trim_end_matches('Z').len());
+    let carried = fraction_digits(text);
     assert_eq!(
-        fraction,
-        Some(FRACTION_DIGITS),
+        carried, FRACTION_DIGITS,
         "case {case:?}: {member} must carry exactly {FRACTION_DIGITS} fractional-second \
          digits, got {text:?}"
     );
@@ -70,13 +66,12 @@ fn assert_record(case: &str, record: &Value, members: &[&str]) -> usize {
     asserted
 }
 
-/// `ReportSummary`'s date-time members
-/// (`smithy_query(query="shape",shape="ReportSummary")`).
-const SUMMARY_INSTANTS: &[&str] = &["periodStart", "periodEnd"];
-
-/// `ReportDetail`'s date-time members
-/// (`smithy_query(query="shape",shape="ReportDetail")`).
-const DETAIL_INSTANTS: &[&str] = &["periodStart", "periodEnd", "createdAt", "lastModifiedAt"];
+/// `ReportDetail`'s date-time members that name an instant THIS SERVICE named — when it
+/// published the version the record reports
+/// (`smithy_query(query="shape",shape="ReportDetail")`). Its `periodStart`/`periodEnd` are
+/// the PUBLISHER's and carry the stored report's own width, so they are asserted by
+/// `crate::report_period_fraction` instead.
+const DETAIL_PUBLICATION_INSTANTS: &[&str] = &["createdAt", "lastModifiedAt"];
 
 /// `CustomerAgreementSummary`'s date-time members
 /// (`smithy_query(query="shape",shape="CustomerAgreementSummary")`).
@@ -86,52 +81,31 @@ const AGREEMENT_INSTANTS: &[&str] = &["effectiveStart", "effectiveEnd"];
 /// (`smithy_query(query="shape",shape="InquirySummary,InquiryDetail")`).
 const INQUIRY_INSTANTS: &[&str] = &["createdAt", "updatedAt"];
 
-/// RULE over the catalog's STORED calendar instants, across the whole paged enumeration:
-/// every entry `ListReports` reports — on whichever page, at whichever page size — renders
-/// its reporting period with the service's three-digit fraction, and so do the per-version
-/// listing and the single-report projection the same entry is read back through.
+/// RULE over the catalog's STORED publication instants: every report record reports when
+/// this service published the version it projects with the service's three-digit fraction,
+/// on whichever version is asked for — one row per published version of every published
+/// report, so the rule is asserted over the whole catalog rather than one response.
 #[tokio::test]
 async fn every_catalog_instant_carries_a_three_digit_fraction() {
     let router = emulator();
     let mut asserted = 0usize;
 
-    for size in PAGE_SIZES {
-        let case = page_size_case(*size);
-        let entries = walk_reports(&router, &case, *size).await;
-        assert!(
-            !entries.is_empty(),
-            "case {case:?}: the enumeration must report entries for this rule to say anything"
-        );
-        for (page, summary) in &entries {
-            let row = format!("{case} page {page} ListReports/ReportSummary");
-            asserted += assert_record(&row, summary, SUMMARY_INSTANTS);
-        }
-    }
-
     for expected in CATALOG {
-        let versions = list_report_versions(&router, &format!("?reportId={}", expected.id)).await;
-        assert_eq!(
-            versions.status, 200,
-            "case {:?}: expected HTTP 200 from ListReportVersions, got {} with {:?}",
-            expected.id, versions.status, versions.body
-        );
-        for summary in versions.reports() {
-            let version = summary["version"].as_i64().unwrap_or_default();
-            let row = format!(
-                "ListReportVersions/ReportSummary {} v{version}",
-                expected.id
+        for version in expected.versions {
+            let query = format!("?reportId={}&reportVersion={version}", expected.id);
+            let metadata = get_report_metadata(&router, &query).await;
+            assert_eq!(
+                metadata.status, 200,
+                "case {:?}: expected HTTP 200 from GetReportMetadata, got {} with {:?}",
+                expected.id, metadata.status, metadata.body
             );
-            asserted += assert_record(&row, summary, SUMMARY_INSTANTS);
+            let row = format!("GetReportMetadata/ReportDetail {} v{version}", expected.id);
+            asserted += assert_record(
+                &row,
+                &metadata.body["reportDetails"],
+                DETAIL_PUBLICATION_INSTANTS,
+            );
         }
-
-        let metadata = get_report_metadata(&router, &format!("?reportId={}", expected.id)).await;
-        assert_eq!(
-            metadata.status, 200,
-            "case {:?}: expected HTTP 200 from GetReportMetadata, got {} with {:?}",
-            expected.id, metadata.status, metadata.body
-        );
-        let row = format!("GetReportMetadata/ReportDetail {}", expected.id);
-        asserted += assert_record(&row, &metadata.body["reportDetails"], DETAIL_INSTANTS);
     }
 
     assert!(

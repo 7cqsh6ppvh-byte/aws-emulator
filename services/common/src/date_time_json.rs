@@ -67,6 +67,12 @@
 //! that service serves, and applies to every date-time member it writes — reading is
 //! unaffected either way, since a date-time is parsed at whatever precision it was sent with.
 //!
+//! A service whose own records are published at DIFFERENT resolutions — one record's value
+//! carrying a fractional group where another's, at the same instant, carries none — has no
+//! one width to answer: the width is then content of the record, and such a service builds
+//! the protocol with `per_record`, handing it a [`RecordFractionalSeconds`] that reads the
+//! width off its own stored record ([`DateTimeRestJson::per_record`]).
+//!
 //! # Which forms a service READS
 //!
 //! RFC 3339 admits a numeric UTC offset as well as `Z`, and that is what a client rendering
@@ -92,6 +98,9 @@
 //! onto this module and are left in place only because this change does not own those
 //! services' issues, each being covered by its own suite. Nothing new should inline the
 //! rule again — call this module.
+
+use std::fmt;
+use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer};
@@ -147,6 +156,51 @@ pub enum FractionalSeconds {
     /// Always three digits — millisecond precision — whatever the instant holds: an instant
     /// on the second closes `.000Z`, and a finer one is truncated to its milliseconds.
     Milliseconds,
+}
+
+/// Where the width of ONE date-time comes from when it is not one width for the whole
+/// service: the RECORD the value was read from.
+///
+/// A service whose stored records are published at different resolutions — one record's
+/// value carrying a fractional group and another's, at the same instant, carrying none —
+/// cannot be rendered by any single width: the width is content of the record, so it is
+/// resolved per value. The resolver is handed the value of the member that identifies the
+/// record being written (the enclosing structure's own id member, as
+/// [`Self::identifies_record`] nominates it) and the absolute id of the member being
+/// written, and answers the width THAT record carries for THAT member.
+///
+/// Implemented by the service, which reads the width off its own stored record, so nothing
+/// about any one record lives in this module.
+pub trait RecordFractionalSeconds: fmt::Debug + Send + Sync {
+    /// Whether the member `member` names (an absolute member id, `"ns#Shape$member"`)
+    /// carries the identity of the record its structure reports — the value
+    /// [`Self::fraction`] is keyed by. A structure that nominates none is written with
+    /// `record` unset, as is one whose identifying member the codec has not reached yet.
+    ///
+    /// So nominate a member the structure writes BEFORE its timestamps (a record's own id
+    /// member, which a shape declares first): the walk is one pass in member order, and a
+    /// date-time written before the identifying member is rendered at the width this
+    /// resolver answers for an unkeyed value. A service that nominates one asserts the
+    /// resulting wire text in its own tests, which is where that order is pinned.
+    fn identifies_record(&self, member: &str) -> bool;
+
+    /// The width the stored record `record` names carries for the member `member` names.
+    ///
+    /// `record` is `None` for a date-time no identified record encloses, which is every
+    /// date-time outside the records this resolver knows: answer such a value with the
+    /// width the service renders everything else at.
+    fn fraction(&self, record: Option<&str>, member: &str) -> FractionalSeconds;
+}
+
+/// How the writer below settles the width of one date-time: one width for every value, or
+/// the width the record the value came from carries.
+#[derive(Clone, Copy, Debug)]
+enum Fraction<'a> {
+    /// One width for every date-time the service writes.
+    Fixed(FractionalSeconds),
+    /// The width resolved per value from the stored record, through the service's own
+    /// [`RecordFractionalSeconds`].
+    PerRecord(&'a dyn RecordFractionalSeconds),
 }
 
 /// The date-time text an instant is reported as, at `fraction`'s precision.
@@ -393,7 +447,7 @@ impl<D: InnerDeserializer> ShapeDeserializer for DateTimeReader<D> {
 
 /// One shape, serialized with each format-less timestamp this selection covers rendered as
 /// date-time text, at the service's own fractional-second precision.
-struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers, FractionalSeconds);
+struct DateTimes<'a>(&'a dyn SerializableStruct, DateTimeMembers, Fraction<'a>);
 
 impl SerializableStruct for DateTimes<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
@@ -401,6 +455,28 @@ impl SerializableStruct for DateTimes<'_> {
             inner: s,
             members: self.1,
             fraction: self.2,
+            record: None,
+        })
+    }
+}
+
+/// One NESTED shape, serialized the same way, carrying the record its enclosing structure
+/// was keyed by until this one names its own — which is what keeps a record's timestamps
+/// keyed to that record rather than to whichever structure held it.
+struct DateTimeStruct<'a> {
+    value: &'a dyn SerializableStruct,
+    members: DateTimeMembers,
+    fraction: Fraction<'a>,
+    record: Option<String>,
+}
+
+impl SerializableStruct for DateTimeStruct<'_> {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        self.value.serialize_members(&mut DateTimeWriter {
+            inner: s,
+            members: self.members,
+            fraction: self.fraction,
+            record: self.record.clone(),
         })
     }
 }
@@ -415,7 +491,14 @@ struct DateTimeWriter<'a> {
     members: DateTimeMembers,
     /// How wide a fractional-seconds component the rendering carries; carried down every
     /// nesting level beside `members`, so one service renders every level alike.
-    fraction: FractionalSeconds,
+    fraction: Fraction<'a>,
+    /// The record the structure being written reports, as its identifying member named it
+    /// — set while that structure's members are walked and used by
+    /// [`Fraction::PerRecord`] to resolve this record's own width. A nested structure
+    /// starts from the enclosing one's record and replaces it with its own as soon as it
+    /// writes its identifying member, so an entry of a list is keyed by itself and not by
+    /// its neighbour.
+    record: Option<String>,
 }
 
 impl ShapeSerializer for DateTimeWriter<'_> {
@@ -424,8 +507,15 @@ impl ShapeSerializer for DateTimeWriter<'_> {
         schema: &Schema,
         value: &dyn SerializableStruct,
     ) -> Result<(), SerdeError> {
-        self.inner
-            .write_struct(schema, &DateTimes(value, self.members, self.fraction))
+        self.inner.write_struct(
+            schema,
+            &DateTimeStruct {
+                value,
+                members: self.members,
+                fraction: self.fraction,
+                record: self.record.clone(),
+            },
+        )
     }
 
     fn write_list(
@@ -435,11 +525,13 @@ impl ShapeSerializer for DateTimeWriter<'_> {
     ) -> Result<(), SerdeError> {
         let members = self.members;
         let fraction = self.fraction;
+        let record = self.record.clone();
         self.inner.write_list(schema, &|inner| {
             write_elements(&mut DateTimeWriter {
                 inner,
                 members,
                 fraction,
+                record: record.clone(),
             })
         })
     }
@@ -451,11 +543,13 @@ impl ShapeSerializer for DateTimeWriter<'_> {
     ) -> Result<(), SerdeError> {
         let members = self.members;
         let fraction = self.fraction;
+        let record = self.record.clone();
         self.inner.write_map(schema, &|inner| {
             write_entries(&mut DateTimeWriter {
                 inner,
                 members,
                 fraction,
+                record: record.clone(),
             })
         })
     }
@@ -496,7 +590,15 @@ impl ShapeSerializer for DateTimeWriter<'_> {
         self.inner.write_big_decimal(schema, value)
     }
 
+    /// Forwarded unchanged — and, for a service whose widths are per record, REMEMBERED
+    /// when it is the member that identifies the record being written, which is how a
+    /// timestamp of that record is keyed to it.
     fn write_string(&mut self, schema: &Schema, value: &str) -> Result<(), SerdeError> {
+        if let Fraction::PerRecord(widths) = self.fraction {
+            if widths.identifies_record(&schema.shape_id().to_string()) {
+                self.record = Some(value.to_string());
+            }
+        }
         self.inner.write_string(schema, value)
     }
 
@@ -505,14 +607,21 @@ impl ShapeSerializer for DateTimeWriter<'_> {
     }
 
     /// The one rewrite on the way out: the member's own schema, carrying the date-time text
-    /// of its instant, at this service's fractional-second precision. A member that declares
-    /// a format, one outside this selection, or an instant the formatter cannot express,
-    /// falls through to the codec's own rendering, so a member is never dropped.
+    /// of its instant, at the width this service renders it at — one width for every value,
+    /// or the width the record this value was read from carries. A member that declares a
+    /// format, one outside this selection, or an instant the formatter cannot express, falls
+    /// through to the codec's own rendering, so a member is never dropped.
     fn write_timestamp(&mut self, schema: &Schema, value: &DateTime) -> Result<(), SerdeError> {
         if schema.timestamp_format().is_some() || !self.members.covers(schema) {
             return self.inner.write_timestamp(schema, value);
         }
-        match date_time_text_with(value, self.fraction) {
+        let fraction = match self.fraction {
+            Fraction::Fixed(fraction) => fraction,
+            Fraction::PerRecord(widths) => {
+                widths.fraction(self.record.as_deref(), &schema.shape_id().to_string())
+            }
+        };
+        match date_time_text_with(value, fraction) {
             Some(text) => self.inner.write_string(schema, &text),
             None => self.inner.write_timestamp(schema, value),
         }
@@ -538,6 +647,9 @@ pub struct DateTimeRestJson {
     inner: RestJsonServerProtocol,
     members: DateTimeMembers,
     fraction: FractionalSeconds,
+    /// Set for a service whose widths are read per record ([`Self::per_record`]); `None`
+    /// for one that renders every date-time at `fraction`.
+    widths: Option<Arc<dyn RecordFractionalSeconds>>,
 }
 
 impl DateTimeRestJson {
@@ -585,6 +697,33 @@ impl DateTimeRestJson {
             inner: RestJsonServerProtocol::new(&[]),
             members,
             fraction: FractionalSeconds::Canonical,
+            widths: None,
+        }
+    }
+
+    /// The same protocol, resolving each date-time's width from the RECORD it was read from
+    /// rather than rendering every one of them at one width.
+    ///
+    /// For a service whose stored records are published at different resolutions: `widths`
+    /// reads the width off the service's own record, so two entries of one response
+    /// reporting the same instant are rendered as their records carry it, which no single
+    /// width can do. Every date-time the resolver does not key to a record is rendered at
+    /// the width that resolver answers for an unkeyed value, so this constructor needs no
+    /// second width beside it.
+    #[must_use]
+    pub fn per_record(widths: Arc<dyn RecordFractionalSeconds>) -> Self {
+        Self {
+            widths: Some(widths),
+            ..Self::with_members(DateTimeMembers::Every)
+        }
+    }
+
+    /// Where this protocol's widths come from: the per-record resolver when it has one,
+    /// else its one fixed width.
+    fn fraction(&self) -> Fraction<'_> {
+        match &self.widths {
+            Some(widths) => Fraction::PerRecord(&**widths),
+            None => Fraction::Fixed(self.fraction),
         }
     }
 }
@@ -624,7 +763,7 @@ impl ServerProtocol for DateTimeRestJson {
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_output(
-            &DateTimes(output, self.members, self.fraction),
+            &DateTimes(output, self.members, self.fraction()),
             output_schema,
             operation_name,
             success_status,
@@ -642,7 +781,7 @@ impl ServerProtocol for DateTimeRestJson {
         // timestamp member an error shape carries cannot silently go out in the protocol's
         // default form. The wrapper is a no-op for a shape that holds no timestamp.
         self.inner.serialize_error(
-            &DateTimes(error, self.members, self.fraction),
+            &DateTimes(error, self.members, self.fraction()),
             error_schema,
             error_code,
             http_status,
@@ -659,7 +798,7 @@ impl ServerProtocol for DateTimeRestJson {
         self.inner.serialize_event_stream_message(
             event_type,
             is_exception,
-            &DateTimes(event, self.members, self.fraction),
+            &DateTimes(event, self.members, self.fraction()),
             event_schema,
         )
     }
@@ -785,7 +924,7 @@ impl ServerProtocol for DateTimeAwsJson {
         success_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_output(
-            &DateTimes(output, self.members, self.fraction),
+            &DateTimes(output, self.members, Fraction::Fixed(self.fraction)),
             output_schema,
             operation_name,
             success_status,
@@ -800,7 +939,7 @@ impl ServerProtocol for DateTimeAwsJson {
         http_status: u16,
     ) -> Result<Self::Response, ProtocolError> {
         self.inner.serialize_error(
-            &DateTimes(error, self.members, self.fraction),
+            &DateTimes(error, self.members, Fraction::Fixed(self.fraction)),
             error_schema,
             error_code,
             http_status,
@@ -817,7 +956,7 @@ impl ServerProtocol for DateTimeAwsJson {
         self.inner.serialize_event_stream_message(
             event_type,
             is_exception,
-            &DateTimes(event, self.members, self.fraction),
+            &DateTimes(event, self.members, Fraction::Fixed(self.fraction)),
             event_schema,
         )
     }

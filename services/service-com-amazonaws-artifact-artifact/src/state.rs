@@ -568,6 +568,20 @@ pub struct Report {
     ///
     /// INVARIANT: never empty — a report exists because AWS published a version of it.
     pub versions: BTreeMap<i64, ReportVersion>,
+    /// The fractional-second WIDTH this report's published reporting-period boundaries are
+    /// recorded at, which is what `periodStart`/`periodEnd` are reported with
+    /// ([`published_period_widths`]).
+    ///
+    /// Content of the record, not a property of the service: the published catalog carries
+    /// one report's period boundaries at millisecond resolution
+    /// ([`::service_common::date_time_json::FractionalSeconds::Milliseconds`], so a
+    /// boundary on the second closes `.000Z`) and another's at second resolution
+    /// ([`::service_common::date_time_json::FractionalSeconds::Canonical`], which carries
+    /// the digits the stored instant holds and so no fractional group at all for a
+    /// boundary on the second) — two reports whose boundaries fall on the SAME instant
+    /// included. So the width travels with the report, and no single rendering is forced
+    /// onto every entry of a listing.
+    pub period_fraction: ::service_common::date_time_json::FractionalSeconds,
 }
 
 impl Report {
@@ -1403,12 +1417,84 @@ impl ComplianceInquiry {
 /// The ONE renderer, shared with the codec this service's responses are written by
 /// ([`service_common::date_time_json`]), so a document this service renders an instant into
 /// and the response member reporting the same instant cannot disagree about its form.
+///
+/// A published reporting-period boundary is the one exception, and it is not reached
+/// through here: its width is content of the report that states it
+/// ([`PublishedPeriodWidths`]).
 pub fn rendered_timestamp(value: SystemTime) -> String {
     ::service_common::date_time_json::date_time_text_with(
         &::aws_smithy_types::DateTime::from(value),
-        ::service_common::date_time_json::FractionalSeconds::Milliseconds,
+        SERVICE_FRACTION,
     )
     .unwrap_or_default()
+}
+
+/// The width every date-time this service reports carries UNLESS the record it was read
+/// from carries its own: three fractional-second digits, an instant on the second included.
+const SERVICE_FRACTION: ::service_common::date_time_json::FractionalSeconds =
+    ::service_common::date_time_json::FractionalSeconds::Milliseconds;
+
+/// The members whose value a report projection is keyed by, by absolute member id: a
+/// projection reports the report its `id` names, and `id` is the first member of both
+/// projections, so it is known before either period boundary is written.
+const REPORT_RECORD_MEMBERS: &[&str] = &[
+    "com.amazonaws.artifact#ReportSummary$id",
+    "com.amazonaws.artifact#ReportDetail$id",
+];
+
+/// The members that report a published reporting-period BOUNDARY, by absolute member id —
+/// the only date-times whose width is the stored report's rather than this service's. A
+/// report's other date-times (`createdAt`, `lastModifiedAt`) are this service's own record
+/// of when it published a version, not the period the publisher states, so they keep
+/// [`SERVICE_FRACTION`].
+const REPORT_PERIOD_MEMBERS: &[&str] = &[
+    "com.amazonaws.artifact#ReportSummary$periodStart",
+    "com.amazonaws.artifact#ReportSummary$periodEnd",
+    "com.amazonaws.artifact#ReportDetail$periodStart",
+    "com.amazonaws.artifact#ReportDetail$periodEnd",
+];
+
+/// The widths this service's date-times are written at: the stored report's own
+/// ([`Report::period_fraction`]) for a reporting-period boundary, and
+/// [`SERVICE_FRACTION`] for every other instant it reports.
+///
+/// Reads the store it is handed, so a boundary's width is the one the record carries at the
+/// moment it is reported and nothing about any report is copied into the protocol.
+pub struct PublishedPeriodWidths(::engine::ServiceState<ComAmazonawsArtifactArtifactState>);
+
+impl PublishedPeriodWidths {
+    /// The resolver over `store` — the SAME store the handlers read, so the width reported
+    /// for a record and the record itself cannot come from two places.
+    pub fn new(store: ::engine::ServiceState<ComAmazonawsArtifactArtifactState>) -> Self {
+        Self(store)
+    }
+}
+
+impl ::std::fmt::Debug for PublishedPeriodWidths {
+    /// The store behind the handle is not printed: it is the whole service state, and this
+    /// is only ever shown as part of the protocol holding it.
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        f.write_str("PublishedPeriodWidths")
+    }
+}
+
+impl ::service_common::date_time_json::RecordFractionalSeconds for PublishedPeriodWidths {
+    fn identifies_record(&self, member: &str) -> bool {
+        REPORT_RECORD_MEMBERS.contains(&member)
+    }
+
+    fn fraction(
+        &self,
+        record: Option<&str>,
+        member: &str,
+    ) -> ::service_common::date_time_json::FractionalSeconds {
+        if !REPORT_PERIOD_MEMBERS.contains(&member) {
+            return SERVICE_FRACTION;
+        }
+        record
+            .and_then(|id| self.0.lock().reports.get(id).map(|r| r.period_fraction))
+            .unwrap_or(SERVICE_FRACTION)
+    }
 }
 
 /// What one remembered `CreateComplianceInquiry` `clientToken` replays: the inquiry the
@@ -3306,6 +3392,9 @@ struct SeedReport {
     /// The file name of the TERM document governing this report, which is also the
     /// term's identity: a grant minted under it covers every report it governs.
     term_object: &'static str,
+    /// The width this row's published reporting-period boundaries are recorded at — see
+    /// [`Report::period_fraction`], which this becomes.
+    period_fraction: ::service_common::date_time_json::FractionalSeconds,
     versions: &'static [SeedVersion],
 }
 
@@ -3341,6 +3430,7 @@ fn seed_catalog() -> BTreeMap<String, Report> {
                 // Every report AWS publishes in the Artifact catalog is visible to every
                 // account; a report scoped to one customer is not part of this catalog.
                 visibility: VISIBILITY_PUBLIC.to_string(),
+                period_fraction: seed.period_fraction,
                 versions: seed
                     .versions
                     .iter()
