@@ -213,12 +213,38 @@ pub fn addressed_region(req: &::aws_smithy_runtime_api::http::Request) -> Option
 /// Everything else of the request travels unchanged, the authenticated caller its extensions
 /// carry included — the address is the only thing a link states that this emulator's single
 /// endpoint cannot.
+///
+/// The address the visit ARRIVED on travels with it, stated where a re-addressed request
+/// carries the address its client dialled
+/// ([`::service_common::data_plane_addressing::FORWARDED_HOST_HEADER`]): re-addressing the call
+/// replaces the `Host` the visitor wrote, and that statement is then the only thing left of the
+/// address this emulator was really reached at — which is the address every URL member of a
+/// document THIS call delivers must name
+/// ([`super::notification_signature::announced_authority`]), the final cancellation an
+/// unauthenticated unsubscribe sends an endpoint above all. A statement already carried is left
+/// as it is, because the head of that field is the client's own address and a hop appends to it
+/// rather than overwriting it.
 #[must_use]
 pub fn addressed_at_the_endpoint_of(
     parts: &::http::request::Parts,
     region: &str,
 ) -> ::http::request::Parts {
     let mut addressed = parts.clone();
+    let reached = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
+        parts,
+    );
+    if let Some(dialled) = reached.filter(|_| {
+        !addressed
+            .headers
+            .contains_key(::service_common::data_plane_addressing::FORWARDED_HOST_HEADER)
+    }) {
+        if let Ok(stated) = ::http::HeaderValue::from_str(&dialled) {
+            addressed.headers.insert(
+                ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+                stated,
+            );
+        }
+    }
     if let Ok(host) = ::http::HeaderValue::from_str(&super::topic_encryption::regional_endpoint(
         super::authorization::ARN_NAMESPACE,
         region,
@@ -579,6 +605,75 @@ mod tests {
                     Some("a client of its own"),
                 ),
                 "case {case:?}: everything else of the request travels unchanged"
+            );
+        }
+    }
+
+    /// RULE: the address the VISIT arrived on travels into the re-addressed call, stated where a
+    /// re-addressed request carries the address its client dialled, because re-addressing
+    /// replaces the `Host` the visitor wrote and that statement is then all that is left of the
+    /// address this emulator was reached at. The rows differ along what the visit stated: this
+    /// emulator's own endpoint with a port and without one, a visit that already came through a
+    /// front end (whose own statement is left as it is, chain included), and one addressed to one
+    /// of AWS's own hosts, which names no address of this process and so states nothing.
+    #[test]
+    fn a_visit_carries_the_address_it_arrived_on_into_the_re_addressed_call() {
+        // (case, the host the visit reached, the address a front end already stated, the
+        // statement the re-addressed call then carries)
+        let rows: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+            (
+                "the emulator's own endpoint on a port of its own",
+                "127.0.0.1:38211",
+                None,
+                Some("127.0.0.1:38211"),
+            ),
+            (
+                "the same endpoint written with no port",
+                "127.0.0.1",
+                None,
+                Some("127.0.0.1"),
+            ),
+            (
+                "a visit that already came through a front end",
+                "127.0.0.1:9297",
+                Some("127.0.0.1:46327"),
+                Some("127.0.0.1:46327"),
+            ),
+            (
+                "a visit forwarded through a chain of them",
+                "127.0.0.1:9297",
+                Some("localhost:38377, 127.0.0.1:9297"),
+                Some("localhost:38377, 127.0.0.1:9297"),
+            ),
+            (
+                "a visit addressed to one of AWS's own hosts",
+                "sns.us-east-1.amazonaws.com",
+                None,
+                None,
+            ),
+        ];
+        for (case, reached, forwarded, expected) in rows {
+            let mut visit = ::http::Request::builder()
+                .method(::http::Method::GET)
+                .uri("/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-west-2:000000000000:t:1")
+                .header("host", *reached);
+            if let Some(stated) = forwarded {
+                visit = visit.header(
+                    ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+                    *stated,
+                );
+            }
+            let visit = visit.body(()).expect("a well-formed visit");
+            let (parts, ()) = visit.into_parts();
+            let addressed = addressed_at_the_endpoint_of(&parts, "us-west-2");
+            let carried = addressed
+                .headers
+                .get(::service_common::data_plane_addressing::FORWARDED_HOST_HEADER)
+                .and_then(|value| value.to_str().ok());
+            assert_eq!(
+                carried, *expected,
+                "case {case:?}: expected the re-addressed call to state the client dialled \
+                 {expected:?}, got {carried:?}"
             );
         }
     }

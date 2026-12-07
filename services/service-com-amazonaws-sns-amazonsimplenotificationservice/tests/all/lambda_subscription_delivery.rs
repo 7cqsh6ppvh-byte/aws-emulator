@@ -46,6 +46,10 @@ use crate::topics_subscriptions_publish::percent_encode;
 /// The Region every call below is signed for, and so the Region every ARN here names.
 const REGION: &str = "us-east-1";
 
+/// The header a forwarding front end states the host its client dialled it at in, which is the
+/// only statement of that address that survives a re-addressed hop.
+const FORWARDED_HOST: &str = "x-forwarded-host";
+
 /// The subscription protocol whose endpoint is a function.
 pub(crate) const LAMBDA_PROTOCOL: &str = "lambda";
 
@@ -205,10 +209,58 @@ pub(crate) async fn sns_unsigned(
     sns_call(emulator, action, params, false).await
 }
 
+/// The same call ARRIVING at `reached` — the address the client states it dialled this
+/// emulator at, which is one of the two places that address is read from — with `forwarded`
+/// naming it instead where a front end re-addressed the call here. It must SUCCEED, and
+/// answers its body text.
+///
+/// `pub(crate)`: the address every URL member of a document this service delivers names is the
+/// one a client reaches this emulator at, so a suite about what a delivery ANNOUNCES drives
+/// its calls through this one definition rather than a second spelling of the same request
+/// (`pushed_link_address_a_client_is_reached_on.rs`).
+pub(crate) async fn sns_reached_at(
+    emulator: &Emulator,
+    reached: &str,
+    forwarded: Option<&str>,
+    action: &str,
+    params: &[(&str, &str)],
+) -> String {
+    let (status, text) = sns_arriving(emulator, reached, forwarded, action, params, true).await;
+    assert_eq!(
+        status, 200,
+        "{action} reached at {reached:?} (forwarded {forwarded:?}): expected HTTP 200, got \
+         {status} / {text}"
+    );
+    text
+}
+
 /// One awsQuery form call against SNS, signed or not, with the status and body text it was
 /// answered.
 async fn sns_call(
     emulator: &Emulator,
+    action: &str,
+    params: &[(&str, &str)],
+    signed: bool,
+) -> (u16, String) {
+    sns_arriving(
+        emulator,
+        &format!("sns.{REGION}.amazonaws.com"),
+        None,
+        action,
+        params,
+        signed,
+    )
+    .await
+}
+
+/// The ONE definition of an awsQuery form call against SNS over this harness: the action and
+/// its members, the address the call arrived on (the `Host` it carries and, when a front end
+/// re-addressed it, the address that front end states its client dialled) and whether it
+/// presents a credential.
+async fn sns_arriving(
+    emulator: &Emulator,
+    reached: &str,
+    forwarded: Option<&str>,
     action: &str,
     params: &[(&str, &str)],
     signed: bool,
@@ -223,8 +275,11 @@ async fn sns_call(
     let mut request = http::Request::builder()
         .method("POST")
         .uri("/")
-        .header("host", format!("sns.{REGION}.amazonaws.com"))
+        .header("host", reached)
         .header("content-type", "application/x-www-form-urlencoded");
+    if let Some(stated) = forwarded {
+        request = request.header(FORWARDED_HOST, stated);
+    }
     if signed {
         request = request.header("authorization", authorization("sns"));
     }
