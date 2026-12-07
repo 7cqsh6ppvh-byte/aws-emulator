@@ -1106,8 +1106,8 @@ async fn a_request_past_the_match_bounds_is_refused() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidParameterValue",
-        "MAX_FILTER_VALUES + 1 values: expected InvalidParameterValue, got {body}"
+        "FilterLimitExceeded",
+        "MAX_FILTER_VALUES + 1 values: expected FilterLimitExceeded, got {body}"
     );
 
     let oversize = "x".repeat(ec2::state::MAX_FILTER_VALUE_BYTES + 1);

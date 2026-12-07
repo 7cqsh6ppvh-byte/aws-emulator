@@ -622,9 +622,16 @@ async fn the_request_size_caps_are_refused_one_past_each_bound() {
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
         );
         let code = error_code(&body);
+        // The per-call filter-value ceiling has its OWN code, the one a caller branches on to
+        // split a batch into smaller calls; every other cap here is an invalid value.
+        let expected_code = if case == "one value past MAX_FILTER_VALUES" {
+            "FilterLimitExceeded"
+        } else {
+            "InvalidParameterValue"
+        };
         assert_eq!(
-            code, "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got {code:?} with body {body}"
+            code, expected_code,
+            "case {case:?}: expected {expected_code}, got {code:?} with body {body}"
         );
     }
 

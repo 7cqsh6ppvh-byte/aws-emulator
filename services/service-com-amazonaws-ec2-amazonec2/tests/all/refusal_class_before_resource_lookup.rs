@@ -133,9 +133,10 @@ async fn an_unreadable_group_id_is_answered_before_an_unknown_vpc() {
     let home = create_vpc("the home VPC", &router, "10.41.0.0/16").await;
     let held = create_group("the group the account holds", &router, &home).await;
 
-    // A VPC id that is well formed and names no VPC of the account: the SECOND fault every
-    // row below carries.
-    let unknown_vpc = "vpc-0a1b2c3d4e5f60718";
+    // A VPC id the service can READ and the account holds no VPC for — the SHORT published
+    // form, which carries no identifier to decode, so the VPC's own refusal is the not-found
+    // half rather than the malformed one: the SECOND fault every row below carries.
+    let unknown_vpc = "vpc-9f8e7d6c";
 
     // (case, the group id, the code expected, the message expected)
     let rows: [(&str, String, &str, String); 6] = [

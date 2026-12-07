@@ -2289,50 +2289,61 @@ mod describe_launch_template_versions {
                 .collect()
         };
 
-        let rows: Vec<(String, Params, u16)> = vec![
+        // (case, the selection, the status due, and the code a refusal carries)
+        let rows: Vec<(String, Params, u16, &str)> = vec![
             (
                 format!("{MAX_FILTERS} filters, the published maximum"),
                 repeated_filters(MAX_FILTERS),
                 200,
+                "",
             ),
             (
                 format!("{} filters, one past it", MAX_FILTERS + 1),
                 repeated_filters(MAX_FILTERS + 1),
                 400,
+                "InvalidParameterValue",
             ),
             (
                 format!("{MAX_FILTER_VALUES} values on one filter"),
                 repeated_values(MAX_FILTER_VALUES),
                 200,
+                "",
             ),
             (
+                // The per-call filter-value ceiling has its OWN code, the one a caller
+                // branches on to split a batch into smaller calls.
                 format!("{} values, one past it", MAX_FILTER_VALUES + 1),
                 repeated_values(MAX_FILTER_VALUES + 1),
                 400,
+                "FilterLimitExceeded",
             ),
             (
                 format!("a value of {MAX_FILTER_VALUE_BYTES} bytes"),
                 value_of_bytes(MAX_FILTER_VALUE_BYTES),
                 200,
+                "",
             ),
             (
                 format!("a value of {} bytes, one past it", MAX_FILTER_VALUE_BYTES + 1),
                 value_of_bytes(MAX_FILTER_VALUE_BYTES + 1),
                 400,
+                "InvalidParameterValue",
             ),
             (
                 format!("{MAX_RESOURCE_IDS} versions named"),
                 repeated_versions(MAX_RESOURCE_IDS),
                 200,
+                "",
             ),
             (
                 format!("{} versions, one past it", MAX_RESOURCE_IDS + 1),
                 repeated_versions(MAX_RESOURCE_IDS + 1),
                 400,
+                "InvalidParameterValue",
             ),
         ];
 
-        for (case, selection, expected_status) in rows {
+        for (case, selection, expected_status, expected_code) in rows {
             let mut params = vec![p("LaunchTemplateId", launch_template_id.clone())];
             params.extend(selection);
             let (status, body) = api(&router, "DescribeLaunchTemplateVersions", &params).await;
@@ -2343,8 +2354,8 @@ mod describe_launch_template_versions {
             if expected_status == 400 {
                 assert_eq!(
                     error_code(&body),
-                    "InvalidParameterValue",
-                    "case {case:?}: expected InvalidParameterValue, got body {body}"
+                    expected_code,
+                    "case {case:?}: expected {expected_code}, got body {body}"
                 );
             }
         }

@@ -216,11 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let values = filter.values.as_deref().unwrap_or_default();
             if values.len() > crate::state::MAX_FILTER_VALUES {
-                return Err(crate::state::invalid_parameter_value(format!(
-                    "The filter '{name}' carries {} values, above the maximum of {}",
-                    values.len(),
-                    crate::state::MAX_FILTER_VALUES
-                )));
+                return Err(crate::state::filter_limit_exceeded());
             }
             // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
             // product of the pattern's length and the value's, so each value's size is

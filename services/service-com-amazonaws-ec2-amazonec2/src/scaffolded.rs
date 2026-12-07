@@ -335,11 +335,49 @@ impl<E> Scaffolded<E> {
     /// `InvalidInstanceID.NotFound` (HTTP 400): the request named an instance id this
     /// account holds no instance for.
     pub fn invalid_instance_id_not_found(instance_id: &str) -> Self {
-        Self::service_error(
-            "InvalidInstanceID.NotFound",
-            400,
-            format!("The instance ID '{instance_id}' does not exist"),
-        )
+        Self::invalid_instance_ids_not_found(&[instance_id])
+    }
+
+    /// `InvalidInstanceID.NotFound` (HTTP 400) for a request that names a LIST of instance
+    /// ids: EVERY id of the request that resolved to no instance, in the order the request
+    /// named them.
+    ///
+    /// One refusal for the whole list rather than one per call: the ids a request names are
+    /// resolved together, so a caller is told about all of them at once and repairs its
+    /// request in one round trip instead of one per bad id. The sentence AGREES IN NUMBER
+    /// with that list — "The instance ID '<id>' does not exist" for one id, "The instance IDs
+    /// '<id>, <id>' do not exist" for several, the ids comma-separated — which is what the
+    /// recorded refusal of a describe naming several absent instances carries, and each id is
+    /// bounded by the one echo every refusal of this crate quotes a request value through
+    /// ([`crate::state::echoed_resource_id`]).
+    pub fn invalid_instance_ids_not_found(instance_ids: &[&str]) -> Self {
+        Self::instance_ids_not_found_worded(instance_ids, "")
+    }
+
+    /// [`Self::invalid_instance_ids_not_found`] in the wording that ENDS THE SENTENCE, the
+    /// one [`Self::instance_id_does_not_exist`] answers for a single id: EC2's per-operation
+    /// validators do not agree about the full stop, and which one an operation answers is a
+    /// fact of that operation, recorded by its caller.
+    pub fn instance_ids_do_not_exist(instance_ids: &[&str]) -> Self {
+        Self::instance_ids_not_found_worded(instance_ids, ".")
+    }
+
+    /// The ONE place the not-found sentence for an instance-id list is built, so the two
+    /// wordings above cannot disagree about how the list is punctuated or about which noun
+    /// and verb a list of one takes. `stop` is what the sentence ends with — nothing, or the
+    /// full stop the operations recorded with one answer.
+    fn instance_ids_not_found_worded(instance_ids: &[&str], stop: &str) -> Self {
+        let named = instance_ids
+            .iter()
+            .map(|instance_id| crate::state::echoed_resource_id(instance_id))
+            .collect::<Vec<String>>()
+            .join(", ");
+        let message = if instance_ids.len() == 1 {
+            format!("The instance ID '{named}' does not exist{stop}")
+        } else {
+            format!("The instance IDs '{named}' do not exist{stop}")
+        };
+        Self::service_error("InvalidInstanceID.NotFound", 400, message)
     }
 
     /// `InvalidInstanceID.Malformed` (HTTP 400): the request named something that is
@@ -373,11 +411,7 @@ impl<E> Scaffolded<E> {
     /// an operation words the refusal through the one it was recorded answering, and neither
     /// wording is generalised to the other's operations.
     pub fn instance_id_does_not_exist(instance_id: &str) -> Self {
-        Self::service_error(
-            "InvalidInstanceID.NotFound",
-            400,
-            format!("The instance ID '{instance_id}' does not exist."),
-        )
+        Self::instance_ids_do_not_exist(&[instance_id])
     }
 
     /// `InvalidInstanceID.Malformed` (HTTP 400), in the wording of the operations whose own
@@ -587,6 +621,27 @@ impl<E> Scaffolded<E> {
     /// rejects.
     pub fn invalid_parameter_value(message: impl Into<String>) -> Self {
         Self::service_error("InvalidParameterValue", 400, message)
+    }
+
+    /// `FilterLimitExceeded` (HTTP 400): one filter of the request carries more values than
+    /// EC2 evaluates on a single call ([`crate::state::MAX_FILTER_VALUES`]).
+    ///
+    /// A DIFFERENT class from [`Self::invalid_parameter_value`], and the reason this code
+    /// exists: a value a parameter may never carry is a request that can only be rewritten,
+    /// while a batch above the per-call ceiling is one a caller SPLITS into smaller calls and
+    /// retries, and this is the code it branches on to do that. AWS's sentence for the class
+    /// is fixed text end to end — it names neither the filter nor how many values that filter
+    /// carried, only the ceiling itself — so every operation of this service that takes
+    /// `Filters` refuses an over-long one with exactly this sentence.
+    pub fn filter_limit_exceeded() -> Self {
+        Self::service_error(
+            "FilterLimitExceeded",
+            400,
+            format!(
+                "The maximum number of filter values specified on a single call is {}",
+                crate::state::MAX_FILTER_VALUES
+            ),
+        )
     }
 
     /// `InvalidParameterCombination` (HTTP 400): each parameter is valid alone, but

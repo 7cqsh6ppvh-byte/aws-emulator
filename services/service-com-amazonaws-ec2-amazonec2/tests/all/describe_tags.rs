@@ -781,6 +781,17 @@ async fn describe_tags_serves_the_published_page_bounds() {
     }
 }
 
+/// One row of the ceiling table: the case, how many filters, how many values per filter and
+/// how many bytes per value the request carries, and the code and message fragment its
+/// refusal must carry — `None` for the row every bound admits.
+type CeilingRow = (
+    &'static str,
+    usize,
+    usize,
+    usize,
+    Option<(&'static str, &'static str)>,
+);
+
 /// Rule 3, continued: a `Filters` list the request can make arbitrarily expensive is refused at
 /// the ceilings this read is the only enforcer of — the model puts no `@length` on `FilterList`
 /// or `Filter$Values`, so a request past one of them is told so instead of being evaluated.
@@ -800,9 +811,9 @@ async fn describe_tags_refuses_a_filter_list_past_its_ceilings() {
     /// longest tag value EC2 accepts in its widest UTF-8 encoding).
     const MAX_FILTER_VALUE_BYTES: usize = 1024;
 
-    // (case, filters, values per filter, bytes per value, the fragment the answer must carry —
-    // `None` for the row every bound admits).
-    let rows: [(&str, usize, usize, usize, Option<&str>); 7] = [
+    // (case, filters, values per filter, bytes per value, the code and the fragment the answer
+    // must carry — `None` for the row every bound admits).
+    let rows: [CeilingRow; 7] = [
         ("every bound respected", 2, 2, 3, None),
         ("the filter count at its bound", MAX_FILTERS, 1, 3, None),
         (
@@ -810,15 +821,20 @@ async fn describe_tags_refuses_a_filter_list_past_its_ceilings() {
             MAX_FILTERS + 1,
             1,
             3,
-            Some("filters, above the maximum"),
+            Some(("InvalidParameterValue", "filters, above the maximum")),
         ),
         ("a filter's values at their bound", 1, MAX_FILTER_VALUES, 3, None),
         (
+            // The per-call filter-value ceiling is EC2's own refusal class, with the code a
+            // caller branches on to split a batch and a sentence naming only the ceiling.
             "one value too many for a filter",
             1,
             MAX_FILTER_VALUES + 1,
             3,
-            Some("values, above the maximum"),
+            Some((
+                "FilterLimitExceeded",
+                "The maximum number of filter values specified on a single call is 200",
+            )),
         ),
         ("a value at its byte bound", 1, 1, MAX_FILTER_VALUE_BYTES, None),
         (
@@ -826,7 +842,7 @@ async fn describe_tags_refuses_a_filter_list_past_its_ceilings() {
             1,
             1,
             MAX_FILTER_VALUE_BYTES + 1,
-            Some("bytes, above the maximum"),
+            Some(("InvalidParameterValue", "bytes, above the maximum")),
         ),
     ];
 
@@ -855,15 +871,15 @@ async fn describe_tags_refuses_a_filter_list_past_its_ceilings() {
                 "case {case:?}: a request inside every ceiling must be served, got {status}: \
                  {body}"
             ),
-            Some(fragment) => {
+            Some((expected_code, fragment)) => {
                 assert_eq!(
                     status, 400,
                     "case {case:?}: expected HTTP 400, got {status}: {body}"
                 );
                 let code = error_code(&body);
                 assert_eq!(
-                    code, "InvalidParameterValue",
-                    "case {case:?}: expected InvalidParameterValue, got {code}: {body}"
+                    code, expected_code,
+                    "case {case:?}: expected {expected_code}, got {code}: {body}"
                 );
                 let message = error_message(&body);
                 assert!(

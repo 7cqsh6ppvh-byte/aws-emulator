@@ -1071,6 +1071,19 @@ pub fn invalid_parameter_value<E>(message: impl Into<String>) -> crate::scaffold
     crate::scaffolded::Scaffolded::service_error(INVALID_PARAMETER_VALUE, 400, message)
 }
 
+/// Refuse a filter carrying more values than EC2 evaluates on a single call, the way EC2
+/// does: HTTP 400 `FilterLimitExceeded` with AWS's fixed sentence for the class
+/// ([`crate::scaffolded::Scaffolded::filter_limit_exceeded`], where the code and the
+/// sentence live).
+///
+/// The free-function half of that constructor, for the operations that word their refusals
+/// through this module rather than through the error channel's own associated functions, so
+/// the per-call filter-value ceiling is ONE refusal of this service however an operation
+/// reaches it.
+pub fn filter_limit_exceeded<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::filter_limit_exceeded()
+}
+
 /// Refuse an ARN member that does not name a target the action can act on, the way EC2
 /// does: HTTP 400 [`INVALID_TARGET_ARN_UNKNOWN`], with the message EC2 words for it —
 /// [`INVALID_TARGET_ARN_MESSAGE_PREFIX`] followed by the ARN the request named.

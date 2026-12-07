@@ -964,29 +964,35 @@ async fn a_describe_at_each_filtering_ceiling_is_answered_and_one_past_it_is_ref
     let past_id_ceiling = vec![ids[0].as_str(); MAX_RESOURCE_IDS + 1];
     let past_id_ceiling_unheld = vec![UNHELD_VPC; MAX_RESOURCE_IDS + 1];
 
-    // Rows: (the case, the params, the whole message the refusal must carry — formed from
-    // the ceiling's constant and the count the request asked for, never from a literal).
-    let refused: Vec<(&str, Vec<Param>, String)> = vec![
+    // Rows: (the case, the params, the code and the whole message the refusal must carry —
+    // formed from the ceiling's constant and the count the request asked for, never from a
+    // literal).
+    let refused: Vec<(&str, Vec<Param>, &str, String)> = vec![
         (
             "one filter past MAX_FILTERS",
             super::ec2_query::filters(&past_filter_ceiling),
+            "InvalidParameterValue",
             format!(
                 "The request carries {} filters, above the maximum of {MAX_FILTERS}",
                 MAX_FILTERS + 1
             ),
         ),
         (
+            // A batch above the per-call filter-value ceiling is a request a caller SPLITS,
+            // so EC2 answers its own code for that class and a sentence naming only the
+            // ceiling.
             "one value past MAX_FILTER_VALUES",
             super::ec2_query::filters(&[("tag:Owner", &past_value_ceiling)]),
+            "FilterLimitExceeded",
             format!(
-                "The filter 'tag:Owner' carries {} values, above the maximum of \
-                 {MAX_FILTER_VALUES}",
-                MAX_FILTER_VALUES + 1
+                "The maximum number of filter values specified on a single call is \
+                 {MAX_FILTER_VALUES}"
             ),
         ),
         (
             "one byte past MAX_FILTER_VALUE_BYTES",
             super::ec2_query::filters(&[("tag:Owner", &[past_byte_ceiling.as_str()])]),
+            "InvalidParameterValue",
             format!(
                 "A value of the filter 'tag:Owner' carries {} bytes, above the maximum of \
                  {MAX_FILTER_VALUE_BYTES}",
@@ -996,6 +1002,7 @@ async fn a_describe_at_each_filtering_ceiling_is_answered_and_one_past_it_is_ref
         (
             "one id past MAX_RESOURCE_IDS",
             indexed("VpcId", &past_id_ceiling),
+            "InvalidParameterValue",
             format!(
                 "VpcIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
                 MAX_RESOURCE_IDS + 1
@@ -1007,13 +1014,14 @@ async fn a_describe_at_each_filtering_ceiling_is_answered_and_one_past_it_is_ref
             // the row above, not an `InvalidVpcID.NotFound`.
             "one unheld id past MAX_RESOURCE_IDS",
             indexed("VpcId", &past_id_ceiling_unheld),
+            "InvalidParameterValue",
             format!(
                 "VpcIds carries {} ids, above the maximum of {MAX_RESOURCE_IDS}",
                 MAX_RESOURCE_IDS + 1
             ),
         ),
     ];
-    for (case, params, want_message) in refused {
+    for (case, params, want_code, want_message) in refused {
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
             status, 400,
@@ -1021,7 +1029,7 @@ async fn a_describe_at_each_filtering_ceiling_is_answered_and_one_past_it_is_ref
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParameterValue",
+            want_code,
             "case {case:?}: unexpected error code in {body}"
         );
         assert_eq!(

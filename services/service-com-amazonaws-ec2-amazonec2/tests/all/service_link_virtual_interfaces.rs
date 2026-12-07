@@ -772,7 +772,7 @@ async fn an_undefined_filter_name_is_refused() {
 
 /// One row of the bounds table: what the case is called, the form fields to send, and the HTTP
 /// status the request must answer with.
-type BoundsCase = (String, Vec<(String, String)>, u16);
+type BoundsCase = (String, Vec<(String, String)>, u16, &'static str);
 
 /// The request-controlled factors of the store scan are bounded: each of the crate's caps is
 /// accepted at its published value and refused one past it, so no request can ask for
@@ -812,26 +812,33 @@ async fn the_filter_and_id_factors_are_accepted_at_their_caps_and_refused_past_t
             format!("{} filters", ec2::state::MAX_FILTERS),
             many_filters(ec2::state::MAX_FILTERS),
             200,
+            "",
         ),
         (
             format!("{} filters", ec2::state::MAX_FILTERS + 1),
             many_filters(ec2::state::MAX_FILTERS + 1),
             400,
+            "InvalidParameterValue",
         ),
         (
             format!("{} filter values", ec2::state::MAX_FILTER_VALUES),
             many_values(ec2::state::MAX_FILTER_VALUES),
             200,
+            "",
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             format!("{} filter values", ec2::state::MAX_FILTER_VALUES + 1),
             many_values(ec2::state::MAX_FILTER_VALUES + 1),
             400,
+            "FilterLimitExceeded",
         ),
         (
             format!("a {}-byte filter value", ec2::state::MAX_FILTER_VALUE_BYTES),
             one_value_of(ec2::state::MAX_FILTER_VALUE_BYTES),
             200,
+            "",
         ),
         (
             format!(
@@ -840,20 +847,23 @@ async fn the_filter_and_id_factors_are_accepted_at_their_caps_and_refused_past_t
             ),
             one_value_of(ec2::state::MAX_FILTER_VALUE_BYTES + 1),
             400,
+            "InvalidParameterValue",
         ),
         (
             format!("{} ids", ec2::state::MAX_RESOURCE_IDS),
             many_ids(ec2::state::MAX_RESOURCE_IDS),
             200,
+            "",
         ),
         (
             format!("{} ids", ec2::state::MAX_RESOURCE_IDS + 1),
             many_ids(ec2::state::MAX_RESOURCE_IDS + 1),
             400,
+            "InvalidParameterValue",
         ),
     ];
 
-    for (case, params, expected_status) in cases {
+    for (case, params, expected_status, expected_code) in cases {
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
             status, expected_status,
@@ -862,8 +872,8 @@ async fn the_filter_and_id_factors_are_accepted_at_their_caps_and_refused_past_t
         if expected_status == 400 {
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 elements(&body, ID_ELEMENT).is_empty(),

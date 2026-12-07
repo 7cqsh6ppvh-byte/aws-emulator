@@ -894,32 +894,34 @@ async fn each_published_bound_is_answered_and_one_past_it_is_refused() {
     let value_of_bytes =
         |bytes: usize| -> Params { filters(&[("progress", &["x".repeat(bytes).as_str()])]) };
 
-    // `(case, the parameters, whether the request is answered)`.
-    let bound_rows: Vec<(String, Params, bool)> = vec![
+    // `(case, the parameters, the code the request is refused with — `None` when it is
+    // answered)`. The per-call filter-value ceiling has its OWN code, the one a caller
+    // branches on to split a batch into smaller calls.
+    let bound_rows: Vec<(String, Params, Option<&str>)> = vec![
         (
             format!("{MAX_RESOURCE_IDS} ids, the bound itself"),
             id_list(MAX_RESOURCE_IDS),
-            true,
+            None,
         ),
         (
             format!("{} ids, one past the bound", MAX_RESOURCE_IDS + 1),
             id_list(MAX_RESOURCE_IDS + 1),
-            false,
+            Some(INVALID_PARAMETER_VALUE),
         ),
         (
             format!("{MAX_FILTERS} filters, the bound itself"),
             filter_list(MAX_FILTERS),
-            true,
+            None,
         ),
         (
             format!("{} filters, one past the bound", MAX_FILTERS + 1),
             filter_list(MAX_FILTERS + 1),
-            false,
+            Some(INVALID_PARAMETER_VALUE),
         ),
         (
             format!("{MAX_FILTER_VALUES} values of one filter, the bound itself"),
             value_list(MAX_FILTER_VALUES),
-            true,
+            None,
         ),
         (
             format!(
@@ -927,12 +929,12 @@ async fn each_published_bound_is_answered_and_one_past_it_is_refused() {
                 MAX_FILTER_VALUES + 1
             ),
             value_list(MAX_FILTER_VALUES + 1),
-            false,
+            Some("FilterLimitExceeded"),
         ),
         (
             format!("a {MAX_FILTER_VALUE_BYTES}-byte filter value, the bound itself"),
             value_of_bytes(MAX_FILTER_VALUE_BYTES),
-            true,
+            None,
         ),
         (
             format!(
@@ -940,27 +942,28 @@ async fn each_published_bound_is_answered_and_one_past_it_is_refused() {
                 MAX_FILTER_VALUE_BYTES + 1
             ),
             value_of_bytes(MAX_FILTER_VALUE_BYTES + 1),
-            false,
+            Some(INVALID_PARAMETER_VALUE),
         ),
     ];
 
-    for (case, params, answered) in bound_rows {
+    for (case, params, refused_with) in bound_rows {
         let (status, body) = describe(&router, &params).await;
-        if answered {
-            assert_eq!(
+        match refused_with {
+            None => assert_eq!(
                 status, 200,
                 "case {case:?}: expected HTTP 200, got {status} with body {body}"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400, got {status} with body {body}"
-            );
-            assert_eq!(
-                error_code(&body),
-                INVALID_PARAMETER_VALUE,
-                "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
-            );
+            ),
+            Some(code) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected HTTP 400, got {status} with body {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    code,
+                    "case {case:?}: expected {code}, got {body}"
+                );
+            }
         }
     }
 

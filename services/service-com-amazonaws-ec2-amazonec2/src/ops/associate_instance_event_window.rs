@@ -143,7 +143,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             event_window_association_target, instance_event_window_limit_exceeded,
             instance_event_window_payload_bytes, one_event_window_target_kind_required,
             require_event_window_target_capacity, require_event_window_target_id_count,
-            require_known_instance, require_one_event_window_target_kind, require_service_state,
+            require_known_instances, require_one_event_window_target_kind, require_service_state,
             unresolvable_addressed_instance_event_window_id, unresolvable_host_id,
             validate_event_window_target_tags, with_target_ids, with_target_tags,
             EventWindowTargetKind, INSTANCE_EVENT_WINDOW_STATE_ASSOCIATING, MAX_STORED_BYTES,
@@ -224,10 +224,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolve is refused rather than stored: a window associated with an instance that
         // was never launched would report a target no scheduled event could ever belong to.
         // An instance of another Region is no instance of this one, so it is as unresolvable
-        // here as an id nothing was ever launched under.
-        for instance_id in instance_ids {
-            require_known_instance(&store, &region, instance_id)?;
-        }
+        // here as an id nothing was ever launched under. The ids of one request are resolved as
+        // a set, so every id that names no instance is refused together with the others.
+        require_known_instances(&store, &region, instance_ids)?;
         for host_id in dedicated_host_ids {
             if !store.dedicated_hosts.contains_key(host_id) {
                 return Err(unresolvable_host_id(host_id));

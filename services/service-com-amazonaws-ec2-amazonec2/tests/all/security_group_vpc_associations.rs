@@ -635,13 +635,19 @@ async fn an_associate_the_service_cannot_satisfy_is_refused_and_writes_nothing()
             "The request must contain the parameter vpcId".to_string(),
         ),
         (
-            "a well-formed long VPC id no VPC has",
+            // The long id form carries an identifier the service DECODES, so a long-form
+            // value above everything its mint has issued decodes to no VPC at all: it is
+            // MALFORMED rather than absent, which is the class a caller must not retry after
+            // creating a VPC.
+            "a well-formed long VPC id the service never issued",
             group.clone(),
             "vpc-0a1b2c3d4e5f60718".to_string(),
-            "InvalidVpcID.NotFound",
-            "The vpc ID 'vpc-0a1b2c3d4e5f60718' does not exist".to_string(),
+            "InvalidVpcId.Malformed",
+            "The vpc ID 'vpc-0a1b2c3d4e5f60718' is malformed".to_string(),
         ),
         (
+            // The SHORT form carries no identifier to decode, so one that names nothing is
+            // reported absent — which is what keeps the not-found half of the pair reachable.
             "a well-formed short VPC id no VPC has",
             group.clone(),
             "vpc-9f8e7d6c".to_string(),
@@ -652,8 +658,8 @@ async fn an_associate_the_service_cannot_satisfy_is_refused_and_writes_nothing()
             "a value that is no VPC id at all",
             group.clone(),
             "not-a-vpc".to_string(),
-            "InvalidVpcID.NotFound",
-            "The vpc ID 'not-a-vpc' does not exist".to_string(),
+            "InvalidVpcId.Malformed",
+            "The vpc ID 'not-a-vpc' is malformed".to_string(),
         ),
         (
             "the prefix with no digits as the group id",
@@ -1149,13 +1155,19 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
             "The request must contain the parameter vpcId".to_string(),
         ),
         (
-            "a well-formed long VPC id no VPC has",
+            // The long id form carries an identifier the service DECODES, so a long-form
+            // value above everything its mint has issued decodes to no VPC at all: it is
+            // MALFORMED rather than absent, which is the class a caller must not retry after
+            // creating a VPC.
+            "a well-formed long VPC id the service never issued",
             group.clone(),
             "vpc-0a1b2c3d4e5f60718".to_string(),
-            "InvalidVpcID.NotFound",
-            "The vpc ID 'vpc-0a1b2c3d4e5f60718' does not exist".to_string(),
+            "InvalidVpcId.Malformed",
+            "The vpc ID 'vpc-0a1b2c3d4e5f60718' is malformed".to_string(),
         ),
         (
+            // The SHORT form carries no identifier to decode, so one that names nothing is
+            // reported absent — which is what keeps the not-found half of the pair reachable.
             "a well-formed short VPC id no VPC has",
             group.clone(),
             "vpc-9f8e7d6c".to_string(),
@@ -1166,8 +1178,8 @@ async fn a_disassociate_the_service_cannot_satisfy_is_refused_and_writes_nothing
             "a value that is no VPC id at all",
             group.clone(),
             "not-a-vpc".to_string(),
-            "InvalidVpcID.NotFound",
-            "The vpc ID 'not-a-vpc' does not exist".to_string(),
+            "InvalidVpcId.Malformed",
+            "The vpc ID 'not-a-vpc' is malformed".to_string(),
         ),
         (
             "the prefix with no digits as the group id",

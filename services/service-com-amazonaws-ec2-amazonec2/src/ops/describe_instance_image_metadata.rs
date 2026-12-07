@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, PageTokenRule,
             decode_page_token, instance_region, invalid_pagination_token,
             matches_every_filter, page_from_cursor, request_region,
-            require_decoded_instance_ids, require_decoded_instance_record_fully_worded,
+            require_decoded_instance_records_fully_worded,
             require_service_state,
         };
 
@@ -229,11 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let values: &[String] = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' carries {} values, above the maximum of \
-                     {MAX_FILTER_VALUES}",
-                    values.len()
-                )));
+                return Err(Scaffolded::filter_limit_exceeded());
             }
             // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
             // product of the pattern's length and the value's, so each value's size is
@@ -277,17 +273,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint.
         // Every id the request names is checked against the FORM this service issues before
         // any of them is resolved, so an id it cannot read is refused as malformed wherever it
-        // sits among ids that merely name no instance.
-        require_decoded_instance_ids(&store, requested_ids)?;
-        for instance_id in requested_ids {
-            require_decoded_instance_record_fully_worded(
-                &store,
-                &region,
-                instance_id,
-                Scaffolded::invalid_instance_id_malformed,
-                Scaffolded::instance_id_does_not_exist,
-            )?;
-        }
+        // sits among ids that merely name no instance — and the ids that DO name no instance
+        // are refused TOGETHER, in one refusal naming every one of them, because the ids of one
+        // request are resolved as a set. This operation's own recorded refusal ENDS the
+        // sentence, so both halves are worded the way it answers them.
+        require_decoded_instance_records_fully_worded(
+            &store,
+            &region,
+            requested_ids,
+            Scaffolded::invalid_instance_id_malformed,
+            Scaffolded::instance_ids_do_not_exist,
+        )?;
 
         // DryRun sits AFTER every parameter has been validated and every named instance
         // resolved: the flag asks whether the request WOULD have succeeded, so one that

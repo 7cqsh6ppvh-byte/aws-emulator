@@ -791,12 +791,16 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 // The ceilings on one request's filtering work
 // ---------------------------------------------------------------------------
 
+/// One row of the refusal table: the case, the request's fields and the code it is refused
+/// with.
+type RefusedPoolRow = (&'static str, Vec<(String, String)>, &'static str);
+
 /// Matching cost is the PRODUCT of how many filters a request carries, how many values each
 /// carries, how long a value is and how many pools the store holds, and the model bounds
 /// none of them (`FilterList` and `Filter$Values` carry no `@length`). So a request AT each
-/// of this crate's ceilings is answered, and one PAST any of them is refused with
-/// `InvalidParameterValue` and reports no pool. Each row is a distinct factor of that
-/// product, named by the constant it is derived from rather than by a literal.
+/// of this crate's ceilings is answered, and one PAST any of them is refused — with the code
+/// its own factor's class carries — and reports no pool. Each row is a distinct factor of
+/// that product, named by the constant it is derived from rather than by a literal.
 #[tokio::test]
 async fn a_request_at_each_filtering_ceiling_is_answered_and_past_it_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -841,22 +845,31 @@ async fn a_request_at_each_filtering_ceiling_is_answered_and_past_it_refused() {
     let past_value_ceiling: Vec<&str> = past_value_ceiling.iter().map(String::as_str).collect();
     let past_byte_ceiling = "a".repeat(MAX_FILTER_VALUE_BYTES + 1);
     let past_id_ceiling = vec![known.as_str(); MAX_RESOURCE_IDS + 1];
-    let refused: Vec<(&str, Vec<(String, String)>)> = vec![
-        ("one filter past MAX_FILTERS", filters(&past_filter_ceiling)),
+    let refused: Vec<RefusedPoolRow> = vec![
         (
+            "one filter past MAX_FILTERS",
+            filters(&past_filter_ceiling),
+            "InvalidParameterValue",
+        ),
+        (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one value past MAX_FILTER_VALUES",
             filters(&[("coip-pool.pool-id", &past_value_ceiling)]),
+            "FilterLimitExceeded",
         ),
         (
             "one byte past MAX_FILTER_VALUE_BYTES",
             filters(&[("coip-pool.pool-id", &[past_byte_ceiling.as_str()])]),
+            "InvalidParameterValue",
         ),
         (
             "one id past MAX_RESOURCE_IDS",
             indexed("PoolId", &past_id_ceiling),
+            "InvalidParameterValue",
         ),
     ];
-    for (case, params) in refused {
+    for (case, params, code) in refused {
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
             status, 400,
@@ -864,8 +877,8 @@ async fn a_request_at_each_filtering_ceiling_is_answered_and_past_it_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got {body}"
+            code,
+            "case {case:?}: expected {code}, got {body}"
         );
         assert!(
             elements(&body, "poolId").is_empty(),

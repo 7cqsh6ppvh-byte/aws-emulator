@@ -89,6 +89,10 @@ type FilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>, Vec<String>);
 /// allocation ids the response must report.
 type CeilingCase<'a> = (&'a str, Vec<(String, String)>, Vec<String>);
 
+/// One row of the refusal table: the case, the request's fields and the code it is refused
+/// with.
+type RefusedCeilingCase<'a> = (&'a str, Vec<(String, String)>, &'a str);
+
 /// One seeded Elastic IP address: which seeded pool it was allocated out of (`None` for an
 /// address that came from Amazon's pool, so no CoIP usage may report it), the customer-owned
 /// address it holds, and the service that manages it (`None` for the caller's own address).
@@ -720,21 +724,26 @@ async fn a_request_at_each_filtering_ceiling_is_answered_and_past_it_refused() {
     let past_value_ceiling: Vec<&str> = past_value_ceiling.iter().map(String::as_str).collect();
     let past_byte_ceiling = "a".repeat(MAX_FILTER_VALUE_BYTES + 1);
 
-    let refused: Vec<(&str, Vec<(String, String)>)> = vec![
+    let refused: Vec<RefusedCeilingCase<'_>> = vec![
         (
             "one filter past MAX_FILTERS",
             filters(&past_filter_ceiling),
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one value past MAX_FILTER_VALUES",
             filters(&[("coip-address-usage.co-ip", &past_value_ceiling)]),
+            "FilterLimitExceeded",
         ),
         (
             "one byte past MAX_FILTER_VALUE_BYTES",
             filters(&[("coip-address-usage.co-ip", &[past_byte_ceiling.as_str()])]),
+            ec2::state::INVALID_PARAMETER_VALUE,
         ),
     ];
-    for (case, params) in refused {
+    for (case, params, code) in refused {
         let mut all = vec![param("PoolId", &pools[0])];
         all.extend(params);
         let (status, body) = usage(&router, &all).await;
@@ -744,8 +753,8 @@ async fn a_request_at_each_filtering_ceiling_is_answered_and_past_it_refused() {
         );
         assert_eq!(
             error_code(&body),
-            ec2::state::INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected InvalidParameterValue, got {body}"
+            code,
+            "case {case:?}: expected {code}, got {body}"
         );
         assert!(
             elements(&body, ALLOCATION_ELEMENT).is_empty(),

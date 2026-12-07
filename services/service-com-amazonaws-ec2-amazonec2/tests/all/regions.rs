@@ -1034,10 +1034,17 @@ async fn a_request_one_step_past_a_filtering_ceiling_is_refused() {
     for (case, params) in cases {
         let (status, body) = describe(&router, "us-east-1", &params).await;
         assert_eq!(status, 400, "case {case:?}: expected 400, got {status} {body}");
+        // The per-call filter-value ceiling has its OWN code, the one a caller branches on to
+        // split a batch into smaller calls; every other ceiling here is an invalid value.
+        let expected_code = if case == "one value past MAX_FILTER_VALUES" {
+            "FilterLimitExceeded"
+        } else {
+            "InvalidParameterValue"
+        };
         assert_eq!(
             error_code(&body),
-            "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
         );
         assert!(
             element(&body, "regionInfo").is_none(),

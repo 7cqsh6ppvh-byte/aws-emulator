@@ -780,31 +780,38 @@ async fn the_filter_factors_are_accepted_at_their_caps_and_refused_past_them() {
         filters(&[("associated-resource-id", &[value.as_str()])])
     };
 
-    let cases: Vec<(String, Vec<Param>, u16)> = vec![
+    let cases: Vec<(String, Vec<Param>, u16, &str)> = vec![
         (
             format!("{} filters", ec2::state::MAX_FILTERS),
             many_filters(ec2::state::MAX_FILTERS),
             200,
+            "",
         ),
         (
             format!("{} filters", ec2::state::MAX_FILTERS + 1),
             many_filters(ec2::state::MAX_FILTERS + 1),
             400,
+            "InvalidParameterValue",
         ),
         (
             format!("{} filter values", ec2::state::MAX_FILTER_VALUES),
             many_values(ec2::state::MAX_FILTER_VALUES),
             200,
+            "",
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             format!("{} filter values", ec2::state::MAX_FILTER_VALUES + 1),
             many_values(ec2::state::MAX_FILTER_VALUES + 1),
             400,
+            "FilterLimitExceeded",
         ),
         (
             format!("a {}-byte filter value", ec2::state::MAX_FILTER_VALUE_BYTES),
             one_value_of(ec2::state::MAX_FILTER_VALUE_BYTES),
             200,
+            "",
         ),
         (
             format!(
@@ -813,10 +820,11 @@ async fn the_filter_factors_are_accepted_at_their_caps_and_refused_past_them() {
             ),
             one_value_of(ec2::state::MAX_FILTER_VALUE_BYTES + 1),
             400,
+            "InvalidParameterValue",
         ),
     ];
 
-    for (case, params, expected_status) in cases {
+    for (case, params, expected_status, expected_code) in cases {
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
             status, expected_status,
@@ -825,8 +833,8 @@ async fn the_filter_factors_are_accepted_at_their_caps_and_refused_past_them() {
         if expected_status == 400 {
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 reported_ids(&case, &body).is_empty(),

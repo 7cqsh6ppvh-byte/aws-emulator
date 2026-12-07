@@ -147,7 +147,7 @@ type FilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>, Vec<usize>);
 type NarrowingCase<'a> = (&'a str, Vec<usize>, Vec<&'a str>, Vec<usize>);
 
 /// One refusal-table row: the case name and the `Filters` entries the request carries.
-type RefusedFilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>);
+type RefusedFilterCase<'a> = (&'a str, Vec<(&'a str, Vec<&'a str>)>, &'a str);
 
 /// One dry-run-table row: the case name, the parameters the request carries beside
 /// `DryRun`, and the HTTP status and error code due.
@@ -795,37 +795,46 @@ async fn an_undocumented_or_oversized_filter_is_refused() {
         (
             "a name this operation documents no filter for",
             vec![("sim2real-not-a-real-filter", vec!["anything"])],
+            "InvalidParameterValue",
         ),
         (
             "a filter name that is documented for another operation",
             vec![("image-id", vec![IMAGE_A])],
+            "InvalidParameterValue",
         ),
         (
             "a tag filter with no key after the prefix",
             vec![("tag:", vec!["weekly"])],
+            "InvalidParameterValue",
         ),
         (
             "a documented name in the wrong case — filter names are case-sensitive",
             vec![("State", vec![STATE_AVAILABLE])],
+            "InvalidParameterValue",
         ),
         (
             "one filter more than the service evaluates",
             (0..=MAX_FILTERS).map(|_| ("state", vec!["available"])).collect(),
+            "InvalidParameterValue",
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one value more than one filter takes",
             vec![(
                 "state",
                 too_many_values.iter().map(String::as_str).collect(),
             )],
+            "FilterLimitExceeded",
         ),
         (
             "one value longer than the service compares",
             vec![("state", vec![oversize_value.as_str()])],
+            "InvalidParameterValue",
         ),
     ];
 
-    for (case, entries) in cases {
+    for (case, entries, expected_code) in cases {
         let as_slices: Vec<(&str, &[&str])> = entries
             .iter()
             .map(|(name, values)| (*name, values.as_slice()))
@@ -837,8 +846,8 @@ async fn an_undocumented_or_oversized_filter_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidParameterValue",
-            "case {case:?}: expected InvalidParameterValue, got {body}"
+            expected_code,
+            "case {case:?}: expected {expected_code}, got {body}"
         );
     }
 }

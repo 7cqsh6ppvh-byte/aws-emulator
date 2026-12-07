@@ -975,10 +975,17 @@ async fn the_request_controlled_factors_of_the_scan_are_capped() {
             "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
         if expected_status == 400 {
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches on
+            // to split a batch into smaller calls; every other cap here is an invalid value.
+            let expected_code = if case == "one value past the cap" {
+                "FilterLimitExceeded"
+            } else {
+                "InvalidParameterValue"
+            };
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
         }
     }

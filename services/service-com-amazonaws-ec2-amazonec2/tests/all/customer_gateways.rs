@@ -642,27 +642,31 @@ async fn a_request_past_a_published_ceiling_is_refused() {
         .map(|index| param(&format!("CustomerGatewayId.{index}"), "cgw-00000000000000002"))
         .collect();
 
-    for (case, params, expected) in [
+    for (case, params, code, expected) in [
         (
             "one filter past the ceiling",
             too_many_filters,
+            INVALID_PARAMETER_VALUE,
             format!(
                 "The request carries {supplied} filters, above the maximum of {MAX_FILTERS}",
                 supplied = MAX_FILTERS + 1
             ),
         ),
         (
+            // The per-call filter-value ceiling has its OWN code — the one a caller branches
+            // on to split a batch into smaller calls — and a sentence naming only the ceiling.
             "one value past the ceiling",
             too_many_values,
+            "FilterLimitExceeded",
             format!(
-                "The filter 'state' carries {supplied} values, above the maximum of \
-                 {MAX_FILTER_VALUES}",
-                supplied = MAX_FILTER_VALUES + 1
+                "The maximum number of filter values specified on a single call is \
+                 {MAX_FILTER_VALUES}"
             ),
         ),
         (
             "one byte past the value ceiling",
             oversize_value,
+            INVALID_PARAMETER_VALUE,
             format!(
                 "A value of the filter 'state' carries {supplied} bytes, above the maximum \
                  of {MAX_FILTER_VALUE_BYTES}",
@@ -672,6 +676,7 @@ async fn a_request_past_a_published_ceiling_is_refused() {
         (
             "one id past the ceiling",
             too_many_ids,
+            INVALID_PARAMETER_VALUE,
             format!(
                 "CustomerGatewayIds carries {supplied} ids, above the maximum of \
                  {MAX_RESOURCE_IDS}",
@@ -686,8 +691,8 @@ async fn a_request_past_a_published_ceiling_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected the code {INVALID_PARAMETER_VALUE}, got {body}"
+            code,
+            "case {case:?}: expected the code {code}, got {body}"
         );
         assert_eq!(
             error_message(&body),

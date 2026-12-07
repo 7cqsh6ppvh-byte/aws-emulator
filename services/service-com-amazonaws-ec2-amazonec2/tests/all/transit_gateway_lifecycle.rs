@@ -1113,10 +1113,16 @@ async fn a_describe_one_step_past_a_filtering_ceiling_is_refused() {
             "case {case:?}: expected HTTP 400, got {status} with body {body}"
         );
         let code = error_code(&body);
+        // The per-call filter-value ceiling has its OWN code, the one a caller branches on to
+        // split a batch into smaller calls; every other ceiling here is an invalid value.
+        let expected_code = if case == "one value past MAX_FILTER_VALUES" {
+            "FilterLimitExceeded"
+        } else {
+            ec2::state::INVALID_PARAMETER_VALUE
+        };
         assert_eq!(
-            code,
-            ec2::state::INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected InvalidParameterValue, got {code:?} in {body}"
+            code, expected_code,
+            "case {case:?}: expected {expected_code}, got {code:?} in {body}"
         );
         assert!(
             reported_ids(&body).is_empty(),

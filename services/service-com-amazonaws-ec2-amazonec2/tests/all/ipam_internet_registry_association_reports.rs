@@ -941,9 +941,11 @@ async fn describing_refuses_more_filtering_than_it_will_do() {
             "InvalidParameterValue",
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one value past the cap",
             many_values(ec2::state::MAX_FILTER_VALUES + 1),
-            "InvalidParameterValue",
+            "FilterLimitExceeded",
         ),
         (
             "a filter value one byte past the cap",

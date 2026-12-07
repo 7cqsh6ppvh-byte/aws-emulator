@@ -156,8 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             CompiledFilter, MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, decode_page_token, encode_page_token,
-            invalid_pagination_token_for, matches_every_filter, require_known_instance,
-            require_well_formed_instance_ids,
+            invalid_pagination_token_for, matches_every_filter, require_known_instances,
             require_service_state,
         };
 
@@ -222,11 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let values: &[String] = filter.values.as_deref().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' carries {} values, above the maximum of \
-                     {MAX_FILTER_VALUES}",
-                    values.len()
-                )));
+                return Err(Scaffolded::filter_limit_exceeded());
             }
             // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
             // product of the pattern's length and the value's, so each value's size is
@@ -265,11 +260,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // information about EC2-Classic instances linked to a VPC through ClassicLink." The
         // FORM of every id the request names is read before any of them is resolved, so a
         // value this service cannot read as an instance id is refused as malformed wherever
-        // it sits among ids that name no instance.
-        require_well_formed_instance_ids(requested_ids)?;
-        for instance_id in requested_ids {
-            require_known_instance(&store, &region, instance_id)?;
-        }
+        // it sits among ids that name no instance — and the ids that DO name no instance are
+        // refused TOGETHER, in one refusal naming every one of them, because the ids of one
+        // request are resolved as a set.
+        require_known_instances(&store, &region, requested_ids)?;
 
         // DryRun sits AFTER every parameter has been validated and every named instance
         // resolved: the flag asks whether the request WOULD have succeeded, so one that

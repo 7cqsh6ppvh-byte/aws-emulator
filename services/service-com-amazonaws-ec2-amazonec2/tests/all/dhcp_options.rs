@@ -651,7 +651,7 @@ async fn describe_dhcp_options_refuses_what_it_cannot_answer() {
                 filters(&[("key", borrowed.as_slice())])
             },
             400,
-            "InvalidParameterValue",
+            "FilterLimitExceeded",
         ),
         (
             "a filter value one byte past the maximum",

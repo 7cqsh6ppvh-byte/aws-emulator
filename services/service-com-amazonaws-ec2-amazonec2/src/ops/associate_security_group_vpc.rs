@@ -179,11 +179,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A VPC ID" (`$VpcId`): with every id of the request readable, the VPC the group is
         // being made usable in is resolved first — it is the resource this operation acts
-        // inside — and an id the account holds no VPC for is refused with the code every
-        // operation of this crate refuses an unknown VPC id with rather than associating with
-        // a VPC that does not exist.
+        // inside — and an id this service cannot resolve is refused through the one place that
+        // choice is made for a `VpcId` ([`crate::state::unresolvable_vpc_id`]): a value it
+        // cannot READ as a VPC id is malformed, because it names no VPC that could ever have
+        // existed and no later create can make it valid, while a readable id the account holds
+        // no VPC for is reported absent. Asking the two in that order is what keeps a caller
+        // that retries a not-found after creating the VPC from looping on an id that can never
+        // be valid.
         let Some(vpc) = store.vpcs.get(input.vpc_id.as_str()) else {
-            return Err(state::invalid_vpc_id_not_found(&input.vpc_id));
+            return Err(state::unresolvable_vpc_id(&store, &input.vpc_id));
         };
 
         // "You cannot use this feature with the default VPC" (`AssociateSecurityGroupVpc`):

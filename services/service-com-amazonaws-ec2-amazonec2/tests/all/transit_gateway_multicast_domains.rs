@@ -590,9 +590,11 @@ async fn a_request_past_a_published_shape_ceiling_is_refused() {
     for (case, count, expected) in [
         ("filter values at the ceiling", ec2::state::MAX_FILTER_VALUES, None),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one filter value past the ceiling",
             ec2::state::MAX_FILTER_VALUES + 1,
-            Some(ec2::state::INVALID_PARAMETER_VALUE),
+            Some("FilterLimitExceeded"),
         ),
     ] {
         let values: Vec<&str> = (0..count).map(|_| unmatched).collect();

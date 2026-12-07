@@ -593,6 +593,124 @@ pub fn require_decoded_instance_record_fully_worded<'store, E>(
     require_instance_record_fully_worded(store, region, instance_id, malformed, not_found)
 }
 
+/// Resolve EVERY instance id a request named, refusing the ones that resolve to nothing in ONE
+/// refusal that names them all.
+///
+/// The LIST form of [`require_decoded_instance_record`], for the operations whose
+/// `InstanceIds` member takes several ids: the ids of one request are resolved together, so a
+/// request naming more than one absent instance is told about all of them at once — the
+/// sentence [`crate::scaffolded::Scaffolded::invalid_instance_ids_not_found`] agrees in number
+/// with that list — rather than about the first, which would cost a caller one round trip per
+/// bad id and would hand tooling that repairs the request from the message an incomplete list.
+///
+/// The ORDER of the two refusals is the one [`require_readable_instance_ids_worded`] states
+/// and is asked over the WHOLE list: an id this service cannot read is malformed wherever it
+/// sits among ids that merely name nothing, so a value it cannot decode — or a long-form
+/// identifier it spent on a resource of another kind — is refused as malformed even when an id
+/// before it is simply absent. Ids are named in the order the request named them, each once.
+pub fn require_decoded_instance_records<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &[String],
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_decoded_instance_records_fully_worded(
+        store,
+        region,
+        instance_ids,
+        crate::scaffolded::Scaffolded::invalid_instance_id_malformed,
+        crate::scaffolded::Scaffolded::invalid_instance_ids_not_found,
+    )
+}
+
+/// [`require_decoded_instance_records`] with both halves worded by the caller, for the same
+/// reason [`require_decoded_instance_record_fully_worded`] takes its sentences: EC2's
+/// per-operation validators do not agree about how they word an instance id they cannot read
+/// or cannot find, and which sentence an operation answers is a fact of that operation,
+/// recorded by its caller. The RULE both halves follow lives here once.
+pub fn require_decoded_instance_records_fully_worded<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &[String],
+    malformed: impl Fn(&str) -> crate::scaffolded::Scaffolded<E>,
+    not_found: impl Fn(&[&str]) -> crate::scaffolded::Scaffolded<E>,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_readable_instance_ids_worded(
+        instance_ids,
+        |instance_id| instance_id_decodes_as_one(store, instance_id),
+        &malformed,
+    )?;
+    let unresolved = unresolved_instance_ids(store, region, instance_ids, &malformed)?;
+    if unresolved.is_empty() {
+        Ok(())
+    } else {
+        Err(not_found(&unresolved))
+    }
+}
+
+/// Resolve every instance id a request named with the reading the operations that LOOK an id UP
+/// take ([`require_known_instance`]), refusing the ones that resolve to nothing in ONE refusal
+/// that names them all.
+///
+/// The LIST form of [`require_known_instance`], and the same rule as
+/// [`require_decoded_instance_records`] above: only the two sentences differ, which is a fact
+/// of the operations recorded answering them — a value outside the id FORM is
+/// [`crate::scaffolded::Scaffolded::instance_id_is_malformed`] here, the way the single-id
+/// resolver beneath words it.
+pub fn require_known_instances<E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &[String],
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    require_well_formed_instance_ids(instance_ids)?;
+    let unresolved = unresolved_instance_ids(
+        store,
+        region,
+        instance_ids,
+        crate::scaffolded::Scaffolded::instance_id_is_malformed,
+    )?;
+    if unresolved.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::scaffolded::Scaffolded::invalid_instance_ids_not_found(
+            &unresolved,
+        ))
+    }
+}
+
+/// The ids of `instance_ids` this account holds no instance for in this Region, in the order
+/// the request named them and each named once — or the MALFORMED refusal for the first id whose
+/// long-form identifier this service spent on a resource of another kind, which is no instance
+/// id at all rather than an instance that is not there (the split
+/// [`require_instance_record_fully_worded`] makes for a single id).
+///
+/// That malformed half is answered WHEREVER the id sits among ids that merely name nothing,
+/// the way [`require_readable_instance_ids_worded`] answers an id the service cannot read at
+/// all: syntax is a fact of the request where existence is a fact of the account, so a request
+/// that can never succeed is never answered with a not-found a caller would retry.
+///
+/// The ONE place a request's whole `InstanceIds` member is resolved, so the two list resolvers
+/// above cannot disagree about which ids a refusal names or in which order.
+fn unresolved_instance_ids<'ids, E>(
+    store: &ComAmazonawsEc2Amazonec2State,
+    region: &str,
+    instance_ids: &'ids [String],
+    malformed: impl Fn(&str) -> crate::scaffolded::Scaffolded<E>,
+) -> Result<Vec<&'ids str>, crate::scaffolded::Scaffolded<E>> {
+    let mut unresolved: Vec<&str> = Vec::new();
+    for instance_id in instance_ids {
+        if instance_record_in_region(store, region, instance_id).is_some() {
+            continue;
+        }
+        if store.instance_id_identifies_another_resource(instance_id) {
+            return Err(malformed(instance_id));
+        }
+        if !unresolved.contains(&instance_id.as_str()) {
+            unresolved.push(instance_id.as_str());
+        }
+    }
+    Ok(unresolved)
+}
+
 /// The stored instance `instance_id` names, refusing an id this service cannot resolve
 /// exactly as [`require_known_instance`] does — the ONE reading of those two refusals,
 /// for a caller that needs the record it resolved and not only the fact that it

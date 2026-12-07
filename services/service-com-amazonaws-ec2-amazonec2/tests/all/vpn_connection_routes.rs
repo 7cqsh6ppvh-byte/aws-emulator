@@ -852,9 +852,17 @@ async fn describe_caps_the_filter_and_id_factors_of_its_matching_cost() {
         );
         if expected_status == 400 {
             let actual = error_code(&body);
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches on
+            // to split a batch into smaller calls; every other bound here is an invalid value.
+            let expected_code = if case == format!("{} values in one filter", MAX_FILTER_VALUES + 1)
+            {
+                "FilterLimitExceeded"
+            } else {
+                INVALID_PARAMETER_VALUE
+            };
             assert_eq!(
-                actual, INVALID_PARAMETER_VALUE,
-                "case {case:?}: expected {INVALID_PARAMETER_VALUE}, got {actual} in {body}"
+                actual, expected_code,
+                "case {case:?}: expected {expected_code}, got {actual} in {body}"
             );
         }
     }

@@ -1239,7 +1239,7 @@ async fn a_dry_run_reports_that_the_request_would_have_succeeded() {
 
 /// One row of the bounds table: what the case is called, the form fields to send, and the
 /// HTTP status the request must answer with.
-type BoundsCase = (String, Vec<(String, String)>, u16);
+type BoundsCase = (String, Vec<(String, String)>, u16, &'static str);
 
 /// The request-controlled factors of the scan are bounded: each of the crate's caps is
 /// accepted at its published value and refused one past it, so no request can ask for
@@ -1266,35 +1266,47 @@ async fn the_filter_factors_are_accepted_at_their_caps_and_refused_past_them() {
     };
 
     let cases: Vec<BoundsCase> = vec![
-        (format!("{MAX_FILTERS} filters"), many_filters(MAX_FILTERS), 200),
+        (
+            format!("{MAX_FILTERS} filters"),
+            many_filters(MAX_FILTERS),
+            200,
+            "",
+        ),
         (
             format!("{} filters", MAX_FILTERS + 1),
             many_filters(MAX_FILTERS + 1),
             400,
+            "InvalidParameterValue",
         ),
         (
             format!("{MAX_FILTER_VALUES} values"),
             many_values(MAX_FILTER_VALUES),
             200,
+            "",
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             format!("{} values", MAX_FILTER_VALUES + 1),
             many_values(MAX_FILTER_VALUES + 1),
             400,
+            "FilterLimitExceeded",
         ),
         (
             format!("a value of {MAX_FILTER_VALUE_BYTES} bytes"),
             one_value_of(MAX_FILTER_VALUE_BYTES),
             200,
+            "",
         ),
         (
             format!("a value of {} bytes", MAX_FILTER_VALUE_BYTES + 1),
             one_value_of(MAX_FILTER_VALUE_BYTES + 1),
             400,
+            "InvalidParameterValue",
         ),
     ];
 
-    for (case, params, expected_status) in cases {
+    for (case, params, expected_status, expected_code) in cases {
         let (status, body) = search(&router, &seeded.main, &params).await;
         assert_eq!(
             status, expected_status,
@@ -1303,8 +1315,8 @@ async fn the_filter_factors_are_accepted_at_their_caps_and_refused_past_them() {
         if expected_status == 400 {
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 reported_destinations(&case, &body).is_empty(),

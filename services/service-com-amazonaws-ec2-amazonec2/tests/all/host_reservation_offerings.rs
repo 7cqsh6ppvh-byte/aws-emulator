@@ -601,57 +601,59 @@ async fn a_request_past_a_filtering_ceiling_is_refused() {
     let past_byte_ceiling = "a".repeat(MAX_FILTER_VALUE_BYTES + 1);
 
     /// One row of the ceiling table: the case name, the `Filter` fields the request
-    /// carries, and whether the request is inside every ceiling.
-    type CeilingRow = (&'static str, Vec<(String, String)>, bool);
+    /// carries, and the code it is refused with — `None` when it is inside every ceiling.
+    type CeilingRow = (&'static str, Vec<(String, String)>, Option<&'static str>);
     let cases: Vec<CeilingRow> = vec![
-        ("MAX_FILTERS filters", filters(&at_filter_ceiling), true),
+        ("MAX_FILTERS filters", filters(&at_filter_ceiling), None),
         (
             "one filter past MAX_FILTERS",
             filters(&past_filter_ceiling),
-            false,
+            Some("InvalidParameterValue"),
         ),
         (
             "MAX_FILTER_VALUES values in one filter",
             filters(&[("instance-family", &many_values)]),
-            true,
+            None,
         ),
         (
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch into smaller calls.
             "one value past MAX_FILTER_VALUES",
             filters(&[("instance-family", &past_value_ceiling)]),
-            false,
+            Some("FilterLimitExceeded"),
         ),
         (
             "a value of MAX_FILTER_VALUE_BYTES bytes",
             filters(&[("instance-family", &[long_value.as_str()])]),
-            true,
+            None,
         ),
         (
             "one byte past MAX_FILTER_VALUE_BYTES",
             filters(&[("instance-family", &[past_byte_ceiling.as_str()])]),
-            false,
+            Some("InvalidParameterValue"),
         ),
     ];
 
-    for (case, params, inside) in cases {
+    for (case, params, refused_with) in cases {
         let (status, body) = describe(&router, &params).await;
-        if inside {
-            assert_eq!(
-                status, 200,
-                "case {case:?}: a request at the ceiling is served, got {status} {body}"
-            );
-        } else {
+        if let Some(expected_code) = refused_with {
             assert_eq!(
                 status, 400,
                 "case {case:?}: expected HTTP 400, got {status} {body}"
             );
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 elements(&body, "offeringId").is_empty(),
                 "case {case:?}: a refused request reports no offering, got {body}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a request at the ceiling is served, got {status} {body}"
             );
         }
     }

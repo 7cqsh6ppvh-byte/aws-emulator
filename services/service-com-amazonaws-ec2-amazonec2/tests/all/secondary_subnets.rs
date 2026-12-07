@@ -958,10 +958,17 @@ async fn the_request_size_caps_are_accepted_at_their_bound_and_refused_past_it()
             "case {case:?}: expected HTTP {expected_status}, got {status} with body {body}"
         );
         if expected_status == 400 {
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches on
+            // to split a batch into smaller calls; every other cap here is an invalid value.
+            let expected_code = if case == format!("{} values", MAX_FILTER_VALUES + 1) {
+                "FilterLimitExceeded"
+            } else {
+                "InvalidParameterValue"
+            };
             assert_eq!(
                 error_code(&body),
-                "InvalidParameterValue",
-                "case {case:?}: expected InvalidParameterValue, got {body}"
+                expected_code,
+                "case {case:?}: expected {expected_code}, got {body}"
             );
             assert!(
                 elements(&body, "secondarySubnetId").is_empty(),

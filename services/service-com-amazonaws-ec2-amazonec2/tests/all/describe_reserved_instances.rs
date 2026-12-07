@@ -722,7 +722,7 @@ async fn a_request_the_report_cannot_answer_is_refused() {
                     .map(String::as_str)
                     .collect::<Vec<&str>>(),
             )]),
-            INVALID_PARAMETER_VALUE,
+            "FilterLimitExceeded",
             None,
         ),
         (

@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             decode_page_token, filter_name_supported, instance_region,
             max_results_below_published_minimum, page_from_cursor, request_region,
-            require_decoded_instance_ids, require_decoded_instance_record, require_service_state,
+            require_decoded_instance_records, require_service_state,
             CompiledFilter, MatchBudget,
             PageTokenRule, ReservationView, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS,
@@ -262,11 +262,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 let values = filter.values.clone().unwrap_or_default();
                 if values.len() > MAX_FILTER_VALUES {
-                    return Err(Scaffolded::invalid_parameter_value(format!(
-                        "The filter '{name}' carries {} values, above the maximum of \
-                         {MAX_FILTER_VALUES}",
-                        values.len()
-                    )));
+                    return Err(Scaffolded::filter_limit_exceeded());
                 }
                 // A capped NUMBER of comparisons is not capped WORK: the matcher's cost
                 // is the product of the pattern's length and the value's, so the value's
@@ -306,15 +302,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every id the request names is checked against the FORM this service issues before
         // any of them is resolved, so an id it cannot read is refused as malformed wherever it
-        // sits among ids that merely name no instance.
-        require_decoded_instance_ids(&store, &requested_ids)?;
-        for instance_id in &requested_ids {
-            // A long-form id this service never issued is one it cannot decode, which is
-            // the malformed half; a short-form id it holds no instance for is the
-            // not-found half — and so is an instance of ANOTHER Region, which is not one
-            // this request can name at all, EC2 being reached through a regional endpoint.
-            require_decoded_instance_record(&store, &region, instance_id)?;
-        }
+        // sits among ids that merely name no instance — and the ids that DO name no instance
+        // are refused TOGETHER, in one refusal naming every one of them, because the ids of one
+        // request are resolved as a set. A long-form id this service never issued is one it
+        // cannot decode, which is the malformed half; a short-form id it holds no instance for
+        // is the not-found half — and so is an instance of ANOTHER Region, which is not one
+        // this request can name at all, EC2 being reached through a regional endpoint.
+        require_decoded_instance_records(&store, &region, &requested_ids)?;
 
         // The probe's own answer, now that the request's values have been read and every
         // instance it named resolved: "if you have the required permissions, the error

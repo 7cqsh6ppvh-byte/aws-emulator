@@ -170,11 +170,12 @@ async fn a_request_past_a_published_bound_is_refused() {
     let case = "the route server read past the bounds";
     let route_server_id = create_route_server(case, &router, 64_513).await;
 
-    // (case, the request's members beside its RouteServerId, the message)
-    let rows: Vec<(String, Params, String)> = vec![
+    // (case, the request's members beside its RouteServerId, the code, the message)
+    let rows: Vec<(String, Params, &str, String)> = vec![
         (
             format!("{} filters, one past the bound", MAX_FILTERS + 1),
             many_filters(MAX_FILTERS + 1),
+            INVALID_PARAMETER_VALUE,
             format!(
                 "The request carries {} filters, above the maximum of {MAX_FILTERS}",
                 MAX_FILTERS + 1
@@ -183,10 +184,12 @@ async fn a_request_past_a_published_bound_is_refused() {
         (
             format!("{} values of one filter, one past the bound", MAX_FILTER_VALUES + 1),
             many_values(MAX_FILTER_VALUES + 1),
+            // The per-call filter-value ceiling has its OWN code, the one a caller branches
+            // on to split a batch, and a sentence naming only the ceiling.
+            "FilterLimitExceeded",
             format!(
-                "The filter '{DOCUMENTED_FILTER}' carries {} values, above the maximum of \
-                 {MAX_FILTER_VALUES}",
-                MAX_FILTER_VALUES + 1
+                "The maximum number of filter values specified on a single call is \
+                 {MAX_FILTER_VALUES}"
             ),
         ),
         (
@@ -195,6 +198,7 @@ async fn a_request_past_a_published_bound_is_refused() {
                 MAX_FILTER_VALUE_BYTES + 1
             ),
             value_of_length(MAX_FILTER_VALUE_BYTES + 1),
+            INVALID_PARAMETER_VALUE,
             format!(
                 "A value of the filter '{DOCUMENTED_FILTER}' carries {} bytes, above the \
                  maximum of {MAX_FILTER_VALUE_BYTES}",
@@ -203,7 +207,7 @@ async fn a_request_past_a_published_bound_is_refused() {
         ),
     ];
 
-    for (case, extra, message) in rows {
+    for (case, extra, code, message) in rows {
         let (status, body) = database(&router, &of(&route_server_id, extra)).await;
         assert_eq!(
             status, 400,
@@ -211,8 +215,8 @@ async fn a_request_past_a_published_bound_is_refused() {
         );
         assert_eq!(
             error_code(&body),
-            INVALID_PARAMETER_VALUE,
-            "case {case:?}: expected the error code {INVALID_PARAMETER_VALUE:?}, got {body}"
+            code,
+            "case {case:?}: expected the error code {code:?}, got {body}"
         );
         assert_eq!(
             error_message(&body),

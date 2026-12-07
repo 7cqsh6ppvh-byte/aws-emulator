@@ -946,8 +946,8 @@ async fn a_request_past_a_published_cap_is_refused_rather_than_evaluated() {
     );
     assert_eq!(
         error_code(&body),
-        "InvalidParameterValue",
-        "filter values past the cap: expected InvalidParameterValue, got {body}"
+        "FilterLimitExceeded",
+        "filter values past the cap: expected FilterLimitExceeded, got {body}"
     );
 
     // The SIZE of one value, at the cap and one past it: a capped number of comparisons is

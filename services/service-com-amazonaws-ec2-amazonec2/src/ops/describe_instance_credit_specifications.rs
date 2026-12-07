@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             decode_page_token, instance_cpu_credits, instance_region, page_from_cursor,
-            request_region, require_decoded_instance_ids, require_decoded_instance_record,
+            request_region, require_decoded_instance_records,
             require_service_state, CompiledFilter,
             PageTokenRule, CPU_CREDITS_UNLIMITED, MAX_FILTERS, MAX_FILTER_MATCH_STEPS,
             MAX_FILTER_VALUES, MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS,
@@ -232,11 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let values = filter.values.clone().unwrap_or_default();
             if values.len() > MAX_FILTER_VALUES {
-                return Err(Scaffolded::invalid_parameter_value(format!(
-                    "The filter '{name}' carries {} values, above the maximum of \
-                     {MAX_FILTER_VALUES}",
-                    values.len()
-                )));
+                return Err(Scaffolded::filter_limit_exceeded());
             }
             if let Some(oversize) = values
                 .iter()
@@ -259,15 +255,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Every id the request names is checked against the FORM this service issues before
         // any of them is resolved, so an id it cannot read is refused as malformed wherever it
-        // sits among ids that merely name no instance.
-        require_decoded_instance_ids(&store, &requested_ids)?;
-        for instance_id in &requested_ids {
-            // A long-form id this service never issued is one it cannot decode, which is the
-            // malformed half; a short-form id it holds no instance for is the not-found half
-            // — and an instance of ANOTHER Region is not one this request can name at all,
-            // EC2 being reached through a regional endpoint, so it is the not-found half too.
-            require_decoded_instance_record(&store, &region, instance_id)?;
-        }
+        // sits among ids that merely name no instance — and the ids that DO name no instance
+        // are refused TOGETHER, in one refusal naming every one of them, because the ids of one
+        // request are resolved as a set. A long-form id this service never issued is one it
+        // cannot decode, which is the malformed half; a short-form id it holds no instance for
+        // is the not-found half — and an instance of ANOTHER Region is not one this request can
+        // name at all, EC2 being reached through a regional endpoint, so it is that half too.
+        require_decoded_instance_records(&store, &region, &requested_ids)?;
 
         // DryRun sits AFTER every parameter has been validated and every named instance
         // resolved: the flag asks whether the request WOULD have succeeded, so one that

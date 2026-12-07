@@ -794,10 +794,12 @@ async fn describe_refuses_what_the_contract_does_not_admit() {
             INVALID_PARAMETER_VALUE,
         ),
         (
+            // The per-call filter-value ceiling is its own refusal class, with the code a
+            // caller branches on to split a batch into smaller calls.
             "one filter value past the cap",
             many_values(ec2::state::MAX_FILTER_VALUES + 1),
             400,
-            INVALID_PARAMETER_VALUE,
+            "FilterLimitExceeded",
         ),
         (
             "a filter value one byte past the cap",

@@ -150,11 +150,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = service_state.lock();
 
         // "A VPC ID" (`$VpcId`): the VPC the group is being made unusable in is resolved
-        // FIRST, in the same order the associate resolves the pair, and an id the account
-        // holds no VPC for is refused with the code every operation of this crate refuses an
-        // unknown VPC id with rather than reported as "not associated".
+        // FIRST, in the same order the associate resolves the pair, and an id this service
+        // cannot resolve is refused through the one place that choice is made for a `VpcId`
+        // ([`crate::state::unresolvable_vpc_id`]): a value it cannot READ as a VPC id is
+        // malformed, a readable one the account holds no VPC for is reported absent, and
+        // neither is reported as "not associated".
         if !store.vpcs.contains_key(input.vpc_id.as_str()) {
-            return Err(state::invalid_vpc_id_not_found(&input.vpc_id));
+            return Err(state::unresolvable_vpc_id(&store, &input.vpc_id));
         }
 
         // A value that is not a security group id names no group in ANY account, so it is
