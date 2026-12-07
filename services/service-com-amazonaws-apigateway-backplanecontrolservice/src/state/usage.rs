@@ -158,17 +158,6 @@ impl UsageLog {
         self.forget_before(day);
     }
 
-    /// Open this pair's usage record for `day` without counting a request against it: the
-    /// day becomes one the pair HAS usage data on, of zero requests so far.
-    ///
-    /// What a grant of remaining quota does beside writing the grant itself — the usage data
-    /// the extension applies to is data the pair has from then on, which is what makes the
-    /// grant visible in a read of the usage over that day.
-    fn open(&mut self, day: NaiveDate) {
-        self.per_day.entry(day).or_default();
-        self.forget_before(day);
-    }
-
     /// Forget the days and the grants that fell outside the window usage data is kept over,
     /// counted back from `day`.
     fn forget_before(&mut self, day: NaiveDate) {
@@ -295,10 +284,6 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
                 sent_by_grant: log.used_on(day),
             },
         );
-        // The grant is usage data of its own: the pair has a usage record for the day it was
-        // made on, so a read of the usage over that day reports the granted quota rather
-        // than indexing nothing for a key that has one.
-        log.open(day);
         self.remaining_quota(usage_plan_id, key_id, day)
     }
 
@@ -327,26 +312,6 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
             .or_default()
             .record(day);
         true
-    }
-
-    /// Whether the pair has usage data over the days `from` through `through`: whether any
-    /// of them is a day it has a usage record for.
-    ///
-    /// What a report of the usage data is INDEXED by: a key the plan meters that has no
-    /// record over the interval has no daily log in it. A record is opened by a request the
-    /// data plane counted and by a grant of remaining quota made against the pair
-    /// ([`Self::grant_remaining_quota`]) — both are usage data of that `(usage plan, API
-    /// key)` pair on that day.
-    pub fn has_usage_data(
-        &self,
-        usage_plan_id: &str,
-        key_id: &str,
-        from: NaiveDate,
-        through: NaiveDate,
-    ) -> bool {
-        self.usage_logs
-            .get(&metering_key(usage_plan_id, key_id))
-            .is_some_and(|log| log.per_day.range(from..=through).next().is_some())
     }
 
     /// What the metering period that holds `day` has LEFT for one metered `(usage plan, API

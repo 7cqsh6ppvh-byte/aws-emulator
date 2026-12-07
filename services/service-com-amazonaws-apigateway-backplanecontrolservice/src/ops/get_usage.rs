@@ -206,15 +206,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(message),
                 })
             })?;
-        // What is indexed is the keys that HAVE usage data over those days. A key the plan
-        // meters but that sent nothing in the interval has no daily log to report, so the
-        // report indexes nothing for it — not a log of zeroes: the member is "the usage
-        // data ... indexed over the API keys in a usage plan", and a key with no usage data
-        // over the interval is not among them.
-        let ordered: Vec<String> = selected
-            .into_iter()
-            .filter(|key_id| store.has_usage_data(&input.usage_plan_id, key_id, from, through))
-            .collect();
+        // What is indexed is the keys the plan METERS: the usage data is "indexed over the
+        // API keys in a usage plan" (`Usage$items`), so every one of them carries a daily
+        // log, whether or not it sent anything over the interval. A key that sent nothing is
+        // reported as the days it sent nothing on — `[0, remaining]` per day, the entry the
+        // member's own example opens with — which is what the period counted for it and what
+        // the next request from it would be admitted against; omitting it would report a key
+        // the plan meters as a key the plan does not have.
+        //
         // The usage data is paged over the KEYS it is indexed by, which is what `position`
         // and `limit` walk here; `minted_page_of` applies the documented default and maximum
         // page size, hands back this store's own continuation token rather than a key's id,
@@ -222,7 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::minted_page_of(
             &store.page_token_key(),
             &crate::state::listing_scope(Self::NAME, &[&input.usage_plan_id]),
-            &ordered,
+            &selected,
             input.position.as_deref(),
             input.limit,
         )

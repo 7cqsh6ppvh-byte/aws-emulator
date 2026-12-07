@@ -15,10 +15,10 @@
 //! * the report is "the usage data, as daily logs of used and remaining quotas, over the
 //!   specified time interval indexed over the API keys in a usage plan", each daily entry
 //!   "of the format [used quota, remaining quota]" (`Usage$items`): the keys INDEXED are
-//!   the ones with usage data over the interval — a key that sent nothing over those days
-//!   is in no report — and an indexed key carries one entry per day of the inclusive
-//!   interval, over a table spanning the quota period, the limit, the offset, a plan with
-//!   no quota at all, how many keys the plan meters and how wide the interval is;
+//!   the keys the plan METERS — every one of them, whether or not it sent anything over
+//!   those days — and each carries one entry per day of the inclusive interval, over a
+//!   table spanning the quota period, the limit, the offset, a plan with no quota at all,
+//!   how many keys the plan meters and how wide the interval is;
 //! * `used` is what the data plane counted for that key on that day and `remaining` is
 //!   what the plan's quota has left after it, so invoking a deployed stage with the key is
 //!   what moves the numbers, a request past the period's limit is refused `429` and counts
@@ -304,8 +304,11 @@ struct Row {
     /// How many API keys the plan meters.
     keys: usize,
     /// Whether the quota admits a request at all: a period whose budget is zero admits
-    /// none, so nothing is counted and nothing is indexed.
+    /// none, so nothing is counted.
     admits: bool,
+    /// The daily entry a key the plan meters carries BEFORE any request of it: nothing sent,
+    /// and the whole budget of the metering period still to spend.
+    before: [i64; 2],
     /// The daily entry a key earns once one request of it has been counted: what it sent
     /// that day, and what the period has left after it.
     after: [i64; 2],
@@ -318,6 +321,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 100, "offset": 0, "period": "DAY" })),
             keys: 1,
             admits: true,
+            before: [0, 100],
             after: [1, 99],
         },
         Row {
@@ -325,6 +329,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 500, "offset": 6, "period": "WEEK" })),
             keys: 1,
             admits: true,
+            before: [0, 494],
             after: [1, 493],
         },
         Row {
@@ -332,6 +337,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 1_000, "offset": 27, "period": "MONTH" })),
             keys: 2,
             admits: true,
+            before: [0, 973],
             after: [1, 972],
         },
         Row {
@@ -339,6 +345,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 1, "offset": 0, "period": "MONTH" })),
             keys: 1,
             admits: true,
+            before: [0, 1],
             after: [1, 0],
         },
         Row {
@@ -346,6 +353,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 0, "offset": 0, "period": "DAY" })),
             keys: 1,
             admits: false,
+            before: [0, 0],
             after: [0, 0],
         },
         Row {
@@ -353,6 +361,7 @@ fn rows() -> Vec<Row> {
             quota: Some(json!({ "limit": 6, "offset": 6, "period": "WEEK" })),
             keys: 1,
             admits: false,
+            before: [0, 0],
             after: [0, 0],
         },
         Row {
@@ -360,13 +369,14 @@ fn rows() -> Vec<Row> {
             quota: None,
             keys: 3,
             admits: true,
+            before: [0, 0],
             after: [1, 0],
         },
     ]
 }
 
 #[tokio::test]
-async fn the_report_indexes_the_keys_with_usage_data_and_logs_one_entry_per_day() {
+async fn the_report_indexes_every_metered_key_and_logs_one_entry_per_day() {
     let gateway = Gateway::new();
     let api = metered_api(&gateway, "usage-report-table").await;
     let from = today();
@@ -380,8 +390,9 @@ async fn the_report_indexes_the_keys_with_usage_data_and_logs_one_entry_per_day(
         let key_ids: Vec<String> = keys.iter().map(|(id, _)| id.clone()).collect();
         let plan = metering_plan(&gateway, case, row.quota, &api, &key_ids).await;
 
-        // Nothing has invoked the stage with these keys, so the plan has no usage data and
-        // the report indexes nothing — not a log of zeroes for each key it meters.
+        // Nothing has invoked the stage with these keys yet, and the report is still indexed
+        // over the keys the plan METERS: each carries the day's log of nothing sent against
+        // the whole budget the metering period opened with.
         let empty = get_usage(&gateway, &plan, &date(from), &date(from), "").await;
         assert_eq!(
             empty.status, 200,
@@ -406,12 +417,25 @@ async fn the_report_indexes_the_keys_with_usage_data_and_logs_one_entry_per_day(
             "case {case}: expected the interval's own end, got {:?}",
             empty.body["endDate"]
         );
+        let mut metered = key_ids.clone();
+        metered.sort();
         assert_eq!(
             indexed_keys(&empty.body, case),
-            Vec::<String>::new(),
-            "case {case}: expected no key indexed before any request, got {:?}",
+            metered,
+            "case {case}: expected every key the plan meters to be indexed before any \
+             request, got {:?}",
             empty.body["values"]
         );
+        for key_id in &metered {
+            let entries = log_of(&empty.body, key_id, case);
+            assert_eq!(
+                entries,
+                vec![row.before.to_vec()],
+                "case {case}: expected {key_id} to report {:?} before any request, got \
+                 {entries:?}",
+                row.before
+            );
+        }
 
         // One request from each key, which the quota either admits or refuses.
         for (key_id, key_value) in &keys {
@@ -433,22 +457,17 @@ async fn the_report_indexes_the_keys_with_usage_data_and_logs_one_entry_per_day(
             }
         }
 
-        // What the report says about those days: every key the quota counted a request for
-        // is indexed, with one `[used, remaining]` entry per day of the interval, and a key
-        // whose request was refused is still indexed by nothing.
+        // What the report says about those days: every key the plan meters is indexed, with
+        // one `[used, remaining]` entry per day of the interval, and a key whose request the
+        // quota refused reports the nothing it was able to send.
         let days = 3_u64;
         let through = plus(from, days - 1);
         let answer = get_usage(&gateway, &plan, &date(from), &date(through), "").await;
-        let mut expected = if row.admits {
-            key_ids.clone()
-        } else {
-            Vec::new()
-        };
-        expected.sort();
+        let expected = metered;
         assert_eq!(
             indexed_keys(&answer.body, case),
             expected,
-            "case {case}: expected the keys with usage data, got {:?}",
+            "case {case}: expected every key the plan meters, got {:?}",
             answer.body["values"]
         );
         for key_id in &expected {
@@ -585,8 +604,10 @@ async fn the_used_quota_is_what_the_data_plane_counted_and_a_request_past_it_is_
         log_of(&first.body, &key_id, case)
     );
 
-    // And the interval is what decides which keys are indexed: this key's usage data is
-    // today's, so an interval of days it sent nothing on indexes it nowhere.
+    // And the interval decides what each daily entry SAYS, not which keys are indexed: this
+    // key's usage data is today's, so an interval of days it sent nothing on still indexes
+    // it — reporting nothing sent on each of those days, against the quota each of those
+    // periods opens whole.
     let elsewhere = get_usage(
         &gateway,
         &plan,
@@ -597,8 +618,15 @@ async fn the_used_quota_is_what_the_data_plane_counted_and_a_request_past_it_is_
     .await;
     assert_eq!(
         indexed_keys(&elsewhere.body, case),
-        Vec::<String>::new(),
-        "case {case}: expected no key indexed over days it sent nothing on, got {:?}",
+        vec![key_id.clone()],
+        "case {case}: expected the metered key to be indexed over days it sent nothing on, \
+         got {:?}",
+        elsewhere.body["values"]
+    );
+    assert_eq!(
+        log_of(&elsewhere.body, &key_id, case),
+        vec![vec![0, 4], vec![0, 4], vec![0, 4]],
+        "case {case}: expected a whole quota on each day it sent nothing on, got {:?}",
         elsewhere.body["values"]
     );
 }
