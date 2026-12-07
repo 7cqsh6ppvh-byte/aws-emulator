@@ -6,9 +6,10 @@
 //! looked up in this service's state, the submitted version token is compared against the
 //! one that stage currently carries, the code and the configuration are refused at the
 //! same published quotas a create is refused at, and only then is the stage written,
-//! `LastModifiedTime` moved to now and a fresh version token minted. The answer is the
-//! stored record, so a later `DescribeFunction` and `GetFunction` report exactly what this
-//! call persisted. This is the ONLY file to touch for this operation.
+//! `LastModifiedTime` moved to now and a fresh version token minted — unless the submitted
+//! code and configuration are the ones that stage already holds, which versions nothing. The
+//! answer is the stored record, so a later `DescribeFunction` and `GetFunction` report
+//! exactly what this call persisted. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -255,8 +256,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // function" — the projection of the stage this call just wrote.
             function_summary: Some(stored.development.to_summary(&stored.name, &stored.arn)),
             // "The version identifier for the current version of the CloudFront function":
-            // a fresh token, so the version this caller just replaced no longer satisfies
-            // an `If-Match`.
+            // the token the stage stands at now — a fresh one where this call replaced what
+            // was stored, so the version it replaced no longer satisfies an `If-Match`, and
+            // the one the stage already carried where it stored exactly that
+            // (`crate::state::function_stage_already_holds`).
             e_tag: Some(stored.development.etag.clone()),
         })
     }

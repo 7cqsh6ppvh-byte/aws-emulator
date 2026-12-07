@@ -431,8 +431,14 @@ async fn the_version_an_update_superseded_no_longer_deletes() {
         let stale = create_one(&router, &create).await;
 
         // The update replaces what the create stored and mints a fresh version token, so the
-        // token the create handed back is out of date from here on.
-        let updated = update_function(&router, &create.name, &create, Some(&stale)).await;
+        // token the create handed back is out of date from here on. It has to CHANGE a member
+        // to version anything: a write storing exactly what is there versions nothing
+        // (`function_write_versions_only_a_change`), which would supersede no token.
+        let revision = Create {
+            comment: format!("{} (revised)", create.comment),
+            ..create.clone()
+        };
+        let updated = update_function(&router, &create.name, &revision, Some(&stale)).await;
         assert_eq!(
             updated.status, 200,
             "case {case}: the seed update must answer HTTP 200, got {} with {}",

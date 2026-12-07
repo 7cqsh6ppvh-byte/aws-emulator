@@ -403,6 +403,13 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// they stand, because `LIVE` holds what a `PublishFunction` COPIED into it. The
     /// stage's `LastModifiedTime` moves to `now` and a FRESH version token is minted, so
     /// the version this caller just replaced no longer satisfies an `If-Match`.
+    ///
+    /// Unless there is nothing to replace: a version token identifies the code and the
+    /// configuration a stage HOLDS, so a write carrying exactly the code and the
+    /// configuration already stored there leaves that stage untouched — same token, same
+    /// `LastModifiedTime` ([`function_stage_already_holds`]). The token a caller read before
+    /// such a write therefore still satisfies an `If-Match`, and a reader cannot tell a
+    /// function apart from itself.
     pub fn apply_function_update(
         &mut self,
         name: &str,
@@ -410,8 +417,14 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         code: Vec<u8>,
         now: SystemTime,
     ) -> Option<&StoredFunction> {
-        if !self.functions.contains_key(name) {
-            return None;
+        let stored = self.functions.get(name)?;
+        if function_stage_already_holds(
+            &stored.development.config,
+            &stored.development.code,
+            &config,
+            &code,
+        ) {
+            return self.functions.get(name);
         }
         let etag = self.next_etag();
         let stored = self.functions.get_mut(name)?;
@@ -731,6 +744,33 @@ pub fn invalid_function_association_message(function_arn: &str) -> String {
         "The parameter {FUNCTION_ASSOCIATION_ARN_PARAMETER} is invalid; {name} was not found \
          or is not published."
     )
+}
+
+/// Whether a write carrying `config` and `code` into a function stage that already holds
+/// `stored_config` and `stored_code` changes nothing about that stage.
+///
+/// A function's version token is the optimistic-concurrency token of the stage it belongs to,
+/// and what it identifies is the code and the configuration that stage holds: `UpdateFunction`
+/// takes "the function's name and version (ETag value) along with the updated function code",
+/// and the token it hands back addresses the stage as it now stands. So a write that stores
+/// exactly what is already there has nothing to version: it mints no token and moves no
+/// `LastModifiedTime`, and the token its caller read is still the stage's current one.
+///
+/// ONE predicate for both function surfaces, whose stages hold the same two members — a
+/// CloudFront function's
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::apply_function_update`]) and a connection
+/// function's
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::apply_connection_function_update`]) — so
+/// the two cannot come to disagree about what versions a stage. The comparison is over the
+/// WHOLE of both members, so a change in any member of the configuration (the comment, the
+/// runtime, a key value store association) is a change that gets its own version.
+pub fn function_stage_already_holds(
+    stored_config: &FunctionConfig,
+    stored_code: &[u8],
+    config: &FunctionConfig,
+    code: &[u8],
+) -> bool {
+    stored_config == config && stored_code == code
 }
 
 /// The message a configuration associating more key value stores than one function may

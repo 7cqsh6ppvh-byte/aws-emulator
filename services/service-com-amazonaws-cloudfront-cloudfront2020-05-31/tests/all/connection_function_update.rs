@@ -32,9 +32,10 @@
 //! The table rows differ along everything these rules generalise over: the comment's length
 //! and whether it is ASCII, the runtime (each direction between the two values the modelled
 //! `FunctionRuntime` enum admits), the code's size (the modelled minimum, a real script and
-//! the published quota bound) and whether it is text at all, whether the configuration gains
-//! or drops a key value store association, and an update submitting exactly what is already
-//! stored.
+//! the published quota bound) and whether it is text at all, and whether the configuration
+//! gains or drops a key value store association. Every row CHANGES the stage it writes; an
+//! update submitting exactly what is already stored versions nothing, which is the rule
+//! `function_write_versions_only_a_change` states over its own table.
 
 use std::collections::BTreeSet;
 
@@ -106,7 +107,7 @@ fn update_xml_with_config(config_xml: &str, code: &[u8]) -> String {
 
 /// `PUT /2020-05-31/connection-function/{Id}` with `update`'s configuration and code, under
 /// the `If-Match` header `if_match`.
-async fn update_connection_function(
+pub(crate) async fn update_connection_function(
     router: &MultiServiceRouter,
     id: &str,
     update: &Create,
@@ -146,7 +147,12 @@ struct Case {
 }
 
 /// A create with no associations and no tags, so each row states only what it varies.
-fn creation(name: &str, comment: &str, runtime: &'static str, code: Vec<u8>) -> Create {
+pub(crate) fn creation(
+    name: &str,
+    comment: &str,
+    runtime: &'static str,
+    code: Vec<u8>,
+) -> Create {
     Create {
         case: "the connection function under update",
         name: name.to_string(),
@@ -174,8 +180,11 @@ fn associating(create: Create, associations: Vec<String>) -> Create {
 /// the function code is [`MAX_CONNECTION_FUNCTION_CODE_BYTES`]. So the rows move the runtime
 /// in each direction, carry the smallest code the model allows, a real script, code that is
 /// not UTF-8 at all and code exactly at the published quota, write a comment that is empty,
-/// long and non-ASCII, gain and drop a key value store association, and submit exactly what
-/// is already stored.
+/// long and non-ASCII, and gain and drop a key value store association.
+///
+/// Every row CHANGES what the stage holds, which is what a fresh version token belongs to:
+/// an update submitting exactly what is already stored mints none, which is the rule
+/// `function_write_versions_only_a_change` states for both function surfaces.
 ///
 /// `kvs_arn` is the ARN of a key value store this service holds, so the rows that associate
 /// one name a store that really exists.
@@ -251,21 +260,6 @@ fn update_table(kvs_arn: &str) -> Vec<Case> {
                 "drop_association",
                 "no longer reads the catalog",
                 RUNTIME_2_0,
-                CONNECTION_CODE.as_bytes().to_vec(),
-            ),
-        },
-        Case {
-            case: "an update submitting exactly what is already stored",
-            create: creation(
-                "unchanged_payload",
-                "unchanged",
-                RUNTIME_1_0,
-                CONNECTION_CODE.as_bytes().to_vec(),
-            ),
-            update: creation(
-                "unchanged_payload",
-                "unchanged",
-                RUNTIME_1_0,
                 CONNECTION_CODE.as_bytes().to_vec(),
             ),
         },

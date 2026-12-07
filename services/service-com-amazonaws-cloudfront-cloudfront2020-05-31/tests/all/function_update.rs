@@ -28,9 +28,10 @@
 //! The table rows differ along everything these rules generalise over: the comment's length
 //! and whether it is ASCII, the runtime (each direction between the two values the modelled
 //! `FunctionRuntime` enum admits), the code's size (the modelled minimum, a real script and
-//! the published quota bound) and whether it is text at all, whether the configuration
-//! gains or loses a key value store association, and an update that submits exactly what is
-//! already stored.
+//! the published quota bound) and whether it is text at all, and whether the configuration
+//! gains or loses a key value store association. Every row therefore CHANGES the stage it
+//! writes; a write that stores exactly what is already there versions nothing, which is the
+//! rule `function_write_versions_only_a_change` states over its own table.
 
 use std::collections::BTreeSet;
 
@@ -112,7 +113,7 @@ async fn update_with_body(
 
 /// Create the function `create` asks for and answer the version token of its `DEVELOPMENT`
 /// stage.
-async fn seed(router: &MultiServiceRouter, create: &Create) -> String {
+pub(crate) async fn seed(router: &MultiServiceRouter, create: &Create) -> String {
     let created = create_function(router, &create.xml()).await;
     assert_eq!(
         created.status, 201,
@@ -123,7 +124,7 @@ async fn seed(router: &MultiServiceRouter, create: &Create) -> String {
 }
 
 /// One `Create` for a function named `name`, with no association and no tags.
-fn function(
+pub(crate) fn function(
     case: &'static str,
     name: &str,
     comment: &str,
@@ -143,7 +144,12 @@ fn function(
 
 /// Assert the stored function still is `expected` with the version token `etag`: the
 /// describe reports that configuration and token, and the get reports that code.
-async fn assert_stored(router: &MultiServiceRouter, expected: &Create, etag: &str, context: &str) {
+pub(crate) async fn assert_stored(
+    router: &MultiServiceRouter,
+    expected: &Create,
+    etag: &str,
+    context: &str,
+) {
     let case = expected.case;
     let described = describe_function(router, &expected.name, None).await;
     assert_eq!(
@@ -197,8 +203,11 @@ struct Row {
 /// the rows change the comment in both directions (empty to long and non-ASCII, and back),
 /// the runtime in both directions, the code between the modelled minimum, a real script,
 /// bytes that are not UTF-8 at all and the published quota bound, and the configuration's
-/// key value store association in both directions — plus one update that submits exactly
-/// what is already stored.
+/// key value store association in both directions.
+///
+/// Every row CHANGES what the stage holds, which is what a fresh version token belongs to:
+/// the update that submits exactly what is already stored is asserted in
+/// `function_write_versions_only_a_change`, where it mints none.
 ///
 /// `kvs_arn` is the ARN of a key value store this service holds, so the rows that associate
 /// one name a store that really exists.
@@ -310,23 +319,6 @@ fn update_table(kvs_arn: &str) -> Vec<Row> {
                 "no longer reads the catalog",
                 "cloudfront-js-2.0",
                 b"f".to_vec(),
-            ),
-        },
-        Row {
-            case: "an update submitting exactly what is already stored",
-            create: function(
-                "an update submitting exactly what is already stored",
-                "resubmitted",
-                "unchanged",
-                "cloudfront-js-2.0",
-                VIEWER_REQUEST_CODE.as_bytes().to_vec(),
-            ),
-            update: function(
-                "an update submitting exactly what is already stored",
-                "resubmitted",
-                "unchanged",
-                "cloudfront-js-2.0",
-                VIEWER_REQUEST_CODE.as_bytes().to_vec(),
             ),
         },
     ]

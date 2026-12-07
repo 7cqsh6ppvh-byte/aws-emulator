@@ -1062,7 +1062,7 @@ pub struct CloudFrontOriginAccessIdentity {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#FunctionConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FunctionConfig {
     pub comment: String,
     pub runtime: String,
@@ -1070,14 +1070,14 @@ pub struct FunctionConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#KeyValueStoreAssociations")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyValueStoreAssociations {
     pub quantity: i32,
     pub items: Option<Vec<KeyValueStoreAssociation>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#KeyValueStoreAssociation")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct KeyValueStoreAssociation {
     pub key_value_store_arn: String,
 }

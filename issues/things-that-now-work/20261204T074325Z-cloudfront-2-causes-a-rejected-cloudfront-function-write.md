@@ -1,13 +1,37 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected cloudfront.web-acl-association-enforced-at-edge
+Issue-Trace-Ids: cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected
 Issue-Shape-Id: com.amazonaws.cloudfront#Cloudfront2020_05_31
 Issue-Key: cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected|run#32|AssertionError|assert after["ETag"] == etag_before, (
-Issue-Key: cloudfront.web-acl-association-enforced-at-edge|_poll_until_status#6|Timeout|time.sleep(interval_s)
 Issue-Commit: ecea302e2dcb4f8c967a4c8a92679b83c292ff50
 
 # cloudfront: 2 causes — a rejected CloudFront Function write rotates the function's DEVELOPMENT ETag, and an associated CLOUDFRONT web ACL is still not enforced at the edge
+
+## Resolution
+
+Read this section before the report below: the report is the account the finder filed, and the two
+causes it bundles ended in different places, so this file holds ONE of them.
+
+**Cause 1 of 2 — FIXED, and this file's remaining subject.** A CloudFront function stage's version
+token identifies the code and the configuration that stage holds, so a write that stores exactly what
+is already there mints no token and moves no `LastModifiedTime`
+(`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/src/state/functions.rs`,
+`function_stage_already_holds`, read by `apply_function_update` and by
+`apply_connection_function_update`). A refused write already left the version alone, since every
+refusal is decided before anything is written. The rule is pinned by
+`tests/all/function_write_versions_only_a_change.rs`, and the check
+`cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected` — the one replay key this
+file now carries — passes.
+
+**Cause 2 of 2 — NOT FIXED, and no longer this file's: it is filed OPEN as
+`issues/things-that-do-not-work/20261207T000000Z-cloudfront-the-web-acl-edge-check-needs-an-origin-on-the-public-internet.md`,
+which carries its trace id and its replay key
+(`cloudfront.web-acl-association-enforced-at-edge`) and the measurement behind it.** In short: the web
+ACL enforcement that cause calls absent is implemented and pinned by two suites, and what the check
+still cannot reach is its BASELINE leg, whose single custom origin is a host on the public internet —
+which the emulator's in-process origin fetch cannot reach and must not dial. Nothing about that cause
+is claimed to work here; the open file is where its state is recorded.
 
 > _Note: this issue was identified against the code base at commit `ecea302e2dcb4f8c967a4c8a92679b83c292ff50`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

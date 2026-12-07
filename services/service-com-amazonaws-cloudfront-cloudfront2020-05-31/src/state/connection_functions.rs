@@ -372,6 +372,12 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// publish. The stage's `LastModifiedTime` moves to `now`, its `CreatedTime` does not,
     /// and a FRESH version token is minted, so the version this caller just replaced no
     /// longer satisfies an `If-Match`.
+    ///
+    /// Unless there is nothing to replace: the token identifies the code and the
+    /// configuration the stage HOLDS, so a write carrying exactly those leaves the stage
+    /// untouched — same token, same `LastModifiedTime`
+    /// ([`super::function_stage_already_holds`], the one rule both function surfaces version
+    /// a stage by).
     pub fn apply_connection_function_update(
         &mut self,
         id: &str,
@@ -379,8 +385,14 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         code: Vec<u8>,
         now: SystemTime,
     ) -> Option<&StoredConnectionFunction> {
-        if !self.connection_functions.contains_key(id) {
-            return None;
+        let stored = self.connection_functions.get(id)?;
+        if super::function_stage_already_holds(
+            &stored.development.config,
+            &stored.development.code,
+            &config,
+            &code,
+        ) {
+            return self.connection_functions.get(id);
         }
         let etag = self.next_etag();
         let stored = self.connection_functions.get_mut(id)?;
