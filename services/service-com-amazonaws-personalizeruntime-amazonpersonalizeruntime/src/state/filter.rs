@@ -78,6 +78,13 @@
 //! by an `EXCLUDE` expression and dropped by an `INCLUDE` one, whatever shape the
 //! predicates take. The clause evaluator is where that is decided.
 //!
+//! The stored side is compared AS THE ROW STORES IT: the only thing the evaluator takes
+//! out of a stored column is the `|` that separates the several values one column holds.
+//! Whitespace a stored value carries at either end is part of that value, so the text a
+//! request names selects exactly the rows storing that text — which is why the two sides
+//! are shaped by their own rules only, the request's delimiters removed where the
+//! request's text is read and nothing removed from the dataset's.
+//!
 //! # What a request binds a `$placeholder` to
 //!
 //! A request's `filterValues` entry holds the value(s) of ONE placeholder, separated by
@@ -1125,6 +1132,11 @@ const VALUE_QUOTE: char = '"';
 /// The separator between the values of one `filterValues` entry.
 const VALUE_SEPARATOR: char = ',';
 
+/// The separator between the several values ONE stored column holds — the separator a
+/// Personalize Items/Actions CSV writes within one categorical column, which this
+/// module's documentation describes.
+const VALUE_SEPARATOR_WITHIN_COLUMN: char = '|';
+
 /// The values one `filterValues` entry carries, with the delimiters removed.
 ///
 /// "Provide the parameter name (in matching case) as a key and the filter value(s) as
@@ -1268,12 +1280,19 @@ fn evaluate(clause: &BoundClause, facts: EntryFacts<'_>) -> bool {
 ///
 /// A column may hold SEVERAL values, so every predicate reads the ones the row holds
 /// the same way: the clause holds when any of them satisfies it, and a negated one when
-/// none does.
+/// none does. Splitting on [`VALUE_SEPARATOR_WITHIN_COLUMN`] is the ONLY thing done to
+/// the stored text, because a value is compared AS THE ROW STORES IT: the delimiters a
+/// request wrote around a value are removed where that request's text is read
+/// ([`split_values`]), and nothing is removed from the stored side, so a value the
+/// request names matches exactly the rows whose stored text it is — whitespace a stored
+/// value carries at either end is part of that value, as much as whitespace inside it
+/// is. A comparison of QUANTITIES is unaffected: the number a value names is read past
+/// the whitespace around it ([`numeric`]).
 fn holds_for(clause: &BoundClause, columns: &BTreeMap<String, String>) -> bool {
     let Some(stored) = columns.get(&clause.column) else {
         return false;
     };
-    let held = || stored.split('|').map(str::trim);
+    let held = || stored.split(VALUE_SEPARATOR_WITHIN_COLUMN);
     match &clause.predicate {
         BoundPredicate::In { values, negated } => {
             let matched = held().any(|held| values.iter().any(|value| equal_values(held, value)));
