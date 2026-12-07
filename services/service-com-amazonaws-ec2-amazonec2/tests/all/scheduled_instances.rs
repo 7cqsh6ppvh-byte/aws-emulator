@@ -766,6 +766,117 @@ async fn the_timeline_reported_is_the_slot_the_schedule_has_reached() {
     );
 }
 
+/// A fixed UTC instant, for the cases that pin WHICH calendar day a monthly schedule's slot falls
+/// on: months are of unequal length, so such a case states its own calendar instead of reading the
+/// day this suite happens to run on.
+fn utc(year: i32, month: u32, day: u32, hour: u32) -> i64 {
+    ::chrono::NaiveDate::from_ymd_opt(year, month, day)
+        .and_then(|date| date.and_hms_opt(hour, 0, 0))
+        .expect("a date inside the calendar")
+        .and_utc()
+        .timestamp()
+}
+
+/// One stored purchase as the store holds it, for a case that reads the derived timeline straight
+/// off the record rather than over the wire: the two timeline members are a function of the
+/// recurrence and the instant of the read alone, so a case about the CALENDAR can state both.
+fn purchase_record(
+    term_start: i64,
+    recurrence: ScheduledInstanceRecurrence,
+) -> ec2::state::ScheduledInstanceRecord {
+    let mut spec = purchase("us-west-2a", LINUX, C4_LARGE);
+    spec.term_start_secs = term_start;
+    spec.recurrence = recurrence;
+    spec.slot_duration_in_hours = 6;
+    ec2::state::ScheduledInstanceRecord {
+        scheduled_instance_id: "sci-1234567890abcdef0".to_string(),
+        spec,
+        term_end_secs: term_start + TERM_DURATION_IN_DAYS * SECONDS_PER_DAY,
+        total_scheduled_instance_hours: 0,
+    }
+}
+
+/// Which calendar day a monthly schedule's slot falls on when the month is too SHORT for the day
+/// the schedule comes round on — the half of the rule the clock decides, pinned at fixed instants
+/// so no row depends on the day this suite runs.
+///
+/// A schedule that NAMES no occurrence day comes round every period, on the day of the month the
+/// term started on and on the LAST day of a month shorter than that day; a NAMED day a shorter
+/// month does not have is no slot in that month at all; and a day counted from the end of the
+/// month is that month's own last day minus the days named past the first — "for a monthly
+/// schedule, this is one or more days of the month (1-31)" and "indicates whether the occurrence
+/// is relative to the end of the specified week or month"
+/// (`ScheduledInstanceRecurrenceRequest$OccurrenceDays`/`$OccurrenceRelativeToEnd`).
+///
+/// The rows differ along what the rule generalises over: how the day is arrived at (the term's own
+/// day, a named day, a day counted from the month's end), the day itself (one every month has and
+/// one only the long months have), the interval (one month and three), and how many periods in a
+/// row are too short for the day.
+#[test]
+fn a_monthly_slot_follows_the_length_of_the_month_it_falls_in() {
+    // (case, the term's start, the recurrence, the instant of the read, the next slot due)
+    type Row<'a> = (
+        &'a str,
+        i64,
+        ScheduledInstanceRecurrence,
+        i64,
+        Option<i64>,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a term starting on a day every month has",
+            utc(2026, 3, 15, 12),
+            recurrence("Monthly", Some(1), &[], false),
+            utc(2026, 3, 20, 12),
+            Some(utc(2026, 4, 15, 12)),
+        ),
+        (
+            "a term starting on the 31st, whose next month ends on the 28th",
+            utc(2026, 1, 31, 12),
+            recurrence("Monthly", Some(1), &[], false),
+            utc(2026, 2, 10, 12),
+            Some(utc(2026, 2, 28, 12)),
+        ),
+        (
+            "every third month from the 31st, whose next period ends on the 28th",
+            utc(2026, 8, 31, 12),
+            recurrence("Monthly", Some(3), &[], false),
+            utc(2026, 12, 7, 12),
+            Some(utc(2027, 2, 28, 12)),
+        ),
+        (
+            "every third month from the 31st, read inside a period that has one",
+            utc(2026, 8, 31, 12),
+            recurrence("Monthly", Some(3), &[], false),
+            utc(2027, 3, 1, 12),
+            Some(utc(2027, 5, 31, 12)),
+        ),
+        (
+            "a named 31st, skipped by every month that has none",
+            utc(2026, 1, 5, 12),
+            recurrence("Monthly", Some(1), &[31], false),
+            utc(2026, 2, 1, 12),
+            Some(utc(2026, 3, 31, 12)),
+        ),
+        (
+            "a day counted from the end of the month, which every month has",
+            utc(2026, 1, 5, 12),
+            recurrence("Monthly", Some(1), &[1], true),
+            utc(2026, 2, 1, 12),
+            Some(utc(2026, 2, 28, 12)),
+        ),
+    ];
+
+    for (case, term_start, recurrence, read_at, expected) in rows {
+        let record = purchase_record(term_start, recurrence);
+        let (next, _previous) = ec2::state::scheduled_instance_slot_boundaries(&record, read_at);
+        assert_eq!(
+            next, expected,
+            "case {case:?}: expected the next slot at {expected:?}, got {next:?}"
+        );
+    }
+}
+
 /// The days a stored schedule keeps are the days its period publishes: a day outside the
 /// published range of the frequency is no day of that schedule, and a day named twice is one
 /// day — so the report carries the published days in order, once each, and the term's hours

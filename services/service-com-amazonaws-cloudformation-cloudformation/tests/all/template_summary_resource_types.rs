@@ -32,7 +32,11 @@ async fn summarise(router: &MultiServiceRouter, template: &str) -> (u16, String)
 }
 
 /// The `ResourceTypes` the response states, in wire order.
-fn reported_types(xml: &str) -> Vec<String> {
+///
+/// The ONE reading of that member for this crate's summary suites, so a suite about the list's
+/// CARDINALITY (`template_summary_resource_type_repeats.rs`) and this one about its contents
+/// cannot disagree about how it is read off the wire.
+pub(crate) fn reported_types(xml: &str) -> Vec<String> {
     xml_blocks(xml, "ResourceTypes")
         .first()
         .map(|block| xml_texts(block, "member"))
