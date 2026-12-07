@@ -253,12 +253,25 @@ fn rows() -> Vec<Row> {
         },
         // The seam: the same caller holding nothing of the called service, with a SERVICE ROLE
         // handed to the stack. The deployment's calls are then that role's rather than the
-        // caller's, so the caller's own documents decide none of them.
+        // caller's, so the caller's own documents decide none of them. Handing the stack that
+        // role is itself a role handed over, so the caller holds `iam:PassRole` on THAT role —
+        // the gate in front of the operation
+        // (`handed_role_pass_role_authorization.rs` is its table) — and nothing of the service
+        // the deployment calls.
         Row {
             case: "a caller holding nothing of the called service, under a stack service role",
             user: "caller-grant-servicerole",
             stack: "caller-grant-servicerole",
-            statements: |_| json!([statement("Allow", "ssm:*", "*")]),
+            statements: |_| {
+                json!([
+                    statement("Allow", "ssm:*", "*"),
+                    statement(
+                        "Allow",
+                        "iam:PassRole",
+                        &format!("arn:aws:iam::{ACCOUNT_ID}:role/{SERVICE_ROLE}")
+                    ),
+                ])
+            },
             service_role: true,
             owner: Owner::Topic,
             expected: Expected::Created,

@@ -201,6 +201,17 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     // one above. It is the grant a deployment toolkit puts on the role it reads a stack's
     // template and events back as, so an account that cannot resolve it cannot provision the
     // roles a toolkit bootstrap creates at all.
+    //
+    // Its TEXT is carried because it decides what such a role may do: a session of a role
+    // holding this attachment is judged against this document, which grants the read verbs of
+    // one service and no write of any — so every other call that session makes falls to IAM's
+    // implicit deny, as it does in AWS. Left unheld, the attachment would resolve to no
+    // document at all, which is a grant no reader of what the identity may do can bound
+    // ([`PrincipalPolicies::uncarried`]).
+    //
+    // SOURCE: the AWS Managed Policy Reference entry for this policy, at the version
+    // `default_version_id` names — the read, enumerate, cost-estimate, template-validation and
+    // drift-detection families of the one service, over every resource.
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSCloudFormationReadOnlyAccess",
@@ -209,7 +220,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         published: "2015-02-06T18:39:50Z",
         revised: "2021-11-29T19:14:33Z",
         is_attachable: true,
-        document: None,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["cloudformation:Describe*","cloudformation:EstimateTemplateCost","cloudformation:Get*","cloudformation:List*","cloudformation:ValidateTemplate","cloudformation:Detect*"],"Resource":"*"}]}"#),
     },
     AwsManagedPolicy {
         path: "/",

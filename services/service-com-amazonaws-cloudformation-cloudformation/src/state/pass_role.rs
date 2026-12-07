@@ -54,7 +54,12 @@ use ::serde_json::Value;
 use super::calling_principal::Caller;
 
 /// The IAM action handing a role to a service asks for.
-const PASS_ROLE: &str = "iam:PassRole";
+///
+/// The crate's ONE spelling of it: the decision a resource's own declaration earns is taken
+/// here, and the one a REQUEST that hands CloudFormation a role to act as earns is taken in
+/// front of the operation ([`crate::service::identity_authorization`]), so the two cannot ask
+/// about different actions.
+pub const PASS_ROLE: &str = "iam:PassRole";
 
 /// How deep into a resource's properties a role-naming property is looked for: a target's
 /// `RoleArn` sits inside a list of targets, and a document a request can nest arbitrarily

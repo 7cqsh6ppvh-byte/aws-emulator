@@ -56,6 +56,26 @@
 //! service's own ARN form with the resource wildcarded rather than as a bare `*`, which is
 //! what a statement has to cover to grant such a call.
 //!
+//! ## The ROLE a request hands over
+//!
+//! A request may also HAND CloudFormation a role to carry the work out as — the service role a
+//! stack operation names (`RoleARN`), and the administration role a stack set names
+//! (`AdministrationRoleARN`). "To pass a role (and its permissions) to an AWS service, a user
+//! must have permissions to pass the role to the service" (IAM, "Granting a user permissions to
+//! pass a role to an AWS service"), so such a request needs `iam:PassRole` on the role's OWN
+//! ARN beside the operation's own action, and is refused in the same sentence and with the same
+//! code when the documents in force do not allow it. That is what makes a grant scoped to one
+//! role mean anything: a principal whose `iam:PassRole` names the one role it may delegate to
+//! cannot hand the service any other, however broad its CloudFormation grant is.
+//!
+//! The decision is about the request that NAMES the role, not about the stack that holds one: a
+//! later operation on a stack already carrying a service role names no role and is decided by
+//! nothing here — "CloudFormation always uses this role for all future operations on the stack.
+//! Provided that users have permission to operate on the stack, CloudFormation uses this role
+//! even if the users don't have permission to pass it" (`CreateStackInput$RoleARN`). The
+//! `iam:PassRole` a RESOURCE of a template earns is the other half of the same rule and is
+//! [`crate::state::pass_role`]'s, decided per resource as that resource is created.
+//!
 //! ## The refusal
 //!
 //! No error shape of this model carries it — no operation of this service declares an access
@@ -87,6 +107,16 @@ const ACTION_PREFIX: &str = crate::state::ARN_NAMESPACE;
 /// stack id).
 const STACK_MEMBER: &str = "StackName";
 
+/// The input members a request HANDS CloudFormation a role to act as in — the members the
+/// model targets at the `RoleARN` shape: `RoleARN` on the stack operations that name a service
+/// role (`CreateStack`, `UpdateStack`, `DeleteStack`, `CreateChangeSet`, `RollbackStack`) and
+/// `AdministrationRoleARN` on the stack-set ones (`CreateStackSet`, `UpdateStackSet`).
+///
+/// A request binding one of them is handing that role over, which is what needs
+/// [`crate::state::pass_role::PASS_ROLE`] (see the module docs); every other operation binds
+/// none and asks for nothing of the sort.
+const HANDED_ROLE_MEMBERS: [&str; 2] = ["RoleARN", "AdministrationRoleARN"];
+
 /// The IAM action an `operation` call performs: `cloudformation:<OperationName>`, the form
 /// CloudFormation publishes its actions in.
 #[must_use]
@@ -98,6 +128,12 @@ pub fn action_for(operation: &str) -> String {
 /// perform what this request asks for, and `None` when they do — including every caller the
 /// gate does not bound (see the module docs).
 ///
+/// TWO decisions, over the one principal this gate resolves: the operation's own action on the
+/// resource the request names, and — for a request that HANDS CloudFormation a role to carry
+/// the work out as ([`handed_role`]) — `iam:PassRole` on that role. The operation's own action
+/// is decided first: a caller that may not make the call at all learns that rather than
+/// learning something about the role it named.
+///
 /// Taken with NO store of this service locked, and before the request's own identifiers are
 /// resolved: a refused request must read and write nothing.
 #[must_use]
@@ -107,10 +143,42 @@ pub fn denial<Eng: Send + Sync + 'static>(
     req: &RtRequest,
     operation: &str,
 ) -> Option<String> {
+    // Resolved ONCE, before anything of this service is locked, and asked both questions: the
+    // two decisions are about the same principal and the same documents.
+    let caller = crate::state::calling_principal::Caller::of(engine, ctx);
     let action = action_for(operation);
     let resource = judged_resource(engine, ctx, req);
-    crate::state::calling_principal::Caller::of(engine, ctx)
-        .unauthorized_message(&action, &resource)
+    if let Some(message) = caller.unauthorized_message(&action, &resource) {
+        return Some(message);
+    }
+    // "To pass a role (and its permissions) to an AWS service, a user must have permissions to
+    // pass the role to the service" (IAM, "Granting a user permissions to pass a role to an AWS
+    // service"): a request that names the role CloudFormation is to act as is handing that role
+    // over, so it needs `iam:PassRole` on the role's OWN ARN — which is what makes a grant
+    // scoped to one role cover the requests that hand over THAT role and no other. A request
+    // that names none hands nothing over and is decided by nothing here, which is the position
+    // a later operation on a stack that already holds a role is in: "CloudFormation always uses
+    // this role for all future operations on the stack. Provided that users have permission to
+    // operate on the stack, CloudFormation uses this role even if the users don't have
+    // permission to pass it" (`CreateStackInput$RoleARN`).
+    handed_role(req)
+        .and_then(|role| caller.unauthorized_message(crate::state::pass_role::PASS_ROLE, &role))
+}
+
+/// The ARN of the role `req` hands CloudFormation to carry its work out as, or `None` when the
+/// request hands over none.
+///
+/// A role is handed over by one of the members the model has for it ([`HANDED_ROLE_MEMBERS`])
+/// carrying a value that IS a role ARN (`::service_common::arn::IAM_ROLE`, the workspace's one
+/// reading of that form) — the same two halves [`crate::state::pass_role::passed_roles`] reads
+/// a role out of a resource's properties by, so the request-level decision and the
+/// resource-level one agree about what counts as handing a role over. An operation binds at
+/// most one of those members, so at most one role is handed over per request.
+fn handed_role(req: &RtRequest) -> Option<String> {
+    HANDED_ROLE_MEMBERS
+        .iter()
+        .filter_map(|member| bound_parameter(req, member))
+        .find(|value| ::service_common::arn::IAM_ROLE.admits(value))
 }
 
 /// The resource this request is judged against: the stack it names, by that stack's own ARN,
@@ -152,12 +220,20 @@ pub fn judged_resource<Eng: Send + Sync + 'static>(
 /// The stack `req` names: the `StackName` parameter its awsQuery request binds, decoded as a
 /// form value.
 ///
+/// `None` when the request binds no stack, and when it binds one with no value — neither names
+/// a stack, and an absent required member is the framework's own refusal, taken after this
+/// gate.
+fn stack_named(req: &RtRequest) -> Option<String> {
+    bound_parameter(req, STACK_MEMBER)
+}
+
+/// The value `req` binds the input member `member` to, decoded as the form value it was
+/// submitted as, or `None` when the request binds the member not at all or binds it empty.
+///
 /// An awsQuery client sends the operation's input as the parameters of a form-encoded body,
 /// and a client that sends them in the query string of a `GET` addresses the same operation,
-/// so both are read. `None` when the request binds no stack, and when it binds one with no
-/// value — neither names a stack, and an absent required member is the framework's own
-/// refusal, taken after this gate.
-fn stack_named(req: &RtRequest) -> Option<String> {
+/// so both are read.
+fn bound_parameter(req: &RtRequest, member: &str) -> Option<String> {
     let body = req
         .body()
         .bytes()
@@ -167,9 +243,9 @@ fn stack_named(req: &RtRequest) -> Option<String> {
     let found = [Some(body.as_str()), query]
         .into_iter()
         .flatten()
-        .find_map(|form| ::service_common::query_parameter(form, STACK_MEMBER))
+        .find_map(|form| ::service_common::query_parameter(form, member))
         .map(form_value)
-        .filter(|named| !named.is_empty());
+        .filter(|value| !value.is_empty());
     found
 }
 
@@ -280,7 +356,7 @@ impl SerializableStruct for AccessDenied {
 
 #[cfg(test)]
 mod tests {
-    use super::{action_for, form_value, stack_named, STACK_MEMBER};
+    use super::{action_for, form_value, handed_role, stack_named, HANDED_ROLE_MEMBERS, STACK_MEMBER};
 
     /// One awsQuery request carrying `form` as its body.
     fn request(form: &str) -> ::aws_smithy_runtime_api::http::Request {
@@ -358,6 +434,74 @@ mod tests {
             form_value("a%2Bb"),
             "a+b",
             "case \"an escaped plus\": expected the submitted value"
+        );
+    }
+
+    /// RULE: the role a request hands CloudFormation to act as is one of the members the model
+    /// has for it, carrying a value that IS a role ARN; a request binding neither, or binding
+    /// one with something that is not a role's ARN, hands no role over.
+    ///
+    /// The rows differ along WHICH member carries it (a stack operation's service role, a stack
+    /// set's administration role), the FORM the value arrives in (escaped ARN separators), and
+    /// the ways a request names no role at all (no member, an empty member, a value of another
+    /// resource type, and a stack name that merely looks like one).
+    #[test]
+    fn the_role_handed_over_is_a_role_arn_bound_to_a_role_member() {
+        let role = "arn:aws:iam::000000000000:role/deploy";
+        let escaped = "arn%3Aaws%3Aiam%3A%3A000000000000%3Arole%2Fdeploy";
+        let rows: &[(&str, String, Option<&str>)] = &[
+            (
+                "a stack create naming its service role",
+                format!("Action=CreateStack&StackName=app&RoleARN={escaped}"),
+                Some(role),
+            ),
+            (
+                "a stack delete naming the same role",
+                format!("Action=DeleteStack&StackName=app&RoleARN={escaped}"),
+                Some(role),
+            ),
+            (
+                "a stack set naming its administration role",
+                format!("Action=CreateStackSet&StackSetName=set&AdministrationRoleARN={escaped}"),
+                Some(role),
+            ),
+            (
+                "a create naming no role",
+                "Action=CreateStack&StackName=app&TemplateBody=%7B%7D".to_string(),
+                None,
+            ),
+            (
+                "the member bound empty",
+                "Action=CreateStack&StackName=app&RoleARN=".to_string(),
+                None,
+            ),
+            (
+                "a member carrying the ARN of another resource type",
+                "Action=CreateStack&StackName=app&RoleARN=arn%3Aaws%3Aiam%3A%3A000000000000%3A\
+                 user%2Fdeploy"
+                    .to_string(),
+                None,
+            ),
+            (
+                "a stack id that is an ARN, bound to the stack member",
+                "Action=DescribeStacks&StackName=arn%3Aaws%3Acloudformation%3Aus-east-1%3A\
+                 000000000000%3Astack%2Fapp%2F0123"
+                    .to_string(),
+                None,
+            ),
+        ];
+        for (case, form, expected) in rows {
+            let handed = handed_role(&request(form));
+            assert_eq!(
+                handed.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {handed:?}"
+            );
+        }
+        assert_eq!(
+            HANDED_ROLE_MEMBERS,
+            ["RoleARN", "AdministrationRoleARN"],
+            "the members read are the ones the model targets at its role-ARN shape"
         );
     }
 }

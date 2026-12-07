@@ -198,6 +198,17 @@ fn granted_on_the_passed_role() -> Value {
     }])
 }
 
+/// A grant of `iam:PassRole` on the role the STACK is handed, and on nothing else: what a
+/// caller needs to hand CloudFormation a service role at all, which says nothing about the role
+/// the TEMPLATE passes.
+fn granted_on_the_service_role() -> Value {
+    json!([{
+        "Effect": "Allow",
+        "Action": PASS_ROLE,
+        "Resource": role_arn(SERVICE_ROLE),
+    }])
+}
+
 /// A grant of `iam:PassRole` on ANOTHER role, which says nothing about the one passed.
 fn granted_on_another_role() -> Value {
     json!([{
@@ -304,14 +315,16 @@ const ROWS: &[Row] = &[
         deploys: true,
     },
     Row {
-        // The same caller and the same template as the first row, with a SERVICE ROLE handed
-        // to the stack: the deployment's calls are then that role's rather than the caller's,
-        // so the caller's own iam:PassRole does not decide them.
-        case: "a caller holding no iam:PassRole, deploying under a stack service role",
+        // The same template as the first row, with a SERVICE ROLE handed to the stack: the
+        // deployment's calls are then that role's rather than the caller's, so the caller's own
+        // iam:PassRole does not decide them — it holds nothing for the role the TEMPLATE passes
+        // and the stack deploys all the same. Handing the stack that service role is itself a
+        // role handed over, so the caller holds iam:PassRole on THAT role and on nothing else.
+        case: "a caller holding iam:PassRole on the stack's service role alone",
         user: "cfn-passrole-servicerole",
         stack: "cfnpass-servicerole",
         passes: Passes::FunctionRoleByArn,
-        pass_role: no_statement,
+        pass_role: granted_on_the_service_role,
         service_role: true,
         deploys: true,
     },

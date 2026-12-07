@@ -49,3 +49,28 @@ The session is assumed from the CDK bootstrap deploy role, whose inline policy t
 4. Call s3.create_bucket(Bucket='probe-<unique>', CreateBucketConfiguration={'LocationConstraint': <region>}).
 5. Expect HTTP 403 AccessDenied with the message quoted above and no bucket; observe a successful create.
 6. Re-replay the check id in trace_ids.
+
+## Resolution
+
+The cause of this report is resolved, and the check's whole body now passes.
+
+The decision `CreateBucket` takes was never skipped: the deploy role a toolkit bootstrap
+builds carries the AWS-published `AWSCloudFormationReadOnlyAccess` managed policy beside its
+inline `default` document, and the IAM managed-policy catalog published that policy's identity
+without its TEXT. An attachment that resolves to no document is a grant no gate in this tree can
+bound (`PrincipalPolicies::uncarried`, read by `Caller::identity_is_unbounded` in
+`s3/service/request_authorization` and in `cloudformation/state/calling_principal`), so the
+session was read as one nothing identity-based could refuse and every action — `s3:CreateBucket`
+included — was allowed.
+
+* The catalog entry now carries the document AWS publishes for that policy
+  (`iam/state/managed_policy_catalog/published_policies.rs`), so the attachment is evaluated:
+  the deploy role may read stacks and nothing else, and the bucket create falls to IAM's
+  implicit deny with S3's own sentence and no bucket behind it.
+* Getting past that arm reached the check's PassRole-scoping arm, which the same `_expect`
+  key covers: a request that HANDS CloudFormation a role to act as (`RoleARN`,
+  `AdministrationRoleARN`) now needs `iam:PassRole` on that role, decided in the gate in front
+  of every operation (`cloudformation/service/identity_authorization`).
+
+Replay: the unit passes.
+
