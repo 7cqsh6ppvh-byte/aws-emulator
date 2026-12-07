@@ -172,21 +172,35 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
              not instant"
         );
         let intervals = deployment.rollout_duration().as_nanos() / interval.as_nanos();
+        // Each interval's share is received DURING that interval — one owed transition's
+        // span into it (`state::STAGE_DURATION`), or the whole interval when the window is
+        // divided more finely than that — so the instants the rollout advances at are those,
+        // and the end of the window is the last boundary of all.
+        let settles_after = state::STAGE_DURATION.min(interval);
+        let window_ends_at = started_at + deployment.rollout_duration();
 
         for step in 0..intervals {
             let step = u32::try_from(step).expect("the interval count fits the span arithmetic");
-            let opened_at = started_at + interval * step;
+            let opened_at = started_at + interval * step + settles_after;
             deployment.materialize(opened_at);
             let opened = reading(&deployment);
+
+            // The next instant the schedule makes due: the share the following interval
+            // receives, or the end of the window when that is the nearer of the two.
+            let next_due_at = (started_at + interval * (step + 1) + settles_after)
+                .min(window_ends_at);
+            let span = next_due_at
+                .duration_since(opened_at)
+                .expect("an interval opens before the instant that closes it");
 
             // Every instant strictly inside the interval: the record is owed nothing until the
             // next one falls due, so each of these reads sees exactly what the interval opened
             // with.
             for inside in [
                 Duration::from_nanos(1),
-                Duration::from_millis(1),
-                interval / 2,
-                interval - Duration::from_nanos(1),
+                Duration::from_millis(1).min(span / 2),
+                span / 2,
+                span.saturating_sub(Duration::from_nanos(1)),
             ] {
                 deployment.materialize(opened_at + inside);
                 let probed = reading(&deployment);
@@ -204,7 +218,7 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
 
             // And at the instant the next interval falls due the rollout has reached a further
             // share of its targets — unless it had already reached them all.
-            deployment.materialize(opened_at + interval);
+            deployment.materialize(next_due_at);
             let grown = reading(&deployment);
             assert!(
                 grown.share() >= opened.share(),
@@ -225,6 +239,7 @@ fn a_rollout_stands_still_between_the_instants_its_schedule_makes_due() {
 
         // The walk covered the whole window, so the rollout has reached every target and the
         // deployment is no longer one the clock owes anything.
+        deployment.materialize(window_ends_at);
         let ended = reading(&deployment);
         assert_eq!(
             ended.share(),

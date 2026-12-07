@@ -2745,7 +2745,8 @@ impl Deployment {
     /// asked for: reaching a share of the targets, entering the final bake and completing
     /// are each transitions AppConfig performs AFTER this call, owed by the clock and
     /// materialised by [`Deployment::materialize`] once the instant they fall due has
-    /// passed.
+    /// passed — the FIRST share of a paced rollout among them, seconds into the first
+    /// interval of the window ([`Self::rollout_schedule`]).
     ///
     /// [`Deployment::materialize`] is called once here, which moves nothing for a strategy
     /// that paces a stage and performs the WHOLE deployment for one that paces none
@@ -3116,18 +3117,35 @@ impl Deployment {
     /// ([`Self::growth_grid`]).
     ///
     /// A step is one INTERVAL of the rollout window, each paced by one span
-    /// ([`Self::rollout_duration`]), so the first falls due at the end of the first
-    /// interval and the last exactly at the window's end:
-    /// `AppConfig.Linear50PercentEvery30Seconds` reaches 50% one interval in and 100% at
-    /// the second, and a deployment just started has reached nobody yet.
+    /// ([`Self::rollout_duration`]), and a step's share is the share that RECEIVED the
+    /// configuration DURING its interval — `GrowthFactor` is "the percentage of targets
+    /// that received a deployed configuration during each interval" — so every interval of
+    /// the window has a share of its own, the FIRST one included: step `n` falls due inside
+    /// the `n`th interval, one owed transition's span ([`STAGE_DURATION`]) into it, and
+    /// never later than that interval is long. A rollout is therefore available to its
+    /// first share within seconds of beginning, and to every target inside the LAST
+    /// interval of the window rather than only at its end, while the window itself keeps
+    /// the length the deployment reports.
+    ///
+    /// The span is never zero for a rollout that is paced at all, so the call that asked
+    /// for the deployment answers it before its first share was reached — reaching a share
+    /// of the targets is a transition AppConfig performs AFTER that call — and a rollout
+    /// that paces no interval at all has every step due at the instant it started, which is
+    /// the whole deployment the recorded service performs inside that call
+    /// ([`Self::materialize`]).
     fn rollout_schedule(&self) -> Vec<(SystemTime, f32)> {
         let interval = self.growth_interval();
+        // One owed transition's span into the interval, or the whole interval when the
+        // window is divided more finely than that: a step never falls outside the interval
+        // whose share it is.
+        let settled_after = STAGE_DURATION.min(interval);
         self.growth_grid()
             .into_iter()
             .enumerate()
             .map(|(index, reached)| {
                 let due = self.started_at
-                    + interval * u32::try_from(index + 1).unwrap_or(u32::MAX);
+                    + interval * u32::try_from(index).unwrap_or(u32::MAX)
+                    + settled_after;
                 (due, reached)
             })
             .collect()
@@ -3177,10 +3195,10 @@ impl Deployment {
             return;
         }
 
-        // A `PERCENTAGE_UPDATED` event records a growth interval that ELAPSED, so a step
-        // falling due at the start instant itself — every step of a strategy that paces no
-        // stage, whose whole deployment happens inside the call that asked for it — records
-        // none.
+        // A `PERCENTAGE_UPDATED` event records a share the rollout REACHED, which every
+        // interval of a paced window has one of ([`Self::rollout_schedule`]). A step falling
+        // due at the start instant itself — every step of a strategy that paces no stage,
+        // whose whole deployment happens inside the call that asked for it — records none.
         //
         // The share is spelled to two decimals: `Percentage` is a float and AppConfig's
         // own sentence renders it with the fraction, so a rollout that has reached every

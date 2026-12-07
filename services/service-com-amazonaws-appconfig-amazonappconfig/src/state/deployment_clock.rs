@@ -333,17 +333,22 @@ fn next_due_of(deployment: &Deployment) -> Option<SystemTime> {
         .unwrap_or(deployment.started_at);
     let mut owed = vec![rollout_end, deployment.monitored_until()];
     owed.extend(deployment.next_tick_due);
-    let interval = deployment.growth_interval();
-    // The growth intervals of the rollout fall due at multiples of the interval, so the
-    // EARLIEST of them is the first one — the only one a minimum can come from. Nothing
-    // enumerates them: how many intervals a rollout holds follows from the strategy a
-    // caller created, so walking the grid would be work a request chose the size of.
-    if let Some(first_interval) = (!interval.is_zero())
-        .then(|| deployment.started_at.checked_add(interval))
-        .flatten()
+    // The growth steps of the rollout fall due INSIDE the intervals of its window
+    // (`Deployment::rollout_schedule`), so the earliest step it has not applied yet is the
+    // only one a minimum can come from. The schedule holds one entry per interval and is
+    // bounded by `super::MAX_ROLLOUT_STEPS`, so reading it off is bounded work however the
+    // strategy a caller created paces the rollout.
+    if let Some(step) = deployment
+        .rollout_schedule()
+        .into_iter()
+        .filter(|(due, reached)| {
+            *due > deployment.started_at && *reached > deployment.percentage_complete
+        })
+        .map(|(due, _)| due)
+        .min()
         .filter(|step| *step < rollout_end)
     {
-        owed.push(first_interval);
+        owed.push(step);
     }
     owed.into_iter().min()
 }
