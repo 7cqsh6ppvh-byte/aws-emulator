@@ -151,10 +151,15 @@ pub const MAX_BATCH_PERFORMANCE_TIME: Duration = Duration::from_secs(10);
 ///
 /// The same fixed form as [`workflow_not_found_message`] and [`run_not_found_message`]: the
 /// variable part is the id the REQUEST carried and the sentence names the kind of resource
-/// and nothing else of the request, so one wording serves `GetBatch`, `CancelRunBatch` and
-/// `DeleteBatch`.
+/// and nothing else of the request, so one wording serves `GetBatch`, `ListRunsInBatch`,
+/// `CancelRunBatch`, `DeleteBatch` and the `ListRuns` batch filter.
+///
+/// The resource this API's `BatchId` names is a `Batch` — the noun the modelled shapes
+/// (`BatchId`, `BatchArn`, `BatchStatus`) and the operations that resolve it (`GetBatch`,
+/// `DeleteBatch`) are named after — so that is the subject noun of the sentence, whatever
+/// the operation that resolved the id happens to be called.
 pub fn batch_not_found_message(batch_id: &str) -> String {
-    format!("Run batch {batch_id} not found")
+    format!("Batch {batch_id} not found")
 }
 
 /// What `CancelRunBatch` answers when the batch it names is in no state that admits a

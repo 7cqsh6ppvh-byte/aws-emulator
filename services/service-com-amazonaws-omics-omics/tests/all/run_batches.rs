@@ -89,7 +89,7 @@ async fn start_batch(router: &MultiServiceRouter, body: &Value) -> (u16, Value) 
 }
 
 /// `GET /runBatch/{batchId}`.
-async fn get_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn get_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "GET", &format!("/runBatch/{id}"), None).await
 }
 
@@ -99,7 +99,7 @@ async fn list_batch(router: &MultiServiceRouter, query: &str) -> (u16, Value) {
 }
 
 /// `GET /runBatch/{batchId}/run`.
-async fn list_runs_in_batch(
+pub(crate) async fn list_runs_in_batch(
     router: &MultiServiceRouter,
     id: &str,
     query: &str,
@@ -108,7 +108,7 @@ async fn list_runs_in_batch(
 }
 
 /// `POST /runBatch/cancel`.
-async fn cancel_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn cancel_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(
         router,
         "POST",
@@ -119,7 +119,7 @@ async fn cancel_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
 }
 
 /// `DELETE /runBatch/{batchId}`.
-async fn delete_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
+pub(crate) async fn delete_batch(router: &MultiServiceRouter, id: &str) -> (u16, Value) {
     call(router, "DELETE", &format!("/runBatch/{id}"), None).await
 }
 
@@ -172,7 +172,7 @@ fn batch_body(
 
 /// Start one batch of `run_setting_ids` on its own workflow, and answer
 /// `(workflow id, batch id)`.
-async fn batch_on_its_own_workflow(
+pub(crate) async fn batch_on_its_own_workflow(
     router: &MultiServiceRouter,
     case: &str,
     run_setting_ids: &[&str],
@@ -679,7 +679,7 @@ async fn a_delete_is_admitted_only_once_the_batch_has_settled() {
         );
         assert_eq!(
             member(&body, "message").as_deref(),
-            Some(format!("Run batch {batch_id} not found").as_str()),
+            Some(format!("Batch {batch_id} not found").as_str()),
             "case {case:?}: {operation} unexpected refusal message, got {body:?}"
         );
     }
@@ -826,7 +826,7 @@ async fn an_unresolvable_reference_is_the_modelled_404_and_a_bad_request_the_mod
         );
         assert_eq!(
             member(&body, "message").as_deref(),
-            Some(format!("Run batch {id} not found").as_str()),
+            Some(format!("Batch {id} not found").as_str()),
             "case {case:?}: unexpected refusal message, got {body:?}"
         );
     }
