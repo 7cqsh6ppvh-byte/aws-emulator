@@ -7,11 +7,15 @@
 //! The RULE pinned here: `DescribeAppInstanceBot` REPORTS the bot persisted under the
 //! `AppInstanceBotArn` it is asked about — that ARN, the `Name`, `Metadata` and
 //! `Configuration` the bot was created with, and the instants it was created and last
-//! written at — and changes nothing; every `AppInstanceBotArn` this service holds no live
-//! bot under is REFUSED the read itself, with the one modelled permanent refusal — 403
-//! `ForbiddenException`, `Code` `Forbidden`, the fixed forbidden-request sentence, naming
-//! no ARN — however that ARN came to resolve to nothing, so this read reports no absence
-//! and discloses nothing about the ARN it was asked about.
+//! written at — and changes nothing; an `AppInstanceBotArn` this service holds no live bot
+//! under is answered by the cause the crate's one unresolved-ARN rule gives it, reported
+//! through the most specific shape THIS operation's model declares for that cause. An ARN
+//! nothing here ever carried is an ABSENCE, and this read is the one operation of the
+//! service whose model declares `NotFoundException`, so it reports the absence as 404
+//! `NotFoundException`, `Code` `NotFound`, "AppInstanceBot <arn> does not exist"; an ARN at
+//! or under a DELETED `AppInstance` earns the one modelled permanent refusal — 403
+//! `ForbiddenException`, `Code` `Forbidden`, the fixed forbidden-request sentence, naming no
+//! ARN.
 //!
 //! The tables span what the rule generalises over: which optional members a bot carries
 //! and at which sizes (absent, empty, the model's length maxima, non-ASCII), the shape of
@@ -31,11 +35,11 @@
 //! describe's answer spans.
 //!
 //! The third RULE pinned here: which CLASS the wire names — the shape a REST+JSON client
-//! resolves the failure from, in `x-amzn-errortype` and in the body's `__type` — is, on
-//! the READ, the refusal class for every ARN that resolves to no bot, and on the two
-//! writes addressed by a bot ARN the absence class their own model declares, so a caller
-//! branching on the error class is told "you may not make this request" by the read and
-//! "this bot does not exist" by the writes.
+//! resolves the failure from, in `x-amzn-errortype` and in the body's `__type` — is the
+//! absence shape each operation's OWN model declares: the read's `NotFoundException` (404)
+//! and the two writes' `BadRequestException` (400), both carrying the `NotFound` code and
+//! the one sentence naming the absent bot, so every operation addressed by a bot ARN tells
+//! a caller branching on the error class "this bot does not exist" about the same ARN.
 
 use serde_json::{json, Value};
 
@@ -62,57 +66,63 @@ fn absent_bot_message(arn: &str) -> String {
     format!("AppInstanceBot {arn} does not exist")
 }
 
-/// The status, error shape, `Code` and `Message` an operation that answers unresolvable
-/// ARNs as `answer` says gives `arn`, given why that ARN resolves to no bot.
+/// The status, error shape, `Code` and `Message` an operation that reports an absence
+/// through `answer` gives `arn`, given why that ARN resolves to no bot.
+///
+/// The cause decides the class — an ARN at or under a deleted `AppInstance` earns the one
+/// permanent refusal, an ARN nothing here ever carried is an absence — and only the SHAPE an
+/// absence is reported through is the operation's own.
 fn expected_answer(
-    answer: UnresolvedAnswer,
+    answer: AbsenceAnswer,
     class: Unresolved,
     arn: &str,
 ) -> (u16, String, String, String) {
-    let refusal = (
-        403,
-        "ForbiddenException".to_string(),
-        "Forbidden".to_string(),
-        FORBIDDEN_MESSAGE.to_string(),
-    );
-    match (answer, class) {
-        (UnresolvedAnswer::AlwaysRefused, _) | (_, Unresolved::UnderDeletedParent) => refusal,
-        (UnresolvedAnswer::Absence { status, shape }, Unresolved::Absent) => (
-            status,
-            shape.to_string(),
+    match class {
+        Unresolved::UnderDeletedParent => (
+            403,
+            "ForbiddenException".to_string(),
+            "Forbidden".to_string(),
+            FORBIDDEN_MESSAGE.to_string(),
+        ),
+        Unresolved::Absent => (
+            answer.status,
+            answer.shape.to_string(),
             "NotFound".to_string(),
             absent_bot_message(arn),
         ),
     }
 }
 
-/// How an operation addressed by an `AppInstanceBotArn` answers one it resolves no bot
-/// under.
+/// The status and error shape an operation addressed by an `AppInstanceBotArn` REPORTS an
+/// absence through: the most specific absence shape its own model declares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UnresolvedAnswer {
-    /// Every unresolvable ARN earns the one permanent refusal, whatever its cause: the
-    /// operation reports no absence and discloses nothing about the ARN.
-    AlwaysRefused,
-    /// An absence is reported through the class the operation's own model declares, at this
-    /// status and shape; only an ARN at or under a DELETED `AppInstance` earns the refusal.
-    Absence { status: u16, shape: &'static str },
+struct AbsenceAnswer {
+    /// The HTTP status that shape carries.
+    status: u16,
+    /// The error shape's name, as the wire names it.
+    shape: &'static str,
 }
 
-/// How `DescribeAppInstanceBot` answers an `AppInstanceBotArn` it resolves no bot under:
-/// the permanent refusal, for every cause.
+/// How `DescribeAppInstanceBot` reports an `AppInstanceBotArn` nothing this service holds
+/// ever carried: through the 404 shape its own model declares.
 ///
-/// The model declares BOTH classes on this read
+/// This read is the ONE operation of the service whose model declares that shape
 /// (`smithy_query(query="operation",operation="DescribeAppInstanceBot")` — its errors
-/// include `{"shape": "ForbiddenException", "httpError": 403}` and `{"shape":
-/// "NotFoundException", "httpError": 404}`), so declaring the 404 is permission to serve
-/// it and not a requirement: this read refuses rather than reports absence.
-const DESCRIBE_ANSWER: UnresolvedAnswer = UnresolvedAnswer::AlwaysRefused;
+/// include `{"shape": "NotFoundException", "httpError": 404}`, and
+/// `smithy_query(query="doc",shape="NotFoundException")` documents its trigger as "One or
+/// more of the resources in the request does not exist in the system"), so this read reports
+/// an absence through it rather than through the `BadRequestException` every other operation
+/// of the service is left with.
+const DESCRIBE_ANSWER: AbsenceAnswer = AbsenceAnswer {
+    status: 404,
+    shape: "NotFoundException",
+};
 
-/// How the two WRITE operations addressed by an `AppInstanceBotArn` answer one they resolve
+/// How the two WRITE operations addressed by an `AppInstanceBotArn` report one they resolve
 /// no bot under: neither declares a 404 shape
 /// (`smithy_query(query="operation",operation="UpdateAppInstanceBot,DeleteAppInstanceBot")`),
 /// so the absence is the modelled `BadRequestException` carrying the `NotFound` error code.
-const WRITE_ANSWER: UnresolvedAnswer = UnresolvedAnswer::Absence {
+const WRITE_ANSWER: AbsenceAnswer = AbsenceAnswer {
     status: 400,
     shape: "BadRequestException",
 };
@@ -492,12 +502,14 @@ async fn a_describe_changes_nothing_a_later_caller_sees() {
 }
 
 /// RULE: an `AppInstanceBotArn` this service resolves no bot for reports no bot and is
-/// refused the read itself — the modelled 403 `ForbiddenException`, `Code` `Forbidden`,
-/// carrying the fixed forbidden-request sentence and naming no ARN — whichever way that
-/// ARN came to resolve to nothing, so the rows below carry their cause and all expect the
-/// one answer.
+/// answered by the cause: an ARN nothing here ever carried is the absence this read's own
+/// model declares — 404 `NotFoundException`, `Code` `NotFound`, "AppInstanceBot <arn> does
+/// not exist" — while an ARN at or under a DELETED `AppInstance` earns the one modelled
+/// permanent refusal (403 `ForbiddenException`, `Code` `Forbidden`, the fixed
+/// forbidden-request sentence, naming no ARN), so the rows below carry their cause and
+/// expect the answer it earns.
 #[tokio::test]
-async fn an_unresolvable_bot_arn_is_refused_whatever_its_cause() {
+async fn an_unresolvable_bot_arn_is_answered_by_its_cause() {
     let emulator = Emulator::new();
     let instance = emulator.app_instance("refused-bots", "tok-refused").await;
     let user = emulator.user(&instance, "refused-user", "tok-refused-user").await;
@@ -537,7 +549,7 @@ async fn an_unresolvable_bot_arn_is_refused_whatever_its_cause() {
     delete_app_instance(&emulator, &doomed_instance).await;
 
     // Rows span every way a well-formed ChimeArn can fail to resolve to a bot, and carry
-    // the cause each one fails for — which the answer does not depend on.
+    // the cause each one fails for — which is what decides the answer.
     for (label, arn, class) in [
         (
             "an ARN under a live parent that was never minted",
@@ -608,13 +620,15 @@ async fn an_unresolvable_bot_arn_is_refused_whatever_its_cause() {
     );
 }
 
-/// RULE: a `DescribeAppInstanceBot` addressed to an ARN this service resolves no bot for
-/// is refused with ONE answer, byte for byte, with nothing else in the body: the modelled
-/// 403 `ForbiddenException`, `Code` `Forbidden`, the fixed forbidden-request sentence, and
-/// no mention of the addressed ARN — whichever way the ARN came to name no bot, under a
-/// live `AppInstance` or under a DELETED one.
+/// RULE: a `DescribeAppInstanceBot` addressed to an ARN this service resolves no bot for is
+/// answered by ONE body per CAUSE, byte for byte, with nothing else in it: an ARN nothing
+/// here ever carried earns the absence this read's own model declares — 404
+/// `NotFoundException`, `Code` `NotFound`, the one sentence naming the addressed bot — and an
+/// ARN at or under a DELETED `AppInstance` the modelled 403 `ForbiddenException`, `Code`
+/// `Forbidden`, the fixed forbidden-request sentence naming no ARN; nothing but the ARN the
+/// caller itself addressed varies between rows of one cause.
 #[tokio::test]
-async fn every_unresolvable_bot_arn_earns_one_identical_refusal() {
+async fn every_unresolvable_bot_arn_earns_one_answer_per_cause() {
     let emulator = Emulator::new();
     let instance = emulator
         .app_instance("undisclosed-bots", "tok-undisclosed")
@@ -730,9 +744,10 @@ async fn every_unresolvable_bot_arn_earns_one_identical_refusal() {
         ),
     ];
 
-    // The answer is ONE body across EVERY row, whatever the cause, so nothing about the
-    // addressed ARN — not even whether it ever named a bot — leaks through it.
-    let mut canonical_refusal: Option<(&str, Value)> = None;
+    // The answer is ONE body per CAUSE, so nothing beyond the ARN the caller itself
+    // addressed leaks through it: every absence carries the same body with that ARN in its
+    // sentence, and every permanent refusal the same body with no ARN at all.
+    let mut canonical: Vec<(Unresolved, &str, String)> = Vec::new();
     for (label, arn, class) in &rows {
         let (expected_status, expected_shape, expected_code, expected_message) =
             expected_answer(DESCRIBE_ANSWER, *class, arn);
@@ -756,22 +771,34 @@ async fn every_unresolvable_bot_arn_earns_one_identical_refusal() {
             body.get("AppInstanceBot").is_none(),
             "case {label:?}: expected the answer to report no bot, got {body:?}"
         );
-        assert!(
-            !body.to_string().contains(arn.as_str()),
-            "case {label:?}: expected the refusal to mention {arn:?} nowhere, got {body:?}"
+        // The addressed ARN is named by the absence — it is the resource the caller asked
+        // about — and nowhere at all in the permanent refusal, which discloses nothing.
+        assert_eq!(
+            body.to_string().contains(arn.as_str()),
+            *class == Unresolved::Absent,
+            "case {label:?}: expected {arn:?} to be named by the absence and by nothing \
+             else, got {body:?}"
         );
-        match &canonical_refusal {
-            None => canonical_refusal = Some((label, body.clone())),
+        // Everything else is fixed: with the addressed ARN masked out, a row's body is byte
+        // for byte the body of every other row of the same cause.
+        let masked = body.to_string().replace(arn.as_str(), "<addressed-arn>");
+        let seen = canonical
+            .iter()
+            .find(|(seen_class, _, _)| seen_class == class)
+            .map(|(_, first_label, first_body)| (*first_label, first_body.clone()));
+        match seen {
+            None => canonical.push((*class, label, masked)),
             Some((first_label, first_body)) => assert_eq!(
-                &body, first_body,
-                "case {label:?}: expected the same refusal as case {first_label:?} \
-                 ({first_body:?}), got {body:?}"
+                masked, first_body,
+                "case {label:?}: expected the same answer as case {first_label:?} \
+                 ({first_body}), got {masked}"
             ),
         }
     }
-    assert!(
-        canonical_refusal.is_some(),
-        "expected the table to carry at least one unresolvable ARN"
+    assert_eq!(
+        canonical.len(),
+        2,
+        "expected the table to span both causes, got {canonical:?}"
     );
 
     // The refusals are not a blanket one: the bot that does exist is still reported, with
@@ -1166,7 +1193,7 @@ async fn updating_an_arn_this_service_holds_no_bot_for_writes_nothing() {
 
     // None of the refused writes landed anywhere: the one live bot is byte for byte what
     // its create left, last-updated instant included, and the deleted bot's ARN still
-    // resolves to nothing, so the read still refuses it.
+    // resolves to nothing, so the read still reports it absent.
     let (status, kept_after) = describe_bot(&emulator, &kept).await;
     assert_eq!(
         (status, &kept_after),
@@ -1176,17 +1203,20 @@ async fn updating_an_arn_this_service_holds_no_bot_for_writes_nothing() {
     let (status, body) = describe_bot(&emulator, &deleted).await;
     assert_eq!(
         (status, body["Code"].as_str(), body["Message"].as_str()),
-        (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
+        (
+            DESCRIBE_ANSWER.status,
+            Some("NotFound"),
+            Some(absent_bot_message(&deleted).as_str())
+        ),
         "expected the deleted bot's ARN to stay unresolvable after the refused update, got \
          {status} {body:?}"
     );
 }
 
 /// RULE: the describe's answer tracks whether the addressed bot is in the system — it
-/// reports the bot while it is stored and REFUSES the read once it is not, whatever the
-/// bot carried: the modelled 403 `ForbiddenException`, `Code` `Forbidden`, the fixed
-/// forbidden-request sentence naming no ARN, exactly as for an ARN the parent never
-/// minted.
+/// reports the bot while it is stored and reports it ABSENT once it is not, whatever the bot
+/// carried: the 404 `NotFoundException` its own model declares, `Code` `NotFound`, the one
+/// sentence naming the addressed bot, exactly as for an ARN the live parent never minted.
 #[tokio::test]
 async fn the_answer_tracks_whether_the_bot_is_in_the_system() {
     let emulator = Emulator::new();
@@ -1257,8 +1287,8 @@ async fn the_answer_tracks_whether_the_bot_is_in_the_system() {
 
             delete_bot(&emulator, &arn).await;
 
-            // Out of the system: the read is refused, carrying the service's one
-            // forbidden sentence and naming neither the bot nor its ARN.
+            // Out of the system: the read reports the absence its own model declares,
+            // naming the bot the caller addressed and nothing else.
             let (status, body) = describe_bot(&emulator, &arn).await;
             assert_eq!(
                 (
@@ -1268,21 +1298,21 @@ async fn the_answer_tracks_whether_the_bot_is_in_the_system() {
                     body["Message"].as_str()
                 ),
                 (
-                    403,
-                    Some("ForbiddenException"),
-                    Some("Forbidden"),
-                    Some(FORBIDDEN_MESSAGE)
+                    DESCRIBE_ANSWER.status,
+                    Some(DESCRIBE_ANSWER.shape),
+                    Some("NotFound"),
+                    Some(absent_bot_message(&arn).as_str())
                 ),
-                "case {case:?}: expected the deleted bot's ARN to be refused, got \
+                "case {case:?}: expected the deleted bot's ARN to be reported absent, got \
                  {status} {body:?}"
             );
             assert!(
-                body.get("AppInstanceBot").is_none() && !body.to_string().contains(arn.as_str()),
-                "case {case:?}: expected no bot and no ARN in the refusal, got {body:?}"
+                body.get("AppInstanceBot").is_none(),
+                "case {case:?}: expected the absence to report no bot, got {body:?}"
             );
 
-            // A second ARN the service resolves no bot for is refused the same way, naming
-            // nothing either: the answer is the store's verdict about the ARN asked about,
+            // A second ARN the service resolves no bot for is reported absent the same way,
+            // naming itself: the answer is the store's verdict about the ARN asked about,
             // and not something only a deleted bot earns.
             let other = format!("{owner}/bot/{token}-never-minted");
             let (other_status, other_body) = describe_bot(&emulator, &other).await;
@@ -1294,12 +1324,12 @@ async fn the_answer_tracks_whether_the_bot_is_in_the_system() {
                     other_body["Message"].as_str()
                 ),
                 (
-                    403,
-                    Some("ForbiddenException"),
-                    Some("Forbidden"),
-                    Some(FORBIDDEN_MESSAGE)
+                    DESCRIBE_ANSWER.status,
+                    Some(DESCRIBE_ANSWER.shape),
+                    Some("NotFound"),
+                    Some(absent_bot_message(&other).as_str())
                 ),
-                "case {case:?}: expected {other:?} to earn the same refusal, got \
+                "case {case:?}: expected {other:?} to earn the same absence, got \
                  {other_status} {other_body:?}"
             );
         }
@@ -1313,19 +1343,19 @@ async fn the_answer_tracks_whether_the_bot_is_in_the_system() {
 /// `smithy_query(query="operation",operation="DescribeAppInstanceBot,UpdateAppInstanceBot,DeleteAppInstanceBot")`
 /// their errors: all three declare `BadRequestException` (400) and `ForbiddenException`
 /// (403), and the describe ALONE also declares `NotFoundException` (404)).
-const BOT_ADDRESSED_OPERATIONS: [(&str, &str, UnresolvedAnswer); 3] = [
+const BOT_ADDRESSED_OPERATIONS: [(&str, &str, AbsenceAnswer); 3] = [
     ("DescribeAppInstanceBot", "GET", DESCRIBE_ANSWER),
     ("UpdateAppInstanceBot", "PUT", WRITE_ANSWER),
     ("DeleteAppInstanceBot", "DELETE", WRITE_ANSWER),
 ];
 
-/// RULE: the READ addressed by an `AppInstanceBotArn` refuses every ARN this service holds
-/// no bot under with the permanent 403 `ForbiddenException` and its one fixed sentence,
-/// while each WRITE addressed by one reports an absence with the class its OWN model
-/// declares — the modelled 400 `BadRequestException` carrying the `NotFound` code and the
-/// sentence naming the absent resource — and refuses an ARN at or under a DELETED
-/// `AppInstance` with that same permanent refusal; the control is the live bot, which every
-/// one of those operations serves.
+/// RULE: every operation addressed by an `AppInstanceBotArn` reports an ARN this service
+/// holds no bot under as an absence, through the most specific absence shape its OWN model
+/// declares — the describe's 404 `NotFoundException`, the two writes' 400
+/// `BadRequestException`, each carrying the `NotFound` code and the one sentence naming the
+/// absent bot — and refuses an ARN at or under a DELETED `AppInstance` with the one
+/// permanent 403 refusal instead; the control is the live bot, which every one of those
+/// operations serves.
 #[tokio::test]
 async fn every_operation_addressed_by_a_bot_arn_answers_an_unresolvable_one_by_its_class() {
     let emulator = Emulator::new();
@@ -1472,20 +1502,25 @@ async fn every_operation_addressed_by_a_bot_arn_answers_an_unresolvable_one_by_i
         status, 204,
         "expected the live bot to be deleted, got {status} {removed:?}"
     );
-    // And once it is gone its own ARN is refused by the read, as the rule states.
+    // And once it is gone its own ARN is reported absent by the read, as the rule states.
     let (status, after) = describe_bot(&emulator, &live).await;
     assert_eq!(
         (status, after["Code"].as_str(), after["Message"].as_str()),
-        (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
-        "expected the deleted bot's own ARN to be refused, got {status} {after:?}"
+        (
+            DESCRIBE_ANSWER.status,
+            Some("NotFound"),
+            Some(absent_bot_message(&live).as_str())
+        ),
+        "expected the deleted bot's own ARN to be reported absent, got {status} {after:?}"
     );
 }
 
-/// RULE: the describe's refusal of an unresolvable `AppInstanceBotArn` is PER-RESOURCE and
-/// not a refusal of the caller — the same caller still reads the bot's parent
-/// `AppInstance` (200) and still lists that instance's bots (200, with no row for the
-/// addressed ARN), while the bot read itself is refused (403 `Forbidden`) whether that
-/// parent is live or has since been deleted.
+/// RULE: the describe's answer for an unresolvable `AppInstanceBotArn` is PER-RESOURCE and
+/// not a refusal of the caller — the same caller still reads the bot's parent `AppInstance`
+/// (200) and still lists that instance's bots (200, with no row for the addressed ARN) — and
+/// it follows the cause: under a LIVE parent the ARN is an absence (404 `NotFound`, the
+/// sentence naming it), while once that parent is DELETED the same reads earn the one
+/// permanent refusal (403 `Forbidden`), identical for every row and naming no ARN.
 #[tokio::test]
 async fn the_bot_read_answer_leaves_the_parent_instance_readable() {
     let emulator = Emulator::new();
@@ -1527,12 +1562,16 @@ async fn the_bot_read_answer_leaves_the_parent_instance_readable() {
         let (status, body) = describe_bot(&emulator, arn).await;
         assert_eq!(
             (status, body["Code"].as_str(), body["Message"].as_str()),
-            (403, Some("Forbidden"), Some(FORBIDDEN_MESSAGE)),
-            "case {label:?}: expected {arn:?} to be refused, got {status} {body:?}"
+            (
+                DESCRIBE_ANSWER.status,
+                Some("NotFound"),
+                Some(absent_bot_message(arn).as_str())
+            ),
+            "case {label:?}: expected {arn:?} to be reported absent, got {status} {body:?}"
         );
 
-        // The controls: the caller that was just refused the bot read still reads the
-        // parent instance and still lists its bots, so the refusal is about the addressed
+        // The controls: the caller that was just told the bot is absent still reads the
+        // parent instance and still lists its bots, so the answer is about the addressed
         // resource and not about the caller.
         let (status, described) = emulator
             .call(
@@ -1560,9 +1599,9 @@ async fn the_bot_read_answer_leaves_the_parent_instance_readable() {
         );
     }
 
-    // And once the parent instance is deleted under them the same reads answer exactly as
-    // they did while it was live: one identical refusal that names no ARN, so the cause of
-    // the ARN resolving to nothing is not disclosed either.
+    // And once the parent instance is deleted under them the same reads stop reporting the
+    // absence: every row earns the one permanent refusal, identical and naming no ARN, so
+    // the cause of the ARN resolving to nothing is not disclosed either.
     delete_app_instance(&emulator, &instance).await;
     let first_refusal = describe_bot(&emulator, &unresolvable[0].1).await;
     assert_eq!(
@@ -1601,8 +1640,8 @@ const ERROR_SHAPE_HEADER: &str = "x-amzn-errortype";
 /// The shape name `ForbiddenException` carries on the wire.
 const FORBIDDEN_SHAPE: &str = "ForbiddenException";
 
-/// The shape name a refusal of an unresolvable ARN must NOT carry: the absence class the
-/// model declares on this read but which it does not serve.
+/// The shape name the absence this read reports carries on the wire: the 404 shape its own
+/// model declares.
 const NOT_FOUND_SHAPE: &str = "NotFoundException";
 
 /// `GET /app-instance-bots/{AppInstanceBotArn}`, with the error shape the wire named.
@@ -1627,11 +1666,13 @@ async fn describe_bot_with_shape(
 }
 
 /// RULE: the CLASS an SDK reads off the wire for a `DescribeAppInstanceBot` addressed to an
-/// `AppInstanceBotArn` this service holds no bot under is the modelled `ForbiddenException`
-/// (403, that shape in `x-amzn-errortype` and in the body's `__type`, `Code` the
-/// `Forbidden` enum value, and the fixed forbidden-request sentence), for every cause and
-/// disclosing neither the absence class nor the addressed ARN, so a caller branching on the
-/// error class is told the read was refused and learns nothing about the ARN.
+/// `AppInstanceBotArn` this service holds no bot under is the one its cause earns, named in
+/// `x-amzn-errortype` and in the body's `__type`: `NotFoundException` (404, `Code` the
+/// `NotFound` enum value, the sentence naming the addressed bot) for an ARN nothing here
+/// ever carried, and `ForbiddenException` (403, `Code` `Forbidden`, the fixed
+/// forbidden-request sentence naming no ARN) for one at or under a DELETED `AppInstance`, so
+/// a caller branching on the error class is told the bot does not exist for the first and
+/// learns nothing about the ARN for the second.
 ///
 /// The rows span every way a well-formed `ChimeArn` reaches this read without resolving to
 /// a bot (a bot id the live parent never minted, at several shapes and sizes; a bot deleted
@@ -1758,24 +1799,34 @@ async fn the_bot_read_names_the_modelled_class_an_sdk_reads() {
              carry its sentence, got {body:?}"
         );
         let rendered = body.to_string();
-        // The refusal discloses nothing, for every cause: neither the absence class the
-        // model also declares on this read, nor its `Code`, nor the addressed ARN.
-        assert!(
-            rendered.contains(FORBIDDEN_SHAPE)
-                && !rendered.contains(NOT_FOUND_SHAPE)
-                && !rendered.contains("NotFound")
-                && !rendered.contains(arn.as_str()),
-            "case {label:?}: expected the refusal to disclose neither the absence class \
-             nor {arn:?}, got {rendered}"
-        );
+        // Each cause names its OWN shape and nothing of the other: the absence names the
+        // 404 shape, its `NotFound` code and the addressed ARN, while the permanent refusal
+        // names the 403 shape and discloses neither the absence class nor the ARN.
+        match class {
+            Unresolved::Absent => assert!(
+                rendered.contains(NOT_FOUND_SHAPE)
+                    && !rendered.contains(FORBIDDEN_SHAPE)
+                    && rendered.contains(arn.as_str()),
+                "case {label:?}: expected the absence to name the {NOT_FOUND_SHAPE} class \
+                 and {arn:?}, got {rendered}"
+            ),
+            Unresolved::UnderDeletedParent => assert!(
+                rendered.contains(FORBIDDEN_SHAPE)
+                    && !rendered.contains(NOT_FOUND_SHAPE)
+                    && !rendered.contains("NotFound")
+                    && !rendered.contains(arn.as_str()),
+                "case {label:?}: expected the refusal to disclose neither the absence class \
+                 nor {arn:?}, got {rendered}"
+            ),
+        }
         assert!(
             body.get("AppInstanceBot").is_none(),
             "case {label:?}: expected the failure to report no bot, got {body:?}"
         );
 
-        // The controls that make this a per-resource refusal: the same caller still reads
+        // The controls that make this a per-resource answer: the same caller still reads
         // the parent instance and still lists its bots, which hold no row for the ARN just
-        // refused.
+        // answered.
         let (status, described) = emulator
             .call(
                 "GET",
@@ -1808,9 +1859,9 @@ async fn the_bot_read_names_the_modelled_class_an_sdk_reads() {
     );
 }
 
-/// RULE: the describe's refusal follows the STORE and not the shape of the ARN — the same
-/// read reports a bot while this service holds it and refuses the very same ARN once it
-/// does not — and the refusal is itself a READ: repeating it answers exactly the same, and
+/// RULE: the describe's answer follows the STORE and not the shape of the ARN — the same
+/// read reports a bot while this service holds it and reports the very same ARN absent once
+/// it does not — and that answer is itself a READ: repeating it answers exactly the same, and
 /// leaves every other bot of the instance where it was.
 ///
 /// The rows differ in what the bot carried while it was stored (which optional members, and
@@ -1873,8 +1924,8 @@ async fn the_bot_read_follows_the_store_and_changes_nothing() {
 
         delete_bot(&emulator, &arn).await;
 
-        // Not held: the read is refused, and the ARN it was just served under appears
-        // nowhere in the answer.
+        // Not held: the read reports the absence its own model declares, naming the ARN it
+        // was serving a bot under a moment ago.
         let first = describe_bot_with_shape(&emulator, &arn).await;
         assert_eq!(
             (
@@ -1884,19 +1935,19 @@ async fn the_bot_read_follows_the_store_and_changes_nothing() {
                 first.2["Message"].as_str()
             ),
             (
-                403,
-                Some(FORBIDDEN_SHAPE),
-                Some("Forbidden"),
-                Some(FORBIDDEN_MESSAGE)
+                DESCRIBE_ANSWER.status,
+                Some(NOT_FOUND_SHAPE),
+                Some("NotFound"),
+                Some(absent_bot_message(&arn).as_str())
             ),
-            "case {label:?}: expected the permanent refusal, got {first:?}"
+            "case {label:?}: expected the modelled absence, got {first:?}"
         );
         assert!(
-            !first.2.to_string().contains(arn.as_str()),
-            "case {label:?}: expected the refusal to mention {arn:?} nowhere, got {first:?}"
+            first.2.get("AppInstanceBot").is_none(),
+            "case {label:?}: expected the absence to report no bot, got {first:?}"
         );
 
-        // The refusal is a READ: asked again, it answers the same, and the bot beside it is
+        // The absence is a READ: asked again, it answers the same, and the bot beside it is
         // byte for byte what its create left.
         let again = describe_bot_with_shape(&emulator, &arn).await;
         assert_eq!(
@@ -1912,4 +1963,183 @@ async fn the_bot_read_follows_the_store_and_changes_nothing() {
              {bystander_after:?}"
         );
     }
+}
+
+/// RULE: the absence every operation addressed by an `AppInstanceBotArn` reports is ONE
+/// decision — the `NotFound` code and the one sentence naming the addressed bot — and only
+/// the SHAPE it is reported through is the operation's own, the most specific absence shape
+/// its model declares: the read's `NotFoundException` (404) against the two writes'
+/// `BadRequestException` (400). An ARN at or under a DELETED `AppInstance` is the other
+/// cause, so all three answer it with the one permanent 403 refusal instead.
+///
+/// The rows differ along what the rule generalises over: WHY the ARN resolves to no bot, and
+/// the FORM of the bot id it carries.
+#[tokio::test]
+async fn the_bot_operations_report_one_absence_through_the_shape_each_model_declares() {
+    let emulator = Emulator::new();
+    let instance = emulator.app_instance("one-absence", "tok-one-absence").await;
+    let user = emulator
+        .user(&instance, "one-absence-user", "tok-one-absence-user")
+        .await;
+
+    // A bot that WAS real and was deleted, beside ids nothing here ever carried.
+    let deleted = create_bot(
+        &emulator,
+        &instance,
+        "tok-one-absence-deleted",
+        Some("deleted"),
+        None,
+        &responds_to_configuration("BOTIDONEAB", "en_US"),
+    )
+    .await;
+    delete_bot(&emulator, &deleted).await;
+
+    // An `AppInstance` deleted with a bot under it: the other cause the rule distinguishes.
+    let doomed = emulator
+        .app_instance("one-absence-doomed", "tok-one-absence-doomed")
+        .await;
+    let cascaded = create_bot(
+        &emulator,
+        &doomed,
+        "tok-one-absence-cascaded",
+        None,
+        None,
+        &invoked_by_configuration("BOTIDONECA", "ja_JP", "ALL", "NONE", None),
+    )
+    .await;
+    delete_app_instance(&emulator, &doomed).await;
+
+    // Every ARN below satisfies the modelled input pattern
+    // (`smithy_query(query="shape",shape="ChimeArn")`: len 5..1600, pattern
+    // `^arn:[a-z0-9-\.]{1,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[a-z0-9-\.]{0,63}:[^/].{0,1023}$`),
+    // so what is under test is the answer and not input validation.
+    let rows: Vec<(&str, String, Unresolved)> = vec![
+        (
+            "a uuid-shaped bot id the live parent never minted",
+            format!("{instance}/bot/00000000-0000-4000-8000-000000000000"),
+            Unresolved::Absent,
+        ),
+        (
+            "a decimal bot id the live parent never minted",
+            format!("{instance}/bot/7"),
+            Unresolved::Absent,
+        ),
+        (
+            "a bot id carrying non-ASCII characters",
+            format!("{instance}/bot/ロボット"),
+            Unresolved::Absent,
+        ),
+        (
+            "a bot id carrying its own path separators",
+            format!("{instance}/bot/team/alpha"),
+            Unresolved::Absent,
+        ),
+        (
+            "a bot the live parent minted and then deleted",
+            deleted.clone(),
+            Unresolved::Absent,
+        ),
+        (
+            "a live AppInstanceUser's ARN",
+            user.clone(),
+            Unresolved::Absent,
+        ),
+        (
+            "a bot cascaded away with its parent AppInstance",
+            cascaded.clone(),
+            Unresolved::UnderDeletedParent,
+        ),
+        (
+            "the deleted parent AppInstance's own ARN",
+            doomed.clone(),
+            Unresolved::UnderDeletedParent,
+        ),
+    ];
+
+    for (label, arn, class) in &rows {
+        // What the three operations must AGREE on for one ARN: the `Code` a client branches
+        // on and the sentence. Read off the wire rather than assumed, so the agreement is
+        // what the assertion shows.
+        let mut agreed: Option<(&str, String)> = None;
+        for (operation, method, answer) in BOT_ADDRESSED_OPERATIONS {
+            let case = format!("{operation} on {label}");
+            let (expected_status, expected_shape, expected_code, expected_message) =
+                expected_answer(answer, *class, arn);
+            // `UpdateAppInstanceBot` is the one of the three with a body, and its
+            // `Name`/`Metadata` pair is `@required`.
+            let body = (operation == "UpdateAppInstanceBot")
+                .then(|| json!({ "Name": "written", "Metadata": "" }));
+            let (status, answered) = emulator
+                .call(
+                    method,
+                    &format!("/app-instance-bots/{}", uri_encode(arn)),
+                    body,
+                )
+                .await;
+            assert_eq!(
+                (
+                    status,
+                    answered["__type"].as_str(),
+                    answered["Code"].as_str(),
+                    answered["Message"].as_str()
+                ),
+                (
+                    expected_status,
+                    Some(expected_shape.as_str()),
+                    Some(expected_code.as_str()),
+                    Some(expected_message.as_str())
+                ),
+                "case {case:?}: expected the {expected_shape} answer, got {status} {answered:?}"
+            );
+            let reported = format!(
+                "Code={:?}, Message={:?}",
+                answered["Code"].as_str(),
+                answered["Message"].as_str()
+            );
+            match &agreed {
+                None => agreed = Some((operation, reported)),
+                Some((first_operation, first_reported)) => assert_eq!(
+                    &reported, first_reported,
+                    "case {case:?}: expected the same Code and sentence as \
+                     {first_operation:?} ({first_reported}), got {reported}"
+                ),
+            }
+        }
+    }
+
+    // The control, round-tripped through the reader: a bot this service holds is reported,
+    // and the very same ARN is reported absent once the delete has taken it out of the
+    // store — so the absences above follow the store and are not a blanket answer.
+    let live = create_bot(
+        &emulator,
+        &instance,
+        "tok-one-absence-live",
+        Some("live"),
+        Some("held"),
+        &responds_to_configuration("BOTIDONELI", "en_US"),
+    )
+    .await;
+    let (status, described) = describe_bot(&emulator, &live).await;
+    assert_eq!(
+        (status, member(&described, "AppInstanceBotArn").as_str()),
+        (200, Some(live.as_str())),
+        "expected the live bot to be reported, got {status} {described:?}"
+    );
+    delete_bot(&emulator, &live).await;
+    let (status, after) = describe_bot(&emulator, &live).await;
+    assert_eq!(
+        (
+            status,
+            after["__type"].as_str(),
+            after["Code"].as_str(),
+            after["Message"].as_str()
+        ),
+        (
+            DESCRIBE_ANSWER.status,
+            Some(DESCRIBE_ANSWER.shape),
+            Some("NotFound"),
+            Some(absent_bot_message(&live).as_str())
+        ),
+        "expected the deleted bot's ARN to be reported absent, got {status} {after:?}"
+    );
 }

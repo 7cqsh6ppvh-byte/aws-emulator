@@ -153,32 +153,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored bot and writes nothing.
         //
-        // Resolving the `AppInstanceBotArn` is an ACCESS decision on this read, not a
-        // lookup that reports absence: an ARN this service holds no bot under is a read
-        // this caller may not make, so it earns the modelled permanent 403 refusal
-        // carrying the service's one forbidden sentence
-        // ([`crate::state::FORBIDDEN_REQUEST_MESSAGE`]) and discloses nothing — neither
-        // that the ARN names no bot nor the ARN itself. Every way the ARN can fail to
-        // resolve is therefore the SAME answer, byte for byte: a bot id the live parent
-        // never minted, a bot deleted from it, a bot cascaded away with an `AppInstance`
-        // this service deleted, another account's or region's ARN, or an ARN naming
-        // another kind of resource altogether — so this handler does not consult
-        // [`crate::state::UnresolvedArn`](crate::state::UnresolvedArn) at all.
+        // Which class an `AppInstanceBotArn` this service holds no bot under earns, and the
+        // `Code` and sentence it carries, is the crate's ONE unresolved-ARN rule
+        // ([`crate::state::unresolved_arn_decision`]); all this handler adds is the variant
+        // of its OWN error enum for each class. That enum is where this operation differs
+        // from every other one addressed by an ARN of this service: its model declares
+        // `NotFoundException` (HTTP 404), the most specific absence shape of the two it could
+        // report an absence through, so an ARN nothing here ever carried — a bot id the live
+        // parent never minted, a bot deleted from it, another account's or region's ARN, or
+        // an ARN naming another kind of resource altogether — is reported as that absence,
+        // while the operations declaring no 404 shape report the identical absence as the
+        // modelled `BadRequestException`, both carrying the `NotFound` code and the same
+        // sentence naming the bot the ARN was addressed as.
         //
-        // This read therefore never reports absence, neither through the 404 its model
-        // declares nor through the `BadRequestException`/`NotFound` sentence the
-        // operations of this service that resolve an ARN through
-        // [`crate::state::unresolved_arn_refusal`] serve: declaring an error shape is
-        // permission to serve it, not a requirement, and this operation's refusal of an
-        // unresolvable bot ARN is the permanent one.
+        // An ARN at or under an `AppInstance` this service has DELETED is the rule's other
+        // class: the instance that would have served the read is gone, so the read is one
+        // this caller may no longer make and earns the modelled permanent 403 refusal
+        // carrying the service's one forbidden sentence, naming no ARN.
         let Some(record) = state.bot(&input.app_instance_bot_arn) else {
-            return Err(
-                DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
-                    message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                })
-                .into(),
+            let decision = crate::state::unresolved_arn_decision(
+                &state,
+                crate::state::AddressedResource::AppInstanceBot,
+                &input.app_instance_bot_arn,
             );
+            let code = Some(decision.code.to_string());
+            let message = Some(decision.message);
+            return Err(match decision.class {
+                crate::state::UnresolvedClass::Absence => {
+                    DescribeAppInstanceBotErrorModeled::NotFoundException(NotFoundException {
+                        code,
+                        message,
+                    })
+                }
+                crate::state::UnresolvedClass::Forbidden => {
+                    DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                        code,
+                        message,
+                    })
+                }
+            }
+            .into());
         };
 
         Ok(DescribeAppInstanceBotOutput {

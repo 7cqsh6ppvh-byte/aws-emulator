@@ -144,8 +144,9 @@ fn absent_resource_message(resource_arn: &str) -> String {
 
 impl From<UnresolvedDecision> for TaggingArnRefusal {
     /// The one unresolved-ARN decision, reported in the enum the three tagging routes answer
-    /// with. Only the class picks the variant; the `Code` and the sentence are the
-    /// decision's, carried through unchanged.
+    /// with: those routes declare no 404 shape, so an absence is the modelled
+    /// `BadRequestException`. Only the class picks the variant; the `Code` and the sentence
+    /// are the decision's, carried through unchanged.
     fn from(decision: UnresolvedDecision) -> Self {
         let UnresolvedDecision {
             class,
@@ -154,7 +155,7 @@ impl From<UnresolvedDecision> for TaggingArnRefusal {
         } = decision;
         let code = code.to_string();
         match class {
-            UnresolvedClass::BadRequest => Self::BadRequest { code, message },
+            UnresolvedClass::Absence => Self::BadRequest { code, message },
             UnresolvedClass::Forbidden => Self::Forbidden { code, message },
         }
     }
