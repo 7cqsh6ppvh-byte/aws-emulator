@@ -116,13 +116,15 @@ class SparkContext(object):
 
         A path naming one object reads that object; one naming a prefix reads every object
         under it, which is what a text source addresses — a directory of part files is how
-        the output of an earlier job is read back in.
+        the output of an earlier job is read back in. A path the filesystem resolves no file
+        at is the failure Hadoop's own input format raises for one, naming the path
+        (`filesystem.missing_input`), because that is what resolves an RDD read's inputs.
         """
-        lines = filesystem.source_text(name)
+        lines = filesystem.input_text(name)
         return RDD(slices(lines, minPartitions or DEFAULT_PARALLELISM))
 
     def wholeTextFiles(self, path, minPartitions=None, use_unicode=True):
-        read = filesystem.source_objects(path)
+        read = filesystem.input_objects(path)
         return RDD(
             slices(
                 [(held, body.decode("utf-8")) for held, body in read],

@@ -256,6 +256,33 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
                 .as_deref()
                 .and_then(|role_arn| step_catalog_access(ctx, region, role_arn, &plan.step_id)),
         );
+        // The Spark the cluster's nodes have INSTALLED, read under this store's guard, and the
+        // SUBMITTER the command line's environment provides for it — `spark-submit` itself
+        // ([`super::spark_submit_cli`]), so a submission written anywhere in that line runs the
+        // application it names. It is built with the guard RELEASED, because the seam it hands
+        // the application reaches the rest of this emulator.
+        let installed = {
+            let store = state.lock();
+            store
+                .clusters
+                .get(cluster_id)
+                .and_then(cluster_installed_spark)
+        };
+        let submit = installed.map(|installed| {
+            step_spark_submit(
+                engine,
+                ctx,
+                region,
+                SubmitterEnvironment {
+                    step_id: plan.step_id.clone(),
+                    credentials: credentials.clone(),
+                    installed,
+                    objects: cli.clone(),
+                    metastore_is_the_catalog,
+                    work_role_arn: access.clone(),
+                },
+            )
+        });
         // The NODE the command line runs on: its local disk, which the session starts with and
         // is left holding what the command wrote, and the programs the cluster's applications
         // installed on it. Read under the guard, because both are the cluster's own state; the
@@ -282,6 +309,17 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
             let node_programs = match cluster_spark_cli(cluster) {
                 Some(spark) => ::service_common::posix_shell_session::layered(
                     Box::new(spark) as Box<dyn EnvironmentPrograms>,
+                    node_programs,
+                ),
+                None => node_programs,
+            };
+            // And the SUBMITTER of that same Spark, which RUNS the application a submission
+            // written in the line names ([`super::spark_submit_cli`]). The two answer for
+            // different invocations of the one command, so the order between them decides
+            // nothing.
+            let node_programs = match submit {
+                Some(submit) => ::service_common::posix_shell_session::layered(
+                    Box::new(submit) as Box<dyn EnvironmentPrograms>,
                     node_programs,
                 ),
                 None => node_programs,

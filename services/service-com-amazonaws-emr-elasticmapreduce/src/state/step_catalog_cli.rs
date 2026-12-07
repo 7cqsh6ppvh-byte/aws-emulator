@@ -304,8 +304,11 @@ pub struct StepCatalogCli {
     /// The Region a call is made in for a line naming none, which is the one the request that
     /// performs the work was addressed to.
     region: String,
-    /// The instant this command's catalog calls have spent [`TRANSFER_BUDGET`].
-    deadline: ::std::time::Instant,
+    /// How much of [`TRANSFER_BUDGET`] this command's calls have already SPENT, held behind a
+    /// handle every clone of this program shares — it is one command making one command's
+    /// calls, so they spend one budget between them. What is counted is what the calls TAKE
+    /// rather than the span since the command started ([`TRANSFER_BUDGET`]).
+    spent: ::std::sync::Arc<::std::sync::Mutex<Duration>>,
 }
 
 /// Written by hand rather than derived: the environment trait requires it, and what this names
@@ -352,7 +355,7 @@ pub fn step_catalog_cli<Eng: Send + Sync + 'static>(
     Some(StepCatalogCli {
         access,
         region: region.to_string(),
-        deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+        spent: ::std::sync::Arc::new(::std::sync::Mutex::new(Duration::ZERO)),
     })
 }
 
@@ -400,26 +403,46 @@ impl StepCatalogCli {
         let Some(access) = &self.access else {
             return command_failed(NO_CREDENTIAL_LOCATED);
         };
-        let Some(left) = self
-            .deadline
-            .checked_duration_since(::std::time::Instant::now())
+        let Some(left) = TRANSFER_BUDGET
+            .checked_sub(self.spent())
             .filter(|left| !left.is_zero())
         else {
             return command_failed(&spent_span());
         };
         let region = call.region.as_deref().unwrap_or(&self.region);
-        match access.call(
+        let started = ::std::time::Instant::now();
+        let made = access.call(
             GLUE_SERVICE_TOKEN,
             call.operation,
             region,
             &call.input.to_string(),
             left,
-        ) {
+        );
+        self.charge(started.elapsed());
+        match made {
             // The call was not made at all, so the CLI reports its own failure and no answer:
             // nothing of the service's is written for a request nothing served.
             Err(refusal) => command_failed(&not_made(&refusal)),
             Ok(answer) => self.reported(call, &answer),
         }
+    }
+
+    /// How much of the budget this command's calls have spent so far.
+    fn spent(&self) -> Duration {
+        *self
+            .spent
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+    }
+
+    /// Charge `taken` to it, recovering a guard a panicking call left poisoned: one call must
+    /// not stop every later one from being accounted for.
+    fn charge(&self, taken: Duration) {
+        let mut held = self
+            .spent
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        *held = held.saturating_add(taken);
     }
 
     /// What the CLI reports for one answer: the service's own response document on standard

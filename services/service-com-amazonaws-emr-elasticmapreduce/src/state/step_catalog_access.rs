@@ -366,10 +366,12 @@ pub struct StepCatalogAccess {
     session_name: String,
     /// What IAM has already answered about a pair, so one command asks once.
     decided: Arc<Mutex<BTreeMap<(String, String), bool>>>,
-    /// When this command's budget for the hops runs out: a span of its own, of the size one
-    /// command's transfers are given ([`TRANSFER_BUDGET`]), so a command line cannot hold the
-    /// operation performing it for longer however many tables it names.
-    deadline: ::std::time::Instant,
+    /// How much of this command's budget for the hops has already been SPENT: a budget of its
+    /// own, of the size one command's calls are given ([`TRANSFER_BUDGET`]), so a command line
+    /// cannot hold the operation performing it for longer however many tables it names. What is
+    /// counted is what the hops TAKE rather than the span since the command started, for the
+    /// reason the object program's own budget states.
+    spent: Arc<Mutex<Duration>>,
 }
 
 /// Written by hand rather than derived: the environment the client is a program of requires it
@@ -398,7 +400,7 @@ pub fn step_catalog_access(
         role_arn: role_arn.to_string(),
         session_name: step_id.to_string(),
         decided: Arc::new(Mutex::new(BTreeMap::new())),
-        deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+        spent: Arc::new(Mutex::new(Duration::ZERO)),
     })
 }
 
@@ -409,7 +411,7 @@ impl StepCatalogAccess {
     /// role has been answered about is not asked about twice.
     pub(super) fn renewed(&self) -> Self {
         Self {
-            deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+            spent: Arc::new(Mutex::new(Duration::ZERO)),
             ..self.clone()
         }
     }
@@ -452,13 +454,13 @@ impl StepCatalogAccess {
         {
             return *answered;
         }
-        let Some(left) = self
-            .deadline
-            .checked_duration_since(::std::time::Instant::now())
+        let Some(left) = TRANSFER_BUDGET
+            .checked_sub(*self.spent.lock().unwrap_or_else(PoisonError::into_inner))
             .filter(|left| !left.is_zero())
         else {
             return false;
         };
+        let started = ::std::time::Instant::now();
         let answered = self.runtime.block_on(async {
             ::tokio::time::timeout(
                 left,
@@ -473,6 +475,12 @@ impl StepCatalogAccess {
             .await
             .unwrap_or(false)
         });
+        {
+            // What the hop TOOK is charged to the budget, so what is counted is the time this
+            // command's hops spend and not the time the command line spends between them.
+            let mut spent = self.spent.lock().unwrap_or_else(PoisonError::into_inner);
+            *spent = spent.saturating_add(started.elapsed());
+        }
         let mut decided = self.decided.lock().unwrap_or_else(PoisonError::into_inner);
         if decided.len() < MAX_DECISIONS_PER_STEP {
             decided.insert(pair, answered);

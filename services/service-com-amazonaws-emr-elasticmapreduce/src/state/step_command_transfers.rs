@@ -134,12 +134,18 @@ const TRANSFER_FAILED: i32 = 1;
 /// that is not text is a download that did not happen.
 pub const MAX_TRANSFERRED_BYTES: usize = 256 * 1024;
 
-/// The whole wall clock ONE command's transfers may spend, shared by every call that command
+/// The whole wall clock ONE command's CALLS may spend, shared by every call that command
 /// makes.
 ///
 /// CHOSEN, not an AWS duration: the operation that reports the step waits for the command, so
-/// this is what a command's transfers may hold it for; a call with nothing left of it is not
+/// this is what a command's calls may hold it for; a call with nothing left of it is not
 /// made and the transfer reports that bound rather than being left outstanding.
+///
+/// It is what the calls SPEND ([`StepObjectCli::made`]) rather than the span since the command
+/// started: a command line does work of its own between its transfers — a submitted
+/// application that this emulator runs ([`super::spark_submit_cli`]) is the longest of it — and
+/// that work is bounded where it happens, so counting it here would leave a command whose first
+/// stage ran a job with no budget to carry its results anywhere.
 pub const TRANSFER_BUDGET: Duration = Duration::from_secs(5);
 
 /// The provider name the credential a transfer is signed with carries: it names this emulator
@@ -177,8 +183,11 @@ pub struct StepObjectCli {
     /// role, or nothing at all where the environment holds no credential
     /// ([`HeldCredential`]). Its debug form carries no field.
     credential: HeldCredential,
-    /// The instant this command's transfers have spent [`TRANSFER_BUDGET`].
-    deadline: ::std::time::Instant,
+    /// How much of [`TRANSFER_BUDGET`] this command's calls have already SPENT, held behind a
+    /// handle every clone of this program shares — the two halves of the CLI, the cluster's
+    /// filesystem over the store and the SQL client are all the same command making the same
+    /// command's calls, so they spend one budget between them.
+    spent: ::std::sync::Arc<::std::sync::Mutex<Duration>>,
     /// The server-side encryption a write through this program APPLIES, where it is the
     /// cluster's own filesystem over Amazon S3 that writes ([`Self::applying`]): the CLI's own
     /// `aws s3` commands are the Amazon S3 API rather than that filesystem, so they carry none.
@@ -232,7 +241,7 @@ pub fn step_object_cli<Eng: Send + Sync + 'static>(
         runtime: ::tokio::runtime::Handle::try_current().ok()?,
         region: region.to_string(),
         credential,
-        deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+        spent: ::std::sync::Arc::new(::std::sync::Mutex::new(Duration::ZERO)),
         // The CLI's own commands apply no encryption of the cluster's: what they ask for is
         // what the request itself carries.
         encryption: None,
@@ -497,7 +506,7 @@ impl StepObjectCli {
     /// rather than holding the whole run to the first one's, which is what this answers.
     pub(super) fn renewed(&self) -> Self {
         Self {
-            deadline: ::std::time::Instant::now() + TRANSFER_BUDGET,
+            spent: ::std::sync::Arc::new(::std::sync::Mutex::new(Duration::ZERO)),
             ..self.clone()
         }
     }
@@ -728,29 +737,52 @@ impl StepObjectCli {
         }
     }
 
-    /// Make ONE call, inside what this command has left of [`TRANSFER_BUDGET`].
+    /// Make ONE call, inside what this command's calls have left of [`TRANSFER_BUDGET`].
     ///
     /// The thread this runs on is the one the step's command is performed on rather than a
     /// worker of the runtime, so the call is driven by blocking it on the runtime handle. The
     /// wait itself is built INSIDE that block, which is where this thread is in the runtime's
     /// own context and so where a timer of it can be armed at all.
+    ///
+    /// What the call TOOK is then charged to the budget, so what is counted is the time this
+    /// command's calls spend and not the time the command line spends between them.
     fn made<T, F: ::std::future::Future<Output = Result<T, String>>>(
         &self,
         call: impl FnOnce() -> F,
     ) -> Result<T, String> {
-        let left = self
-            .deadline
-            .checked_duration_since(::std::time::Instant::now())
+        let left = TRANSFER_BUDGET
+            .checked_sub(self.spent())
             .filter(|left| !left.is_zero());
         let Some(left) = left else {
             return Err(spent_budget());
         };
-        self.runtime.block_on(async {
+        let started = ::std::time::Instant::now();
+        let answered = self.runtime.block_on(async {
             match ::tokio::time::timeout(left, call()).await {
                 Ok(answered) => answered,
                 Err(_elapsed) => Err(spent_budget()),
             }
-        })
+        });
+        self.charge(started.elapsed());
+        answered
+    }
+
+    /// How much of the budget this command's calls have spent so far.
+    fn spent(&self) -> Duration {
+        *self
+            .spent
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+    }
+
+    /// Charge `taken` to it, recovering a guard a panicking call left poisoned: one call must
+    /// not stop every later one from being accounted for.
+    fn charge(&self, taken: Duration) {
+        let mut held = self
+            .spent
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner);
+        *held = held.saturating_add(taken);
     }
 
     /// The object's own text, read whole and bounded by [`MAX_TRANSFERRED_BYTES`].
@@ -1004,7 +1036,7 @@ fn store_answered<E: ProvideErrorMetadata>(operation: &str, error: &E) -> String
 /// it, named, rather than a store answer nothing received.
 fn spent_budget() -> String {
     format!(
-        "The transfer was stopped because this command's transfers ran past the \
+        "The transfer was stopped because this command's calls ran past the \
          {TRANSFER_BUDGET:?} this emulator gives them."
     )
 }

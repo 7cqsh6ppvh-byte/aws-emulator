@@ -406,6 +406,10 @@ class FileNotFoundException(IOError):
     """A path this filesystem resolved no file at, as Hadoop words it."""
 
 
+class InvalidInputException(IOError):
+    """A source path Hadoop's input format resolved no file at, as it words it."""
+
+
 def _refusal(error):
     """The (code, message) a store's refusal carried, or ('', text) for anything else."""
     response = getattr(error, "response", None)
@@ -596,6 +600,35 @@ def source_text(path):
     """The lines of every object one read of `path` covers, in the order of their keys."""
     lines = []
     for _held, body in source_objects(path):
+        lines.extend(body.decode("utf-8").splitlines())
+    return lines
+
+
+def missing_input(path):
+    """The failure Hadoop's INPUT FORMAT raises for a source path it resolved no file at.
+
+    A dataset read fails its own analysis over such a path (`unresolved_source`), but an RDD
+    read goes through Hadoop's input format, which resolves the paths of the job it is
+    computing and raises its own failure for one that is not there — naming that path, which
+    is how the driver's log says which input could not be resolved.
+    """
+    return InvalidInputException("Input path does not exist: %s" % (_text(path),))
+
+
+def input_objects(path):
+    """Every object one RDD read of `path` covers, as Hadoop's input format resolves them."""
+    try:
+        return source_objects(path)
+    except AnalysisException:
+        # The input format's own failure is what the read reports, so the analysis failure the
+        # resolution raised is not chained onto it: a driver's log carries the one failure.
+        raise missing_input(path) from None
+
+
+def input_text(path):
+    """The lines of every object one RDD read of `path` covers, in the order of their keys."""
+    lines = []
+    for _held, body in input_objects(path):
         lines.extend(body.decode("utf-8").splitlines())
     return lines
 "#;

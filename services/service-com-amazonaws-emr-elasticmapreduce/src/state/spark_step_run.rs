@@ -176,7 +176,11 @@ pub const APPLICATION_CALL_CEILING: Duration = Duration::from_secs(8);
 /// The stack an application's thread is given: well above the interpreter's clamped
 /// recursion limit, so deep recursion ends the run with the interpreter's own
 /// `RecursionError` rather than touching the thread's guard page.
-const APPLICATION_STACK_BYTES: usize = 16 * 1024 * 1024;
+///
+/// `pub(super)` because a submission written inside a step's command line runs the same
+/// application in the same interpreter ([`super::spark_submit_cli`]), on a thread of its own
+/// for the same reason.
+pub(super) const APPLICATION_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 /// How many traced events one application may execute. CHOSEN: large enough for the
 /// transformations a submitted job computes — the interpreter traces every event, so this is
@@ -917,26 +921,31 @@ fn read_outcome(completion: &python::Completion) -> StepOutcome {
         ),
         python::Completion::Stopped(stop) => failed(
             APPLICATION_BOUND_REASON,
-            application_bound_message(match stop {
-                python::Stop::Deadline => "the wall clock this emulator gives an application",
-                python::Stop::Steps => "the step budget this emulator gives an application",
-                python::Stop::Memory => "the memory ceiling this emulator gives an application",
-                python::Stop::Response => {
-                    "the size of the value an application may answer with"
-                }
-                python::Stop::HostCeiling => {
-                    "the host time this emulator gives one run of an application"
-                }
-                // Not a bound of this emulator's: the application took the language's own
-                // exit, which ends the interpreter running it instead of answering.
-                python::Stop::RuntimeExit { .. } => {
-                    "the exit the application took instead of answering"
-                }
-            }),
+            application_bound_message(stopped_on(stop)),
         ),
         // The interpreter itself could not be built or driven: that is not the
         // application's failure, so nothing is claimed about it.
         python::Completion::Internal(_) => not_executed(),
+    }
+}
+
+/// The BOUND a stopped run was stopped on, as the failure of that run names it.
+///
+/// One spelling for both forms of the same submission: a step whose own command is a
+/// `spark-submit` ([`read_outcome`]) and one written inside a step's command line
+/// ([`super::spark_submit_cli`]) report the same bound the same way.
+pub(super) fn stopped_on(stop: &python::Stop) -> &'static str {
+    match stop {
+        python::Stop::Deadline => "the wall clock this emulator gives an application",
+        python::Stop::Steps => "the step budget this emulator gives an application",
+        python::Stop::Memory => "the memory ceiling this emulator gives an application",
+        python::Stop::Response => "the size of the value an application may answer with",
+        python::Stop::HostCeiling => {
+            "the host time this emulator gives one run of an application"
+        }
+        // Not a bound of this emulator's: the application took the language's own exit, which
+        // ends the interpreter running it instead of answering.
+        python::Stop::RuntimeExit { .. } => "the exit the application took instead of answering",
     }
 }
 

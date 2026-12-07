@@ -270,6 +270,12 @@ pub use spark_submission::*;
 mod spark_step_run;
 pub use spark_step_run::*;
 
+/// The SUBMITTER a cluster's nodes provide to a step's command line — `spark-submit` of an
+/// application, performed wherever that line writes it — split out and re-exported the same
+/// way.
+mod spark_submit_cli;
+pub use spark_submit_cli::*;
+
 /// The SQL the SESSION of such an application runs — the statements its own `spark.sql`
 /// submits, planned and run against the cluster's Hive metastore — split out and re-exported
 /// the same way.

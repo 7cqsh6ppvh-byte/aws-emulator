@@ -223,8 +223,19 @@ pub fn submitted_spark_submit(jar: &str, args: &[String]) -> Option<Vec<String>>
 #[must_use]
 pub fn submitted_spark_request(jar: &str, args: &[String]) -> Option<SparkSubmitRequest> {
     let words = submitted_spark_submit(jar, args)?;
+    Some(spark_request_of(words.get(1..).unwrap_or_default()))
+}
+
+/// What a `spark-submit` whose words AFTER the command itself are `arguments` asks its cluster
+/// for.
+///
+/// The one reading of that grammar, shared with the submitter a cluster's nodes provide to a
+/// step's command line ([`super::spark_submit_cli`]), which is handed exactly those words: the
+/// same command line therefore asks its cluster for the same thing however the step wrote it.
+#[must_use]
+pub fn spark_request_of(arguments: &[String]) -> SparkSubmitRequest {
     let mut request = SparkSubmitRequest::default();
-    let mut rest = words.iter().take(MAX_SUBMIT_WORDS).skip(1);
+    let mut rest = arguments.iter().take(MAX_SUBMIT_WORDS);
     while let Some(word) = rest.next() {
         if !word.starts_with('-') {
             // The application: every word from here on is its own.
@@ -266,7 +277,7 @@ pub fn submitted_spark_request(jar: &str, args: &[String]) -> Option<SparkSubmit
             _ => {}
         }
     }
-    Some(request)
+    request
 }
 
 impl SparkSubmitRequest {
@@ -587,12 +598,38 @@ pub fn submission_refusal(
     cluster: &ClusterRecord,
     request: &SparkSubmitRequest,
 ) -> Option<StepFailure> {
-    let maximum = cluster_max_container_memory_mib(cluster)?;
-    refusal_against(
-        maximum,
-        &ClusterSparkDefaults::of(&cluster.node_configurations()),
-        request,
-    )
+    ClusterSubmissionCapacity::of(cluster)?.refusal(request)
+}
+
+/// What a CLUSTER can ADMIT a submission to, resolved once: the largest container its capacity
+/// can allocate and what its own configuration sets of the properties the admission reads.
+///
+/// Held together because an admission needs both and neither belongs to any one submission, so
+/// a caller that answers several of them — the submitter of one command line, the queue of a
+/// whole cluster — sizes that cluster's nodes and walks its configuration once for all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClusterSubmissionCapacity {
+    maximum: i64,
+    defaults: ClusterSparkDefaults,
+}
+
+impl ClusterSubmissionCapacity {
+    /// What `cluster` can admit, and `None` for a cluster whose capacity this service cannot
+    /// size — which holds a submission to no ceiling, so no admission is answered either way.
+    #[must_use]
+    pub fn of(cluster: &ClusterRecord) -> Option<Self> {
+        Some(Self {
+            maximum: cluster_max_container_memory_mib(cluster)?,
+            defaults: ClusterSparkDefaults::of(&cluster.node_configurations()),
+        })
+    }
+
+    /// How this capacity refuses `request`, or `None` when it admits it
+    /// ([`submission_refusal`]).
+    #[must_use]
+    pub fn refusal(&self, request: &SparkSubmitRequest) -> Option<StepFailure> {
+        refusal_against(self.maximum, &self.defaults, request)
+    }
 }
 
 /// See [`submission_refusal`]: how a cluster whose largest container is `maximum` and whose own
