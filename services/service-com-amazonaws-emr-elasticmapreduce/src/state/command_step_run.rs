@@ -311,6 +311,25 @@ pub async fn resolve_due_step_commands<Eng: Send + Sync + 'static>(
         let Some(claim) = claimed(cluster_id, &plan.step_id) else {
             continue;
         };
+        // Read the step again UNDER the claim, and perform nothing for one that has since been
+        // answered for. The plan above was read BEFORE the claim was taken, and the reads
+        // between the two are awaited, so a caller that held the claim in that window may have
+        // performed this very command and recorded its answer already — leaving the plan this
+        // call is holding stale. A command's transfers are real effects on the object store, so
+        // performing it again would apply them twice: the answer would be dropped
+        // ([`CommandRecord::record`] takes one only while the step still awaits a command), but
+        // the rows the statement wrote, or the objects a `cp` copied, would stand twice over.
+        let still_owed = {
+            let store = state.lock();
+            store.clusters.get(cluster_id).is_some_and(|cluster| {
+                cluster
+                    .step(&plan.step_id)
+                    .is_some_and(StepRecord::awaits_command)
+            })
+        };
+        if !still_owed {
+            continue;
+        }
         // WHERE THE ANSWER IS WRITTEN: by the performance itself, not by whoever is waiting for
         // it. A command's transfers are real effects on the object store, so the answer of a
         // performance this call stops waiting for is still its step's — and a step left owing

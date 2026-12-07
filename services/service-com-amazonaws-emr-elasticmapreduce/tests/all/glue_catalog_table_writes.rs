@@ -35,7 +35,7 @@ use crate::glue_metastore_steps::{command_step, sql_step, Pairing, GLUE_FACTORY}
 use crate::job_flow_lifecycle::at;
 
 /// The Glue database these cases register their tables in.
-const DATABASE: &str = "sim_write_db";
+pub(crate) const DATABASE: &str = "sim_write_db";
 
 /// Where those tables keep their data: the bucket, and the `s3://` root a table's location and
 /// a command line's output object sit under.
@@ -59,7 +59,7 @@ const RECONFIGURE_BUDGET: Duration = Duration::from_secs(20);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Register `DATABASE` and the bucket the tables' data lives in.
-async fn register_database(pairing: &Pairing) {
+pub(crate) async fn register_database(pairing: &Pairing) {
     let (status, answered) = crate::spark_step_application::s3(
         pairing.router(),
         "PUT",
@@ -82,7 +82,7 @@ async fn register_database(pairing: &Pairing) {
 
 /// Register one unpartitioned table of `DATABASE` over its own prefix of the bucket, with the
 /// columns given and the comma-separated layout above.
-async fn register_table(pairing: &Pairing, table: &str, columns: &[(&str, &str)]) {
+pub(crate) async fn register_table(pairing: &Pairing, table: &str, columns: &[(&str, &str)]) {
     let columns: Vec<Value> = columns
         .iter()
         .map(|(name, kind)| json!({ "Name": name, "Type": kind }))
@@ -109,7 +109,7 @@ async fn register_table(pairing: &Pairing, table: &str, columns: &[(&str, &str)]
 }
 
 /// Put `body` at `key` of that bucket, the way a client lays a table's data out.
-async fn put_object(pairing: &Pairing, key: &str, body: &str) {
+pub(crate) async fn put_object(pairing: &Pairing, key: &str, body: &str) {
     let (status, answered) = crate::spark_step_application::s3(
         pairing.router(),
         "PUT",
@@ -162,7 +162,7 @@ async fn keys_under(pairing: &Pairing, case: &str, prefix: &str) -> Vec<String> 
 
 /// Every record the objects under one table's location hold, sorted so the comparison is about
 /// the rows rather than about which object a writer put them in.
-async fn rows_under(pairing: &Pairing, case: &str, table: &str) -> Vec<String> {
+pub(crate) async fn rows_under(pairing: &Pairing, case: &str, table: &str) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     for key in keys_under(pairing, case, &format!("{table}/")).await {
         let text = object_text(pairing, &key).await.unwrap_or_else(|| {

@@ -68,9 +68,6 @@ type CoveredNames<'a> = &'a [(&'a str, bool)];
 /// One row: what it exercises, the `RequestCertificate` body, and the names it covers.
 type PendingCase<'a> = (&'a str, Value, CoveredNames<'a>);
 
-/// One requested row: what it exercises, the ARN its request minted, and its names.
-type RequestedCase<'a> = (&'a str, String, CoveredNames<'a>);
-
 /// The `DomainValidation` entry a described certificate reports for `domain`.
 fn validation_for(case: &str, detail: &Value, domain: &str) -> Value {
     detail["DomainValidationOptions"]
@@ -188,22 +185,20 @@ async fn a_client_that_pauses_still_sees_the_pre_dispatch_state() {
         ),
     ];
 
-    // One store for the table: each row has its own certificate and reads only that one,
-    // so the pause below is waited out once for every row at once.
+    // One store for the table, and each row waited out on its OWN clock: a client's call
+    // sequence begins when that client's own request returns, so a row is judged against
+    // the span its certificate was given and never against how long the other rows' requests
+    // and resends took to run.
     let (router, _engine) = router_with_engine();
-    let started = Instant::now();
-    let mut requested: Vec<RequestedCase<'_>> = Vec::new();
     for (case, body, names) in cases {
+        let started = Instant::now();
         let arn = request_certificate(&router, body).await;
-        requested.push((case, arn, names));
-    }
 
-    // The client's own call sequence, on the real clock. Nothing nudges the stored due
-    // instants, so what the calls below see is what the spans decide.
-    tokio::time::sleep(CLIENT_SEQUENCE_PAUSE).await;
+        // The client's own call sequence, on the real clock. Nothing nudges the stored due
+        // instants, so what the calls below see is what the spans decide.
+        tokio::time::sleep(CLIENT_SEQUENCE_PAUSE).await;
 
-    for (case, arn, names) in &requested {
-        let detail = describe(&router, arn).await;
+        let detail = describe(&router, &arn).await;
         assert_eq!(
             detail["Status"].as_str(),
             Some("PENDING_VALIDATION"),
@@ -229,7 +224,7 @@ async fn a_client_that_pauses_still_sees_the_pre_dispatch_state() {
                 );
             }
 
-            let (status, response) = resend(&router, arn, name).await;
+            let (status, response) = resend(&router, &arn, name).await;
             assert_eq!(
                 (status, error_code(&response).as_str()),
                 (400, "InvalidStateException"),
@@ -248,7 +243,7 @@ async fn a_client_that_pauses_still_sees_the_pre_dispatch_state() {
         }
 
         // A refused resend sent nothing, so the record is exactly as it was.
-        let after = describe(&router, arn).await;
+        let after = describe(&router, &arn).await;
         assert_eq!(
             after, detail,
             "case {case:?}: a refused resend must change nothing, was {detail} and is now \
