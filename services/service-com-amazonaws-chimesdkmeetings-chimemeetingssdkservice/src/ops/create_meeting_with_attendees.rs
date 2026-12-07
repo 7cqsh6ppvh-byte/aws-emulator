@@ -343,64 +343,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
-        // One request item at a time, into the meeting just stored. An item the MEETING
-        // refuses does NOT fail the call: the modelled `Errors` list is what reports it,
-        // naming the `ExternalUserId` the caller sent, the error code of the modelled
-        // exception that refusal corresponds to, and why. Neither the meeting's attendee
-        // ceiling nor a documented rule on an item's `ExternalUserId` is such a refusal —
-        // both were judged over the whole request above, before this meeting was minted.
+        // Every item of the request, into the meeting just stored, through the per-LIST loop
+        // stated once for the two routes that carry a list (`crate::state::admit_attendees`),
+        // which reads the per-item admission rule the three creation routes share: that one
+        // place documents both the five steps and how each outcome is collected, so this
+        // handler states only what is ITS own — that the items go into the meeting this call
+        // just minted (whether that meeting is one whose attendees' capabilities are its to
+        // set at all — it is not, when the call made it a REPLICA of another meeting — is
+        // read by that rule from the meeting as stored), and which of this operation's
+        // modelled errors a store failure is lifted into.
         //
-        // `created` collects each attendee AS STORED, in request order: the store keys
-        // attendees by `AttendeeId` (so a later `ListAttendees` pages them in id order),
-        // while the answer to THIS call reports the items in the order they were asked
-        // for, which is the only order the caller can line its request up against.
-        let mut created: Vec<Attendee> = Vec::new();
-        // The `AttendeeId`s this call MINTED, which is what the meeting's notification
-        // targets are owed an attendee event for: an item that resolved to an attendee the
-        // meeting already held added nobody.
-        let mut minted: Vec<String> = Vec::new();
-        let mut errors: Vec<CreateAttendeeError2> = Vec::new();
-        for item in input.attendees {
-            // The same per-item admission rule, from the one place it is stated
-            // (`crate::state::admit_attendee`), so an item gets one answer whichever
-            // creation route it arrived through. An item the meeting refuses does NOT fail
-            // the call: the modelled `Errors` list reports it, naming the `ExternalUserId`
-            // the caller sent, the error code of the modelled exception that refusal
-            // corresponds to, and why. The meeting's attendee ceiling was judged over the
-            // whole request above, before this meeting was minted; whether the meeting
-            // this call just created is one whose attendees' capabilities are its to set
-            // at all — it is not, when the call made it a REPLICA of another meeting — is
-            // read by that rule from the meeting as stored.
-            match crate::state::admit_attendee(
-                &mut store,
-                &meeting_id,
-                features.as_ref(),
-                ceiling,
-                item,
-            ) {
-                crate::state::AttendeeAdmission::Admitted { attendee, minted: id } => {
-                    created.push(attendee);
-                    // Every item of an admitted request names a DISTINCT identity (a list
-                    // that repeats one was refused above), and this meeting was just
-                    // minted, so an admitted item here always minted an attendee; the
-                    // option is carried through rather than assumed, because the rule this
-                    // reads is the one every creation route reads.
-                    minted.extend(id);
-                }
-                crate::state::AttendeeAdmission::Refused(refused) => {
-                    errors.push(refused.reported());
-                }
-                // The meeting was stored above, under the guard this loop still holds.
-                crate::state::AttendeeAdmission::MeetingAbsent => {
-                    return Err(
-                        CreateMeetingWithAttendeesErrorModeled::ServiceFailureException(
-                            crate::state::store_unavailable(),
-                        )
-                        .into(),
-                    );
-                }
-            }
-        }
+        // The meeting was stored above, under the guard this call still holds, so a store
+        // that no longer holds it is this operation's `ServiceFailureException`.
+        let crate::state::AdmittedAttendees {
+            attendees: created,
+            minted,
+            errors,
+        } = crate::state::admit_attendees(
+            &mut store,
+            &meeting_id,
+            features.as_ref(),
+            ceiling,
+            input.attendees,
+        )
+        .map_err(|crate::state::MeetingAbsentForList| {
+            CreateMeetingWithAttendeesErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
+            )
+        })?;
 
         // The meeting, too, is projected from the STORED record, so what the caller sees
         // is exactly what a later `GetMeeting` reads back.

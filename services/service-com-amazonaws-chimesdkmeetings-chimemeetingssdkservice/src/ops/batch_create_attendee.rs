@@ -248,53 +248,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // One request item at a time. `created` collects each attendee AS STORED, in
-        // REQUEST order — the store keys attendees by `AttendeeId`, so `ListAttendees`
-        // pages them in id order, while the answer to THIS call reports the items in the
-        // order they were asked for, the only order the caller can line its request up
-        // against.
-        let mut created: Vec<Attendee> = Vec::new();
-        // The `AttendeeId`s this call MINTED, which is what the meeting's notification
-        // targets are owed an attendee event for: an item that resolved to an attendee the
-        // meeting already held added nobody.
-        let mut minted: Vec<String> = Vec::new();
-        let mut errors: Vec<CreateAttendeeError2> = Vec::new();
-        for item in input.attendees {
-            // The per-item admission rule, stated once for the three operations that
-            // create attendees (`crate::state::admit_attendee`): the documented
-            // `ExternalUserId` rules (already answered for the whole request above), then
-            // the item's capability set — against whether this meeting's attendees'
-            // capabilities are its to set at all, then against the MEETING's features —
-            // then this identity's stored attendee, then the ceiling, then the mint. An
-            // item the MEETING refuses does NOT fail the call: the modelled `Errors` list
-            // is what reports it, naming the `ExternalUserId` the caller sent, the error
-            // code of the modelled exception that refusal corresponds to, and why — while
-            // the rest of the batch is served.
-            match crate::state::admit_attendee(
-                &mut store,
-                &input.meeting_id,
-                features.as_ref(),
-                ceiling,
-                item,
-            ) {
-                crate::state::AttendeeAdmission::Admitted { attendee, minted: id } => {
-                    created.push(attendee);
-                    // An item that resolved to an attendee the meeting already held minted
-                    // nothing, so it owes no attendee event.
-                    minted.extend(id);
-                }
-                crate::state::AttendeeAdmission::Refused(refused) => {
-                    errors.push(refused.reported());
-                }
-                // The meeting was resolved above, under the guard this loop still holds.
-                crate::state::AttendeeAdmission::MeetingAbsent => {
-                    return Err(BatchCreateAttendeeErrorModeled::ServiceFailureException(
-                        crate::state::store_unavailable(),
-                    )
-                    .into());
-                }
-            }
-        }
+        // Every item of the request, through the per-LIST loop stated once for the two
+        // routes that carry a list (`crate::state::admit_attendees`), which reads the
+        // per-item admission rule the three creation routes share: that one place documents
+        // both the five steps and how each outcome is collected, so this handler states only
+        // what is ITS own — the meeting the items go into, and which of this operation's
+        // modelled errors a store failure is lifted into.
+        //
+        // The meeting was resolved above, under the guard this call still holds, so a store
+        // that no longer holds it is this operation's `ServiceFailureException`.
+        let crate::state::AdmittedAttendees {
+            attendees: created,
+            minted,
+            errors,
+        } = crate::state::admit_attendees(
+            &mut store,
+            &input.meeting_id,
+            features.as_ref(),
+            ceiling,
+            input.attendees,
+        )
+        .map_err(|crate::state::MeetingAbsentForList| {
+            BatchCreateAttendeeErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
+            )
+        })?;
 
         // Every attendee this call minted has been ADDED, which is one of the "meeting and
         // attendee events" the targets of the meeting's `NotificationsConfiguration`

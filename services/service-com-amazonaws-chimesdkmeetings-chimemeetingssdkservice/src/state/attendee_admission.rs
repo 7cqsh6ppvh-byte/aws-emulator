@@ -39,6 +39,12 @@
 //! ([`RefusedAttendee`]), whether the whole request was judged against the ceiling before
 //! anything was minted, and which operation's error enum a store failure is lifted into.
 //!
+//! The two routes that carry a LIST of items report every outcome the same way, so the loop
+//! around the per-item rule is stated once too ([`admit_attendees`]): it walks the items,
+//! collects the attendees as stored, the ids it minted and the refusals as modelled `Errors`
+//! entries ([`AdmittedAttendees`]), and leaves each handler only the store failure to lift
+//! into its own error enum ([`MeetingAbsentForList`]).
+//!
 //! # Before any item is admitted: the REQUEST
 //!
 //! The five steps judge ONE item against a meeting. A route that carries a LIST of them
@@ -177,6 +183,77 @@ impl RefusedAttendee {
     pub fn refusal(self) -> AttendeeRefusal {
         self.refusal
     }
+}
+
+/// The store no longer holds the meeting a list was being admitted to, as a CLASS of
+/// failure: every caller resolved that meeting before it admitted anything, so each lifts
+/// this into the failure its own model declares for a store that no longer holds what the
+/// call resolved — the one thing [`admit_attendees`] leaves to the handler. Named apart
+/// from the per-ITEM [`AttendeeAdmission::MeetingAbsent`] it is reached through, so a
+/// handler's `Err` arm says which of the two it is reading.
+#[derive(Debug)]
+pub struct MeetingAbsentForList;
+
+/// Everything a meeting answers a LIST of request items with: the per-item rule
+/// ([`admit_attendee`]) read over the list, with each outcome collected the one way the
+/// routes that carry a list report it.
+///
+/// The two batch creation routes declare the same three members over the same modelled
+/// shapes, so the collection is stated here once rather than in each handler.
+#[derive(Debug, Default)]
+pub struct AdmittedAttendees {
+    /// Each admitted attendee AS STORED, in the order the items were asked for — the only
+    /// order a caller can line its request up against (the store keys attendees by
+    /// `AttendeeId`, so a later `ListAttendees` pages them in id order instead).
+    pub attendees: Vec<Attendee>,
+    /// The `AttendeeId`s this call MINTED, which is what the meeting's notification targets
+    /// are owed an attendee event for: an item that resolved to an attendee the meeting
+    /// already held added nobody, so it contributes none.
+    pub minted: Vec<String>,
+    /// One entry per item the MEETING refused ([`RefusedAttendee::reported`]), which is the
+    /// modelled `Errors` list both routes report such an item in while the rest of the
+    /// request is served.
+    pub errors: Vec<CreateAttendeeError2>,
+}
+
+/// Admit every item of `items` into the meeting `meeting_id` names, under the per-item rule
+/// [`admit_attendee`] states, and collect the outcomes as [`AdmittedAttendees`].
+///
+/// The per-LIST loop of the two routes that carry a list of items, stated once for the same
+/// reason the per-ITEM rule is: a change to how an outcome is collected then reaches both,
+/// rather than being a promise one copy makes about the other. `features` and `ceiling` are
+/// the MEETING's, exactly as [`admit_attendee`] takes them, and the caller has already
+/// judged the list itself ([`attendee_items_refusal`]) and the whole request against the
+/// ceiling ([`attendee_capacity_refusal`]).
+///
+/// An item the MEETING refuses does not stop the walk: it is collected into
+/// [`AdmittedAttendees::errors`] and the remaining items are admitted regardless. The one
+/// outcome that ends it is a store that no longer holds the meeting
+/// ([`MeetingAbsentForList`]), which each handler lifts into its own operation's error
+/// enum.
+pub fn admit_attendees(
+    store: &mut ComAmazonawsChimesdkmeetingsChimemeetingssdkserviceState,
+    meeting_id: &str,
+    features: Option<&MeetingFeaturesConfiguration>,
+    ceiling: usize,
+    items: impl IntoIterator<Item = CreateAttendeeRequestItem>,
+) -> Result<AdmittedAttendees, MeetingAbsentForList> {
+    let mut admitted = AdmittedAttendees::default();
+    for item in items {
+        match admit_attendee(store, meeting_id, features, ceiling, item) {
+            AttendeeAdmission::Admitted { attendee, minted } => {
+                admitted.attendees.push(attendee);
+                // An item that resolved to an attendee the meeting already held minted
+                // nothing, so it owes no attendee event.
+                admitted.minted.extend(minted);
+            }
+            AttendeeAdmission::Refused(refused) => {
+                admitted.errors.push(refused.reported());
+            }
+            AttendeeAdmission::MeetingAbsent => return Err(MeetingAbsentForList),
+        }
+    }
+    Ok(admitted)
 }
 
 /// Admit `item` into the meeting `meeting_id` names, whose features are `features` and
