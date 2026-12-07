@@ -226,10 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The store is taken a second time to record the report, because the deposit above
-        // holds no lock while it calls another service. A CA deleted inside that window is
-        // reported as the absent resource it now is, and the object already deposited for
-        // it is left where it is: there is no call that takes an object back out, and a
-        // report nothing records is a report no describe answers.
+        // holds no lock while it calls another service. A CA permanently deleted inside that
+        // window is reported as the absent resource it now is, and a CA that stopped
+        // reaching its audit information inside it is answered the state refusal the same
+        // request would have been answered had that change landed first: the report is
+        // recorded only for a CA that reaches what it signed at the instant it is recorded,
+        // so nothing is ever written to what a withdrawn authority holds. The object already
+        // deposited is left where it is either way: there is no call that takes an object
+        // back out, and a report nothing records is a report no describe answers.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(store_unavailable());
         };
@@ -237,6 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(record) = state.certificate_authority_mut(&arn, now) else {
             return Err(ca_not_found());
         };
+        if reaches_no_audit_information(record) {
+            return Err(not_in_state_to_have_issued(&arn));
+        }
         record.record_audit_report(crate::state::AuditReportRecord {
             id: report_id.clone(),
             s3_bucket_name: deposit.bucket,
@@ -279,23 +286,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
             return Err(ca_not_found());
         };
 
-        // "Creates an audit report that lists every time that your CA private key is used
-        // to issue a certificate." (this operation's docs.) A CA that has not been given a
-        // certificate of its own has signed nothing with that key and has no audit
-        // information to report, and a CA in a status that reaches none of the certificates
-        // it holds (`crate::state::STATUSES_SERVING_NO_CERTIFICATE`) reaches none of the
-        // certificates it issued to report on either. Both are the state refusal this
-        // service answers about a CA that could not have issued the certificates a request
-        // is about.
-        if record.serves_no_certificate() || record.ca_certificate_pem.is_none() {
-            return Err(
-                CreateCertificateAuthorityAuditReportErrorModeled::InvalidStateException(
-                    InvalidStateException {
-                        message: Some(crate::state::not_in_state_to_have_issued_message(arn)),
-                    },
-                )
-                .into(),
-            );
+        if reaches_no_audit_information(record) {
+            return Err(not_in_state_to_have_issued(arn));
         }
 
         // "You can generate a maximum of one report every 30 minutes." (this operation's
@@ -328,6 +320,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
         };
         Ok((report_id, deposit))
     }
+}
+
+/// Whether the private CA at `record` reaches NONE of the audit information a report lists.
+///
+/// "Creates an audit report that lists every time that your CA private key is used to issue a
+/// certificate." (this operation's docs.) A CA that has not been given a certificate of its
+/// own has signed nothing with that key and has no audit information to report, and a CA in a
+/// status that reaches none of the certificates it holds
+/// ([`crate::state::STATUSES_SERVING_NO_CERTIFICATE`] — a creation that has not finished, and
+/// an authority a deletion withdrew from service until a restore puts it back) reaches none of
+/// the certificates it issued to report on either. Both are the state refusal this service
+/// answers about a CA that could not have issued the certificates a request is about
+/// ([`not_in_state_to_have_issued`]), the same predicate
+/// [`crate::state::CertificateAuthorityRecord::serves_no_certificate`]'s other callers refuse
+/// a request for one of a CA's certificates by.
+///
+/// Written once because the report's state is read twice — when the report is built and
+/// again when it is recorded — and both readings judge the CA by this one rule.
+fn reaches_no_audit_information(record: &crate::state::CertificateAuthorityRecord) -> bool {
+    record.serves_no_certificate() || record.ca_certificate_pem.is_none()
+}
+
+/// "The state of the private CA does not allow this action to occur." — the refusal a CA that
+/// reaches none of its audit information is answered with, carrying this service's own
+/// sentence about the authority.
+fn not_in_state_to_have_issued(
+    certificate_authority_arn: &str,
+) -> CreateCertificateAuthorityAuditReportError {
+    CreateCertificateAuthorityAuditReportErrorModeled::InvalidStateException(
+        InvalidStateException {
+            message: Some(crate::state::not_in_state_to_have_issued_message(
+                certificate_authority_arn,
+            )),
+        },
+    )
+    .into()
 }
 
 /// "A resource such as a private CA, S3 bucket, certificate, audit report, or policy cannot

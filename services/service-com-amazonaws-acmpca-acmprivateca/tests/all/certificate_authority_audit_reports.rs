@@ -11,10 +11,25 @@
 //! completes on the clock, so its status moves from `CREATING` to `SUCCESS` without anybody
 //! asking.
 //!
+//! The same rule decides it by STATUS: a report is produced only for an authority that
+//! reaches the certificates it signed, so a CA in a status that reaches none of them
+//! (`STATUSES_SERVING_NO_CERTIFICATE`: a creation that has not finished, and an authority a
+//! deletion withdrew from service until a restore puts it back) is refused that same state
+//! error whether or not it holds a certificate, and such a request deposits nothing and
+//! records nothing; every other status serves what the CA holds, so a CA holding its own
+//! certificate produces a report there whether or not it is still issuing.
+//!
 //! The rows span both `AuditReportResponseFormat` members and the statuses a CA is in before
 //! and after it takes its certificate. The suite drives the private CA AND the object
 //! storage its reports go to over one engine, so the `S3Key` it answers is checked by
 //! fetching the object.
+//!
+//! The handler judges that rule TWICE — once when it builds the report and again when it
+//! records it, because the deposit into object storage holds no lock — and the rows below
+//! reach the first judgement: the second one is about a CA whose status changes inside that
+//! deposit, which no sequence of calls can arrange from out here, since a request is answered
+//! before the next one is dispatched. What the rows pin is the rule itself, over every status
+//! a caller can put a CA in.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -22,7 +37,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::state::{
     audit_report_interval_open, next_audit_report_due_at, not_in_state_to_have_issued_message,
     AUDIT_REPORT_IN_PROGRESS_MESSAGE, AUDIT_REPORT_INTERVAL, AUDIT_REPORT_NOT_FOUND_MESSAGE,
-    BUCKET_ABSENT_MESSAGE, CA_NOT_FOUND_MESSAGE,
+    BUCKET_ABSENT_MESSAGE, CA_NOT_FOUND_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETED,
+    STATUS_DISABLED, STATUS_PENDING_CERTIFICATE,
 };
 
 use crate::crl_bucket_resolution::Emulator;
@@ -555,6 +571,163 @@ async fn an_id_no_report_was_produced_under_is_refused_with_the_fixed_sentence()
         .await;
 }
 
+/// The folder a CA's reports are written under, which is where a report OF it appears and
+/// the only place one could.
+fn report_folder(arn: &str) -> String {
+    format!("audit-report/{}/", certificate_authority_id(arn))
+}
+
+/// Where in its lifecycle a row's CA is when a report is asked of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Created, with the creation not finished yet.
+    BeingCreated,
+    /// Created and waiting for a certificate of its own.
+    WaitingForItsCertificate,
+    /// Holding its certificate and in service.
+    Active,
+    /// Holding its certificate, taken out of issuance by an update.
+    Disabled,
+    /// Holding its certificate, withdrawn from service by a deletion.
+    DeletedHoldingItsCertificate,
+    /// Withdrawn by a deletion before it was ever given a certificate.
+    DeletedWaitingForItsCertificate,
+}
+
+impl Stage {
+    /// The `CertificateAuthorityStatus` a CA at this stage is in.
+    fn status(self) -> &'static str {
+        match self {
+            Stage::BeingCreated => STATUS_CREATING,
+            Stage::WaitingForItsCertificate => STATUS_PENDING_CERTIFICATE,
+            Stage::Active => STATUS_ACTIVE,
+            Stage::Disabled => STATUS_DISABLED,
+            Stage::DeletedHoldingItsCertificate | Stage::DeletedWaitingForItsCertificate => {
+                STATUS_DELETED
+            }
+        }
+    }
+
+    /// Whether the CA has been given a certificate of its own by this stage.
+    fn holds_its_certificate(self) -> bool {
+        matches!(
+            self,
+            Stage::Active | Stage::Disabled | Stage::DeletedHoldingItsCertificate
+        )
+    }
+}
+
+/// What a request for a report of a CA at a stage is answered with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reporting {
+    /// The CA reaches what its key signed: a report is deposited and recorded.
+    Produces,
+    /// It reaches none of it: the state refusal about the authority.
+    RefusedAboutTheAuthority,
+}
+
+/// The status `DescribeCertificateAuthority` reports for `arn`.
+async fn reported_status(emulator: &Emulator, case: &str, arn: &str) -> String {
+    let described = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    string(&described["CertificateAuthority"], "Status", case)
+}
+
+/// A CA at `stage`, reached over this service's own operations and checked against the
+/// status that stage claims, so a row that silently lands elsewhere fails rather than
+/// asserting about a status it is not in.
+async fn ca_at(emulator: &Emulator, case: &str, label: &str, stage: Stage) -> String {
+    let arn = if stage.holds_its_certificate() {
+        active_ca(emulator, case, label, None).await.0
+    } else {
+        let created = emulator
+            .ok(case, "CreateCertificateAuthority", &root_ca_request(label))
+            .await;
+        let arn = string(&created, "CertificateAuthorityArn", case);
+        if stage != Stage::BeingCreated {
+            // A test may wait for a due instant; a handler may not.
+            wait_for_the_clock();
+        }
+        arn
+    };
+    // An update takes a CA that holds its certificate out of issuance, which is the status a
+    // deletion is then allowed from; the deletion withdraws it from service. Both are this
+    // service's own calls, so every status below is one a caller reaches over the wire.
+    if matches!(stage, Stage::Disabled | Stage::DeletedHoldingItsCertificate) {
+        emulator
+            .ok(
+                case,
+                "UpdateCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn, "Status": STATUS_DISABLED}),
+            )
+            .await;
+    }
+    if matches!(
+        stage,
+        Stage::DeletedHoldingItsCertificate | Stage::DeletedWaitingForItsCertificate
+    ) {
+        emulator
+            .ok(
+                case,
+                "DeleteCertificateAuthority",
+                &json!({"CertificateAuthorityArn": arn}),
+            )
+            .await;
+    }
+
+    let status = reported_status(emulator, case, &arn).await;
+    assert_eq!(
+        status,
+        stage.status(),
+        "case {case:?}: expected {stage:?} to be a CA in {}, got {status:?}",
+        stage.status()
+    );
+    arn
+}
+
+/// Ask for a report of `arn` and require one: the object is where the answer says it is, and
+/// the CA describes the report it answered. Answers the key it was deposited at.
+async fn produces_a_report(emulator: &Emulator, case: &str, arn: &str, format: &str) -> String {
+    let created = emulator
+        .ok(
+            case,
+            "CreateCertificateAuthorityAuditReport",
+            &report_request(arn, format),
+        )
+        .await;
+    let report_id = string(&created, "AuditReportId", case);
+    let key = string(&created, "S3Key", case);
+    assert!(
+        key.starts_with(&report_folder(arn)),
+        "case {case:?}: a report's key names the CA that produced it, got {key:?}"
+    );
+    let (status, _) = emulator
+        .s3("GET", &format!("{BUCKET}/{key}"), &[], Vec::new())
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the report to be deposited at {key:?}, got {status}"
+    );
+    let described = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthorityAuditReport",
+            &json!({"CertificateAuthorityArn": arn, "AuditReportId": report_id}),
+        )
+        .await;
+    assert_eq!(
+        string(&described, "S3Key", case),
+        key,
+        "case {case:?}: the CA describes the report it answered, got {described:?}"
+    );
+    key
+}
+
 /// How many objects `bucket` holds under `prefix`, read through S3's own `ListObjectsV2` —
 /// which is what says whether a refused report deposited anything.
 async fn objects_under(emulator: &Emulator, case: &str, bucket: &str, prefix: &str) -> usize {
@@ -789,4 +962,149 @@ fn the_published_interval_decides_when_the_next_report_is_due() {
             "case {case:?}: expected the interval to be open: {open}, got {decided}"
         );
     }
+}
+
+/// Ask for a report of `arn` and require the state refusal about the authority: it reports no
+/// report, deposits nothing for the CA and leaves the CA's status alone.
+async fn refuses_about_the_authority(emulator: &Emulator, case: &str, arn: &str, format: &str) {
+    let held = reported_status(emulator, case, arn).await;
+    let body = emulator
+        .refused(
+            case,
+            "CreateCertificateAuthorityAuditReport",
+            &report_request(arn, format),
+            "InvalidStateException",
+        )
+        .await;
+    let message = error_message(&body, case);
+    assert_eq!(
+        message,
+        not_in_state_to_have_issued_message(arn),
+        "case {case:?}: expected the sentence about the authority, got {message:?}"
+    );
+    assert!(
+        body.get("AuditReportId").is_none() && body.get("S3Key").is_none(),
+        "case {case:?}: a refusal reports no report, got {body:?}"
+    );
+
+    let deposited = objects_under(emulator, case, BUCKET, &report_folder(arn)).await;
+    assert_eq!(
+        deposited, 0,
+        "case {case:?}: a refused request must deposit nothing, got {deposited} object(s)"
+    );
+    let after = reported_status(emulator, case, arn).await;
+    assert_eq!(
+        after, held,
+        "case {case:?}: a refused request must leave the CA's status alone, got {after:?}"
+    );
+}
+
+/// Every stage a CA reaches over this service's own operations, against whether a report is
+/// produced for it — and, for the authority a deletion withdrew while it held its
+/// certificate, the control that puts it back: what its key signed was never gone, only out
+/// of reach of a withdrawn authority.
+#[tokio::test]
+async fn a_report_is_produced_only_for_a_ca_that_reaches_what_it_signed() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        emulator.create_bucket(BUCKET).await,
+        200,
+        "the bucket the reports are deposited in is created through S3"
+    );
+
+    // (the case, the stage the CA is at, the format asked for, what the request is answered
+    // with). Each row gets a CA of its own, and each CA is asked once: the published interval
+    // bars a second report of the same CA, which is the subject of the suites above.
+    let rows: &[(&str, Stage, &str, Reporting)] = &[
+        // A creation that has not finished reaches nothing the CA will hold.
+        (
+            "a CA still being created",
+            Stage::BeingCreated,
+            "JSON",
+            Reporting::RefusedAboutTheAuthority,
+        ),
+        // Nor has a CA never given a certificate of its own signed anything with its key.
+        (
+            "a CA waiting for its certificate",
+            Stage::WaitingForItsCertificate,
+            "CSV",
+            Reporting::RefusedAboutTheAuthority,
+        ),
+        // A CA holding its certificate reaches what it signed, issuing or not.
+        ("an active CA", Stage::Active, "JSON", Reporting::Produces),
+        (
+            "a CA taken out of issuance",
+            Stage::Disabled,
+            "CSV",
+            Reporting::Produces,
+        ),
+        // A deletion withdraws the authority from service, so it reaches none of its
+        // certificates until a restore puts it back — whether or not it holds one, and
+        // whichever format the report is asked for in.
+        (
+            "a CA deleted while it held its certificate",
+            Stage::DeletedHoldingItsCertificate,
+            "JSON",
+            Reporting::RefusedAboutTheAuthority,
+        ),
+        (
+            "a CA deleted while it held its certificate, asked for a CSV report",
+            Stage::DeletedHoldingItsCertificate,
+            "CSV",
+            Reporting::RefusedAboutTheAuthority,
+        ),
+        (
+            "a CA deleted before it took a certificate",
+            Stage::DeletedWaitingForItsCertificate,
+            "JSON",
+            Reporting::RefusedAboutTheAuthority,
+        ),
+    ];
+
+    // The CA of the last refused row that holds its certificate, for the restore below.
+    let mut withdrawn: Option<String> = None;
+    for (index, (case, stage, format, reporting)) in rows.iter().enumerate() {
+        let arn = ca_at(&emulator, case, &format!("audit-status-{index}"), *stage).await;
+        match reporting {
+            Reporting::Produces => {
+                produces_a_report(&emulator, case, &arn, format).await;
+            }
+            Reporting::RefusedAboutTheAuthority => {
+                refuses_about_the_authority(&emulator, case, &arn, format).await;
+                if *stage == Stage::DeletedHoldingItsCertificate {
+                    withdrawn = Some(arn);
+                }
+            }
+        }
+    }
+
+    // The control: a restore puts the withdrawn CA back into the status it was deleted from,
+    // and the request it refused there is then answered with a report — so those refusals
+    // were about the authority's status and nothing else, and they left the CA able to
+    // produce the one report it produces here. It is that CA's FIRST report: a refusal opens
+    // no interval.
+    let case = "a CA restored after its deletion";
+    let arn = withdrawn.expect("a row deletes a CA that holds its certificate");
+    emulator
+        .ok(
+            case,
+            "RestoreCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    let restored = reported_status(&emulator, case, &arn).await;
+    assert_eq!(
+        restored, STATUS_DISABLED,
+        "case {case:?}: expected the restore to put the CA back in the status it was deleted \
+         from, got {restored:?}"
+    );
+    let key = produces_a_report(&emulator, case, &arn, "JSON").await;
+    // Exactly one object is there for that CA: the report it produced once restored at
+    // {key}, and nothing from the requests it refused while withdrawn.
+    let deposited = objects_under(&emulator, case, BUCKET, &report_folder(&arn)).await;
+    assert_eq!(
+        deposited, 1,
+        "case {case:?}: the bucket must hold only the report the restored CA produced at \
+         {key:?}, got {deposited} object(s)"
+    );
 }
