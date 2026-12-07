@@ -46,18 +46,18 @@ use crate::invoke_request_id::one_invocation_stream_at_a_time;
 use crate::synchronous_invoke_run::package;
 
 /// Where `CreateFunction` is bound.
-const FUNCTIONS_URI: &str = "/2015-03-31/functions";
+pub(crate) const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// The Region every request below is signed for.
 const REGION: &str = "us-east-1";
 
 /// The bucket each test reads its sources out of and writes its workbooks into. Every test
 /// builds an emulator of its own, so the name is shared and the state is not.
-const BUCKET: &str = "workbook-pipeline";
+pub(crate) const BUCKET: &str = "workbook-pipeline";
 
 /// The prefix the handler writes a workbook under, which is the one the event table's
 /// notification filter does NOT name — so a workbook never triggers another conversion.
-const OUTPUT_PREFIX: &str = "processed/";
+pub(crate) const OUTPUT_PREFIX: &str = "processed/";
 
 /// The `Timeout` every function here carries, in seconds. Sized the way the sibling suites
 /// that RUN handlers size theirs: it has to cover this test binary's own scheduling, not the
@@ -102,7 +102,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// package back with the SDK, and reports what the package it wrote holds. It is driven either
 /// by a client's own event or by an Amazon S3 event notification, which is the same work from
 /// two callers.
-const PIPELINE_SOURCE: &str = r#"
+pub(crate) const PIPELINE_SOURCE: &str = r#"
 import csv
 import io
 import os
@@ -249,7 +249,7 @@ def lambda_handler(event, context):
 /// `core/router/src/lib.rs` mounts them: the handler's own SDK calls are dispatched back into
 /// this same router, so the bucket it reads and writes is the bucket this suite reads, and the
 /// role it runs as is the role IAM holds.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = router_on(&engine);
     router.register_service(
@@ -270,7 +270,7 @@ fn emulator() -> MultiServiceRouter {
 
 /// One Amazon S3 request, path style, as the account's own credential: its protocol binds
 /// everything to a method and a path, and the answer's BYTES are what a binary object is.
-async fn s3(
+pub(crate) async fn s3(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -295,7 +295,7 @@ async fn s3(
 }
 
 /// One Amazon S3 request that must be served, answering the headers and bytes it came with.
-async fn s3_ok(
+pub(crate) async fn s3_ok(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -313,7 +313,7 @@ async fn s3_ok(
 
 /// The identity policy an execution role carries: the two object actions the handler makes, on
 /// this suite's own bucket.
-fn object_access() -> Value {
+pub(crate) fn object_access() -> Value {
     json!([{
         "Effect": "Allow",
         "Action": ["s3:GetObject", "s3:PutObject"],
@@ -373,7 +373,7 @@ fn escaped(value: &str) -> String {
 }
 
 /// The CSV text an object holds for `cells`.
-fn csv_text(cells: &[Vec<String>]) -> String {
+pub(crate) fn csv_text(cells: &[Vec<String>]) -> String {
     let mut text = String::new();
     for row in cells {
         text.push_str(&row.join(","));
@@ -409,7 +409,7 @@ fn opened(case: &str, stored: Vec<u8>) -> (Vec<String>, String) {
 }
 
 /// Assert that the package stored at `key` holds every part and every cell of `cells`.
-async fn assert_workbook_holds(
+pub(crate) async fn assert_workbook_holds(
     router: &MultiServiceRouter,
     case: &str,
     key: &str,

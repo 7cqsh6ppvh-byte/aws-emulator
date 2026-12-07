@@ -59,3 +59,53 @@ Per-run values that are NOT part of the requirement: the generated bucket name, 
 9. On AWS a `converted/<token>-fresh1.xlsx` (and `converted/<token>-deep1.xlsx`) appears, is a valid OPC zip containing [Content_Types].xml and xl/worksheets/sheet1.xml, and its sheet rows equal the source CSV rows. Observe that the emulator produces no object under `converted/` at all and the check is cut off at the harness cap.
 10. On AWS, `converted/<token>-case1.xlsx` never appears even after the positive control has landed (the suffix rule is case-sensitive). On the emulator this half is unreachable because nothing is delivered.
 11. Re-replay lambda__s3.armed-notification-converts-csv-and-suppresses-uppercase-suffix to confirm a fix.
+
+## Fix status
+
+Cause 1 (an armed `s3:ObjectCreated:*` notification with a prefix+suffix filter never invoking
+its Lambda destination, so no `converted/` object appears) — DECLINED: not a defect of the
+emulator's own answers, and not a refusal. Every call of the reported sequence is served, the
+invocation is really made, the handler really RUNS, and the derived package it writes is what
+Amazon S3 serves back. Nothing is declined for want of an execution engine: the execution
+happens, and the two suites added here are what pin it.
+
+Driven end to end on Lambda, IAM, the token service and Amazon S3 over one engine — `CreateRole`
+with the published `AWSLambdaBasicExecutionRole` attached and an inline grant of `s3:GetObject`
+and `s3:PutObject` on `arn:aws:s3:::<bucket>/*` alone, `CreateBucket`, `CreateFunction`
+(`python3.12`, package uploaded as `Code.ZipFile`), `GetFunctionConfiguration` polled to
+`Active`, `AddPermission` for `s3.amazonaws.com` with `arn:aws:s3:::<bucket>` as `SourceArn`,
+`PutBucketNotificationConfiguration` with one Lambda configuration on `s3:ObjectCreated:*`
+filtered to prefix `raw/` and suffix `.csv`, then the writes — every admitted write invokes the
+function with no further API call. `raw/flat.csv` and `raw/nested/deep.csv` are both converted,
+because a `prefix` rule is a literal leading substring and not a directory boundary;
+`raw/upper.CSV` is converted to nothing, and the handler judges no key itself, so that absence
+can only be a delivery that never happened. Each produced object opens as the archive it claims
+to be, carries the parts the handler wrote and holds the source CSV's rows, and is served under
+the media type the handler's write named.
+
+What the replay reports is its own per-check wall-clock ceiling: the check is written for AWS,
+where a notification configuration "usually takes about five minutes to take effect", so it
+re-uploads a fresh key each round over a 600 s propagation budget and then watches an output
+prefix for an absence — a script no speed on this side can fit into the harness's 60 s cap. The
+same check was adjudicated the same way, with the same key, in
+`issues/things-that-now-work/20261117T134237Z-lambda-s3-the-armed-s3-objectcreated-notification-csv-conversion-scenario.md`
+and
+`issues/things-that-now-work/20261127T035909Z-lambda-s3-an-armed-s3-objectcreated-notification-with.md`.
+
+The gap those left was COVERAGE, and this change closes it: the suites that RUN handlers each
+state a generous `Timeout` (25 s in
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/handler_workbook_pipeline.rs`,
+30–60 s in the cross-service pipeline suites), so no suite drove a conversion at the span a
+create that states NO `Timeout` really gets — the documented default of 3 seconds, which is the
+span the reported sequence's own function carries. A handler stopped on that deadline is
+invisible to the client that uploaded the object: the output prefix simply stays empty and the
+delivery is attempted again only a minute later, which is precisely the shape this report
+describes. The two new suites pin it:
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/handler_package_work_inside_its_span.rs`
+(one row per `Timeout` a create may state — none, the smallest the model allows, a generous one)
+and
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/handler_pipeline_inside_the_default_span.rs`
+(the same conversion driven by the armed notification on a function created with no `Timeout`,
+one row per key shape). The dispatch and the matcher they stand on are
+`crate::state::notifications::{event_matches, key_matches, pending, publish, deliver}` in
+`services/service-com-amazonaws-s3-amazons3/src/state/notifications.rs`.
