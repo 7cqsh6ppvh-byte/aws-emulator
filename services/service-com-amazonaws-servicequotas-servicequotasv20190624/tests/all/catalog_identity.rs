@@ -651,6 +651,8 @@ const CITED_AWS_QUOTA_CODES: &[(&str, &str)] = &[
     ("comprehendmedical", "L-2D8DD360"),
     ("comprehendmedical", "L-3645AB89"),
     ("comprehendmedical", "L-63264B74"),
+    ("comprehendmedical", "L-6E23E26F"),
+    ("comprehendmedical", "L-EBC89551"),
     ("config", "L-0BE82991"),
     ("connect-campaigns", "L-31C1321D"),
     ("connect-campaigns", "L-7F7B4C39"),

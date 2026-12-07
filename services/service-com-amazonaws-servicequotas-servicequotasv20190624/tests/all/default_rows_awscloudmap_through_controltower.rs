@@ -509,9 +509,10 @@ const ROWS: &[Row] = &[
         true,
         Some("The maximum size of a dataset in megabytes."),
     ),
-    // Comprehend Medical publishes per-operation throughput: transactions per second for
-    // its job operations and CHARACTERS per second for a synchronous inference one, with
-    // the window stated in the quota's own name rather than in a `Period`.
+    // Comprehend Medical publishes per-operation quotas: transactions per second for its
+    // job operations and CHARACTERS per second for its synchronous inference ones, with the
+    // window stated in the quota's own name rather than in a `Period`, and the sentence
+    // restating that name as the maximum.
     row(
         "comprehendmedical",
         "L-23625ADE",
@@ -519,7 +520,10 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum transactions per second (TPS) for the StartSNOMEDCTInferenceJob \
+             operation.",
+        ),
     ),
     row(
         "comprehendmedical",
@@ -528,7 +532,7 @@ const ROWS: &[Row] = &[
         40_000.0,
         "None",
         true,
-        None,
+        Some("The maximum characters per second (CPS) for the InferICD10CM operation."),
     ),
     row(
         "comprehendmedical",
@@ -537,7 +541,10 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum transactions per second (TPS) for the StopSNOMEDCTInferenceJob \
+             operation.",
+        ),
     ),
     row(
         "comprehendmedical",
@@ -546,9 +553,28 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         true,
-        None,
+        Some("The maximum transactions per second (TPS) for the StartPHIDetectionJob operation."),
     ),
-    // Control Tower's two concurrency planes and its per-OU account count.
+    row(
+        "comprehendmedical",
+        "L-6E23E26F",
+        "Transactions per second (TPS) for the StopRxNormInferenceJob operation",
+        5.0,
+        "None",
+        true,
+        Some("The maximum transactions per second (TPS) for the StopRxNormInferenceJob operation."),
+    ),
+    row(
+        "comprehendmedical",
+        "L-EBC89551",
+        "Characters per second (CPS) for the InferRxNorm operation",
+        40_000.0,
+        "None",
+        true,
+        Some("The maximum characters per second (CPS) for the InferRxNorm operation."),
+    ),
+    // Control Tower's two concurrency planes and its per-OU account count, each with the
+    // sentence published under its own code.
     row(
         "controltower",
         "L-04D09B14",
@@ -556,7 +582,10 @@ const ROWS: &[Row] = &[
         5.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of concurrent account operations that can be performed at the \
+             same time. Maximum: 10",
+        ),
     ),
     row(
         "controltower",
@@ -565,7 +594,10 @@ const ROWS: &[Row] = &[
         1.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of concurrent OU-related operations that can be performed at \
+             the same time.",
+        ),
     ),
     row(
         "controltower",
@@ -574,7 +606,13 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of AWS Control Tower managed accounts that can be present in \
+             one OU. If you add accounts beyond this limit, the OU registration process in AWS \
+             Control Tower cannot be performed. To learn more about the number of accounts per \
+             OU, review Regions and Stackset Limitations in the AWS Control Tower \
+             documentation.",
+        ),
     ),
 ];
 
