@@ -49,12 +49,12 @@ const OTHER_ENDPOINT: &str = "127.0.0.1:9297";
 /// The `ClientId` that names a pool's POOL-LEVEL branding: "Set the default
 /// configuration for all clients with a ClientId of ALL"
 /// (`smithy_query(query="doc",shape="SetUICustomization")`).
-const ALL_CLIENTS: &str = "ALL";
+pub(crate) const ALL_CLIENTS: &str = "ALL";
 
 /// The literal token the `CSSUrl` a WRITE publishes carries where the version
 /// of the document to fetch goes, which a client substitutes the `CSSVersion` it
 /// holds into.
-const VERSION_PLACEHOLDER: &str = "{{css_version}}";
+pub(crate) const VERSION_PLACEHOLDER: &str = "{{css_version}}";
 
 /// The suffix every CloudFront distribution domain carries, which is the form
 /// `DomainDescriptionType.CloudFrontDistribution` reports ("The Amazon
@@ -63,7 +63,7 @@ const VERSION_PLACEHOLDER: &str = "{{css_version}}";
 const CLOUDFRONT_SUFFIX: &str = ".cloudfront.net";
 
 /// One emulator with just this service mounted.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(
@@ -75,7 +75,7 @@ fn router() -> MultiServiceRouter {
 
 /// Call `operation` with `body`, addressed to `endpoint`, and return its status
 /// and JSON response body.
-async fn call_on(
+pub(crate) async fn call_on(
     router: &MultiServiceRouter,
     endpoint: &str,
     operation: &str,
@@ -110,7 +110,7 @@ async fn call_on(
 
 /// Call `operation` on [`ENDPOINT`], requiring success, and return its response
 /// body.
-async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let (status, payload) = call_on(router, ENDPOINT, operation, body).await;
     assert_eq!(
         status, 200,
@@ -120,7 +120,7 @@ async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value
 }
 
 /// Create a pool and return its minted `UserPoolId`.
-async fn pool(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn pool(router: &MultiServiceRouter, name: &str) -> String {
     let created = ok(router, "CreateUserPool", &json!({ "PoolName": name })).await;
     created["UserPool"]["Id"]
         .as_str()
@@ -129,7 +129,7 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Create an app client in `user_pool_id` and return its minted `ClientId`.
-async fn client(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> String {
+pub(crate) async fn client(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> String {
     let created = ok(
         router,
         "CreateUserPoolClient",
@@ -144,7 +144,7 @@ async fn client(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> 
 
 /// A `SetUICustomization` request body; a member left `None` is left out of the
 /// request entirely. `ImageFile` is a blob, so it travels base64-encoded.
-fn set_request(
+pub(crate) fn set_request(
     user_pool_id: &str,
     client_id: Option<&str>,
     css: Option<&str>,
@@ -171,7 +171,7 @@ fn set_request(
 /// the `CloudFrontDistribution` a read of that domain reports: the asset domain
 /// the pool's hosted UI is served through, read over the wire so this suite
 /// names no value of its own.
-async fn hosted_domain_distribution(
+pub(crate) async fn hosted_domain_distribution(
     router: &MultiServiceRouter,
     user_pool_id: &str,
     prefix: &str,
@@ -221,7 +221,7 @@ async fn custom_domain(
 
 /// The authority of the locator `url`, with the `https://` scheme and the path
 /// taken off.
-fn authority(case: &str, url: &str) -> String {
+pub(crate) fn authority(case: &str, url: &str) -> String {
     url.strip_prefix("https://")
         .and_then(|rest| rest.split('/').next())
         .map(ToString::to_string)
@@ -229,7 +229,7 @@ fn authority(case: &str, url: &str) -> String {
 }
 
 /// The path of the locator `url`, which is what a browser GETs.
-fn path(case: &str, url: &str) -> String {
+pub(crate) fn path(case: &str, url: &str) -> String {
     let rest = url
         .strip_prefix("https://")
         .unwrap_or_else(|| panic!("case {case:?}: {url} must be an https locator"));
@@ -242,7 +242,7 @@ fn path(case: &str, url: &str) -> String {
 /// An ANONYMOUS `GET` of `url`, as a browser rendering the hosted UI fetches an
 /// asset: no credential and no `X-Amz-Target`, only the authority and the path
 /// this service published. Answers the status and the body.
-async fn fetch(router: &MultiServiceRouter, case: &str, url: &str) -> (u16, Vec<u8>) {
+pub(crate) async fn fetch(router: &MultiServiceRouter, case: &str, url: &str) -> (u16, Vec<u8>) {
     let request = http::Request::builder()
         .method("GET")
         .uri(path(case, url))

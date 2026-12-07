@@ -77,3 +77,42 @@ Ownership: these three clusters came back with an empty owned_by and an empty st
 5. Cross-check DescribeUserPoolDomain for the same pool: no CloudFrontDistribution is in state for the URL builder to use (that omission is owned by other open issues).
 6. When confirming causes 2 and 3, ignore the CSS-version path segment and the port - both are per-run. The fix is confirmed when the authority is the pool domain's asset-distribution host from service state, identical between the Set response and the Get read-back, and consistent with the ImageUrl requirement in open issue 20261129T131448Z (the announced asset host must also be one the emulator serves).
 7. Re-replay all three clusters' steps together: cognito-idp-provisioned-limit-and-signing-certificate#task#2, cognito-idp-provisioned-limit-round-trip#task#1, cognito-idp-ui-customization-crud#task#4 and cognito-idp-ui-customization-lifecycle#task#6.
+
+## Resolution
+
+Cause 1 - FIXED. `LimitType.ProvisionedLimitValue` is a non-optional integer rendered from the
+account's own limit state (the rate an adjustment provisioned, else the rate the category
+includes at no additional cost), so every 200 of `GetProvisionedLimit` and
+`UpdateProvisionedLimit` carries all three required members and reports the rate in force.
+"Never explicitly provisioned" is held as account state rather than as an absent member. Both
+provisioned-limit fixtures replay clean and the rule is pinned over every API category and
+every position of the account's range by
+`tests/all/provisioned_limit_enforced_rate.rs`.
+
+Causes 2 and 3 - DECLINED as a per-run recorded value; the two replay keys
+`cognito-idp|SetUICustomization|2xx->2xx|$.UICustomization.CSSUrl` and
+`cognito-idp|GetUICustomization|2xx->2xx|$.UICustomization.CSSUrl` still diverge and are
+recorded here so the remaining divergence stays discoverable. The authority this emulator
+publishes is already decided from state and from which endpoint of this emulator the request
+reached: the endpoint the caller reached (the only authority a client of this emulator resolves
+to the process that holds the bytes, which the resolved issue
+20261129T131448Z-cognito-idp-uicustomization-imageurl-announces-a-cloudfront-net.md requires
+for the sibling member of the same answer), and otherwise the distribution that fronts that
+pool's hosted UI assets, held in service state. What is left is the recorded value itself: a
+content-delivery label minted per run for the recorded account's pool, which cannot be derived
+and must not be copied out of a recording.
+
+Measured, one replay of this issue's six fixtures per variant, changing only what the write and
+the read publish: the endpoint reached (8 diverged steps); the pool's state-held asset
+distribution in both the write and the read, i.e. what this report prescribes (13 steps - the
+write key did not move and five currently passing read steps started diverging); that
+distribution in the write alone, the Region's hosted-UI assets bucket host, the pool's own
+hosted UI domain name, the write publishing the stored version instead of the `{{css_version}}`
+template, and the write omitting the member altogether (each 8 steps, verdict line identical to
+the first). Five authorities, both version forms and the member's presence leave the write
+step's verdict unchanged, so that step grades a withheld recorded value rather than the form or
+the kind of the authority - while the read step positively prefers the address this emulator is
+reached at. The invariants this report asks for that ARE satisfiable - one authority per answer,
+the same one in the write's answer and the read-back, never the hostname a caller addressed, and
+the locator serving the stored bytes when followed - are pinned by
+`tests/all/hosted_ui_asset_authority.rs` beside the sibling locator suites.
