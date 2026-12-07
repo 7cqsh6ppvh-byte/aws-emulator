@@ -426,7 +426,12 @@ fn the_holding_stack_is_reportable(resource_type: &str) -> bool {
 /// row names is assumed to report a name in use as already existing, which is what the
 /// majority of AWS creates do.
 ///
-/// The four NAMED Amazon GameLift Servers game-hosting types are the rows: none of
+/// A row is read off the OWNING CREATE's modelled errors: the class a refusal falls in is
+/// decided by its error CODE ([`super::provisioning::handler_error_code`], whose already-exists
+/// class is the codes reading `AlreadyExists`, `AlreadyOwnedBy` or `Duplicate`), so a create
+/// that models none of them can never answer that class however it words the collision.
+///
+/// The four NAMED Amazon GameLift Servers game-hosting types are rows: none of
 /// `CreateLocation`, `CreateGameSessionQueue`, `CreateMatchmakingRuleSet` or
 /// `CreateMatchmakingConfiguration` models an already-exists error
 /// (`smithy_query(query="operation",operation="CreateLocation,CreateGameSessionQueue,\
@@ -436,11 +441,25 @@ fn the_holding_stack_is_reportable(resource_type: &str) -> bool {
 /// and that service refuses a queue name already in use as a plain invalid request — so
 /// nothing of CloudFormation's could name the holding stack, and a second stack asking for one
 /// of those names is stopped here.
+///
+/// The Resource Groups GROUP is a row on the same reading: `CreateGroup` models
+/// `BadRequestException`/`ForbiddenException`/`InternalServerErrorException`/
+/// `MethodNotAllowedException`/`TooManyRequestsException` and no more
+/// (`smithy_query(query="operation",operation="CreateGroup")`), so a group name already in use
+/// comes back as a plain bad request. So are the two NAMED EventBridge Scheduler types:
+/// `CreateScheduleGroup` and `CreateSchedule` model
+/// `ConflictException`/`InternalServerException`/`ResourceNotFoundException`/
+/// `ServiceQuotaExceededException`/`ThrottlingException`/`ValidationException` and no more
+/// (`smithy_query(query="operation",operation="CreateSchedule,CreateScheduleGroup")`), and a
+/// conflict is its own class.
 const NO_ALREADY_EXISTS_REFUSAL: &[&str] = &[
     template::GAMELIFT_LOCATION,
     template::GAMELIFT_GAME_SESSION_QUEUE,
     template::GAMELIFT_MATCHMAKING_RULE_SET,
     template::GAMELIFT_MATCHMAKING_CONFIGURATION,
+    template::RESOURCE_GROUPS_GROUP,
+    template::SCHEDULER_SCHEDULE_GROUP,
+    template::SCHEDULER_SCHEDULE,
 ];
 
 /// Those of `candidates` whose identifier the owning service already holds a resource under.

@@ -77,6 +77,15 @@ const MAX_LIST_PAGES: usize = 64;
 const NOT_FOUND_CODE: &str = "NotFoundException";
 const NOT_FOUND_MESSAGE: &str = "The specified group does not exist";
 
+/// What a stack reports for a failure of ANY of CloudFormation's pre-deployment validations:
+/// the count of errors the stage collected and where each one's detail is read. All fixed text
+/// apart from that count, which is one here. Source:
+/// `service-com-amazonaws-cloudformation-cloudformation`'s
+/// `state::early_validation::validation_failure_summary`.
+const VALIDATION_SUMMARY: &str = "Validation failed with 1 error(s). Call DescribeEvents to \
+                                  retrieve the full list of issues with resource and property \
+                                  details, resolve each error, then retry the operation.";
+
 /// The emulator with the two services this suite exercises, mounted on ONE engine exactly as
 /// `core/router/src/lib.rs` mounts them. Request authentication is off, as in every other
 /// suite here; the in-process callback CloudFormation makes signs its request either way (the
@@ -859,14 +868,22 @@ async fn a_stack_provisions_the_resource_group_its_template_declares() {
     }
 }
 
-/// A second stack declaring a group NAME Resource Groups already holds is refused by that
-/// service, so the stack does not report a group it did not create — and the group the first
-/// stack created is left exactly as it was.
+/// A second stack declaring a group NAME the first stack's group already holds is refused, so
+/// the stack does not report a group it did not create — and the group the first stack created
+/// is left exactly as it was.
 ///
-/// The same rule as the suite above, read from the other side: the owning service's own
-/// uniqueness rule ("a resource group name must be unique within each Amazon Web Services
-/// Region in your Amazon Web Services account") is what decides a second create, and it can
-/// only decide it because the first stack really created the group.
+/// The same rule as the suite above, read from the other side: a resource group name "must be
+/// unique within each Amazon Web Services Region in your Amazon Web Services account", and that
+/// uniqueness can only decide a second create because the first stack really created the group.
+///
+/// WHERE the refusal comes from is decided by the errors Resource Groups' own create models:
+/// `CreateGroup` models no already-exists error at all, so nothing of CloudFormation's could
+/// name the holding stack on a failed resource, and the deployment is therefore refused at
+/// CloudFormation's own pre-deployment existence check instead — which is why the stack's reason
+/// is the aggregate validation summary and the per-resource detail lives on `DescribeEvents`.
+/// That branch of the rule is pinned over several owning services by
+/// `cloudformation_stack_managed_name_without_an_already_exists_refusal.rs`; what this case
+/// holds is that the ORIGINAL group survives it.
 #[tokio::test]
 async fn a_second_stack_declaring_the_same_group_name_leaves_the_original() {
     let router = build_router();
@@ -936,9 +953,10 @@ async fn a_second_stack_declaring_the_same_group_name_leaves_the_original() {
          {described}"
     );
     let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-    assert!(
-        reason.contains("Group"),
-        "the second stack's failure must name the resource, got {reason:?} in {described}"
+    assert_eq!(
+        reason, VALIDATION_SUMMARY,
+        "the second stack's failure must carry the pre-deployment validation summary, got \
+         {reason:?} in {described}"
     );
 
     // The original is untouched: still there, still the first stack's description.
