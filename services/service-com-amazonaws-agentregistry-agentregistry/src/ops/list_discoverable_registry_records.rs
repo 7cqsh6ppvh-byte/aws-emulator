@@ -175,6 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // filter before the caller is authorized, before the registry is resolved and
         // before any record is read, so whether a request is well formed never depends
         // on who asked or on what the store holds.
+        //
+        // Each filter the request carried is resolved HERE into the dimension it names
+        // ([`filter_dimension`], the one lookup into [`RECORD_FILTER_DIMENSIONS`]) paired
+        // with the single value it narrows that dimension to: the shape a record is read
+        // against below, so what is applied cannot name a dimension the validation above
+        // did not admit a value of.
+        let mut narrowed: Vec<(&FilterDimension, &str)> = Vec::with_capacity(filters.len());
         for filter in &filters {
             if filter.values.len() != VALUES_PER_FILTER {
                 return Err(validation(&format!(
@@ -183,12 +190,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             for value in &filter.values {
-                if !admissible_values(&filter.name).contains(&value.as_str()) {
+                let Some(dimension) = filter_dimension(&filter.name)
+                    .filter(|dimension| dimension.admissible_values.contains(&value.as_str()))
+                else {
                     return Err(validation(&format!(
                         "Invalid value for filter {}: {value}",
                         filter.name
                     )));
-                }
+                };
+                narrowed.push((dimension, value.as_str()));
             }
         }
 
@@ -264,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page = crate::state::record_page::page_after(
             registry
                 .discoverable_records()
-                .filter(|record| matches_filters(record, &filters)),
+                .filter(|record| matches_filters(record, &narrowed)),
             start_after.as_deref(),
             max_results,
         );
@@ -358,42 +368,69 @@ fn decode_next_token(
     (named_registry == registry_id).then(|| record_id.to_string())
 }
 
-/// The values the dimension a filter names admits.
-///
-/// A `recordType` filter narrows a record's `recordType`, whose value set the model
-/// declares as the `RecordType` enum; a `descriptorType` filter narrows the
-/// descriptor entry keys a record carries, whose set is the member names of
-/// `Descriptors` ([`crate::state::DESCRIPTOR_TYPE_KEYS`]). Both sets come from the
-/// model, so neither is spelled twice.
-fn admissible_values(filter_name: &str) -> &'static [&'static str] {
-    match filter_name {
-        FILTER_RECORD_TYPE => RECORD_TYPE_VALUES,
-        FILTER_DESCRIPTOR_TYPE => &crate::state::DESCRIPTOR_TYPE_KEYS,
-        // Unreachable: an unsupported filter name is refused above.
-        _ => &[],
-    }
+/// Whether a record's own value in ONE dimension is the value a filter narrows that
+/// dimension to: the reader half of [`RECORD_FILTER_DIMENSIONS`].
+type DimensionMatches = fn(&RegistryRecord, &str) -> bool;
+
+/// One dimension a registry-record filter narrows.
+struct FilterDimension {
+    /// The `RegistryRecordFilterName` member a filter spells to narrow this dimension.
+    name: &'static str,
+    /// The whole set of values this dimension has, from the model: the `RecordType` enum
+    /// for a record's `recordType`, and the member names of `Descriptors`
+    /// ([`crate::state::DESCRIPTOR_TYPE_KEYS`]) for the descriptor entry keys a record
+    /// carries. Neither set is spelled here.
+    admissible_values: &'static [&'static str],
+    /// How a record is read in this dimension.
+    matches: DimensionMatches,
 }
 
-/// Whether `record` satisfies every filter: filters are conjunctive, and each one
-/// narrows its dimension to the single value it carries — the shape every filter is
-/// validated into before any record is read, so what is applied here cannot drift
-/// from what was validated.
-fn matches_filters(record: &RegistryRecord, filters: &[RegistryRecordFilter]) -> bool {
-    filters.iter().all(|filter| {
-        // Unreachable: a filter carrying no single value is refused above.
-        let Some(value) = filter.values.first() else {
-            return false;
-        };
-        match filter.name.as_str() {
-            FILTER_RECORD_TYPE => value == &record.record_type,
-            FILTER_DESCRIPTOR_TYPE => record
+/// The dimensions a registry-record filter may narrow — the members of
+/// `RegistryRecordFilterName` — each paired with the values that dimension admits and how
+/// a record is read in it.
+///
+/// Which values a dimension admits and how a record is read in it are ONE table: a
+/// dimension is filterable exactly because this table says both which values narrow it and
+/// how to read a record in it, so a dimension admitted with no record reader — a filter
+/// value accepted and then matching no record at all, an empty page whatever the store
+/// holds — is not expressible. A member added to `RegistryRecordFilterName` is one entry
+/// here, the way the parallel filterable-field set of the search read is one table
+/// (`FILTERABLE_RECORD_FIELDS`).
+const RECORD_FILTER_DIMENSIONS: &[FilterDimension] = &[
+    FilterDimension {
+        name: FILTER_RECORD_TYPE,
+        admissible_values: RECORD_TYPE_VALUES,
+        matches: |record: &RegistryRecord, value: &str| record.record_type == value,
+    },
+    FilterDimension {
+        name: FILTER_DESCRIPTOR_TYPE,
+        admissible_values: &crate::state::DESCRIPTOR_TYPE_KEYS,
+        matches: |record: &RegistryRecord, value: &str| {
+            record
                 .descriptor_types()
                 .iter()
-                .any(|present| present == value),
-            // Unreachable: an unsupported filter name is refused above.
-            _ => false,
-        }
-    })
+                .any(|present| present == value)
+        },
+    },
+];
+
+/// The dimension `filter_name` narrows, or `None` for a name no filter may carry: the one
+/// lookup into [`RECORD_FILTER_DIMENSIONS`] that both the admissibility check and the
+/// record read go through.
+fn filter_dimension(filter_name: &str) -> Option<&'static FilterDimension> {
+    RECORD_FILTER_DIMENSIONS
+        .iter()
+        .find(|dimension| dimension.name == filter_name)
+}
+
+/// Whether `record` satisfies every filter the request carried: filters are conjunctive,
+/// and each one narrows its dimension to the single value it carries — read through the
+/// reader the one table pairs with the values that dimension admits, so what is applied
+/// here cannot drift from what was validated.
+fn matches_filters(record: &RegistryRecord, narrowed: &[(&FilterDimension, &str)]) -> bool {
+    narrowed
+        .iter()
+        .all(|(dimension, value)| (dimension.matches)(record, value))
 }
 
 /// A 400 `ValidationException` stating `message` verbatim: a refusal about a filter's

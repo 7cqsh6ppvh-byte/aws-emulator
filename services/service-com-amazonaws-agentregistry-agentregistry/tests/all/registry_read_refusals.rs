@@ -34,7 +34,12 @@
 //!    no such registry, and this engine carries no such store — and each of them is
 //!    answered by ONE modelled error at ONE status with ONE sentence, whichever of the
 //!    three reads asked, over both failures, every identifier form and two engine types
-//!    that carry no store.
+//!    that carry no store;
+//! 7. which values a filter dimension admits and how a record is read in that dimension
+//!    are ONE table, so a value the list read admits is exactly a value it can read off a
+//!    record — over both members of `RegistryRecordFilterName`, every value each of them
+//!    admits, records carrying one value of a dimension and none of it, every pair of
+//!    values the two dimensions can be filtered on at once, and values outside the sets.
 //!
 //! Two tests pin the other direction: a value AT each published bound is served, and a
 //! registry that DOES resolve is served by every read — so the refusals above are about
@@ -46,17 +51,24 @@
 //! The harness (`seeded_router`, `post`, `list_path`, `encode_label`) is the one
 //! `tests/all/discovery_read_path.rs` already drives this service with.
 
+use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_agentregistry_agentregistry::ops::types::{
     RECORD_TYPE_VALUES, REGISTRY_RECORD_FILTER_NAME_VALUES,
 };
-use service_com_amazonaws_agentregistry_agentregistry::state::DESCRIPTOR_TYPE_KEYS;
+use service_com_amazonaws_agentregistry_agentregistry::state::{
+    DESCRIPTOR_TYPE_KEYS, STATUS_APPROVED,
+};
+use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types::{
+    A2aAgentCardDescriptor, AgUiDescriptor, AgentSkillsDefinitionDescriptor, CustomDescriptor,
+    Descriptors, HttpDescriptor, McpServerDescriptor, SignatureAgentCardDescriptor,
+};
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::state as owner;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::discovery_read_path::{
-    encode_label, list_path, post, post_response, record_ids, seeded_router, BULK_REGISTRY,
-    EMPTY_REGISTRY, REGION, REGISTRY,
+    encode_label, list_path, post, post_response, record_ids, seed_record, seeded_router,
+    seeded_router_with_engine, Seeded, BULK_REGISTRY, EMPTY_REGISTRY, REGION, REGISTRY,
 };
 
 /// The fixed text every discovery read states for a registry it does not hold; the
@@ -1397,5 +1409,245 @@ async fn a_page_size_at_the_bound_in_force_is_served_by_every_ranking_method() {
             served, expected,
             "case {case:?}: expected {expected} records, got {served}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 7: the values a filter dimension admits and how a record is read in it
+// are one and the same table.
+// ---------------------------------------------------------------------------
+
+/// The registry this rule seeds its own records into, so every value either dimension
+/// admits is carried by a record and absent from another. A bare `RegistryIdentifier`
+/// (`[a-zA-Z0-9]{12,16}`).
+const FILTER_TABLE_REGISTRY: &str = "filtertbl001";
+
+/// A `FilterValue` no member of `RegistryRecordFilterName` has, so it is refused whichever
+/// dimension names it.
+const NO_DIMENSION_HAS_IT: &str = "no-such-value";
+
+/// 2026-01-01T00:00:00Z, the instant every record below was created: this rule is about
+/// which dimension a filter reads, so no row varies over a timestamp.
+const DIMENSION_CREATED_AT_SECS: i64 = 1_767_225_600;
+
+/// One seeded record, stated by what each filter dimension reads off it.
+struct DimensionRow {
+    record_id: String,
+    record_type: &'static str,
+    descriptor_keys: Vec<&'static str>,
+}
+
+/// One record per value of each dimension, plus one carrying no descriptor entry at all.
+///
+/// `RecordType` has six values and `Descriptors` seven entry keys, so the longer of the two
+/// model sets decides the record count and the shorter one cycles. Every value of either
+/// dimension is then carried by at least one record and absent from at least one other, so
+/// a filter that is applied narrows the page, and one that reads nothing off a record shows
+/// up as a page that is empty.
+fn dimension_rows() -> Vec<DimensionRow> {
+    let records = RECORD_TYPE_VALUES.len().max(DESCRIPTOR_TYPE_KEYS.len());
+    let mut rows: Vec<DimensionRow> = (0..records)
+        .map(|index| DimensionRow {
+            // `RecordIdentifier` is modelled `[a-zA-Z0-9]{12}`, and the page is cut in
+            // record-id order, which these ids ascend in.
+            record_id: format!("fil{index:09}"),
+            record_type: RECORD_TYPE_VALUES[index % RECORD_TYPE_VALUES.len()],
+            descriptor_keys: vec![DESCRIPTOR_TYPE_KEYS[index % DESCRIPTOR_TYPE_KEYS.len()]],
+        })
+        .collect();
+    rows.push(DimensionRow {
+        record_id: format!("fil{records:09}"),
+        record_type: RECORD_TYPE_VALUES[0],
+        descriptor_keys: Vec::new(),
+    });
+    rows
+}
+
+/// The owner-held descriptor set carrying exactly `keys`, one arm per descriptor entry key
+/// the model declares (`DESCRIPTOR_TYPE_KEYS`, the member names of
+/// `smithy_query(query="shape", shape="Descriptors")`). Each entry is at its empty value:
+/// this rule reads the KEYS a record carries, not what one holds.
+fn descriptors_carrying(keys: &[&str]) -> Descriptors {
+    let mut descriptors = Descriptors::default();
+    for key in keys {
+        match *key {
+            "mcpServer" => descriptors.mcp_server = Some(McpServerDescriptor::default()),
+            "a2aAgentCard" => descriptors.a2a_agent_card = Some(A2aAgentCardDescriptor::default()),
+            "agentSkillsDefinition" => {
+                descriptors.agent_skills_definition =
+                    Some(AgentSkillsDefinitionDescriptor::default())
+            }
+            "custom" => descriptors.custom = Some(CustomDescriptor::default()),
+            "http" => descriptors.http = Some(HttpDescriptor::default()),
+            "agui" => descriptors.agui = Some(AgUiDescriptor::default()),
+            "signatureAgentCard" => {
+                descriptors.signature_agent_card = Some(SignatureAgentCardDescriptor::default())
+            }
+            other => panic!("{other:?} is no member of Descriptors"),
+        }
+    }
+    descriptors
+}
+
+/// A router over a store holding `rows` as the discoverable records of
+/// [`FILTER_TABLE_REGISTRY`], written through the plane that OWNS registry records.
+fn dimension_router(rows: &[DimensionRow]) -> MultiServiceRouter {
+    let (router, engine) = seeded_router_with_engine();
+    for row in rows {
+        seed_record(
+            &engine,
+            FILTER_TABLE_REGISTRY,
+            Seeded::new(
+                row.record_id.clone(),
+                format!("record-{}", row.record_id),
+                row.record_type,
+                "1.0.0",
+                STATUS_APPROVED,
+                DateTime::from_secs(DIMENSION_CREATED_AT_SECS),
+            )
+            .with_descriptors(descriptors_carrying(&row.descriptor_keys)),
+        );
+    }
+    router
+}
+
+/// Whether `row` carries `value` in the dimension `filter_name` names, as the rows STATE
+/// the record rather than as the handler reads it.
+fn row_carries(row: &DimensionRow, filter_name: &str, value: &str) -> bool {
+    match filter_name {
+        "recordType" => row.record_type == value,
+        "descriptorType" => row.descriptor_keys.contains(&value),
+        other => panic!("{other:?} is no member of RegistryRecordFilterName"),
+    }
+}
+
+/// The record ids of the rows carrying every `(dimension, value)` pair of `carried`, in the
+/// record-id order a page is cut in: what the list read owes for those filters.
+fn records_carrying(rows: &[DimensionRow], carried: &[(&str, &str)]) -> Vec<String> {
+    rows.iter()
+        .filter(|row| {
+            carried
+                .iter()
+                .all(|(filter_name, value)| row_carries(row, filter_name, value))
+        })
+        .map(|row| row.record_id.clone())
+        .collect()
+}
+
+/// The record ids the list read of [`FILTER_TABLE_REGISTRY`] serves for `body`, in page
+/// order.
+async fn listed(router: &MultiServiceRouter, case: &str, body: &Value) -> Vec<String> {
+    let (status, response) = post(router, &list_path(FILTER_TABLE_REGISTRY), body).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200, got {status}: {response}"
+    );
+    record_ids(case, &response)
+}
+
+/// THE RULE: which values a registry-record filter dimension admits and how a record is
+/// read in that dimension are ONE table, so a value the list read ADMITS is exactly a value
+/// it can read off a record: every value of every `RegistryRecordFilterName` member is
+/// served and returns the records carrying it, a value outside that set is refused instead
+/// of narrowing to nothing, and two filters are applied as the conjunction of the same
+/// readers.
+///
+/// The cases span what that rule generalises over: both members of
+/// `RegistryRecordFilterName`, every value each of them admits (`RECORD_TYPE_VALUES` and
+/// `DESCRIPTOR_TYPE_KEYS`, the model's own sets), records carrying one value of a dimension
+/// and a record carrying none of it, every pair of values the two dimensions can be filtered
+/// on at once, and — the other half of the same table — a value of the other dimension and
+/// a value no dimension has.
+#[tokio::test]
+async fn every_value_a_filter_dimension_admits_is_also_read_off_a_record() {
+    let rows = dimension_rows();
+    let router = dimension_router(&rows);
+
+    // What the store holds, so every expectation below is about the filter and not about
+    // the seeding: an unfiltered read serves every seeded record.
+    let every_record: Vec<String> = rows.iter().map(|row| row.record_id.clone()).collect();
+    let case = "no filter";
+    let ids = listed(&router, case, &json!({})).await;
+    assert_eq!(
+        ids, every_record,
+        "case {case:?}: expected every seeded record {every_record:?}, got {ids:?}"
+    );
+
+    // The reader half: every value a dimension admits is served, and the page is the
+    // records that carry it.
+    for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        for value in dimension_values(filter_name) {
+            let case = format!("{filter_name}={value}");
+            let expected = records_carrying(&rows, &[(filter_name, value)]);
+            assert!(
+                !expected.is_empty(),
+                "case {case:?}: a record must carry this value for the read to be exercised"
+            );
+            assert!(
+                expected.len() < every_record.len(),
+                "case {case:?}: the value must narrow the page, got all {} records",
+                expected.len()
+            );
+            let body = json!({ "filters": [filter(filter_name, &[value])] });
+            let ids = listed(&router, &case, &body).await;
+            assert_eq!(
+                ids, expected,
+                "case {case:?}: expected {expected:?}, got {ids:?}"
+            );
+        }
+    }
+
+    // Both dimensions at once: the page is the conjunction of those same readers, over
+    // every pair of values the two dimensions admit.
+    for record_type in RECORD_TYPE_VALUES.iter().copied() {
+        for key in DESCRIPTOR_TYPE_KEYS {
+            let case = format!("recordType={record_type} and descriptorType={key}");
+            let expected = records_carrying(
+                &rows,
+                &[("recordType", record_type), ("descriptorType", key)],
+            );
+            let body = json!({ "filters": [
+                filter("recordType", &[record_type]),
+                filter("descriptorType", &[key]),
+            ] });
+            let ids = listed(&router, &case, &body).await;
+            assert_eq!(
+                ids, expected,
+                "case {case:?}: expected {expected:?}, got {ids:?}"
+            );
+        }
+    }
+
+    // The admissibility half of the same table: a value outside the set a dimension admits
+    // is refused rather than applied, so the values a dimension serves are exactly the ones
+    // the table pairs with the reader above.
+    for filter_name in REGISTRY_RECORD_FILTER_NAME_VALUES.iter().copied() {
+        let mut outside: Vec<(String, String)> = REGISTRY_RECORD_FILTER_NAME_VALUES
+            .iter()
+            .copied()
+            .filter(|name| *name != filter_name)
+            .map(|other| {
+                (
+                    format!("a value of the {other} dimension"),
+                    admissible_value(other).to_string(),
+                )
+            })
+            .collect();
+        outside.push((
+            "a value no dimension has".to_string(),
+            NO_DIMENSION_HAS_IT.to_string(),
+        ));
+        for (form, value) in outside {
+            let case = format!("{filter_name} given {form}");
+            let body = json!({ "filters": [filter(filter_name, &[value.as_str()])] });
+            assert_filter_refused(
+                &router,
+                &case,
+                FILTER_TABLE_REGISTRY,
+                &body,
+                &invalid_value(filter_name, &value),
+            )
+            .await;
+        }
     }
 }
