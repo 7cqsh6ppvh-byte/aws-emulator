@@ -49,6 +49,10 @@
 //! carry ([`crate::state::MAX_RESOURCE_SET_ITEMS_PER_CALL`]) and how many
 //! resources one resource set may hold ([`MAX_RESOURCES_PER_RESOURCE_SET`]), so
 //! neither the per-call work nor the stored membership can grow without limit.
+//! The membership bound is weighed against the membership the call would LEAVE,
+//! which is the value the write stores: that membership is a set, so what the
+//! call adds is the DISTINCT URIs it names that the set does not already hold,
+//! however many times it names each of them.
 //!
 //! ## Shape of an operation
 //!
@@ -172,7 +176,10 @@ impl From<BatchAssociateResourceErrorModeled> for BatchAssociateResourceError {
 /// accumulate and answers `LimitExceededException` once the bound is reached,
 /// the condition that error's own documentation names — so repeated calls
 /// cannot grow one set's stored membership without limit.
-const MAX_RESOURCES_PER_RESOURCE_SET: usize = 500;
+///
+/// `pub` so this crate's test suite weighs a batch against the bound the handler
+/// applies rather than against a second copy of the number.
+pub const MAX_RESOURCES_PER_RESOURCE_SET: usize = 500;
 
 /// The `BatchAssociateResource` operation.
 ///
@@ -304,15 +311,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The stored membership is bounded too, counting only what this call
-        // would ADD: re-associating a resource the set already holds changes
-        // nothing, so it cannot be refused for crossing the bound.
-        let added = associated
-            .iter()
-            .filter(|uri| !held.contains(*uri))
-            .count();
+        // The stored membership is bounded too, and the bound is weighed against
+        // the membership this call would LEAVE — the very value written below,
+        // built here so the arithmetic and the write cannot disagree. That
+        // membership is a SET, so what the call ADDS is the DISTINCT URIs it
+        // names that the set does not already hold: re-associating a resource the
+        // set holds changes nothing, and naming one resource twice in one call is
+        // the same association as naming it once, so neither can be refused for
+        // crossing the bound.
         let holding = held.len();
-        if holding + added > MAX_RESOURCES_PER_RESOURCE_SET {
+        let mut membership = held;
+        membership.extend(associated);
+        let added = membership.len() - holding;
+        if membership.len() > MAX_RESOURCES_PER_RESOURCE_SET {
             return Err(BatchAssociateResourceErrorModeled::LimitExceededException(
                 LimitExceededException {
                     message: Some(format!(
@@ -331,8 +342,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the set already holds is the same association
         // ([`crate::state::ResourceSetRecord::set_resources`]), reached through
         // the shared writer so the write cannot be dropped silently.
-        let mut membership = held;
-        membership.extend(associated);
         crate::state::write_resource_set_resources(&mut store, &id, membership, now)
             .map_err(BatchAssociateResourceErrorModeled::ResourceNotFoundException)?;
         Ok(BatchAssociateResourceOutput {

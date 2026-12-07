@@ -34,6 +34,19 @@ use crate::administrator_gated_operations::associate_admin;
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code, ACCOUNT, REGION};
 use crate::resource_set_membership_last_update_time::reported_membership;
 
+// The other half of what a batch membership call weighs its items against: the
+// BOUND on how many resources the set it just read may hold. It is declared by
+// this suite because it belongs to this one — it drives the same stored set
+// through the same seam (`create_set`, `instance`, `reported_failures`) and only
+// varies the distance to the bound. This crate roots its one test target at a
+// hand-written `tests/all.rs`, so a suite belonging to an existing one is
+// declared by that suite rather than beside it. The `#[path]` is what points the
+// declaration into this suite's own directory: a module this test target reaches
+// through a `#[path]` of its own resolves its children beside itself, not under
+// its name.
+#[path = "resource_set_batch_basis/membership_bound.rs"]
+mod membership_bound;
+
 
 /// A second Region, for an item whose ARN names another Region than the request.
 const OTHER_REGION: &str = "eu-central-1";
