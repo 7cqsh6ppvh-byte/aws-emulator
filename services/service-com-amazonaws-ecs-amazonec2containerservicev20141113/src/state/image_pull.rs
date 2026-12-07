@@ -107,6 +107,20 @@
 //! resource it could not retrieve ([`unable_to_retrieve_registry_auth_message`]), reported on
 //! the task alone, rather than with the runtime's account of a fetch that was never made.
 //!
+//! The LAST step of a launch is the container CREATE itself, which is what the fetched image is
+//! for: the runtime creates a container by exec'ing the first word of its argument vector, so
+//! two things can leave it with no process to start, and each fails the launch with the
+//! runtime's `CannotStartContainerError` rather than with a fetch failure. A container nothing
+//! names a vector for at all, whose image declares none either, has nothing to exec
+//! ([`unstartable_container_image`], [`CANNOT_START_CONTAINER_NO_COMMAND_REASON`]); and a
+//! vector whose first word names a PATH is exec'd out of the image's own filesystem, so a path
+//! that image carries no member at is a create the runtime refuses
+//! ([`container_program_missing_from_its_image`], [`cannot_start_missing_program_message`]).
+//! Both are the registry's answers — what the image declares, and what its layers carry — and
+//! both are decided here, before the task's own start, because a task whose containers were
+//! never created never ran: it gets no `startedAt` and its containers no `exitCode`
+//! ([`TaskRecord::fail_launch`]).
+//!
 //! LOCK ORDER: the cross-service reads here take the Amazon EC2 store's lock and then the
 //! Amazon ECR store's (which takes the IAM store's), each holding no other while it does,
 //! and hand back owned values — so they are called with NO guard of this service's store
@@ -229,14 +243,41 @@ pub struct TaskLaunch {
     /// container's output ([`super::log_driver_init`]), which the agent initialises as that
     /// same execution role before the container it is for runs.
     pub log_targets: Vec<AwsLogsTarget>,
-    /// The images of the task's containers that nothing NAMES a program for: neither the
-    /// container's own definition, nor the launch's overrides, nor the catalog of images whose
-    /// program this emulator knows ([`super::container_runtime::container_program`]).
+    /// The task's CONTAINERS, each with the image it runs and the program its launch names for
+    /// it — what the runtime is to create the container out of ([`LaunchedContainer`]).
+    pub containers: Vec<LaunchedContainer>,
+}
+
+/// ONE container of a launched task, as the step that CREATES the containers reads it: the
+/// image it runs, and the program its launch named for it.
+#[derive(Debug, Clone)]
+pub struct LaunchedContainer {
+    /// `Container$image`: the image the container runs, as its definition names it.
+    pub image: String,
+    /// The program the container is exec'd as, as the FIRST WORD of the argument vector its
+    /// launch names — its own definition, the launch's `containerOverrides` entry for it, or
+    /// the halves its image declares in this emulator's own catalogs
+    /// ([`super::container_runtime::container_program`]).
     ///
-    /// What such a container runs is whatever its IMAGE declares, which is the registry's to
-    /// answer ([`unstartable_container_image`]): an image that declares no program either
-    /// leaves the container nothing to start.
-    pub images_naming_no_program: Vec<String>,
+    /// `None` for a container whose vector is its IMAGE's own, which the registry that holds
+    /// the image answers for ([`declared_image_programs`]) — and for one nothing names a
+    /// program for at all, which is a container Amazon ECS cannot create
+    /// ([`unstartable_container_image`]).
+    pub named_program: Option<String>,
+}
+
+impl TaskLaunch {
+    /// The images of this launch's containers that nothing NAMES a program for.
+    ///
+    /// What is left for such a container to run is the image's own, which the registry that
+    /// holds the image answers ([`unstartable_container_image`]): an image that declares no
+    /// program either leaves the container nothing to start.
+    pub fn images_naming_no_program(&self) -> impl Iterator<Item = &String> {
+        self.containers
+            .iter()
+            .filter(|container| container.named_program.is_none())
+            .map(|container| &container.image)
+    }
 }
 
 /// The `stoppedReason` of a task whose containers could not be launched because an image
@@ -521,22 +562,142 @@ pub fn evaluate_image_pulls<Eng: Send + Sync + 'static>(engine: &Eng) {
     // names, which for a container whose launch names none is the one its IMAGE declares — so
     // what the registry answers about each such image is recorded for the run to perform
     // ([`declared_image_programs`]), and a container nothing names a program for at all has no
-    // process to create and the task fails to start ([`unstartable_container_image`]). Decided
-    // last, because creating the containers is the last step of a launch, and with no lock
-    // held: what an image declares is the registry's own answer.
+    // process to create and the task fails to start ([`unstartable_container_image`]). A
+    // container whose vector DOES name a program is created by exec'ing it out of the image's
+    // own filesystem, which that registry answers for too
+    // ([`container_program_missing_from_its_image`]). Decided last, because creating the
+    // containers is the last step of a launch, and with no lock held: what an image declares
+    // and what it carries are the registry's own answers.
     for (launch, verdict) in launches.iter().zip(failures.iter_mut()) {
         if verdict.failure.is_none() {
             verdict.image_programs =
                 declared_image_programs(engine, launch, &verdict.cached_image_sources);
-            if let Some((image, reason)) =
+            let uncreatable =
                 unstartable_container_image(engine, launch, &verdict.cached_image_sources)
-            {
+                    .or_else(|| {
+                        container_program_missing_from_its_image(
+                            engine,
+                            launch,
+                            &verdict.image_programs,
+                            &verdict.cached_image_sources,
+                        )
+                    });
+            if let Some((image, reason)) = uncreatable {
                 verdict.failed_image = Some(image);
                 verdict.failure = Some(reason);
             }
         }
     }
     state.lock().record_image_pulls(&failures, now);
+}
+
+/// The `stoppedReason` of a task whose container the runtime could not CREATE because the
+/// program its argument vector names is not in the image the container runs.
+///
+/// Not a fetch failure and not a container with nothing to exec
+/// ([`CANNOT_START_CONTAINER_NO_COMMAND_REASON`]): the image was fetched and something DID name
+/// a program, and what the runtime then could not do is exec it. A container is created by
+/// exec'ing the first word of its vector, and an executable named by a PATH is exec'd from that
+/// path of the image's own filesystem — so a path the image carries no file at is a create the
+/// runtime refuses, under the `CannotStartContainerError` class the ECS Developer Guide's
+/// "Stopped tasks error codes" lists such a stop under. The fixed part is that class and the
+/// runtime's own account of the failed exec; the variable part is the program the vector named,
+/// which the diagnostic carries twice the way the runtime's own does — once as the word it was
+/// asked to exec and once as the path it could not stat.
+pub fn cannot_start_missing_program_message(program: &str) -> String {
+    format!(
+        "CannotStartContainerError: Error response from daemon: failed to create shim task: \
+         OCI runtime create failed: runc create failed: unable to start container process: \
+         exec: \"{program}\": stat {program}: no such file or directory: unknown"
+    )
+}
+
+/// The image of the FIRST container of `launch` whose program is not IN that image, with the
+/// `stoppedReason` that earns — and `None` when every container's program is one the runtime
+/// can exec, or when nothing states what the image it would be exec'd out of carries.
+///
+/// A container is created by exec'ing the first word of its argument vector
+/// ([`ContainerProgram::exec_program`]), which is the program its launch named
+/// ([`LaunchedContainer::named_program`]) or, for a container whose vector is its image's own,
+/// the one the registry answered for that image (`image_programs`, as
+/// [`declared_image_programs`] resolved it). Three things have to hold for such a word to be a
+/// create this emulator refuses, and each of them is a thing something here STATES:
+///
+/// * the word names a PATH. A program named by a path is exec'd from that path — there is
+///   nothing else to resolve it against — while a BARE name is searched for on the `PATH` of
+///   the image, which nothing here states, so nothing is decided for one.
+/// * the container itself provides no program of that name ([`super::container_shell`]). The
+///   programs a container of this emulator performs stand for the ones an image ships at the
+///   usual places — a shell at `/bin/sh`, a server at `/usr/sbin/nginx` — so a vector naming
+///   one of them names a program the container has.
+/// * the registry that holds the image answers what files that image CARRIES
+///   ([`::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_filesystem::carried_image_paths`]),
+///   and none of them is at that path. An image this registry holds no layer of states no
+///   filesystem at all — an empty answer is not an empty filesystem (that module's own rule) —
+///   and an image built ON another provides what that base provides as well, which this
+///   emulator does not hold, so neither is decided either way.
+///
+/// Called with no guard of this service's store held: the answer is the registry's, taken
+/// under that store's lock alone.
+fn container_program_missing_from_its_image<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch: &TaskLaunch,
+    image_programs: &[(String, Vec<String>)],
+    cached_image_sources: &[(String, String)],
+) -> Option<(String, String)> {
+    use ::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::{
+        image_filesystem::carried_image_paths, image_program::declared_base_image,
+    };
+
+    launch.containers.iter().find_map(|container| {
+        let program = exec_program(container, image_programs)?;
+        // A bare name is resolved on the image's own `PATH`, which nothing here states.
+        if !program.contains('/') {
+            return None;
+        }
+        // A program this container provides is one it has, wherever its image keeps it.
+        if super::container_shell::provides_program(program) {
+            return None;
+        }
+        // The image the container really runs, which is what everything read OFF an image is
+        // read off ([`ContainerRecord::running_image`]).
+        let running = running_reference(&container.image, cached_image_sources);
+        let addressed = reference_into_this_registry(engine, running, &launch.task_arn);
+        // An image built ON another carries what that base carries as well, which this
+        // emulator holds none of: such an image states no whole filesystem here.
+        if declared_base_image(engine, &addressed).is_some() {
+            return None;
+        }
+        let carried = carried_image_paths(engine, &addressed);
+        // Nothing states this image's filesystem, so nothing is decided about it.
+        if carried.is_empty() || carried.iter().any(|path| path == program) {
+            return None;
+        }
+        Some((
+            container.image.clone(),
+            cannot_start_missing_program_message(program),
+        ))
+    })
+}
+
+/// The program the runtime exec's to create `container`: the one its launch named, and
+/// otherwise the first word of the vector its IMAGE declares, as the fetch resolved it for
+/// that image (`image_programs`).
+///
+/// `None` for a container nothing names a program for at all, which is the other way a create
+/// fails ([`unstartable_container_image`]).
+fn exec_program<'launch>(
+    container: &'launch LaunchedContainer,
+    image_programs: &'launch [(String, Vec<String>)],
+) -> Option<&'launch str> {
+    if let Some(named) = container.named_program.as_deref() {
+        return Some(named);
+    }
+    image_programs
+        .iter()
+        .find(|(image, _)| *image == container.image)
+        .and_then(|(_, program)| program.first())
+        .map(String::as_str)
 }
 
 /// The image of the FIRST container of `launch` the runtime cannot CREATE, with the
@@ -579,7 +740,7 @@ fn unstartable_container_image<Eng: Send + Sync + 'static>(
         declared_image_program, ImageProgram,
     };
 
-    launch.images_naming_no_program.iter().find_map(|image| {
+    launch.images_naming_no_program().find_map(|image| {
         // The image the container really runs, which is what everything read OFF an image is
         // read off ([`ContainerRecord::running_image`]).
         let running = running_reference(image, cached_image_sources);
@@ -628,8 +789,7 @@ fn declared_image_programs<Eng: Send + Sync + 'static>(
     cached_image_sources: &[(String, String)],
 ) -> Vec<(String, Vec<String>)> {
     launch
-        .images_naming_no_program
-        .iter()
+        .images_naming_no_program()
         .filter_map(|image| {
             let running = running_reference(image, cached_image_sources);
             let addressed = reference_into_this_registry(engine, running, &launch.task_arn);
@@ -1448,23 +1608,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 execution_role_arn: task.execution_role_arn.clone(),
                 secrets: self.launched_task_secrets(task),
                 log_targets: self.launched_task_log_targets(task),
-                images_naming_no_program: self.images_naming_no_program(task),
+                containers: self.launched_containers(task),
             })
             .collect()
     }
 
-    /// The images of `task`'s containers that nothing NAMES a program for
-    /// ([`TaskLaunch::images_naming_no_program`]).
+    /// `task`'s containers as the step that creates them reads them: the image each one runs,
+    /// and the program its launch names for it ([`LaunchedContainer`]).
     ///
     /// Read through the one reading of a container's program this crate has
-    /// ([`super::container_runtime::container_program`]), so what counts as a container with
-    /// nothing named for it is exactly what the runs that module starts resolve to no program:
-    /// the container's own definition, the launch's `containerOverrides` entry for it, and the
-    /// halves its image declares in this emulator's catalogs.
+    /// ([`super::container_runtime::container_program`]), so what counts as the program named
+    /// for a container is exactly what the runs that module starts resolve to: the container's
+    /// own definition, the launch's `containerOverrides` entry for it, and the halves its image
+    /// declares in this emulator's catalogs. The one the REGISTRY answers for a pushed image is
+    /// not among them — the fetch this launch is collected for is what resolves it
+    /// ([`declared_image_programs`]) — so a container whose vector is its image's own names
+    /// none here.
     ///
     /// Empty for a task whose registered revision this store no longer holds: what its
     /// containers were given to run is that revision's, and nothing else states it.
-    fn images_naming_no_program(&self, task: &TaskRecord) -> Vec<String> {
+    fn launched_containers(&self, task: &TaskRecord) -> Vec<LaunchedContainer> {
         let Some(definition) = self.revision_of_arn(&task.task_definition_arn) else {
             return Vec::new();
         };
@@ -1487,14 +1650,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                             .find(|candidate| candidate.name.as_deref() == Some(name))
                     })
                     .and_then(|over| over.command.as_deref());
-                super::container_runtime::container_program(
+                let named_program = super::container_runtime::container_program(
                     stored,
                     overridden,
                     Some(&image),
                     container.image_declared_program.as_deref(),
                 )
-                .is_none()
-                .then_some(image)
+                .and_then(|program| program.exec_program().map(str::to_string));
+                Some(LaunchedContainer {
+                    image,
+                    named_program,
+                })
             })
             .collect()
     }

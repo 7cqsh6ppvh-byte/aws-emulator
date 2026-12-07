@@ -288,8 +288,14 @@ automod = { workspace = true }
 sha2 = { workspace = true }
 # `flate2`: one row of the agent-configuration carrier suite launches a host whose user data
 # arrives GZIP-COMPRESSED, as cloud-init accepts it, so the test builds that gzip member with
-# the one deflate implementation this workspace already locks.
+# the one deflate implementation this workspace already locks. The start-ability suite builds
+# its image LAYERS with it for the same reason: a layer is a gzip-compressed tar archive.
 flate2 = "1"
+# `tar`: the other half of that layer. The suite that pins which container programs the runtime
+# can exec pushes images whose layers really carry the files it asserts about, so the archive is
+# built with the one tar implementation this workspace already locks (Amazon ECR reads a
+# registered layer with it).
+tar = "0.4"
 # The client half of the data-channel suite: a case dials the announced session socket over TCP
 # (`tokio/net`) in this process, as a Session Manager client handed that address does, and
 # frames every agent message with the same maintained WebSocket implementation.

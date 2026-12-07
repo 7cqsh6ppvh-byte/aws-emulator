@@ -1085,6 +1085,11 @@ async fn every_writer_of_a_campaign_moves_its_last_modified_stamp() {
                 // the stamp past the one IT left.
                 previous = described_stamp(&router, region, &id, &case).await;
             }
+            // The store keeps a `date-time` to the millisecond, so the write below is
+            // made only once the clock has moved past the stamp it has to move past
+            // ([`wait_past`]) — a wait on that CONDITION, which is what keeps the rule
+            // this case asserts decidable however fast the host runs these calls.
+            wait_past(previous, &case).await;
             let (status, body) = call(
                 &router,
                 region,
@@ -1689,8 +1694,11 @@ async fn every_tag_write_moves_the_last_modified_stamp() {
                 );
             }
             // The prepare is a write of its own whenever it changed the map, so the
-            // write below has to move the stamp past the one IT left.
+            // write below has to move the stamp past the one IT left — and is made only
+            // once the clock has moved past that stamp ([`wait_past`]), because the store
+            // keeps a `date-time` to the millisecond.
             previous = described_stamp(&router, region, &id, case).await;
+            wait_past(previous, case).await;
             let step = (writer.write)(attempt);
             let (status, body) = tag_request(&router, region, &arn, &step).await;
             assert_eq!(

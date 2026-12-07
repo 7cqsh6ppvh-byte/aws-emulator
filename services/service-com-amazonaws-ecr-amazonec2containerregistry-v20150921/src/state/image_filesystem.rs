@@ -36,9 +36,11 @@
 //! ([`MAX_IMAGE_FILESYSTEM_BYTES`]). A member past one of those bounds is left out; what was
 //! read still stands.
 //!
-//! Only the TEXT files of a layer are kept: what a container does with the files of its image
-//! here is read and serve them ([`::service_common::posix_shell_files`] holds text), so a member
-//! whose bytes are not text is a file this emulator holds nothing readable for.
+//! Only the TEXT files of a layer keep their bytes: what a container does with the files of its
+//! image here is read and serve them ([`::service_common::posix_shell_files`] holds text), so a
+//! member whose bytes are not text is a file this emulator holds nothing readable for — while the
+//! PATH it occupies is still one the image carries, which is what a runtime exec'ing the program
+//! an image declares asks about ([`carried_image_paths`]).
 //!
 //! A READ throughout: deciding this changes nothing a later caller sees.
 
@@ -67,6 +69,36 @@ pub const MAX_IMAGE_FILESYSTEM_BYTES: usize = 4 * 1024 * 1024;
 /// signifies a path should be deleted"), which is how a later layer removes a file an earlier
 /// one carried.
 const WHITEOUT_PREFIX: &str = ".wh.";
+
+/// The PATHS the image the reference `image` resolves to carries a member at, in path order —
+/// every file member of its layers, whether or not its bytes are text — and an empty list for
+/// every reference this registry does not answer for.
+///
+/// The other half of the same reading as [`carried_image_files`], for a caller that asks whether
+/// the image PROVIDES a path rather than what the file there holds: a container runtime exec'ing
+/// the program an image's configuration declares needs the file to be there, and an executable
+/// is not text ([`layer_entries`] keeps the bytes of the text members alone). An empty list is
+/// therefore no claim that the image carries nothing: it is what this registry answers for an
+/// image it holds no layer of, exactly as it is for the files.
+///
+/// Takes this service's lock itself, and nothing else: the answer is read off the stored
+/// manifest and the stored blobs it references.
+pub fn carried_image_paths<Eng: Send + Sync + 'static>(engine: &Eng, image: &str) -> Vec<String> {
+    let Some((addressed_registry, reference)) = parse_registry_reference(image) else {
+        return Vec::new();
+    };
+    if addressed_registry != registry_id() {
+        return Vec::new();
+    }
+    let Some(state) = service_state(engine) else {
+        return Vec::new();
+    };
+    let layers = {
+        let store = state.lock();
+        stored_layers(&store, &reference)
+    };
+    paths_in_layers(&layers)
+}
 
 /// The files the image the reference `image` resolves to carries, by ABSOLUTE path, in path
 /// order — and an empty list for every reference this registry does not answer for.
@@ -167,16 +199,36 @@ fn manifest_layer_digests(manifest: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The filesystem `layers` come to, as the text files it holds: each layer's own entries
+/// written over the ones before it, with the paths that layer whites out removed from the
+/// layers BENEATH it, by absolute path.
+///
+/// A member whose bytes are not text is a file this emulator holds nothing readable for, so it
+/// carries no contents here — while the path it occupies is still a path the image carries
+/// ([`paths_in_layers`]).
+fn files_in_layers(layers: &[Vec<u8>]) -> Vec<(String, String)> {
+    tree_in_layers(layers)
+        .into_iter()
+        .filter_map(|(path, contents)| contents.map(|contents| (path, contents)))
+        .collect()
+}
+
+/// The PATHS that same filesystem holds a member at, text or not, in path order.
+fn paths_in_layers(layers: &[Vec<u8>]) -> Vec<String> {
+    tree_in_layers(layers).into_keys().collect()
+}
+
 /// The filesystem `layers` come to: each layer's own entries written over the ones before it,
-/// with the paths that layer whites out removed from the layers BENEATH it, by absolute path.
+/// with the paths that layer whites out removed from the layers BENEATH it, by absolute path —
+/// each with the bytes its member carries, and `None` for a member whose bytes are not text.
 ///
 /// The OCI image specification reads a filesystem as the union of its layers, and a whiteout
 /// member "signifies a path should be deleted" — from the lower layers, not from the additions
 /// of the layer carrying the marker — so each layer's markers are applied to what the layers
 /// before it came to and its own entries are written over the result. That is what makes the
 /// answer independent of the order a layer's archive happens to list its members in.
-fn files_in_layers(layers: &[Vec<u8>]) -> Vec<(String, String)> {
-    let mut tree: ::std::collections::BTreeMap<String, String> =
+fn tree_in_layers(layers: &[Vec<u8>]) -> ::std::collections::BTreeMap<String, Option<String>> {
+    let mut tree: ::std::collections::BTreeMap<String, Option<String>> =
         ::std::collections::BTreeMap::new();
     let mut held: usize = 0;
     for layer in layers {
@@ -196,7 +248,7 @@ fn files_in_layers(layers: &[Vec<u8>]) -> Vec<(String, String)> {
             }
             held = tree
                 .iter()
-                .map(|(path, contents)| path.len().saturating_add(contents.len()))
+                .map(|(path, contents)| path.len().saturating_add(carried_bytes(contents)))
                 .sum();
         }
         // Then what this layer ADDS, written over what is left.
@@ -204,10 +256,10 @@ fn files_in_layers(layers: &[Vec<u8>]) -> Vec<(String, String)> {
             .into_iter()
             .filter(|(path, _contents)| whiteout_target(path).is_none())
         {
-            let added = path.len().saturating_add(contents.len());
+            let added = path.len().saturating_add(carried_bytes(&contents));
             let replaced = tree
                 .get(&path)
-                .map_or(0, |held| path.len().saturating_add(held.len()));
+                .map_or(0, |held| path.len().saturating_add(carried_bytes(held)));
             if tree.len() >= MAX_IMAGE_FILES && !tree.contains_key(&path) {
                 continue;
             }
@@ -218,17 +270,23 @@ fn files_in_layers(layers: &[Vec<u8>]) -> Vec<(String, String)> {
             tree.insert(path, contents);
         }
     }
-    tree.into_iter().collect()
+    tree
 }
 
-/// The TEXT files one layer's archive carries, by absolute path: its entries, read through the
-/// bounds this module states.
+/// How many bytes one member keeps, which is none for a member whose bytes are not text.
+fn carried_bytes(contents: &Option<String>) -> usize {
+    contents.as_deref().unwrap_or_default().len()
+}
+
+/// The file members one layer's archive carries, by absolute path: its entries, read through
+/// the bounds this module states — each with the bytes it holds, and `None` for a member whose
+/// bytes are not text.
 ///
 /// A layer is a tar archive, gzip compressed in both media types in common use and plain where
 /// the image declares an uncompressed layer, so the bytes are decompressed when they carry the
 /// gzip magic and then walked as a tar — the same reading a scan of a layer makes
 /// ([`super::scan_layer_filesystem`]). Bytes that are not a readable archive carry no file.
-fn layer_entries(blob: &[u8]) -> Vec<(String, String)> {
+fn layer_entries(blob: &[u8]) -> Vec<(String, Option<String>)> {
     use ::std::io::Read as _;
 
     let decompressed: Box<dyn ::std::io::Read> = if blob.starts_with(&[0x1f, 0x8b]) {
@@ -240,7 +298,7 @@ fn layer_entries(blob: &[u8]) -> Vec<(String, String)> {
     let Ok(entries) = archive.entries() else {
         return Vec::new();
     };
-    let mut carried: Vec<(String, String)> = Vec::new();
+    let mut carried: Vec<(String, Option<String>)> = Vec::new();
     for entry in entries.take(MAX_SCANNED_LAYER_ENTRIES) {
         // A member this archive cannot read is where the archive ends: what was read before it
         // still stands.
@@ -260,15 +318,13 @@ fn layer_entries(blob: &[u8]) -> Vec<(String, String)> {
             continue;
         }
         let mut contents = String::new();
-        // A member whose bytes are not text is a file nothing here holds readable bytes for.
-        if entry
+        // A member whose bytes are not text is a file nothing here holds readable bytes for —
+        // the path it occupies is still the image's.
+        let read = entry
             .take(MAX_IMAGE_FILE_BYTES)
             .read_to_string(&mut contents)
-            .is_err()
-        {
-            continue;
-        }
-        carried.push((path, contents));
+            .is_ok();
+        carried.push((path, read.then_some(contents)));
         if carried.len() >= MAX_IMAGE_FILES {
             break;
         }
@@ -486,6 +542,88 @@ mod tests {
                 "case {case:?}: expected the image to carry {expected:?}, got {reported:?}"
             );
         }
+    }
+
+    /// A layer carrying ONE member whose bytes are NOT text, which is what an executable in an
+    /// image is.
+    fn binary_layer(path: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut builder = ::tar::Builder::new(Vec::new());
+        let mut header = ::tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_mtime(0);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, path, bytes)
+            .expect("the test archive is well formed");
+        builder.into_inner().expect("the test archive closes")
+    }
+
+    /// Bytes that are not text: an ELF header's magic, which is what the program an image's
+    /// configuration declares is made of.
+    const PROGRAM_BYTES: &[u8] = &[0x7f, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00, 0xff, 0xfe];
+
+    #[test]
+    fn an_images_paths_are_every_member_its_layers_carry() {
+        // RULE: the paths an image carries are the FILE members of its layers, whether or not a
+        // member's bytes are text, read as the same union of layers the files are — so a program
+        // an image declares is a path that image carries even where this registry holds no
+        // readable bytes for it, while an image this registry holds no layer of carries no path
+        // at all rather than an empty filesystem. The rows span a member whose bytes are not
+        // text beside one whose are, a marker removing such a member, and bytes that are no
+        // archive.
+        for (case, layers, expected) in [
+            (
+                "a layer carrying a text member and one whose bytes are not text",
+                vec![
+                    layer(&[("etc/motd", "hello")], true),
+                    binary_layer("usr/bin/app", PROGRAM_BYTES),
+                ],
+                vec!["/etc/motd", "/usr/bin/app"],
+            ),
+            (
+                "a later layer whiting out the member whose bytes are not text",
+                vec![
+                    binary_layer("usr/bin/app", PROGRAM_BYTES),
+                    layer(&[("usr/bin/.wh.app", "")], true),
+                ],
+                vec![],
+            ),
+            (
+                "bytes that are no archive at all, which carry no path",
+                vec![b"not an archive".to_vec()],
+                vec![],
+            ),
+        ] {
+            let read = paths_in_layers(&layers);
+            let reported: Vec<&str> = read.iter().map(String::as_str).collect();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the image to carry the paths {expected:?}, got \
+                 {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: a member whose bytes are not text keeps no bytes here, so the FILES an image
+    /// carries are its text members alone even though the path of such a member is one the
+    /// image carries.
+    #[test]
+    fn a_member_whose_bytes_are_not_text_carries_no_file() {
+        let layers = vec![
+            layer(&[("etc/motd", "hello")], true),
+            binary_layer("usr/bin/app", PROGRAM_BYTES),
+        ];
+        let read = files_in_layers(&layers);
+        let reported: Vec<(&str, &str)> = read
+            .iter()
+            .map(|(path, contents)| (path.as_str(), contents.as_str()))
+            .collect();
+        assert_eq!(
+            reported,
+            vec![("/etc/motd", "hello")],
+            "expected only the text member to carry bytes, got {reported:?}"
+        );
     }
 
     #[test]

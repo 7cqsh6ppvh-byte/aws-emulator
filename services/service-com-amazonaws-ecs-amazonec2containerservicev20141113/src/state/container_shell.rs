@@ -630,6 +630,43 @@ const PERSISTING_COMMANDS: &[&str] = &[
 /// arguments.
 const SHELL_COMMAND_NAMES: [&str; 4] = ["sh", "bash", "dash", "ash"];
 
+/// Whether this container PROVIDES a program by the name `name` — whether there is anything
+/// here for a command of that name to run.
+///
+/// The catalogs are the ones a command's name is resolved against inside the session
+/// ([`ContainerShell::run_named_command`]): the shells themselves, the built-ins, the commands
+/// that work over the container's filesystem, the text filters, the utilities that allocate and
+/// move bytes, the servers an image ships and the multi-call binary their small counterparts are
+/// applets of, the interpreters whose own module serves a directory, the JavaScript runtime, the
+/// AWS CLI and the HTTP clients. A program named by its absolute path is the same program, so
+/// the name is read the way a shell resolving one on `PATH` finds it: by its final path
+/// component.
+///
+/// Asked by the step that CREATES a container, where a program named by a path has to BE
+/// somewhere for the container runtime to exec it ([`super::image_pull`]): what this session
+/// provides stands for the programs an image of such a container ships at the usual places, so a
+/// vector naming one of them names a program the container has, wherever its image keeps it.
+/// It says nothing about what the program then DOES — a command this container has no program
+/// for is a program it does not perform, which is a container that was created and reported no
+/// outcome ([`ContainerShell::nothing_performed_detail`]).
+#[must_use]
+pub(super) fn provides_program(name: &str) -> bool {
+    let name = name.rsplit('/').next().unwrap_or(name);
+    BUILT_IN_COMMANDS.contains(&name)
+        || SHELL_COMMAND_NAMES.contains(&name)
+        || FILE_COMMANDS.contains(&name)
+        || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
+        || container_byte_copy::allocates_bytes(name)
+        || container_servers::NODE_PROGRAMS.contains(&name)
+        || name == ::service_common::aws_s3_cli::CLI_PROGRAM
+        || container_http_client::http_client_invoked(name).is_some()
+        || name == ::service_common::static_web_servers::MULTI_CALL_BINARY
+        || ::service_common::static_web_servers::INTERPRETERS.contains(&name)
+        || ::service_common::static_web_servers::IMAGE_WEB_SERVERS
+            .iter()
+            .any(|server| server.invocations.contains(&name))
+}
+
 /// The option a shell reads its PROGRAM TEXT from: `sh -c command_string`, "read commands from
 /// the command_string operand" (POSIX, `sh`).
 const SHELL_PROGRAM_OPTION: &str = "-c";
@@ -888,6 +925,20 @@ impl ContainerProgram {
         match self {
             Self::Script { argv, .. } => container_pid_namespace::command_line_of(argv),
             Self::Argv(argv) => container_pid_namespace::command_line_of(argv),
+        }
+    }
+
+    /// The PROGRAM the container runtime exec's to create this container: the FIRST word of the
+    /// vector, which is the shell itself for a program written as a shell script and the
+    /// utility for every other vector.
+    ///
+    /// `None` for an empty vector, which names no program at all. What a container is created
+    /// by is this exec, so this is the word the step that creates it asks the image about
+    /// ([`super::image_pull`]).
+    #[must_use]
+    pub fn exec_program(&self) -> Option<&str> {
+        match self {
+            Self::Script { argv, .. } | Self::Argv(argv) => argv.first().map(String::as_str),
         }
     }
 
