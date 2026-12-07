@@ -562,13 +562,12 @@ async fn a_request_dms_cannot_accept_persists_no_profile() {
         .collect();
     create_group(&emulator, "refusals", SUBNET_GROUP, &subnet_ids).await;
 
-    let taken = create(
+    create(
         &emulator,
         "the name another profile holds",
         &json!({ "InstanceProfileName": "ip-taken" }),
     )
     .await;
-    let taken_arn = text(&taken, "/InstanceProfileArn");
     let before = held(&emulator, "before the refusals").await;
 
     // The grammar is the one this model publishes for the identifier a later operation
@@ -627,11 +626,16 @@ async fn a_request_dms_cannot_accept_persists_no_profile() {
             "ResourceNotFoundFault",
             "Replication Subnet Group 'ip-absent' does not exist.".to_string(),
         ),
+        // A name another profile holds is a parameter VALUE DMS will not accept, and its
+        // sentence states nothing about the profile that holds it; the rule and its rows are
+        // `tests/all/instance_profile_errors.rs`.
         (
             "a name another profile of the account already holds",
             json!({ "InstanceProfileName": "ip-taken" }),
-            "ResourceAlreadyExistsFault",
-            format!("instance profile ip-taken already exists as {taken_arn}"),
+            INVALID_PARAMETER_VALUE,
+            "An instance profile with the provided name already exists. Enter a different \
+             name."
+                .to_string(),
         ),
     ];
 
@@ -789,10 +793,10 @@ async fn filters_and_pages_narrow_a_describe_to_the_profiles_the_caller_asked_fo
          the order the describe reports them"
     );
 
-    // A filter that selects no profile is an EMPTY answer, not a refusal.
-    let none = emulator
-        .ok(
-            "a value naming no profile",
+    // A filter that selects no profile is a profile DMS could not find, not an empty answer;
+    // the rule and its rows are `tests/all/instance_profile_errors.rs`.
+    let (status, none) = emulator
+        .call(
             "DescribeInstanceProfiles",
             &json!({
                 "Filters": [{
@@ -803,9 +807,10 @@ async fn filters_and_pages_narrow_a_describe_to_the_profiles_the_caller_asked_fo
         )
         .await;
     assert_eq!(
-        profiles(&none),
-        Vec::<Value>::new(),
-        "case \"a value naming no profile\": expected an empty list, got {none}"
+        (status, error_code(&none)),
+        (400, "ResourceNotFoundFault".to_string()),
+        "case \"a value naming no profile\": expected the describe to be refused as not found, \
+         got {status} {none}"
     );
 
     // One filter naming two profiles selects both, in the describe's own order.

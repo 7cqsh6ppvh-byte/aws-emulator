@@ -248,23 +248,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A name names ONE profile of the account — it is what a later
         // `InstanceProfileIdentifier` resolves — so a second profile cannot take one
-        // another already holds.
+        // another already holds. DMS refuses that second create as a parameter VALUE it
+        // will not accept — `InvalidParameterValueException`, HTTP 400 — and its sentence
+        // states nothing about the profile that holds the name, so the refusal reads the
+        // same whichever profile that is.
         if let Some(name) = &input.instance_profile_name {
-            if let Some(existing) = store
+            if store
                 .instance_profiles
                 .values()
-                .find(|record| record.named_by(name))
+                .any(|record| record.named_by(name))
             {
-                return Err(CreateInstanceProfileErrorModeled::ResourceAlreadyExistsFault(
-                    ResourceAlreadyExistsFault {
-                        message: Some(crate::state::instance_profile_name_in_use_message(
-                            name,
-                            &existing.arn,
-                        )),
-                        resource_arn: Some(existing.arn.clone()),
-                    },
-                )
-                .into());
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::INSTANCE_PROFILE_NAME_IN_USE_MESSAGE,
+                ));
             }
         }
 

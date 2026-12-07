@@ -103,12 +103,42 @@ impl InstanceProfileRecord {
 /// already holds.
 ///
 /// A name is one of the two handles an `InstanceProfileIdentifier` resolves, so it names
-/// ONE profile of the account: the refusal reports the name the caller sent and the profile
-/// that holds it, the way the same verdict about a replication instance is reported
-/// ([`super::instance_identifier_in_use_message`]).
-pub fn instance_profile_name_in_use_message(name: &str, existing_arn: &str) -> String {
-    format!("instance profile {name} already exists as {existing_arn}")
-}
+/// ONE profile of the account, and DMS refuses the second create as a PARAMETER VALUE it
+/// will not accept rather than as a resource conflict: the recorded answer is HTTP 400
+/// `InvalidParameterValueException` carrying this sentence. Fixed text, with no variable
+/// part: neither the name the request carried nor anything about the profile that already
+/// holds it — its ARN least of all — appears in it. The same verdict about a data provider
+/// is worded differently again ([`super::data_provider_identifier_in_use_message`], which
+/// does quote the identifier), so this sentence belongs beside the resource it is about
+/// rather than being derived from another's.
+pub const INSTANCE_PROFILE_NAME_IN_USE_MESSAGE: &str =
+    "An instance profile with the provided name already exists. Enter a different name.";
+
+/// What DMS answers a `DeleteInstanceProfile` whose `InstanceProfileIdentifier` names no
+/// instance profile the account holds.
+///
+/// Recorded behaviour for the wording: all fixed text, with no variable part — the refusal
+/// names the resource KIND and not the identifier the request carried, the way the same
+/// verdict about a data provider is worded on one of its two operations
+/// ([`super::DATA_PROVIDER_NOT_FOUND_MESSAGE`]). The sentence a DESCRIPTOR member naming an
+/// absent profile is answered with ([`super::instance_profile_absent_message`]) is the
+/// operation that answers it, which is how this service words a verdict per OPERATION rather
+/// than once for the whole model.
+pub const INSTANCE_PROFILE_NOT_FOUND_MESSAGE: &str =
+    "DMS can't find the instance profile. Check that it exists in your AWS Region or choose \
+     another instance profile.";
+
+/// What DMS answers a `DescribeInstanceProfiles` whose `Filters` select no instance profile
+/// of the account.
+///
+/// Fixed text, with no variable part: the filters the request carried are not quoted back,
+/// and neither is the identifier one of them named. The same verdict about the other
+/// resources this service reports is worded per resource — a data provider's is
+/// [`super::NO_DATA_PROVIDER_MATCHES_MESSAGE`] — so this one belongs beside the resource it
+/// is about.
+pub const NO_INSTANCE_PROFILE_MATCHES_MESSAGE: &str =
+    "DMS can't find Instance Profiles that match the provided filters. Change the filter \
+     values, and try again.";
 
 /// Why a `NetworkType` was refused, as the sentence DMS answers a member whose value it will
 /// not accept, or `None` when the value is one of the three the member doc publishes.

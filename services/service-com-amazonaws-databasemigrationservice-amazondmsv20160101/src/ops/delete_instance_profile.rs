@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteInstanceProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteInstanceProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteInstanceProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the `InstanceProfileIdentifier` against the profiles the account
+//! holds, refuses a profile a migration project still runs in, and takes the profile out of
+//! [`crate::state`] so no later `DescribeInstanceProfiles` reports it. The notes below are
+//! the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +141,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteInstanceProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteInstanceProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteInstanceProfile"))
+        // Every answer comes from the store, so `ctx` carries nothing this operation needs:
+        // the profile it removes was addressed by an identifier, not by a Region.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        let identifier = input.instance_profile_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The identifier of the instance profile to delete", which is "the instance profile
+        // name or ARN" — the one reading of that handle every operation naming a profile
+        // shares.
+        let Some(arn) = store
+            .instance_profile_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(DeleteInstanceProfileErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    // The sentence names the resource KIND and not the identifier the request
+                    // carried, so every identifier this delete cannot resolve reads alike.
+                    message: Some(crate::state::INSTANCE_PROFILE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "All migration projects associated with the instance profile must be deleted or
+        // modified before you can delete the instance profile" (this operation's doc): a
+        // project that still runs in this profile holds it, so the delete is refused as a
+        // state the resource cannot be used from rather than silently leaving the project
+        // naming a profile the account no longer holds, in the words the doc publishes for
+        // the requirement.
+        if store
+            .migration_project_in_instance_profile(&arn)
+            .is_some()
+        {
+            return Err(DeleteInstanceProfileErrorModeled::InvalidResourceStateFault(
+                InvalidResourceStateFault {
+                    message: Some(
+                        crate::state::INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // The profile leaves the account HERE: the answer is the record that was removed,
+        // which is "the instance profile that was deleted", and its name is free for the next
+        // create from now on.
+        let Some(removed) = store.instance_profiles.remove(&arn) else {
+            // Unreachable: the ARN was resolved out of this same store under this same lock.
+            return Err(store_unavailable());
+        };
+
+        Ok(DeleteInstanceProfileOutput {
+            instance_profile: Some(removed.to_shape()),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> DeleteInstanceProfileError {
+    DeleteInstanceProfileErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

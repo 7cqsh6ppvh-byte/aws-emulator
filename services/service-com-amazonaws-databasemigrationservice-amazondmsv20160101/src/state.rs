@@ -81,12 +81,14 @@ pub use data_providers::{
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
-    instance_profile_name_in_use_message, network_type_refusal, InstanceProfileRecord,
-    INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
+    network_type_refusal, InstanceProfileRecord, INSTANCE_PROFILE_NAME_IN_USE_MESSAGE,
+    INSTANCE_PROFILE_NOT_FOUND_MESSAGE, INSTANCE_PROFILE_RESOURCE_TYPE, MAX_INSTANCE_PROFILES,
+    NO_INSTANCE_PROFILE_MATCHES_MESSAGE,
 };
 pub use migration_projects::{
     data_provider_absent_message, data_provider_in_use_message, instance_profile_absent_message,
     migration_project_name_in_use_message, DataProviderDescriptorRecord, MigrationProjectRecord,
+    INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE, INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE,
     MAX_MIGRATION_PROJECTS, MIGRATION_PROJECT_RESOURCE_TYPE, NO_MIGRATION_PROJECT_MATCHES_MESSAGE,
 };
 pub use replication_configs::{

@@ -139,8 +139,11 @@ impl MigrationProjectRecord {
 ///
 /// A name is one of the two handles a `MigrationProjectIdentifier` resolves, so it names ONE
 /// project of the account: the refusal reports the name the caller sent and the project that
-/// holds it, the way the same verdict about an instance profile is reported
-/// ([`super::instance_profile_name_in_use_message`]).
+/// holds it. DMS words this verdict per resource KIND and publishes no template to derive
+/// one sentence from another — the data provider's quotes the identifier
+/// ([`super::data_provider_identifier_in_use_message`]) where the instance profile's quotes
+/// nothing ([`super::INSTANCE_PROFILE_NAME_IN_USE_MESSAGE`]) — so this one stays as this
+/// emulator words it until a recorded answer says what DMS answers for a project.
 pub fn migration_project_name_in_use_message(name: &str, existing_arn: &str) -> String {
     format!("migration project {name} already exists as {existing_arn}")
 }
@@ -193,6 +196,27 @@ pub fn data_provider_in_use_message(identifier: &str, migration_project: &str) -
          you modify or delete it."
     )
 }
+
+/// What DMS answers a `ModifyInstanceProfile` for a profile a migration project of the
+/// account still runs in.
+///
+/// The requirement is the one the operation's own doc publishes — "All migration projects
+/// associated with the instance profile must be deleted or modified before you can modify the
+/// instance profile" — so the refusal states it in those words. Fixed text, with no variable
+/// part: it names neither the profile the request addressed nor the project that holds it,
+/// which is what the documented sentence does. `DeleteInstanceProfile` publishes the same
+/// sentence about deleting it ([`INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE`]), so the two
+/// operations each state their own verb.
+pub const INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE: &str =
+    "All migration projects associated with the instance profile must be deleted or modified \
+     before you can modify the instance profile.";
+
+/// What DMS answers a `DeleteInstanceProfile` for a profile a migration project of the
+/// account still runs in: the sentence that operation's own doc publishes for the
+/// requirement, beside the modify's ([`INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE`]).
+pub const INSTANCE_PROFILE_HELD_FOR_DELETE_MESSAGE: &str =
+    "All migration projects associated with the instance profile must be deleted or modified \
+     before you can delete the instance profile.";
 
 impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// The migration projects this emulator holds, oldest first.
@@ -250,6 +274,26 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
                     .chain(project.target_data_provider_arns())
                     .any(|named| named == data_provider_arn)
             })
+            .map(|project| project.name.clone().unwrap_or_else(|| project.arn.clone()))
+    }
+
+    /// The migration project that still names the instance profile `instance_profile_arn`,
+    /// reported by the handle a caller addresses that project by (its name, or its ARN when it
+    /// carries no name), or `None` when no project of the account names it.
+    ///
+    /// An instance profile a project runs in can be neither modified nor deleted: "All
+    /// migration projects associated with the instance profile must be deleted or modified
+    /// before you can modify the instance profile" (`ModifyInstanceProfile`, and the same
+    /// sentence on `DeleteInstanceProfile`), so the one reading of "is this profile held?"
+    /// lives here beside the same reading for a data provider
+    /// ([`Self::migration_project_holding`]).
+    pub fn migration_project_in_instance_profile(
+        &self,
+        instance_profile_arn: &str,
+    ) -> Option<String> {
+        self.migration_projects
+            .values()
+            .find(|project| project.instance_profile_arn == instance_profile_arn)
             .map(|project| project.name.clone().unwrap_or_else(|| project.arn.clone()))
     }
 

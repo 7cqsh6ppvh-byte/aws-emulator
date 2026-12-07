@@ -184,9 +184,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|record| matches_filters(record, &filters))
             .collect();
 
-        // Narrowing to nothing is an EMPTY answer, not a refusal: the profiles the account
-        // holds that the filters select — none of them, here — is the whole answer, and the
-        // modelled `ResourceNotFoundFault` is not raised for it.
+        // A filtered describe that narrows to nothing is a resource DMS could not find, not
+        // an empty answer: it raises the one error this operation models for it rather than
+        // reporting an empty list, so a client confirming that a profile is gone, or
+        // resolving one by filter, learns from the refusal. An UNFILTERED describe reports
+        // what the account holds, which may legitimately be nothing.
+        if !filters.is_empty() && matching.is_empty() {
+            return Err(DescribeInstanceProfilesErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::NO_INSTANCE_PROFILE_MATCHES_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         let (page, marker) =
             crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
                 record.arn.as_str()

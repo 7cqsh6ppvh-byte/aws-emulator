@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyInstanceProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyInstanceProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyInstanceProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves the `InstanceProfileIdentifier` against the profiles the account
+//! holds, refuses a profile a migration project still runs in, applies every member the
+//! request NAMES to the stored record and leaves the rest as the profile holds them, so
+//! `DescribeInstanceProfiles` reports the profile as it stands after the call. The notes
+//! below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -177,18 +173,168 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyInstanceProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyInstanceProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyInstanceProfile"))
+        // The profile is addressed by an identifier and every value written comes from the
+        // request, so `ctx` carries nothing this operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A new name has to be written as an identifier — "Identifiers must begin with a
+        // letter and must contain only ASCII letters, digits, and hyphens. They can't end with
+        // a hyphen, or contain two consecutive hyphens" (`InstanceProfileIdentifier`) — the
+        // same grammar the create holds `InstanceProfileName` to, since the name is the handle
+        // a later identifier resolves.
+        if let Some(name) = &input.instance_profile_name {
+            if let Some(refusal) =
+                crate::state::identifier_refusal("InstanceProfileName", name, None)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+        // `NetworkType` has to name one of the three addressings its member doc publishes.
+        if let Some(network_type) = &input.network_type {
+            if let Some(refusal) = crate::state::network_type_refusal(network_type) {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(refusal));
+            }
+        }
+
+        let identifier = input.instance_profile_identifier;
+
+        let mut store = state.lock();
+        store.settle(::std::time::SystemTime::now());
+
+        // "The identifier of the instance profile", which is "the instance profile name or
+        // ARN" — the one reading of that handle every operation naming a profile shares.
+        let Some(arn) = store
+            .instance_profile_named(&identifier)
+            .map(|record| record.arn.clone())
+        else {
+            return Err(ModifyInstanceProfileErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    // Fixed text: the verdict names the resource kind and not the identifier
+                    // the request carried, so this operation and the delete read alike.
+                    message: Some(crate::state::INSTANCE_PROFILE_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        // "All migration projects associated with the instance profile must be deleted or
+        // modified before you can modify the instance profile" (this operation's doc): a
+        // project that still runs in this profile holds it, so the modify is refused as a
+        // state the resource cannot be used from, in the words the doc publishes for the
+        // requirement.
+        if store
+            .migration_project_in_instance_profile(&arn)
+            .is_some()
+        {
+            return Err(ModifyInstanceProfileErrorModeled::InvalidResourceStateFault(
+                InvalidResourceStateFault {
+                    message: Some(
+                        crate::state::INSTANCE_PROFILE_HELD_FOR_MODIFY_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // A name names ONE profile of the account, so a rename cannot take one another
+        // profile already holds — the same verdict, and the same sentence, the create answers
+        // for it. Renaming a profile to the name it already carries is not a collision with
+        // itself.
+        if let Some(name) = &input.instance_profile_name {
+            if store
+                .instance_profiles
+                .values()
+                .any(|record| record.arn != arn && record.named_by(name))
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::INSTANCE_PROFILE_NAME_IN_USE_MESSAGE,
+                ));
+            }
+        }
+
+        // "A subnet group to associate with the instance profile" names ANOTHER resource, so
+        // it is resolved against the replication subnet groups the account holds exactly as
+        // the create resolves it, folded the way a group's identifier "is stored as a
+        // lowercase string". A profile moved into a group runs inside that group's network, so
+        // a move that names no Availability Zone takes one the group covers.
+        let placement: Option<(String, Option<String>)> = match &input.subnet_group_identifier {
+            Some(requested) => {
+                let group_identifier = requested.to_lowercase();
+                let Some(group) = store.replication_subnet_groups.get(&group_identifier) else {
+                    return Err(ModifyInstanceProfileErrorModeled::ResourceNotFoundFault(
+                        ResourceNotFoundFault {
+                            message: Some(crate::state::subnet_group_absent_message(requested)),
+                        },
+                    )
+                    .into());
+                };
+                let zone = group
+                    .subnets
+                    .first()
+                    .map(|subnet| subnet.availability_zone.clone());
+                // The group is stored whether or not a zone can be read off it, so a move
+                // the service accepted is always applied; only the zone depends on the
+                // group covering one.
+                Some((group_identifier, zone))
+            }
+            None => None,
+        };
+
+        let Some(record) = store.instance_profiles.get_mut(&arn) else {
+            return Err(store_unavailable());
+        };
+
+        // Every member the request NAMES is applied and every member it does not name is left
+        // as the profile holds it: the answer is the profile as it stands after the call,
+        // which is what every later reading reports.
+        if let Some(name) = input.instance_profile_name {
+            record.name = Some(name);
+        }
+        if let Some(description) = input.description {
+            record.description = Some(description);
+        }
+        if let Some(network_type) = input.network_type {
+            record.network_type = Some(network_type);
+        }
+        if let Some(publicly_accessible) = input.publicly_accessible {
+            record.publicly_accessible = publicly_accessible;
+        }
+        if let Some(kms_key_arn) = input.kms_key_arn {
+            record.kms_key_arn = kms_key_arn;
+        }
+        if let Some(vpc_security_groups) = input.vpc_security_groups {
+            record.vpc_security_groups = vpc_security_groups;
+        }
+        if let Some((group_identifier, group_zone)) = placement {
+            record.subnet_group_identifier = Some(group_identifier);
+            if let Some(group_zone) = group_zone {
+                if input.availability_zone.is_none() {
+                    record.availability_zone = group_zone;
+                }
+            }
+        }
+        if let Some(availability_zone) = input.availability_zone {
+            record.availability_zone = availability_zone;
+        }
+
+        Ok(ModifyInstanceProfileOutput {
+            instance_profile: Some(record.to_shape()),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the error the
+/// operation does model for a dependency it cannot reach rather than a 501, which would
+/// claim the operation is unimplemented.
+fn store_unavailable() -> ModifyInstanceProfileError {
+    ModifyInstanceProfileErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }
