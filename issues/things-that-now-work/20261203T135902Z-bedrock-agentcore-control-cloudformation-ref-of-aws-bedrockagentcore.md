@@ -7,6 +7,22 @@ Issue-Commit: ea996eb8b374c09abecbc74cf0c4b4e68ff15053
 
 # bedrock-agentcore-control + cloudformation: Ref of AWS::BedrockAgentCore::PolicyEngine resolves to the policy-engine ID instead of its policyEngineArn
 
+## Resolution
+
+Closed: the CloudFormation registry arm publishes the policy engine's `policyEngineArn` as
+the resource's identity — the value `Ref` resolves to — with the minted `policyEngineId`
+exposed only through the `PolicyEngineId` read-only attribute, and the AgentCore tag plane
+serves a policy engine's own tag set, so the `ListTagsForResource` call the check makes with
+that ARN is answered with the set the create persisted. The named check replays end to end.
+
+What this change adds on top of that: `core/router/tests/all/cloudformation_agentcore_policy_engine_ref_is_its_arn.rs`
+pins the rule across declared names — the stack's `Ref` output equals the `policyEngineArn`
+`ListPolicyEngines` reports for the declared name and the one `GetPolicyEngine` answers for
+the published id, while `PolicyEngineId` carries the minted identifier, which is not an ARN —
+and the tag plane's ARN resolution is read in one place, so the resolution that admits a tag
+call and the tag set it is served against cannot drift apart.
+
+
 > _Note: this issue was identified against the code base at commit `ea996eb8b374c09abecbc74cf0c4b4e68ff15053`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

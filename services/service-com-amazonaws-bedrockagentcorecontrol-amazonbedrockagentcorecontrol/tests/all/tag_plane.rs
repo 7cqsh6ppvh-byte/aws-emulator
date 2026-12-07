@@ -21,7 +21,8 @@
 //! shape of the tag set written (several keys, an empty value,
 //! the longest key and value the model admits, the whole character class the pattern
 //! allows), the OPERATION asked (all three, so each answer is the plane's and not one
-//! handler's), the resource TYPE addressed (the six that carry tags, the rest of this
+//! handler's), the resource TYPE addressed (the families this plane serves, the rest of
+//! this
 //! service's that do not, and types of no family at all) and the SIZE of the tag set a
 //! resource ends up holding (at the ceiling and one past it).
 
@@ -705,6 +706,7 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
     let (status, answer) = tag(&router, &runtime, &kept).await;
     assert_eq!(status, 204, "setup: the runtime's own tags are written ({answer})");
 
+    let account = ::engine::emulator_account_id();
     let vault = "default";
     // (case, the ARN addressed). Source: each family's own `*Arn` pattern as this crate's
     // `crate::state` builders render it — the credential providers and the workload
@@ -751,9 +753,19 @@ async fn a_resource_type_this_plane_does_not_tag_is_refused_as_a_validation_erro
         (
             // `EvaluatorArn`'s own pattern, which this crate publishes no builder for.
             "an evaluator ARN",
+            format!("arn:aws:bedrock-agentcore:{REGION}:{account}:evaluator/probe-0123456789"),
+        ),
+        (
+            // The token vault itself: no operation of this service creates one, so it takes
+            // no tag set of its own either.
+            "a token vault ARN",
+            format!("arn:aws:bedrock-agentcore:{REGION}:{account}:token-vault/{vault}"),
+        ),
+        (
+            // The identity directory itself, for the same reason.
+            "a workload identity directory ARN",
             format!(
-                "arn:aws:bedrock-agentcore:{REGION}:{}:evaluator/probe-0123456789",
-                ::engine::emulator_account_id()
+                "arn:aws:bedrock-agentcore:{REGION}:{account}:workload-identity-directory/{vault}"
             ),
         ),
     ];
