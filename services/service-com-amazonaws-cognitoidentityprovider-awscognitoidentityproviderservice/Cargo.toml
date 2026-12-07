@@ -182,6 +182,11 @@ flate2 = "1"
 # The authorization suite makes the principals it calls as through IAM's own operations,
 # so the documents the gate reads are the ones that service wrote.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# `proptest`: the generator behind the drawn sequences of adjustments in the
+# account-level limit invariant suite
+# (`tests/all/provisioned_limit_required_members_invariant.rs`), which draws the order and
+# the interleaving of the calls rather than choosing them.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # The software-token suite computes the one-time passwords it presents from RFC 6238's
 # definition — the HMAC-SHA-1 of the time step over the key the association handed out —
 # rather than from the TOTP library the service computes with, so a wrong algorithm in the

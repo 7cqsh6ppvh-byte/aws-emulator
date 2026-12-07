@@ -14215,6 +14215,7 @@ dependencies = [
  "ipnet",
  "num-bigint 0.4.8",
  "pkcs1",
+ "proptest",
  "rcgen",
  "regex",
  "ring",
