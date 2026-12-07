@@ -2,23 +2,26 @@
 
 //! What a STEP's result looks like in a durable execution's history.
 //!
-//! THE RULE: a step's result travels through the execution's history, where a client — or the
-//! durable SDK itself — reads it back, so the SDK checkpoints it as a tree of TYPED nodes
-//! rather than as plain JSON: `StepSucceededDetails.Result.Payload` is JSON whose every node
-//! is `{"t": <tag>, "v": <value>}`, where the tag says what the value is, a map's value
-//! carries typed nodes under its own keys, a sequence's carries typed nodes in order, and a
-//! scalar's carries the value itself. Decoding that tree therefore yields exactly the value
-//! the step's work returned, with its types intact — which plain JSON cannot say, because a
-//! map of strings and a map of numbers read the same.
+//! THE RULE: an operation's result payload in a durable execution's history is the JSON the
+//! operation's own work produced, with nothing wrapped around it —
+//! `StepSucceededDetails$Result` and `ExecutionSucceededDetails$Result` target the SAME shape
+//! (`EventResult`, `smithy_query(query="shape", shape="StepSucceededDetails")`), whose
+//! `Payload` is "the result payload", so a step's result is recorded exactly as the
+//! execution's own is and decodes with one plain `json` read. A step's payload is therefore
+//! NOT a typed-value envelope of the form `{"t": <tag>, "v": <value>}`: a client reading step
+//! checkpoints out of the history gets the value the step returned.
 //!
 //! The rows differ along what the rule generalises over: the KIND of value the step returns —
 //! a map, a sequence, nesting of both, text, a whole number, a number with a fraction, a
-//! boolean and nothing at all — each asserted on the tag its node carries and on the value the
-//! tree decodes back to.
+//! boolean and nothing at all — each asserted to arrive as the very JSON value it is. Two
+//! rows differ only in the TYPES inside one map, which is what a typed envelope would have
+//! told apart and plain JSON records as it is.
 //!
 //! Every row RUNS the handler: the payload under test is the one the runtime's own durable SDK
 //! checkpointed while the step ran, read back over the wire through
-//! `GetDurableExecutionHistory`.
+//! `GetDurableExecutionHistory`, and each row also reads the SAME history's
+//! `ExecutionSucceeded` result, so the two results of one history are proved to be encoded the
+//! same way.
 
 use std::sync::Arc;
 
@@ -26,7 +29,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::durable_execution_completion::{
-    created_key, read_history, router_with_key_service, wait_until_active,
+    created_key, read_history, result_payload, router_with_key_service, wait_until_active,
     DURABLE_EXECUTION_ARN_HEADER,
 };
 use crate::function_lifecycle::{create_function, send, Answer, ROLE};
@@ -60,59 +63,53 @@ def lambda_handler(event, context):
     return {"got": context.step(echo(event["value"]))}
 "#;
 
-/// One row: the value the step returns, and the tag its typed node must carry.
+/// One row: the value the step returns, which its recorded result must BE.
 struct Returned {
     /// What makes this row its own case.
     case: &'static str,
-    /// The tag the node of the step's result must carry.
-    tag: &'static str,
-    /// The value the step returns, which the node must decode back to.
+    /// The value the step returns, which the recorded payload must decode to.
     value: Value,
 }
 
-/// RULE: the step's checkpointed result is the typed-value tree of what its work returned —
-/// the tag says what the value is and the tree decodes back to that value.
+/// RULE: the step's checkpointed result is the JSON its work returned, the way the execution's
+/// own result is recorded — no envelope around it.
 #[tokio::test]
-async fn a_step_result_is_checkpointed_as_a_typed_value() {
+async fn a_step_result_is_checkpointed_as_the_json_it_returned() {
     let rows = [
         Returned {
             case: "a map of scalars",
-            tag: "m",
             value: json!({ "charged": 7, "note": "ok" }),
         },
         Returned {
+            case: "a map whose values are text where the row above has numbers",
+            value: json!({ "charged": "7", "note": "ok" }),
+        },
+        Returned {
             case: "a sequence of mixed scalars",
-            tag: "l",
             value: json!([1, "two", false]),
         },
         Returned {
             case: "a map nesting a map and a sequence",
-            tag: "m",
             value: json!({ "outer": { "inner": [1, 2] } }),
         },
         Returned {
             case: "text",
-            tag: "s",
             value: json!("hello"),
         },
         Returned {
             case: "a whole number",
-            tag: "i",
             value: json!(7),
         },
         Returned {
             case: "a number with a fraction",
-            tag: "d",
             value: json!(1.5),
         },
         Returned {
             case: "a boolean",
-            tag: "b",
             value: json!(true),
         },
         Returned {
             case: "nothing at all",
-            tag: "n",
             value: Value::Null,
         },
     ];
@@ -120,12 +117,12 @@ async fn a_step_result_is_checkpointed_as_a_typed_value() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_with_key_service(&engine);
     let key_arn = created_key(&router).await;
-    let name = "durable-typed-step";
+    let name = "durable-step-result";
     create_echo_function(&router, name, &key_arn).await;
-    wait_until_active(&engine, &router, "the typed-step function", name, "$LATEST").await;
+    wait_until_active(&engine, &router, "the step-result function", name, "$LATEST").await;
 
     for (index, row) in rows.iter().enumerate() {
-        let execution = format!("exec-typed-{index}");
+        let execution = format!("exec-step-result-{index}");
         let invoked = invoke_durable_with(&router, name, &execution, &row.value).await;
         assert_eq!(
             invoked.status,
@@ -169,57 +166,33 @@ async fn a_step_result_is_checkpointed_as_a_typed_value() {
                 row.case
             )
         });
-        let node: Value = serde_json::from_str(&payload).unwrap_or_else(|error| {
+        let decoded: Value = serde_json::from_str(&payload).unwrap_or_else(|error| {
             panic!(
                 "case {:?}: expected the payload to be JSON, got {payload:?} ({error})",
                 row.case
             )
         });
         assert_eq!(
-            node.get("t").and_then(Value::as_str),
-            Some(row.tag),
-            "case {:?}: expected the node's tag to be {:?}, got {node}",
-            row.case,
-            row.tag
-        );
-        let decoded = untyped(&node, row.case);
-        assert_eq!(
             decoded, row.value,
-            "case {:?}: expected the typed payload to decode to {:?}, got {decoded:?}",
+            "case {:?}: expected the step's recorded result to be {:?}, got {decoded:?} from \
+             {payload:?}",
             row.case, row.value
         );
-    }
-}
-
-/// The value a typed node stands for: `m` is a map of typed values under its own keys, `l` a
-/// sequence of them, and every other tag a scalar whose value is carried as it is. A node that
-/// is not of that form fails the case, because a reader of the history cannot decode it.
-fn untyped(node: &Value, case: &str) -> Value {
-    let tag = node
-        .get("t")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("case {case:?}: expected a typed node with a tag, got {node}"));
-    let value = node
-        .get("v")
-        .unwrap_or_else(|| panic!("case {case:?}: expected a typed node with a value, got {node}"));
-    match tag {
-        "m" => {
-            let held = value.as_object().unwrap_or_else(|| {
-                panic!("case {case:?}: expected a map of typed values, got {value}")
-            });
-            Value::Object(
-                held.iter()
-                    .map(|(key, held)| (key.clone(), untyped(held, case)))
-                    .collect(),
+        // The SAME history's execution result, read the one way a result payload is read:
+        // both results of one history decode with a plain `json` read.
+        let execution_result = result_payload(&reported).unwrap_or_else(|| {
+            panic!(
+                "case {:?}: expected the execution's own result in the history, got {reported}",
+                row.case
             )
-        }
-        "l" => {
-            let held = value.as_array().unwrap_or_else(|| {
-                panic!("case {case:?}: expected a sequence of typed values, got {value}")
-            });
-            Value::Array(held.iter().map(|held| untyped(held, case)).collect())
-        }
-        _ => value.clone(),
+        });
+        assert_eq!(
+            execution_result,
+            json!({ "got": row.value }),
+            "case {:?}: expected the execution's recorded result to be the handler's own JSON, \
+             got {execution_result:?}",
+            row.case
+        );
     }
 }
 
