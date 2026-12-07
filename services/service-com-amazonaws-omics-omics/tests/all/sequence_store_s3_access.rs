@@ -21,9 +21,12 @@
 //!   shape declares, and `accessLogLocation` only when the create configured one;
 //! * the `s3Access` of a store is assigned once: it is the same in the create's answer and
 //!   in every later read, and each store addresses its own prefix;
+//! * the access point a store is fronted by is named FOR THAT STORE — the owning account
+//!   and the store's own id — so the `s3AccessPointArn` a response carries names the store
+//!   that same response identifies;
 //! * the `propagatedSetLevelTags` a create configured are reported back — those keys, as
 //!   the set they are, in one order and without repetition — and a create that configured
-//!   none reports no such member.
+//!   none reports the keys every sequence store propagates by default.
 //!
 //! The access point's own address is environment-specific — a client reads it off the store
 //! rather than constructing it — so what is asserted about it is its modelled pattern, how
@@ -35,6 +38,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::multipart_read_set_uploads::{create_upload, created_upload_id};
 use crate::private_workflow_runs::{assert_absent, assert_members, emulator, ACCOUNT, REGION};
+use crate::sequence_store_access_point_identity::DEFAULT_PROPAGATED_SET_LEVEL_TAGS;
 use crate::sequence_store_s3_access_alias::assert_s3_access_point_alias;
 use crate::sequence_stores::{create_store, created_store_id, get_store};
 
@@ -55,11 +59,6 @@ const S3_ACCESS_POINT_ARN_LENGTH: (usize, usize) = (1, 1024);
 /// UPDATING | DELETING | FAILED; a store is usable as soon as the create returns.
 const SEQUENCE_STORE_STATUS: &str = "ACTIVE";
 
-/// The suffix S3 appends, after the service-assigned string, to an access point's name to
-/// form the alias a client addresses as a bucket.
-/// Source: S3's alias form `<access point name>-<34 lowercase alphanumerics>-s3alias`.
-const ALIAS_SUFFIX: &str = "-s3alias";
-
 /// A row of the table: a create request, and what its `s3Access` and propagated tag keys
 /// must answer with.
 struct AccessCase {
@@ -70,9 +69,8 @@ struct AccessCase {
     /// The `accessLogLocation` the responses must report, or `None` when the create
     /// configured no access logging and the member must be absent.
     access_log_location: Option<&'static str>,
-    /// The `propagatedSetLevelTags` the responses must report, or `None` when the create
-    /// configured none and the member must be absent.
-    propagated: Option<Vec<&'static str>>,
+    /// The `propagatedSetLevelTags` the responses must report.
+    propagated: Vec<&'static str>,
 }
 
 /// Distinct tag keys inside the modelled `TagKey` length (1..128), one per entry.
@@ -95,12 +93,14 @@ fn tag_keys(count: usize) -> Vec<&'static str> {
 /// configured and in what form, the number and the form of the propagated tag keys, the
 /// order they were supplied in, and which other optional members the create carried.
 fn access_cases() -> Vec<AccessCase> {
+    // What a create that configured no keys at all propagates.
+    let default_propagation: Vec<&'static str> = DEFAULT_PROPAGATED_SET_LEVEL_TAGS.to_vec();
     vec![
         AccessCase {
             case: "only the required name",
             request: json!({}),
             access_log_location: None,
-            propagated: None,
+            propagated: default_propagation.clone(),
         },
         AccessCase {
             case: "an access log location with a prefix",
@@ -108,7 +108,7 @@ fn access_cases() -> Vec<AccessCase> {
                 "s3AccessConfig": { "accessLogLocation": "s3://omics-emulator-logs/access/" },
             }),
             access_log_location: Some("s3://omics-emulator-logs/access/"),
-            propagated: None,
+            propagated: default_propagation.clone(),
         },
         AccessCase {
             case: "a bucket-only access log location",
@@ -116,7 +116,7 @@ fn access_cases() -> Vec<AccessCase> {
                 "s3AccessConfig": { "accessLogLocation": "s3://omics-emulator-logs" },
             }),
             access_log_location: Some("s3://omics-emulator-logs"),
-            propagated: None,
+            propagated: default_propagation.clone(),
         },
         AccessCase {
             // The modelled `AccessLogLocation` pattern admits the empty string, which is
@@ -125,25 +125,27 @@ fn access_cases() -> Vec<AccessCase> {
             case: "an empty access log location",
             request: json!({ "s3AccessConfig": { "accessLogLocation": "" } }),
             access_log_location: Some(""),
-            propagated: None,
+            propagated: default_propagation.clone(),
         },
         AccessCase {
             case: "an S3 access config carrying no location at all",
             request: json!({ "s3AccessConfig": {} }),
             access_log_location: None,
-            propagated: None,
+            propagated: default_propagation.clone(),
         },
         AccessCase {
+            // The empty list is a create that asked for no propagation at all, which is
+            // not the same as a create that configured nothing.
             case: "an empty propagated tag list",
             request: json!({ "propagatedSetLevelTags": [] }),
             access_log_location: None,
-            propagated: Some(vec![]),
+            propagated: vec![],
         },
         AccessCase {
             case: "one propagated tag key",
             request: json!({ "propagatedSetLevelTags": ["cohort"] }),
             access_log_location: None,
-            propagated: Some(vec!["cohort"]),
+            propagated: vec!["cohort"],
         },
         AccessCase {
             // Service-prefixed keys, and in an order a request can perfectly well use:
@@ -153,20 +155,20 @@ fn access_cases() -> Vec<AccessCase> {
                 "propagatedSetLevelTags": ["omics:subjectId", "omics:sampleId", "aaa"],
             }),
             access_log_location: None,
-            propagated: Some(vec!["aaa", "omics:sampleId", "omics:subjectId"]),
+            propagated: vec!["aaa", "omics:sampleId", "omics:subjectId"],
         },
         AccessCase {
             // A key named twice is one key: what the store holds is the SET of keys.
             case: "a propagated tag key listed twice",
             request: json!({ "propagatedSetLevelTags": ["cohort", "project", "cohort"] }),
             access_log_location: None,
-            propagated: Some(vec!["cohort", "project"]),
+            propagated: vec!["cohort", "project"],
         },
         AccessCase {
             case: "propagated tag keys at the published bound",
             request: json!({ "propagatedSetLevelTags": tag_keys(50) }),
             access_log_location: None,
-            propagated: Some(tag_keys(50)),
+            propagated: tag_keys(50),
         },
         AccessCase {
             case: "every S3 access member at once",
@@ -178,7 +180,7 @@ fn access_cases() -> Vec<AccessCase> {
                 "s3AccessConfig": { "accessLogLocation": "s3://omics-emulator-logs/all/" },
             }),
             access_log_location: Some("s3://omics-emulator-logs/all/"),
-            propagated: Some(vec!["omics:sampleId", "project"]),
+            propagated: vec!["omics:sampleId", "project"],
         },
     ]
 }
@@ -248,33 +250,27 @@ fn assert_s3_access(case: &str, id: &str, access: &Value, access_log_location: O
     let (bucket, key) = address
         .split_once('/')
         .unwrap_or_else(|| panic!("case {case:?}: expected a bucket and a key in {s3_uri:?}"));
-    let account_id = assert_s3_access_point_alias(case, bucket);
+    let account_id = assert_s3_access_point_alias(case, bucket, id);
     assert_eq!(
         key,
         format!("{account_id}/sequenceStore/{id}/"),
         "case {case:?}: expected the store's own prefix as the s3Uri key, got {s3_uri:?}"
     );
 
-    // The ARN names the access point the alias stands for: the alias is that access
-    // point's name followed by the service-assigned string S3 appends and the suffix, and
-    // the ARN carries that name under the region the call was signed for and the account
-    // that owns the store.
-    let stem = bucket
-        .strip_suffix(ALIAS_SUFFIX)
-        .unwrap_or_else(|| panic!("case {case:?}: expected an access point alias, got {bucket:?}"));
-    let (name, _service_assigned) = stem.rsplit_once('-').unwrap_or_else(|| {
-        panic!("case {case:?}: expected a service-assigned alias segment in {bucket:?}")
-    });
-    assert!(
-        name.starts_with(&format!("{account_id}-")),
-        "case {case:?}: expected the owning account id to lead the access point name, got \
-         {name:?}"
-    );
+    // The ARN names the access point the alias stands for, and that access point is named
+    // for the store it fronts: the account that owns the store and the store's own id,
+    // under the region the call was signed for.
+    let access_point = format!("{account_id}-{id}");
     assert_eq!(
         arn,
-        format!("arn:aws:s3:{REGION}:{ACCOUNT}:accesspoint/{name}"),
-        "case {case:?}: expected the ARN of the access point the alias {bucket:?} stands for, \
-         got {arn:?}"
+        format!("arn:aws:s3:{REGION}:{ACCOUNT}:accesspoint/{access_point}"),
+        "case {case:?}: expected the ARN of the access point named for store {id}, got \
+         {arn:?}"
+    );
+    assert!(
+        bucket.starts_with(&format!("{access_point}-")),
+        "case {case:?}: expected the alias to lead with the access point name \
+         {access_point:?}, got {bucket:?}"
     );
 
     match access_log_location {
@@ -291,18 +287,16 @@ fn assert_s3_access(case: &str, id: &str, access: &Value, access_log_location: O
     }
 }
 
-/// Assert a response reports the propagated tag keys the create configured — those keys, in
-/// one order and without repetition — and carries no such member when the create configured
-/// none.
+/// Assert a response reports the propagated tag keys the store holds — those keys, in one
+/// order and without repetition.
 fn assert_propagated(case: &str, via: &str, row: &AccessCase, body: &Value) {
-    let Some(keys) = &row.propagated else {
-        assert_absent(case, &["propagatedSetLevelTags"], body);
-        return;
-    };
     assert_members(
         case,
         via,
-        &json!({ "propagatedSetLevelTags": Value::Array(keys.iter().map(|key| json!(key)).collect()) }),
+        &json!({
+            "propagatedSetLevelTags":
+                Value::Array(row.propagated.iter().map(|key| json!(key)).collect()),
+        }),
         body,
     );
 }

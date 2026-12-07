@@ -224,6 +224,34 @@ pub const CREATION_TYPE_UPLOAD: &str = "UPLOAD";
 /// read sets. The default value is MD5up."
 pub const DEFAULT_E_TAG_ALGORITHM_FAMILY: &str = "MD5up";
 
+/// The set-level tag keys a sequence store propagates to the S3 objects of its read sets
+/// when `CreateSequenceStore` configures none of its own.
+///
+/// A store that configured no keys still propagates the set-level IDENTIFIERS every read
+/// set of a sequence store carries — the `sampleId` and the `subjectId` that
+/// `CreateMultipartReadSetUpload` requires of every read set — each under the service's own
+/// tag key prefix, so the objects of a store nobody configured can still be found by the
+/// sample and the subject their reads came from. A create that configured the empty list
+/// asked for no propagation at all, which is not the same thing as configuring none.
+pub const DEFAULT_PROPAGATED_SET_LEVEL_TAGS: &[&str] = &["omics:sampleId", "omics:subjectId"];
+
+/// The set-level tag keys a sequence store propagates, for a create that configured
+/// `requested`.
+///
+/// They are tag KEYS, so what a store holds is the SET of them: a key named twice is one
+/// key and the keys are reported in one order however the create listed them. A create that
+/// configured no keys at all gets [`DEFAULT_PROPAGATED_SET_LEVEL_TAGS`]; one that
+/// configured a list — the empty list included — gets exactly the keys it named.
+pub fn configured_propagated_set_level_tags(requested: Option<Vec<String>>) -> BTreeSet<String> {
+    match requested {
+        Some(keys) => keys.into_iter().collect(),
+        None => DEFAULT_PROPAGATED_SET_LEVEL_TAGS
+            .iter()
+            .map(|key| (*key).to_string())
+            .collect(),
+    }
+}
+
 /// `WorkflowType` of every workflow `CreateWorkflow` mints: the model's own
 /// `PRIVATE`, the type that operation's documentation describes ("Creates a private
 /// workflow").
@@ -921,10 +949,10 @@ pub struct SequenceStore {
     /// The ETag algorithm family in force, which is
     /// [`DEFAULT_E_TAG_ALGORITHM_FAMILY`] when the create named none.
     pub e_tag_algorithm_family: String,
-    /// The tag keys that propagate to the objects of this store's read sets, as the set
-    /// the create configured; `None` when it configured none, which is not the empty set a
-    /// create can configure explicitly.
-    pub propagated_set_level_tags: Option<BTreeSet<String>>,
+    /// The tag keys that propagate to the objects of this store's read sets: the set the
+    /// create configured, or [`DEFAULT_PROPAGATED_SET_LEVEL_TAGS`] when it configured none.
+    /// Empty for a create that asked for no propagation at all.
+    pub propagated_set_level_tags: BTreeSet<String>,
     /// `s3AccessConfig$accessLogLocation` the create named, reported back as part of
     /// `s3Access`.
     pub access_log_location: Option<String>,
@@ -953,15 +981,10 @@ impl SequenceStore {
     /// They are tag KEYS, so what a store holds is the set of them: a key named twice is
     /// one key, and the list is reported in one order whatever order the create listed it
     /// in, so two reads of a store — and the create and a later read — cannot disagree
-    /// about it. Omitted when the create configured none.
+    /// about it. Every store propagates a set, so the member is always reported; it is the
+    /// empty list for a store whose create asked for no propagation.
     pub fn propagated_set_level_tags_output(&self) -> Option<Vec<String>> {
-        Some(
-            self.propagated_set_level_tags
-                .as_ref()?
-                .iter()
-                .cloned()
-                .collect(),
-        )
+        Some(self.propagated_set_level_tags.iter().cloned().collect())
     }
 
     /// `s3Access` as the wire shapes want it: the S3 access metadata of this store.

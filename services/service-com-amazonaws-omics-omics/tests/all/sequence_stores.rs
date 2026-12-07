@@ -36,6 +36,7 @@ use crate::private_workflow_runs::{
     assert_absent, assert_arn, assert_members, assert_timestamp, call, emulator, error_code,
     tag_map, POLL_INTERVAL, SETTLE_DEADLINE,
 };
+use crate::sequence_store_access_point_identity::DEFAULT_PROPAGATED_SET_LEVEL_TAGS;
 
 /// Every value the modelled `ETagAlgorithmFamily` enum admits.
 /// Source: `smithy_query(query="shape",shape="ETagAlgorithmFamily")` -> MD5up | SHA256up
@@ -170,12 +171,13 @@ fn store_cases() -> Vec<StoreCase> {
                 "name": "only the required name",
                 // The documented default, applied because the request named none.
                 "eTagAlgorithmFamily": DEFAULT_E_TAG_ALGORITHM_FAMILY,
+                // The keys a store propagates when its create configured none.
+                "propagatedSetLevelTags": DEFAULT_PROPAGATED_SET_LEVEL_TAGS,
             }),
             absent: vec![
                 "description",
                 "sseConfig",
                 "fallbackLocation",
-                "propagatedSetLevelTags",
                 "statusMessage",
                 "updateTime",
             ],

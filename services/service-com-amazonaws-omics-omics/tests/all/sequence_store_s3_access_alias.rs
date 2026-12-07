@@ -9,15 +9,15 @@
 //!
 //! The rule under test: a sequence store's files are reached through an S3 access point
 //! whose alias is what a client addresses as the bucket, and S3 forms that alias as
-//! `<access point name>-<34 lowercase alphanumerics>-s3alias`; the access point fronting a
-//! sequence store is named for the account that owns the store plus a 7-digit
-//! service-assigned segment, so the alias leads with that 12-digit account id — the same
-//! one that leads the object key — and is 63 characters wide. The alias is assigned once
-//! per store, so it is the same in every file of every read set that store holds, differs
-//! between stores, and does not change between reads.
+//! `<access point name>-<a service-assigned string>-s3alias`; the access point fronting a
+//! sequence store is named FOR THAT STORE — the account that owns it and the store's own
+//! id — so the alias leads with that 12-digit account id (the same one that leads the
+//! object key), carries the store's id next, and is 63 characters wide. The alias is
+//! assigned once per store, so it is the same in every file of every read set that store
+//! holds, differs between stores, and does not change between reads.
 //!
-//! The service-assigned segments are environment-specific, so what is asserted about them
-//! is their width and their alphabet, never their value.
+//! The service-assigned string is environment-specific, so what is asserted about it is its
+//! alphabet and that it is there, never its value.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_omics_omics::state::{
@@ -32,24 +32,22 @@ use crate::private_workflow_runs::call;
 use crate::read_set_upload_parts::{complete_upload, parts_list, upload_all};
 use crate::sequence_stores::{create_store, created_store_id};
 
-/// The width of the service-assigned segment of the access point's own name.
-/// Source: S3's alias form `<access point name>-<34 lowercase alphanumerics>-s3alias`,
-/// where a sequence store's access point name is `<account id>-<7 decimal digits>`.
-const ALIAS_DIGIT_SEGMENT_WIDTH: usize = 7;
-
-/// The width of the service-assigned string S3 appends to the name, from the same form.
-const ALIAS_ALNUM_SEGMENT_WIDTH: usize = 34;
-
 /// Every `ReadSetFiles` member a read set can report a file under.
 /// Source: `smithy_query(query="shape",shape="ReadSetFiles")` -> source1, source2, index.
 const READ_SET_FILE_MEMBERS: &[&str] = &["source1", "source2", "index"];
 
-/// Assert `bucket` is the alias of the S3 access point a sequence store owned by this
-/// account is fronted by, and answer the account id it leads with.
+/// Assert `bucket` is the alias of the S3 access point the sequence store
+/// `sequence_store_id` is fronted by, and answer the account id it leads with.
 ///
-/// The widths, the alphabets, the segment count and the suffix are the requirement; the
-/// two service-assigned segments' values are environment-specific and are not asserted.
-pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
+/// The alias is `<account id>-<store id>-<a service-assigned string>-s3alias`: the access
+/// point is named for the store it fronts, so the store's own id is part of the alias, and
+/// what S3 assigns around that name is asserted by its alphabet and the alias's width, not
+/// by its value.
+pub(crate) fn assert_s3_access_point_alias(
+    case: &str,
+    bucket: &str,
+    sequence_store_id: &str,
+) -> String {
     assert_eq!(
         bucket.len(),
         S3_ACCESS_POINT_ALIAS_WIDTH,
@@ -66,9 +64,9 @@ pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
          {bucket:?}"
     );
     let segments: Vec<&str> = bucket.split('-').collect();
-    let [account, digits, alphanumerics, suffix] = segments.as_slice() else {
+    let [account, store, alphanumerics, suffix] = segments.as_slice() else {
         panic!(
-            "case {case:?}: expected <account id>-<digits>-<alphanumerics>-\
+            "case {case:?}: expected <account id>-<store id>-<alphanumerics>-\
              {S3_ACCESS_POINT_ALIAS_SUFFIX}, got {bucket:?}"
         )
     };
@@ -83,27 +81,21 @@ pub(crate) fn assert_s3_access_point_alias(case: &str, bucket: &str) -> String {
          {bucket:?}"
     );
     assert_eq!(
-        digits.len(),
-        ALIAS_DIGIT_SEGMENT_WIDTH,
-        "case {case:?}: expected a {ALIAS_DIGIT_SEGMENT_WIDTH}-digit first segment, got \
-         {digits:?} in {bucket:?}"
+        *store, sequence_store_id,
+        "case {case:?}: expected the store's own id in the access point name, got {store:?} \
+         in {bucket:?}"
     );
     assert!(
-        digits.bytes().all(|b| b.is_ascii_digit()),
-        "case {case:?}: expected decimal digits in the first segment, got {digits:?}"
-    );
-    assert_eq!(
-        alphanumerics.len(),
-        ALIAS_ALNUM_SEGMENT_WIDTH,
-        "case {case:?}: expected a {ALIAS_ALNUM_SEGMENT_WIDTH}-character second segment, \
-         got {alphanumerics:?} in {bucket:?}"
+        !alphanumerics.is_empty(),
+        "case {case:?}: expected a service-assigned segment after the access point name, got \
+         {bucket:?}"
     );
     assert!(
         alphanumerics
             .bytes()
             .all(|b| b.is_ascii_digit() || b.is_ascii_lowercase()),
-        "case {case:?}: expected lowercase alphanumerics in the second segment, got \
-         {alphanumerics:?}"
+        "case {case:?}: expected lowercase alphanumerics in the service-assigned segment, \
+         got {alphanumerics:?}"
     );
     (*account).to_string()
 }
@@ -331,11 +323,11 @@ async fn read_set_files_are_addressed_under_the_store_access_point_alias() {
                 .s3_access_point_alias
                 .clone()
         };
-        assert_s3_access_point_alias(case, &stored_alias);
+        assert_s3_access_point_alias(case, &stored_alias, &store);
 
         for (member, s3_uri) in &uris {
             let (bucket, key) = split_s3_uri(case, s3_uri);
-            let account_id = assert_s3_access_point_alias(case, &bucket);
+            let account_id = assert_s3_access_point_alias(case, &bucket, &store);
             assert_eq!(
                 bucket, stored_alias,
                 "case {case:?}: expected the {member} file under the alias the store holds, \
@@ -398,7 +390,7 @@ async fn each_store_keeps_one_alias_and_no_two_stores_share_it() {
                 let uris = reported_file_uris(&case, &metadata, &["source1"]);
                 for (_, s3_uri) in &uris {
                     let (bucket, _) = split_s3_uri(&case, s3_uri);
-                    assert_s3_access_point_alias(&case, &bucket);
+                    assert_s3_access_point_alias(&case, &bucket, &store);
                     buckets.push(bucket);
                 }
             }

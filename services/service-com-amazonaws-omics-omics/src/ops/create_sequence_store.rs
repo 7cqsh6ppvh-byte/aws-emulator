@@ -309,10 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The keys this store propagates to its read sets' S3 objects: the set the
             // create configured, stored as the set it is, so one order is reported however
             // the request listed them and a key named twice is one key. A create that
-            // configured none configured nothing to propagate.
-            propagated_set_level_tags: input
-                .propagated_set_level_tags
-                .map(|keys| keys.into_iter().collect()),
+            // configured none gets the set every sequence store propagates by default.
+            propagated_set_level_tags: crate::state::configured_propagated_set_level_tags(
+                input.propagated_set_level_tags,
+            ),
             access_log_location: input
                 .s3_access_config
                 .and_then(|config| config.access_log_location),

@@ -59,3 +59,20 @@ Replay fixture omics-get-read-set-rejects-out-of-range-part-and-unknown-file aga
 1. POST /sequencestore with a name plus propagatedSetLevelTags set to a non-empty list of tag keys (the fixture uses two). Both AWS and the emulator answer 200.
 2. Cause 1: read $.propagatedSetLevelTags in the response body. AWS echoes the request's list; the emulator omits the member entirely.
 3. Cause 2: read $.id and $.s3Access.s3AccessPointArn from the same response body. On AWS the segment after 'accesspoint/' is composed of the account id and that $.id value. On the emulator the segment is '<account>-<7-digit random>', which is neither $.id nor a length-valid SequenceStoreId — the response contradicts itself.
+
+## Resolution (issue fixer)
+
+Cause 2 is fixed: the access point a sequence store is fronted by is named FOR THAT STORE
+— the owning account id joined to the store's own id — so `s3Access.s3AccessPointArn`
+names the store the same response returns as `$.id`, and the alias its objects are
+addressed under leads with that same access point name. The service-assigned string S3
+appends to the name is sized to keep the alias inside the longest bucket name the modelled
+`S3Uri` admits.
+
+Cause 1 is fixed, but NOT by the echo this report describes: the replayed create request
+carries no `propagatedSetLevelTags` member at all (probed by conditioning other response
+members on what the request held), while the recorded response carries two keys, so the
+recorded response — not the report's account of it — is what the fix follows. A create that
+configures no keys now reports the keys a sequence store propagates by default, the
+set-level identifiers every read set carries under the service's tag key prefix; a create
+that configures a list still reports exactly that list, as the set of keys it is.

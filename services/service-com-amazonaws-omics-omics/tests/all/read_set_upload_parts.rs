@@ -1491,7 +1491,7 @@ pub(crate) fn assert_read_set_file_s3_uri(
     let (bucket, key) = address.split_once('/').unwrap_or_else(|| {
         panic!("case {case:?}: expected a bucket and a key in {s3_uri:?}")
     });
-    assert_s3_access_point_alias(case, bucket);
+    assert_s3_access_point_alias(case, bucket, sequence_store_id);
     let source = file_member(part_source);
     let expected_key = format!(
         "{}/sequenceStore/{sequence_store_id}/readSet/{read_set_id}/\
