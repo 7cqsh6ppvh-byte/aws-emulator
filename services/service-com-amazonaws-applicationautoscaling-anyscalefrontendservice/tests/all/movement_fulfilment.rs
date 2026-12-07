@@ -981,6 +981,11 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
             "case {case:?}: expected the one movement to be the only {SUCCESSFUL} activity in \
              the ledger, got {listed:?}"
         );
+        assert!(
+            !is_not_scaled_record(successful[0]),
+            "case {case:?}: expected that activity to be described by the capacity it set, \
+             got {listed:?}"
+        );
     }
 }
 
@@ -1150,8 +1155,8 @@ const INVOCATION_CATALOG: &[InvocationRow] = &[
         measured: 0.0,
         capacity: 8,
     },
-    // The other direction, by another magnitude, on a cluster that realises the count: the
-    // invocation record is the same record, settled at the same instant.
+    // The other direction, by another magnitude, on a cluster that realises the count: the one
+    // record settles once that count is in effect.
     InvocationRow {
         case: "a step scaling scale in on a cluster with capacity",
         policy: InvokedPolicy::Step,
@@ -1376,6 +1381,12 @@ async fn one_alarm_driven_movement_leaves_exactly_one_activity() {
                 }
             } else {
                 assert_awaiting(&held, ECS_NOUN, row.capacity, "ecs", case);
+                assert_eq!(
+                    held["EndTime"],
+                    Value::Null,
+                    "case {case:?}: expected a movement Amazon ECS cannot realise to carry no \
+                     EndTime, got {held:?}"
+                );
             }
             if Instant::now() >= deadline {
                 break;
