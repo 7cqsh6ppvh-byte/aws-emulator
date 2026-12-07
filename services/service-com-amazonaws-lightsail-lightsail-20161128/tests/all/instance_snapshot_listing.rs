@@ -14,13 +14,14 @@
 //! snapshot name, at most one page at a time, with `nextPageToken` NAMING the
 //! first snapshot of the page after it and absent once none remain. A snapshot
 //! is a point-in-time copy, so everything it says about its source (name, ARN,
-//! blueprint id, bundle id, system volume size, attached block storage disks,
-//! location) is read out of the stored INSTANCE record at the instant it is
-//! taken, the request's tags are kept verbatim, and every server-assigned member
-//! (ARN, support code, creation time, resource type, state) is computed from them
-//! plus the store's own allocators. The snapshot is created `pending` and the
-//! CLOCK, not a reader, settles it into `available`; a source the account does not
-//! hold, or a snapshot name already taken, is refused and stores nothing.
+//! blueprint id, bundle id, system volume size, attached block storage disks) is
+//! read out of the stored INSTANCE record at the instant it is taken, the
+//! snapshot is held by that instance's Region as a whole, the request's tags are
+//! kept verbatim, and every server-assigned member (ARN, support code, creation
+//! time, resource type, state) is computed from them plus the store's own
+//! allocators. The snapshot is created `pending` and the CLOCK, not a reader,
+//! settles it into `available`; a source the account does not hold, or a snapshot
+//! name already taken, is refused and stores nothing.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -36,6 +37,11 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
 const ACCOUNT: &str = "000000000000";
+
+/// The `availabilityZone` a record of a resource no single zone holds reports:
+/// every zone of its Region (`crate::state::AVAILABILITY_ZONE_ALL`), which is
+/// what an instance snapshot's own location names.
+const EVERY_ZONE: &str = "all";
 
 /// How many snapshots one page of `GetInstanceSnapshots` carries
 /// (`crate::state::INSTANCE_SNAPSHOT_PAGE_SIZE`).
@@ -164,7 +170,8 @@ async fn create_available_disk(emulator: &Emulator, name: &str, zone: &str, size
 /// BLUEPRINT (Linux, Windows, an application blueprint), its bundle — and so the
 /// system volume size the snapshot reports, from the smallest published plan at
 /// 20 GB to a 1,280 GB one, including a bundle id carrying a platform token —
-/// the Availability Zone and so the region the snapshot's ARN and location carry,
+/// the Availability Zone the source runs in and so the region the snapshot's ARN
+/// and location carry,
 /// the region the SNAPSHOT call is signed for, which this operation must ignore,
 /// the number of block storage disks attached to the source (none, one, two) and
 /// their sizes, the number of tags, and the form of the snapshot name (hyphens,
@@ -179,8 +186,8 @@ struct Row {
     /// A bundle id this service publishes (`GetBundles`).
     bundle_id: &'static str,
     snapshot_name: &'static str,
-    /// The region the SNAPSHOT create is signed for: a snapshot is located where
-    /// its source is, so this must change nothing.
+    /// The region the SNAPSHOT create is signed for: a snapshot is held by the
+    /// Region its source is in, so this must change nothing.
     snapshot_region: Option<&'static str>,
     /// The block storage disks attached to the source before the snapshot is
     /// taken: name, device path and size.
@@ -342,15 +349,17 @@ async fn created_snapshots_are_listed_exactly() {
         let case = row.case;
         let answered = create_row(&emulator, row).await;
 
-        // One create, one logged operation, located where the source is.
+        // One create, the pair of entries it logs — the snapshot's own and the
+        // source instance's — each located where ITS resource is.
         let operations = answered["operations"]
             .as_array()
             .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {answered:?}"))
             .clone();
         assert_eq!(
             operations.len(),
-            1,
-            "case {case}: one snapshot is created, so one operation is logged, got {operations:?}"
+            2,
+            "case {case}: a create acts on the snapshot and on its source, so two operations \
+             are logged, got {operations:?}"
         );
         let operation = &operations[0];
         assert_eq!(
@@ -458,17 +467,29 @@ async fn created_snapshots_are_listed_exactly() {
              {attached:?}"
         );
 
-        // Located where the source is — whatever region the snapshot call was
-        // signed for.
+        // Held by the SOURCE's Region — whatever region the snapshot call was
+        // signed for — and by every zone of it, since an instance snapshot is
+        // not pinned to one zone.
         assert_eq!(
-            snapshot["location"], source["location"],
-            "case {case}: expected the source's own location {:?}, got {:?}",
+            snapshot["location"]["regionName"], source["location"]["regionName"],
+            "case {case}: expected the source's own region {:?}, got {:?}",
             source["location"], snapshot["location"]
         );
         assert_eq!(
-            operation["location"], source["location"],
-            "case {case}: expected the operation to be located where the source is, got {:?}",
+            snapshot["location"]["availabilityZone"].as_str(),
+            Some(EVERY_ZONE),
+            "case {case}: an instance snapshot names every zone of its Region, got {:?}",
+            snapshot["location"]
+        );
+        assert_eq!(
+            operation["location"], snapshot["location"],
+            "case {case}: expected the snapshot's entry located where the snapshot is, got {:?}",
             operation["location"]
+        );
+        assert_eq!(
+            operations[1]["location"], source["location"],
+            "case {case}: expected the source's entry located where the source is, got {:?}",
+            operations[1]["location"]
         );
 
         // The tags the request carried, verbatim and in order — and an empty

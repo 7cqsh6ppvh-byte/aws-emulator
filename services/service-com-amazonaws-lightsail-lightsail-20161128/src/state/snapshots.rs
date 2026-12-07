@@ -92,6 +92,26 @@ impl StoredInstanceSnapshot {
     }
 }
 
+/// Where an INSTANCE SNAPSHOT lives: the Region as a whole, every zone of it
+/// ([`AVAILABILITY_ZONE_ALL`]).
+///
+/// An instance snapshot is not pinned to an Availability Zone — it is a copy the
+/// Region holds, and an instance restored from it may be placed in any zone of
+/// that Region — so `ResourceLocation$availabilityZone` names the Region's zones
+/// collectively rather than the one zone the source instance happened to run in.
+/// The zone of the SOURCE is not the snapshot's: the source is reported by the
+/// snapshot's own `fromInstanceName` / `fromInstanceArn` members.
+///
+/// The ONE owner of that rule, so every record of an instance snapshot and every
+/// operation-log entry scoped to one reports the same zone however the snapshot
+/// came to exist — whether a caller took it ([`crate::ops`]'s
+/// `CreateInstanceSnapshot`) or copied one ([`crate::ops`]'s `CopySnapshot`) —
+/// and [`ComAmazonawsLightsailLightsail20161128State::insert_instance_snapshot`]
+/// holds every stored record to it.
+pub fn instance_snapshot_location(region_name: &str) -> StoredLocation {
+    StoredLocation::regional(region_name)
+}
+
 // ---------------------------------------------------------------------------
 // Automatic snapshots
 //

@@ -42,6 +42,9 @@ const DEFAULT_REGION: &str = "us-east-1";
 ///
 /// `attachedTo` is the one member a static IP attached to nothing does not
 /// report, so it is deliberately absent from this set.
+///
+/// `tags` is present and EMPTY on every recorded static IP — nothing can tag one
+/// — so it is a member of this set rather than one a reader has to null-guard.
 const STATIC_IP_MEMBERS: &[&str] = &[
     "arn",
     "createdAt",
@@ -51,6 +54,7 @@ const STATIC_IP_MEMBERS: &[&str] = &[
     "name",
     "resourceType",
     "supportCode",
+    "tags",
 ];
 
 /// One allocation case: the name the request carries and the Region it is made

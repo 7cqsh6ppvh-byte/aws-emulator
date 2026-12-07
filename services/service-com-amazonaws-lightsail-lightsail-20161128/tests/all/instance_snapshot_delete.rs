@@ -15,9 +15,10 @@
 //! refused and the name is free again, while every OTHER stored record (the
 //! source instance, its block storage disks, the account's other snapshots) is
 //! left exactly as it was; it answers one operation-log entry of the modelled
-//! `DeleteInstanceSnapshot` type, located where the deleted snapshot was and
-//! already terminal, because the record is gone as the call returns. A name this
-//! account holds no instance snapshot under is refused with the service's
+//! `DeleteInstanceSnapshot` type, located where the deleted snapshot was — its
+//! Region as a whole, since no instance snapshot is pinned to one zone of it —
+//! and already terminal, because the record is gone as the call returns. A name
+//! this account holds no instance snapshot under is refused with the service's
 //! `DoesNotExist` envelope and deletes nothing.
 
 use std::collections::BTreeSet;
@@ -29,6 +30,11 @@ use serde_json::{json, Value};
 // already exposes: a sibling suite drives the service through the same front
 // door rather than standing up a second one.
 use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
+
+/// The `availabilityZone` a record of a resource no single zone holds reports:
+/// every zone of its Region (`crate::state::AVAILABILITY_ZONE_ALL`), which is
+/// what an instance snapshot's own location names.
+const EVERY_ZONE: &str = "all";
 
 /// The stored instance snapshot `name`, as `GetInstanceSnapshot` reports it.
 async fn snapshot(emulator: &Emulator, name: &str) -> Value {
@@ -156,13 +162,13 @@ async fn create_available_disk(emulator: &Emulator, name: &str, zone: &str, size
 ///
 /// The rows differ along everything the rule generalises over: the source's
 /// blueprint and bundle — and so the system volume size the deleted record
-/// carried — the Availability Zone and so the region of the location the log
-/// entry carries, the number of block storage disks attached to the source when
-/// the snapshot was taken (none, one, two), the number of tags the deleted
-/// record held, the form of the snapshot name (hyphens, underscores, digits,
-/// mixed case, the shortest the modelled `ResourceName` pattern admits), and the
-/// snapshot's own STATE when the delete arrives (one the clock has settled into
-/// `available`, one still `pending`).
+/// carried — the Availability Zone the source runs in and so the region of the
+/// location the log entry carries, the number of block storage disks attached to
+/// the source when the snapshot was taken (none, one, two), the number of tags
+/// the deleted record held, the form of the snapshot name (hyphens, underscores,
+/// digits, mixed case, the shortest the modelled `ResourceName` pattern admits),
+/// and the snapshot's own STATE when the delete arrives (one the clock has
+/// settled into `available`, one still `pending`).
 struct Row {
     case: &'static str,
     instance_name: &'static str,
@@ -391,8 +397,9 @@ async fn deleting_a_snapshot_removes_that_one_record() {
         );
         assert_eq!(
             operation["location"]["availabilityZone"].as_str(),
-            Some(row.availability_zone),
-            "case {case}: expected the deleted snapshot's own zone, got {operation:?}"
+            Some(EVERY_ZONE),
+            "case {case}: an instance snapshot is held by its Region and not by one zone of it, \
+             so the entry names every zone of that Region, got {operation:?}"
         );
         assert_eq!(
             operation["location"]["regionName"].as_str(),

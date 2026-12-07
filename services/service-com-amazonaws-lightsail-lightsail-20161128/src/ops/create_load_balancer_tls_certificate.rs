@@ -240,9 +240,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the domains the first request asked for away from a
                 // certificate something may already have attached.
                 if balancer.certificate(&certificate_name).is_some() {
-                    return Err(invalid(crate::state::names_already_in_use_message(&[
-                        certificate_name.as_str(),
-                    ])));
+                    return Err(name_exists(&[certificate_name.as_str()]));
                 }
                 if balancer.certificates.len() >= crate::state::MAX_CERTIFICATES_PER_LOAD_BALANCER
                 {
@@ -329,6 +327,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The refusal of a call that would create a resource under a name this account
+/// already holds: the modelled `InvalidInputException` carrying the class a client
+/// branches on to retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateLoadBalancerTlsCertificateError {
+    CreateLoadBalancerTlsCertificateErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

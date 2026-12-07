@@ -252,9 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already holds is refused rather than silently replacing the record
             // an instance may already be using.
             if store.disk(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.disks.len() >= crate::state::MAX_DISKS {
                 return Err(invalid(format!(
@@ -486,6 +484,17 @@ fn operation_failure(message: String) -> CreateDiskFromSnapshotError {
         message: Some(message),
         ..Default::default()
     })
+    .into()
+}
+
+/// The refusal of a call that would create a resource under a name this account
+/// already holds: the modelled `InvalidInputException` carrying the class a client
+/// branches on to retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateDiskFromSnapshotError {
+    CreateDiskFromSnapshotErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
     .into()
 }
 

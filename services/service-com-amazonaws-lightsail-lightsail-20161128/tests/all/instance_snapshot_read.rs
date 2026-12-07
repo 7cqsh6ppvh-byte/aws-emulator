@@ -14,9 +14,9 @@
 //! single record the create persisted, which is also the record the listing
 //! reports, so the two agree member for member — while changing nothing a later
 //! caller sees; the region the read is signed for selects nothing, since the
-//! snapshot is located where its source was; and a well-formed name that names no
-//! stored snapshot is refused with the service's `DoesNotExist` envelope, never a
-//! 501 and never a hollow 200.
+//! snapshot is held by the Region its source was in; and a well-formed name that
+//! names no stored snapshot is refused with the service's `DoesNotExist`
+//! envelope, never a 501 and never a hollow 200.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -32,6 +32,11 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN and
 /// support code carries.
 const ACCOUNT: &str = "000000000000";
+
+/// The `availabilityZone` a record of a resource no single zone holds reports:
+/// every zone of its Region (`crate::state::AVAILABILITY_ZONE_ALL`), which is
+/// what an instance snapshot's own location names.
+const EVERY_ZONE: &str = "all";
 
 // ---------------------------------------------------------------------------
 // Driving the service
@@ -138,12 +143,12 @@ async fn create_available_disk(emulator: &Emulator, name: &str, zone: &str, size
 /// bundle — and so the system volume size the snapshot reports, from the smallest
 /// published plan at 20 GB through a 320 GB one, including a bundle id carrying
 /// the Windows platform token and one at a generation the catalog no longer
-/// publishes — the Availability Zone and so the region the snapshot's ARN and
-/// location carry, the region the READ is signed for (which must select
-/// nothing), the number of block storage disks attached to the source (none,
-/// one, two) and their sizes, the number of tags, and the form of the snapshot
-/// name (hyphens, underscores, digits, mixed case, the shortest the modelled
-/// `ResourceName` pattern admits).
+/// publishes — the Availability Zone the source runs in and so the region the
+/// snapshot's ARN and location carry, the region the READ is signed for (which
+/// must select nothing), the number of block storage disks attached to the source
+/// (none, one, two) and their sizes, the number of tags, and the form of the
+/// snapshot name (hyphens, underscores, digits, mixed case, the shortest the
+/// modelled `ResourceName` pattern admits).
 struct Row {
     case: &'static str,
     instance_name: &'static str,
@@ -155,8 +160,8 @@ struct Row {
     /// what names the plan.
     bundle_id: &'static str,
     snapshot_name: &'static str,
-    /// The region the READ is signed for: a snapshot is located where its source
-    /// is, so this must change nothing about what is reported.
+    /// The region the READ is signed for: a snapshot is held by the Region its
+    /// source is in, so this must change nothing about what is reported.
     read_region: Option<&'static str>,
     /// The block storage disks attached to the source before the snapshot is
     /// taken: name, device path and size.
@@ -382,11 +387,19 @@ async fn a_stored_snapshot_is_reported_member_for_member() {
              {attached:?}"
         );
 
-        // Located where the source is.
+        // Held by the SOURCE's Region, and by every zone of it rather than by
+        // the one zone the source runs in: an instance snapshot is not pinned to
+        // a zone.
         assert_eq!(
-            read["location"], source["location"],
-            "case {case}: expected the source's own location {:?}, got {:?}",
+            read["location"]["regionName"], source["location"]["regionName"],
+            "case {case}: expected the source's own region {:?}, got {:?}",
             source["location"], read["location"]
+        );
+        assert_eq!(
+            read["location"]["availabilityZone"].as_str(),
+            Some(EVERY_ZONE),
+            "case {case}: an instance snapshot names every zone of its Region, got {:?}",
+            read["location"]
         );
 
         // The tags the request carried, verbatim and in order — and an empty

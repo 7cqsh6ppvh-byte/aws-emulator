@@ -338,20 +338,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account already holds is refused rather than silently replacing a
             // record that holds data.
             if store.relational_database(&name).is_some() {
-                return Some(crate::state::names_already_in_use_message(&[name.as_str()]));
+                return Some(name_exists(&[name.as_str()]));
             }
             if store.relational_databases.len() >= crate::state::MAX_RELATIONAL_DATABASES {
-                return Some(format!(
+                return Some(invalid(format!(
                     "creating a relational database would take this account past the {} this \
                      emulator holds",
                     crate::state::MAX_RELATIONAL_DATABASES
-                ));
+                )));
             }
             None
         })
         .ok_or_else(unavailable)?;
         if let Some(refusal) = refusal {
-            return Err(invalid(refusal));
+            return Err(refusal);
         }
 
         // The database's own ENGINE ENDPOINT, opened with no store guard held:
@@ -377,9 +377,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // overwriting a stored database — and the listener this create
             // opened is dropped with the plane it was going to be stored on.
             if store.relational_database(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.relational_databases.len() >= crate::state::MAX_RELATIONAL_DATABASES {
                 return Err(invalid(format!(
@@ -551,6 +549,17 @@ fn windows(name: &str, input: &CreateRelationalDatabaseInput) -> Result<(String,
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> CreateRelationalDatabaseError {
     CreateRelationalDatabaseErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a create whose name this account already holds: the modelled
+/// `InvalidInputException` carrying the class a client branches on to retry under
+/// another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateRelationalDatabaseError {
+    CreateRelationalDatabaseErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
     .into()
 }
 

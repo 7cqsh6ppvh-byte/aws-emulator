@@ -797,6 +797,8 @@ fn static_ip(name: &str, attached_to: Option<String>) -> StoredStaticIp {
         location: StoredLocation::regional("us-east-1"),
         ip_address: "192.0.2.10".to_string(),
         attached_to,
+        // Nothing tags a static IP, so the record carries no tags.
+        tags: Vec::new(),
     }
 }
 

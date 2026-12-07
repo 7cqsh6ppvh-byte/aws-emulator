@@ -1,0 +1,82 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.lightsail#StaticIp": {
+      "type": "structure",
+      "members": {
+        "name": { "target": "com.amazonaws.lightsail#ResourceName" },
+        "arn": { "target": "com.amazonaws.lightsail#NonEmptyString" },
+        "supportCode": { "target": "com.amazonaws.lightsail#string" },
+        "createdAt": { "target": "com.amazonaws.lightsail#IsoDate" },
+        "location": { "target": "com.amazonaws.lightsail#ResourceLocation" },
+        "resourceType": { "target": "com.amazonaws.lightsail#ResourceType" },
+        "ipAddress": { "target": "com.amazonaws.lightsail#IpAddress" },
+        "attachedTo": { "target": "com.amazonaws.lightsail#ResourceName" },
+        "isAttached": { "target": "com.amazonaws.lightsail#boolean" },
+        "tags": { "target": "com.amazonaws.lightsail#TagList" }
+      }
+    },
+    "com.amazonaws.lightsail#ResourceLocation": {
+      "type": "structure",
+      "members": {
+        "availabilityZone": { "target": "com.amazonaws.lightsail#string" },
+        "regionName": { "target": "com.amazonaws.lightsail#RegionName" }
+      }
+    },
+    "com.amazonaws.lightsail#TagList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.lightsail#Tag" }
+    },
+    "com.amazonaws.lightsail#Tag": {
+      "type": "structure",
+      "members": {
+        "key": { "target": "com.amazonaws.lightsail#TagKey" },
+        "value": { "target": "com.amazonaws.lightsail#TagValue" }
+      }
+    },
+    "com.amazonaws.lightsail#TagKey": { "type": "string" },
+    "com.amazonaws.lightsail#TagValue": { "type": "string" },
+    "com.amazonaws.lightsail#ResourceName": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^\\w[\\w\\-]*\\w$" }
+    },
+    "com.amazonaws.lightsail#NonEmptyString": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "\\S" }
+    },
+    "com.amazonaws.lightsail#IpAddress": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}$" }
+    },
+    "com.amazonaws.lightsail#RegionName": { "type": "string" },
+    "com.amazonaws.lightsail#ResourceType": {
+      "type": "enum",
+      "members": {
+        "ContainerService": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ContainerService" } },
+        "Instance": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Instance" } },
+        "StaticIp": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "StaticIp" } },
+        "KeyPair": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "KeyPair" } },
+        "InstanceSnapshot": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "InstanceSnapshot" } },
+        "Domain": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Domain" } },
+        "PeeredVpc": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PeeredVpc" } },
+        "LoadBalancer": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "LoadBalancer" } },
+        "LoadBalancerTlsCertificate": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "LoadBalancerTlsCertificate" } },
+        "Disk": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Disk" } },
+        "DiskSnapshot": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DiskSnapshot" } },
+        "RelationalDatabase": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "RelationalDatabase" } },
+        "RelationalDatabaseSnapshot": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "RelationalDatabaseSnapshot" } },
+        "ExportSnapshotRecord": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ExportSnapshotRecord" } },
+        "CloudFormationStackRecord": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CloudFormationStackRecord" } },
+        "Alarm": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Alarm" } },
+        "ContactMethod": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ContactMethod" } },
+        "Distribution": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Distribution" } },
+        "Certificate": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Certificate" } },
+        "Bucket": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Bucket" } },
+        "Subdomain": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Subdomain" } }
+      }
+    },
+    "com.amazonaws.lightsail#IsoDate": { "type": "timestamp" },
+    "com.amazonaws.lightsail#string": { "type": "string" },
+    "com.amazonaws.lightsail#boolean": { "type": "boolean" }
+  }
+}

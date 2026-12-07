@@ -238,9 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // two records and a record a restore may already be using
             // unreachable.
             if store.holds_snapshot_named(&name) {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.disk_snapshots.len() >= crate::state::MAX_DISK_SNAPSHOTS {
                 return Err(invalid(format!(
@@ -334,6 +332,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 enum RequestedSource {
     Disk(String),
     Instance(String),
+}
+
+/// The refusal of a call that would create a resource under a name this account
+/// already holds: the modelled `InvalidInputException` carrying the class a client
+/// branches on to retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateDiskSnapshotError {
+    CreateDiskSnapshotErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

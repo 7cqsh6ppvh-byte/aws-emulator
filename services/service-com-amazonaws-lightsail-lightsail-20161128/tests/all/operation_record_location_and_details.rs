@@ -22,7 +22,9 @@
 //!   BESIDE the `resourceName` the entry already carries, so it never repeats
 //!   that name: the entry of a call that took the resource it names AWAY reports
 //!   an empty detail, because the record it would describe is the one the call
-//!   removed, and every other entry reports none.
+//!   removed, and every other entry of a call that acted on that one resource
+//!   reports none. (A call that acted on a SECOND resource details that
+//!   counterpart by name; `instance_snapshot_create.rs` pins that half.)
 //!
 //! The rows below span the class the rules generalise over: the KIND of resource
 //! (whether one zone holds it or the Region as a whole does, and so which
@@ -443,8 +445,8 @@ async fn every_record_names_the_zones_its_resource_lives_in() {
 
 /// RULE: a log entry's `operationDetails` is never its own `resourceName`: the
 /// entry of a call that took the resource it names away reports an empty detail,
-/// and every other entry — including the one of a `Delete…` call whose named
-/// resource outlives it — reports none.
+/// and every other entry of a call that acted on that one resource — including
+/// the one of a `Delete…` call whose named resource outlives it — reports none.
 #[tokio::test]
 async fn only_a_removals_entry_reports_an_empty_detail_and_none_repeats_its_resource_name() {
     for row in ROWS {

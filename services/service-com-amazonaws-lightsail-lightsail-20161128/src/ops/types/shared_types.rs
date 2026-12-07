@@ -985,7 +985,13 @@ pub struct RelationalDatabaseSnapshot {
     pub from_relational_database_blueprint_id: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lightsail#StaticIp")]
+// Declared from this crate's overlay model rather than from the snapshot: AWS answers
+// every read of a static IP with a `tags` list, which the snapshot's `StaticIp` does not
+// declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.lightsail#StaticIp",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StaticIp {
     pub name: Option<String>,
@@ -997,7 +1003,21 @@ pub struct StaticIp {
     pub ip_address: Option<String>,
     pub attached_to: Option<String>,
     pub is_attached: Option<bool>,
+    /// The member the snapshot does not declare, which every recorded read of a
+    /// static IP carries — empty, since nothing tags a static IP.
+    pub tags: Option<Vec<Tag>>,
 }
+
+/// The overlay, read again here so cargo knows this module depends on it.
+///
+/// `#[smithy]` reads that file during macro expansion, and a file a proc macro reads is
+/// invisible to cargo's change detection: without this, an edit to the overlay would
+/// leave the already-compiled declaration in place. `include_str!` is the read cargo
+/// does see.
+const _OVERLAY_MODEL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/local-additions.json"
+));
 
 /// The values `AccessDirection` accepts on the wire.
 pub const ACCESS_DIRECTION_VALUES: &[&str] = &["inbound", "outbound"];

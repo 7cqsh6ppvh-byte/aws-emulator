@@ -176,9 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // record — and so replacing the address an attached instance is
             // reachable at.
             if store.static_ip(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.static_ips.len() >= crate::state::MAX_STATIC_IPS {
                 return Err(invalid(format!(
@@ -203,6 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing is using the address yet: `AttachStaticIp` is what
                 // attaches it to an instance.
                 attached_to: None,
+                // This input models no tags, and nothing else can tag a static
+                // IP either, so the record opens — and stays — with none.
+                tags: Vec::new(),
             });
             // `operations` is a list because other Lightsail calls act on
             // several resources at once; this one allocates exactly one static
@@ -231,6 +232,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> AllocateStaticIpError {
     AllocateStaticIpErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of an allocation under a name this account already holds: the
+/// modelled `InvalidInputException` carrying the class a client branches on to
+/// retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> AllocateStaticIpError {
+    AllocateStaticIpErrorModeled::InvalidInputException(crate::scaffolded::names_already_in_use(
+        names,
+    ))
     .into()
 }
 

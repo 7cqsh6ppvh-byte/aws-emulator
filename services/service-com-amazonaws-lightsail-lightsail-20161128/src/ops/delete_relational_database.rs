@@ -201,9 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // delete that cannot take the final snapshot it was asked for
                 // must not delete the data either.
                 if store.relational_database_snapshot(snapshot_name).is_some() {
-                    return Err(invalid(crate::state::names_already_in_use_message(&[
-                        snapshot_name,
-                    ])));
+                    return Err(name_exists(&[snapshot_name]));
                 }
                 if let Some(message) = store.relational_database_snapshot_capacity_refusal() {
                     return Err(invalid(message));
@@ -328,6 +326,17 @@ fn not_found(name: &str) -> DeleteRelationalDatabaseError {
         crate::state::RESOURCE_TYPE_RELATIONAL_DATABASE,
         name,
     )
+}
+
+/// The refusal of a call that would create a resource under a name this account
+/// already holds: the modelled `InvalidInputException` carrying the class a client
+/// branches on to retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> DeleteRelationalDatabaseError {
+    DeleteRelationalDatabaseErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

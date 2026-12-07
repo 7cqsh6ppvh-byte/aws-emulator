@@ -222,9 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already be using. The same question the two creates ask, asked in
             // the one place that answers it.
             if store.holds_snapshot_named(&target_name) {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    target_name.as_str(),
-                ])));
+                return Err(name_exists(&[target_name.as_str()]));
             }
 
             let copied = copied_snapshot(store, &source, &source_region)?;
@@ -232,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A copy is not restorable yet: the clock owes it its terminal
             // state, which is why a read straight after this call still reports
             // the snapshot as being taken, exactly as it does against AWS.
-            let (resource_type, settles_at_ms) = match copied.content {
+            let (resource_type, settles_at_ms, entry_location) = match copied.content {
                 Content::DiskSnapshot { size_in_gb, source } => {
                     if store.disk_snapshots.len() >= crate::state::MAX_DISK_SNAPSHOTS {
                         return Err(invalid(format!(
@@ -265,7 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         source,
                         is_from_auto_snapshot: copied.from_auto_snapshot,
                     });
-                    (crate::state::RESOURCE_TYPE_DISK_SNAPSHOT, due.at_ms)
+                    (
+                        crate::state::RESOURCE_TYPE_DISK_SNAPSHOT,
+                        due.at_ms,
+                        location.clone(),
+                    )
                 }
                 Content::InstanceSnapshot {
                     size_in_gb,
@@ -287,12 +289,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         now,
                         crate::state::INSTANCE_SNAPSHOT_STATE_AVAILABLE,
                     );
+                    // An instance snapshot is held by its Region and not by one
+                    // zone of it, whichever Region the copy was made in
+                    // (`crate::state::instance_snapshot_location`).
+                    let snapshot_location =
+                        crate::state::instance_snapshot_location(&location.region_name);
                     store.insert_instance_snapshot(crate::state::StoredInstanceSnapshot {
                         name: target_name.clone(),
-                        arn: crate::state::instance_snapshot_arn(&location.region_name, &id),
+                        arn: crate::state::instance_snapshot_arn(
+                            &snapshot_location.region_name,
+                            &id,
+                        ),
                         support_code: crate::state::support_code(&id),
                         created_at_ms: now,
-                        location: location.clone(),
+                        location: snapshot_location.clone(),
                         tags: Vec::new(),
                         size_in_gb,
                         state: crate::state::INSTANCE_SNAPSHOT_STATE_PENDING,
@@ -304,7 +314,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         from_attached_disks,
                         is_from_auto_snapshot: copied.from_auto_snapshot,
                     });
-                    (crate::state::RESOURCE_TYPE_INSTANCE_SNAPSHOT, due.at_ms)
+                    (
+                        crate::state::RESOURCE_TYPE_INSTANCE_SNAPSHOT,
+                        due.at_ms,
+                        snapshot_location,
+                    )
                 }
             };
             // `operations` is a list because other Lightsail calls act on
@@ -319,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::OPERATION_TYPE_COPY_SNAPSHOT,
                 resource_type,
                 &target_name,
-                &location,
+                &entry_location,
                 Some(settles_at_ms),
             );
             Ok(CopySnapshotOutput {
@@ -577,6 +591,10 @@ fn automatic_snapshot(
 /// that zone is one of that Region's, since a copy taken within one Region holds
 /// the same volume in the same zone, while a copy into another Region names no
 /// zone of the Region it came from.
+///
+/// A copy that is an INSTANCE snapshot is held by its Region whatever this
+/// answers, because no instance snapshot is pinned to a zone
+/// ([`crate::state::instance_snapshot_location`]).
 fn copy_location(
     source_location: &crate::state::StoredLocation,
     target_region: &str,
@@ -605,6 +623,17 @@ fn operation_failure(message: String) -> CopySnapshotError {
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> CopySnapshotError {
     CopySnapshotErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a copy onto a name this account already holds: the modelled
+/// `InvalidInputException` carrying the class a client branches on to retry under
+/// another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CopySnapshotError {
+    CopySnapshotErrorModeled::InvalidInputException(crate::scaffolded::names_already_in_use(
+        names,
+    ))
     .into()
 }
 

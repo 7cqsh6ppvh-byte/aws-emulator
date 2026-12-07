@@ -400,9 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // silently replacing the record a caller may already be serving
             // content through.
             if store.distribution(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.distributions.len() >= crate::state::MAX_DISTRIBUTIONS {
                 return Err(invalid(format!(
@@ -420,9 +418,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service cannot serve the subdomain for creates nothing at all.
             if let Some(subdomain_name) = &subdomain_name {
                 if !store.subdomain_is_available(subdomain_name) {
-                    return Err(invalid(crate::state::names_already_in_use_message(&[
-                        subdomain_name.as_str(),
-                    ])));
+                    return Err(name_exists(&[subdomain_name.as_str()]));
                 }
                 if store.subdomains_toward_quota() >= crate::state::MAX_SUBDOMAINS {
                     return Err(invalid(format!(
@@ -583,6 +579,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
         .ok_or_else(unavailable)?
     }
+}
+
+/// The refusal of a call that would create a resource under a name this account
+/// already holds: the modelled `InvalidInputException` carrying the class a client
+/// branches on to retry under another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateDistributionError {
+    CreateDistributionErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
+    .into()
 }
 
 /// This operation's 400 refusal for a request the model admits but the service

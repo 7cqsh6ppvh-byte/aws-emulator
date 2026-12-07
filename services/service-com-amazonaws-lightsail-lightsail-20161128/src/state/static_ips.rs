@@ -26,6 +26,17 @@ pub struct StoredStaticIp {
     /// The instance this static IP is attached to, while one is. `AttachStaticIp`
     /// is what sets it; a newly allocated static IP is attached to nothing.
     pub attached_to: Option<String>,
+    /// The tags this static IP carries.
+    ///
+    /// Always empty: a static IP is not one of the resource kinds this service's
+    /// tag plane resolves a name to
+    /// ([`ComAmazonawsLightsailLightsail20161128State::with_tagged_record`]), so
+    /// nothing can put a tag on one. It is held as the record's own set, and
+    /// reported as the EMPTY LIST rather than left out, because the member is
+    /// present on every recorded static IP: a client reading the tag list off the
+    /// resource without a null guard — the natural shape when the member is
+    /// always there — would fault on a resource that simply has no tags.
+    pub tags: Vec<Tag>,
 }
 
 impl StoredStaticIp {
@@ -44,6 +55,9 @@ impl StoredStaticIp {
             // is derived from the one stored attachment rather than tracked
             // beside it, where the two could disagree.
             is_attached: Some(self.attached_to.is_some()),
+            // Present and empty rather than absent, for the reason the stored
+            // field states.
+            tags: Some(self.tags.clone()),
         }
     }
 }

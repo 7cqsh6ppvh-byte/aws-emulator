@@ -8,12 +8,15 @@
 //!
 //! Everything the snapshot says about its source is copied out of the stored
 //! instance record at this instant — blueprint id, bundle id, the system volume's
-//! size, the block storage disks attached to it, and its location — so the
-//! snapshot keeps reporting them even after the instance is changed or deleted;
-//! the caller's `tags` are kept verbatim and every server-assigned member (ARN,
-//! support code, creation time, resource type, state) is computed from them plus
-//! the store's own allocators. The snapshot is created `pending` and the CLOCK,
-//! not a reader, settles it into `available`.
+//! size and the block storage disks attached to it — so the snapshot keeps
+//! reporting them even after the instance is changed or deleted; the caller's
+//! `tags` are kept verbatim and every server-assigned member (ARN, support code,
+//! creation time, resource type, state) is computed from them plus the store's own
+//! allocators. The snapshot is held by the source instance's REGION rather than by
+//! the zone that instance runs in, and the call answers one operation-log entry
+//! per resource it acted on: the snapshot and the instance it was taken of. The
+//! snapshot is created `pending` and the CLOCK, not a reader, settles it into
+//! `available`.
 //!
 //! ## Shape of an operation
 //!
@@ -172,11 +175,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Nothing about this request is regional: a snapshot is located where the
-        // instance it was taken of is located
-        // (`InstanceSnapshot$location` is "The region name and Availability Zone
-        // where you created the snapshot"), which the stored source record
-        // already names.
+        // Nothing about this request is regional: a snapshot is taken of the
+        // instance the request names and is held by that instance's Region
+        // (`crate::state::instance_snapshot_location`), which the stored source
+        // record already names.
         let _ = ctx;
 
         // `instanceName` and `instanceSnapshotName` are modelled `@required`
@@ -206,9 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // two records and a record a restore may already be using
             // unreachable.
             if store.holds_snapshot_named(&name) {
-                return Err(invalid(crate::state::names_already_in_use_message(&[
-                    name.as_str()
-                ])));
+                return Err(name_exists(&[name.as_str()]));
             }
             if store.instance_snapshots.len() >= crate::state::MAX_INSTANCE_SNAPSHOTS {
                 return Err(invalid(format!(
@@ -242,7 +242,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &source_name,
                 )
             })?;
-            let location = instance.location.clone();
+            // Where the SOURCE runs: one zone of its Region, which the
+            // instance-side log entry below reports.
+            let instance_location = instance.location.clone();
+            // Where the SNAPSHOT lives: the Region as a whole, because a
+            // snapshot is not pinned to a zone
+            // (`crate::state::instance_snapshot_location`).
+            let snapshot_location =
+                crate::state::instance_snapshot_location(&instance_location.region_name);
             let from_instance_name = instance.name.clone();
             let from_instance_arn = instance.arn.clone();
             let from_blueprint_id = instance.blueprint_id.clone();
@@ -261,10 +268,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             store.insert_instance_snapshot(crate::state::StoredInstanceSnapshot {
                 name: name.clone(),
-                arn: crate::state::instance_snapshot_arn(&location.region_name, &id),
+                arn: crate::state::instance_snapshot_arn(&snapshot_location.region_name, &id),
                 support_code: crate::state::support_code(&id),
                 created_at_ms: now,
-                location: location.clone(),
+                location: snapshot_location.clone(),
                 tags,
                 size_in_gb,
                 state: crate::state::INSTANCE_SNAPSHOT_STATE_PENDING,
@@ -278,20 +285,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // created from a copy the `AutoSnapshot` add-on took.
                 is_from_auto_snapshot: false,
             });
-            // `operations` is a list because other Lightsail creates act on
-            // several resources at once; `CreateInstanceSnapshot` creates exactly
-            // one snapshot, so it answers exactly one entry, left non-terminal
-            // until the copy the clock owes the snapshot is due.
-            let operation = store.start_operation(
+            // This call acts on TWO resources — the snapshot it creates and the
+            // instance it is taken of — so it answers one entry per resource,
+            // each located where ITS resource is and detailing the counterpart
+            // by name, which is what links the two sides of the work for a
+            // caller tracking either of them
+            // (`crate::state::start_operation_pair`). The snapshot's own entry
+            // comes first, and both stay non-terminal until the copy the clock
+            // owes the snapshot is due.
+            let operations = store.start_operation_pair(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_INSTANCE_SNAPSHOT,
-                crate::state::RESOURCE_TYPE_INSTANCE_SNAPSHOT,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE_SNAPSHOT,
+                    resource_name: &name,
+                    location: &snapshot_location,
+                },
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &source_name,
+                    location: &instance_location,
+                },
                 Some(due.at_ms),
             );
             Ok(CreateInstanceSnapshotOutput {
-                operations: Some(vec![operation.view()]),
+                operations: Some(operations.iter().map(|entry| entry.view()).collect()),
             })
         })
         .ok_or_else(unavailable)?
@@ -303,6 +321,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that is wrong and the constraint it broke.
 fn invalid(message: String) -> CreateInstanceSnapshotError {
     CreateInstanceSnapshotErrorModeled::InvalidInputException(crate::scaffolded::invalid_input(message))
+    .into()
+}
+
+/// The refusal of a create whose name this account already holds: the modelled
+/// `InvalidInputException` carrying the class a client branches on to retry under
+/// another name, built by the one owner of that class
+/// ([`crate::scaffolded::names_already_in_use`]).
+fn name_exists(names: &[&str]) -> CreateInstanceSnapshotError {
+    CreateInstanceSnapshotErrorModeled::InvalidInputException(
+        crate::scaffolded::names_already_in_use(names),
+    )
     .into()
 }
 

@@ -83,7 +83,8 @@
 //! A refusal answered in the modelled `InvalidInputException` carries its own
 //! discriminator too, naming the CLASS of the refusal rather than the shape it is
 //! answered in — [`INVALID_PARAMS_CODE`] for a value the service does not accept
-//! ([`invalid_input`]), the modelled exception's own name
+//! ([`invalid_input`]), [`NAME_EXISTS_CODE`] for a name this account already holds
+//! ([`names_already_in_use`]), the modelled exception's own name
 //! ([`INVALID_INPUT_EXCEPTION_CODE`], [`invalid_input_rule`]),
 //! [`INVALID_RESOURCE_NAME_CODE`] for a value that is no resource name
 //! ([`invalid_resource_name`]), [`MISSING_PARAMS_CODE`] for a required member the
@@ -271,6 +272,31 @@ pub fn invalid_input(message: impl Into<String>) -> crate::ops::types::InvalidIn
     crate::ops::types::InvalidInputException {
         code: Some(INVALID_PARAMS_CODE.to_string()),
         message: Some(message.into()),
+        ..Default::default()
+    }
+}
+
+/// The value Lightsail puts in the `code` member of a refusal whose cause is that
+/// this account already holds a resource under a name the call would create it under.
+///
+/// A class of its own, and not the generic [`INVALID_PARAMS_CODE`]: a name collision
+/// is the one input fault a caller repairs by asking again under another name, which
+/// is what lets create-or-reuse logic branch on `code` alone — "retry under a new
+/// name" — instead of parsing the message.
+pub const NAME_EXISTS_CODE: &str = "NameExists";
+
+/// The modelled `InvalidInputException` for a create whose name(s) this account
+/// already holds: [`crate::state::names_already_in_use_message`] as the message, and
+/// [`NAME_EXISTS_CODE`] in `code`.
+///
+/// The ONE owner of that pair — the condition is "this account already holds a
+/// resource under a name the call would create", which belongs to no one resource
+/// kind, so every create of this crate that meets it refuses the request from here
+/// and none of them can answer the collision in another class.
+pub fn names_already_in_use(names: &[&str]) -> crate::ops::types::InvalidInputException {
+    crate::ops::types::InvalidInputException {
+        code: Some(NAME_EXISTS_CODE.to_string()),
+        message: Some(crate::state::names_already_in_use_message(names)),
         ..Default::default()
     }
 }

@@ -73,10 +73,11 @@ pub const OPERATION_DETAILS_REMOVED: &str = "";
 /// container service they belong to, and every one of those is still held
 /// afterwards.
 ///
-/// A call that joins two resources — an attach, a detach — has a counterpart to
-/// detail, the other resource it acted with; the day one of those entries is
-/// required to report it, that detail comes from the call that knows it rather
-/// than from this predicate.
+/// A call that joins two resources — an attach, a detach, taking a snapshot of
+/// an instance — has a counterpart to detail, the other resource it acted with;
+/// that detail comes from the call that knows it
+/// ([`ComAmazonawsLightsailLightsail20161128State::start_operation_pair`])
+/// rather than from this predicate.
 pub fn operation_removes_its_resource(operation_type: &str) -> bool {
     matches!(
         operation_type,
@@ -370,14 +371,17 @@ impl ComAmazonawsLightsailLightsail20161128State {
         operation
     }
 
-    /// Build and record an operation of `operation_type` against
-    /// `resource_name` — the ONE place an operation-log entry is built, so every
-    /// entry this service writes carries the same members and names the call
-    /// that wrote it whether or not the modelled `OperationType` enum declares a
-    /// member for that call (see [`OPERATION_TYPE_COPY_SNAPSHOT`]).
+    /// Build and record ONE operation of `operation_type` against
+    /// `resource_name`, for a call that acts on that one resource — a call that
+    /// acts on two at once appends an entry for each through
+    /// [`Self::start_operation_pair`]. Both go through
+    /// [`Self::start_detailed_operation`], so every entry this service writes
+    /// carries the same members and names the call that wrote it whether or not
+    /// the modelled `OperationType` enum declares a member for that call (see
+    /// [`OPERATION_TYPE_COPY_SNAPSHOT`]).
     ///
-    /// It is also the ONE place a request can grow the log, and the growth is
-    /// bounded here: the entry is appended through [`Self::record_operation`],
+    /// The growth of the log is bounded wherever an entry is appended: the entry
+    /// is appended through [`Self::record_operation`],
     /// which keeps at most [`MAX_OPERATION_HISTORY`] entries and drops the
     /// oldest, so however many calls a caller makes the log holds no more than
     /// that.
@@ -391,12 +395,13 @@ impl ComAmazonawsLightsailLightsail20161128State {
     ///
     /// `operationDetails` is "details about the operation": a member BESIDE the
     /// `resourceName` the entry already carries, so it never repeats that name.
-    /// Every one of this service's calls acts on the resource the entry names
-    /// and has nothing further to detail, so an entry reports NO detail —
-    /// except the entry of a call that took that resource away
-    /// ([`operation_removes_its_resource`]), whose detail is empty
-    /// ([`OPERATION_DETAILS_REMOVED`]) because the record it would describe is
-    /// the one the call just removed.
+    /// A call that acts on the one resource its entry names has nothing further
+    /// to detail, so its entry reports NO detail — except the entry of a call
+    /// that took that resource away ([`operation_removes_its_resource`]), whose
+    /// detail is empty ([`OPERATION_DETAILS_REMOVED`]) because the record it
+    /// would describe is the one the call just removed. A call that acted on a
+    /// SECOND resource details that counterpart by name instead
+    /// ([`Self::start_operation_pair`]).
     ///
     /// `errorCode` and `errorDetails` are reported by the entries whose recorded
     /// form carries them ([`operation_reports_its_error_members`]), empty while
@@ -410,17 +415,80 @@ impl ComAmazonawsLightsailLightsail20161128State {
         location: &StoredLocation,
         settles_at_ms: Option<i64>,
     ) -> StoredOperation {
+        let operation_details = operation_removes_its_resource(operation_type)
+            .then(|| OPERATION_DETAILS_REMOVED.to_string());
+        self.start_detailed_operation(
+            now_ms,
+            operation_type,
+            OperationSubject {
+                resource_type,
+                resource_name,
+                location,
+            },
+            operation_details,
+            settles_at_ms,
+        )
+    }
+
+    /// Append the PAIR of entries a call that acts on TWO resources at once
+    /// reports: one entry per resource, each located where ITS OWN resource is
+    /// and detailing the counterpart resource by name.
+    ///
+    /// `Operation$operationDetails` is "details about the operation", a member
+    /// BESIDE the `resourceName` the entry already carries. A call whose work
+    /// joins two resources — taking a snapshot of an instance joins the snapshot
+    /// it creates to the instance it was taken of — has exactly that detail to
+    /// give, and it is what links the two entries: a caller reading either entry
+    /// learns the other resource the call acted on, and a caller tracking the
+    /// call polls both sides of it. The entries carry the same
+    /// `operationType` and the same owed settle instant, because one call and
+    /// one clock-owed transition produced both.
+    pub fn start_operation_pair(
+        &mut self,
+        now_ms: i64,
+        operation_type: &str,
+        first: OperationSubject<'_>,
+        second: OperationSubject<'_>,
+        settles_at_ms: Option<i64>,
+    ) -> Vec<StoredOperation> {
+        let first_entry = self.start_detailed_operation(
+            now_ms,
+            operation_type,
+            first,
+            Some(second.resource_name.to_string()),
+            settles_at_ms,
+        );
+        let second_entry = self.start_detailed_operation(
+            now_ms,
+            operation_type,
+            second,
+            Some(first.resource_name.to_string()),
+            settles_at_ms,
+        );
+        vec![first_entry, second_entry]
+    }
+
+    /// Build and record ONE entry, carrying the detail its caller states — the
+    /// one place an entry of this log is constructed, so every entry carries the
+    /// same members however many resources the call that wrote it acted on.
+    fn start_detailed_operation(
+        &mut self,
+        now_ms: i64,
+        operation_type: &str,
+        subject: OperationSubject<'_>,
+        operation_details: Option<String>,
+        settles_at_ms: Option<i64>,
+    ) -> StoredOperation {
         let id = self.mint_uuid();
         let terminal = settles_at_ms.is_none();
         let operation = StoredOperation {
             id,
-            resource_name: resource_name.to_string(),
-            resource_type: resource_type.to_string(),
+            resource_name: subject.resource_name.to_string(),
+            resource_type: subject.resource_type.to_string(),
             created_at_ms: now_ms,
-            location: location.clone(),
+            location: subject.location.clone(),
             is_terminal: terminal,
-            operation_details: operation_removes_its_resource(operation_type)
-                .then(|| OPERATION_DETAILS_REMOVED.to_string()),
+            operation_details,
             operation_type: operation_type.to_string(),
             status: if terminal {
                 OPERATION_STATUS_SUCCEEDED.to_string()
@@ -439,4 +507,19 @@ impl ComAmazonawsLightsailLightsail20161128State {
         };
         self.record_operation(operation)
     }
+}
+
+/// ONE resource an operation-log entry is about: the kind of resource (a value of
+/// the modelled `ResourceType` enum), the name it is addressed by, and where it
+/// lives.
+///
+/// Carried as a unit because an entry reports the three together: a call that
+/// acts on two resources appends one entry per resource, and each of those
+/// entries names ITS OWN resource's type and location rather than the other's
+/// (see [`ComAmazonawsLightsailLightsail20161128State::start_operation_pair`]).
+#[derive(Debug, Clone, Copy)]
+pub struct OperationSubject<'a> {
+    pub resource_type: &'a str,
+    pub resource_name: &'a str,
+    pub location: &'a StoredLocation,
 }

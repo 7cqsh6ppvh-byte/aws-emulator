@@ -11,14 +11,16 @@
 //!
 //! The rules under test, which the sibling read and listing suites do not pin:
 //!
-//! * the call is SERVED — never a 501 and never a hollow 200 — and answers
-//!   exactly one operation-log entry for the one snapshot it created: the entry
-//!   names this call's own operation type, the snapshot it created and the
-//!   source's location, carries a minted id of its own, and is reported by
+//! * the call is SERVED — never a 501 and never a hollow 200 — and answers one
+//!   operation-log entry per resource it acted on: one for the snapshot it
+//!   created and one for the instance it was taken of. Each entry names this
+//!   call's own operation type, its OWN resource and location — the snapshot's
+//!   Region as a whole, the instance's own zone — details the counterpart
+//!   resource by name, carries a minted id of its own, and is reported by
 //!   `GetOperation` under that id;
-//! * the entry is non-terminal when the call returns and the CLOCK, not a
-//!   reader, settles it into `Succeeded` — at the same instant the snapshot it
-//!   created becomes `available`, since one clock owes both;
+//! * the entries are non-terminal when the call returns and the CLOCK, not a
+//!   reader, settles them into `Succeeded` — at the same instant the snapshot it
+//!   created becomes `available`, since one clock owes all of them;
 //! * the caller's `tags` are kept verbatim — whatever their number up to the
 //!   bound this service accepts, and whether or not a tag carries a value —
 //!   while a list past that bound is refused with the modelled
@@ -42,6 +44,11 @@ use crate::instance_lifecycle::{error_code, is_uuid_shaped, Emulator};
 
 /// The operation under test.
 const OPERATION: &str = "CreateInstanceSnapshot";
+
+/// The `availabilityZone` a record of a resource no single zone holds reports:
+/// every zone of its Region (`crate::state::AVAILABILITY_ZONE_ALL`), which is
+/// what an instance snapshot's own location names.
+const EVERY_ZONE: &str = "all";
 
 // ---------------------------------------------------------------------------
 // Driving the service
@@ -135,7 +142,7 @@ async fn snapshot_names(emulator: &Emulator) -> Vec<String> {
 }
 
 /// The ONE operation-log entry a create answered, which is the only entry a
-/// create of one snapshot may answer.
+/// create of one resource may answer.
 pub(crate) fn single_operation(case: &str, answered: &Value) -> Value {
     let operations = answered["operations"]
         .as_array()
@@ -144,9 +151,25 @@ pub(crate) fn single_operation(case: &str, answered: &Value) -> Value {
     assert_eq!(
         operations.len(),
         1,
-        "case {case}: one snapshot is created, so one operation is logged, got {operations:?}"
+        "case {case}: one resource is created, so one operation is logged, got {operations:?}"
     );
     operations[0].clone()
+}
+
+/// The PAIR of operation-log entries a call that acted on two resources
+/// answered, in the order the service reports them.
+fn operation_pair(case: &str, answered: &Value) -> (Value, Value) {
+    let operations = answered["operations"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case}: expected an operations array, got {answered:?}"))
+        .clone();
+    assert_eq!(
+        operations.len(),
+        2,
+        "case {case}: a snapshot create acts on the snapshot and on its source, so two \
+         operations are logged, got {operations:?}"
+    );
+    (operations[0].clone(), operations[1].clone())
 }
 
 /// Poll `GetOperation` until the entry `id` is terminal, answering it.
@@ -300,13 +323,16 @@ async fn create_source(emulator: &Emulator, row: &Row) {
 // The cases
 // ---------------------------------------------------------------------------
 
-/// RULE: a served `CreateInstanceSnapshot` answers exactly ONE operation-log
-/// entry — this call's own operation type, against the snapshot it created, in
-/// the source's location, under a minted id `GetOperation` reports it by — and
-/// that entry is non-terminal when the call returns, settled into `Succeeded` by
-/// the clock at the same instant the snapshot it created becomes `available`.
+/// RULE: a served `CreateInstanceSnapshot` answers one operation-log entry per
+/// resource it acted on — the snapshot it created, located in the source's
+/// Region as a whole, and the instance it was taken of, located in that
+/// instance's own zone — each of this call's own operation type, each detailing
+/// the counterpart resource by name, under a minted id `GetOperation` reports it
+/// by; and both entries are non-terminal when the call returns, settled into
+/// `Succeeded` by the clock at the same instant the snapshot becomes
+/// `available`.
 #[tokio::test]
-async fn a_create_answers_one_operation_the_clock_settles() {
+async fn a_create_answers_the_operations_the_clock_settles() {
     let emulator = Emulator::new();
     let mut operation_ids: BTreeSet<String> = BTreeSet::new();
 
@@ -333,11 +359,16 @@ async fn a_create_answers_one_operation_the_clock_settles() {
             "case {case}: expected the create to be served, got {status} {answered:?}"
         );
 
-        let operation = single_operation(case, &answered);
+        let (operation, source_entry) = operation_pair(case, &answered);
         assert_eq!(
             operation["operationType"].as_str(),
             Some(OPERATION),
             "case {case}: expected this call's own operation type, got {operation:?}"
+        );
+        assert_eq!(
+            source_entry["operationType"].as_str(),
+            Some(OPERATION),
+            "case {case}: both entries record the one call, got {source_entry:?}"
         );
         assert_eq!(
             operation["resourceType"].as_str(),
@@ -350,10 +381,37 @@ async fn a_create_answers_one_operation_the_clock_settles() {
             "case {case}: expected the entry to name the snapshot created, got {operation:?}"
         );
         assert_eq!(
-            operation["location"], source["location"],
-            "case {case}: a snapshot is located where its source is, so the entry carries {:?}, \
-             got {:?}",
-            source["location"], operation["location"]
+            operation["operationDetails"].as_str(),
+            Some(row.instance_name),
+            "case {case}: the snapshot's entry details the instance it was taken of, got \
+             {operation:?}"
+        );
+        // The instance side of the same work: its own resource type, its own
+        // name and location, detailing the snapshot.
+        assert_eq!(
+            (
+                source_entry["resourceType"].as_str(),
+                source_entry["resourceName"].as_str(),
+                source_entry["operationDetails"].as_str(),
+            ),
+            (
+                Some("Instance"),
+                Some(row.instance_name),
+                Some(row.snapshot_name),
+            ),
+            "case {case}: expected the source instance's own entry detailing the snapshot, got \
+             {source_entry:?}"
+        );
+        assert_eq!(
+            source_entry["location"], source["location"],
+            "case {case}: the instance's entry is located where the instance is, {:?}, got {:?}",
+            source["location"], source_entry["location"]
+        );
+        assert_eq!(
+            operation["location"]["availabilityZone"].as_str(),
+            Some(EVERY_ZONE),
+            "case {case}: an instance snapshot is held by its Region and not by one zone of it, \
+             so its entry names every zone of that Region, got {operation:?}"
         );
         assert_eq!(
             operation["location"]["regionName"].as_str(),
@@ -380,42 +438,57 @@ async fn a_create_answers_one_operation_the_clock_settles() {
             operation_ids.insert(id.clone()),
             "case {case}: expected a fresh operation id, got the already-used {id:?}"
         );
+        let source_id = source_entry["id"].as_str().unwrap_or_default().to_string();
+        assert!(
+            is_uuid_shaped(&source_id),
+            "case {case}: expected a uuid-shaped operation id, got {source_id:?}"
+        );
+        assert!(
+            operation_ids.insert(source_id.clone()),
+            "case {case}: each entry is a record of its own, so expected a fresh id, got the \
+             already-used {source_id:?}"
+        );
 
         // Non-terminal when the call returns: the clock owes the snapshot its
-        // `available` state, so it owes this entry its terminal status too.
-        assert_eq!(
-            operation["isTerminal"].as_bool(),
-            Some(false),
-            "case {case}: expected the entry to be outstanding straight after the create, got \
-             {operation:?}"
-        );
-        assert_eq!(
-            operation["status"].as_str(),
-            Some("Started"),
-            "case {case}: expected an entry the clock still owes its terminal status, got \
-             {operation:?}"
-        );
-
-        // The entry the create ANSWERED is the entry the log HOLDS: one record,
-        // two readers.
-        let logged = emulator
-            .ok("GetOperation", json!({"operationId": id}))
-            .await["operation"]
-            .clone();
-        for member in [
-            "id",
-            "resourceName",
-            "resourceType",
-            "operationType",
-            "operationDetails",
-            "createdAt",
-            "location",
-        ] {
+        // `available` state, so it owes both entries their terminal status too.
+        for entry in [&operation, &source_entry] {
             assert_eq!(
-                logged[member], operation[member],
-                "case {case}: expected GetOperation to report the same {member}, got {:?}",
-                logged[member]
+                entry["isTerminal"].as_bool(),
+                Some(false),
+                "case {case}: expected the entry to be outstanding straight after the create, got \
+                 {entry:?}"
             );
+            assert_eq!(
+                entry["status"].as_str(),
+                Some("Started"),
+                "case {case}: expected an entry the clock still owes its terminal status, got \
+                 {entry:?}"
+            );
+        }
+
+        // The entries the create ANSWERED are the entries the log HOLDS: one
+        // record each, two readers.
+        for answered_entry in [&operation, &source_entry] {
+            let entry_id = answered_entry["id"].as_str().unwrap_or_default();
+            let logged = emulator
+                .ok("GetOperation", json!({"operationId": entry_id}))
+                .await["operation"]
+                .clone();
+            for member in [
+                "id",
+                "resourceName",
+                "resourceType",
+                "operationType",
+                "operationDetails",
+                "createdAt",
+                "location",
+            ] {
+                assert_eq!(
+                    logged[member], answered_entry[member],
+                    "case {case}: expected GetOperation to report the same {member}, got {:?}",
+                    logged[member]
+                );
+            }
         }
 
         // The tags the request carried, verbatim and in order — and an empty
@@ -433,13 +506,20 @@ async fn a_create_answers_one_operation_the_clock_settles() {
             "case {case}: expected the snapshot to name its source, got {stored:?}"
         );
 
-        // One clock settles both: once the entry is terminal the snapshot it
-        // created is available.
+        // One clock settles all of them: once both entries are terminal the
+        // snapshot they record is available.
         let settled = wait_for_terminal_operation(&emulator, &id).await;
         assert_eq!(
             settled["status"].as_str(),
             Some("Succeeded"),
             "case {case}: expected the settled entry to have succeeded, got {settled:?}"
+        );
+        let settled_source = wait_for_terminal_operation(&emulator, &source_id).await;
+        assert_eq!(
+            settled_source["status"].as_str(),
+            Some("Succeeded"),
+            "case {case}: expected the instance's entry to have succeeded too, got \
+             {settled_source:?}"
         );
         let status_changed_at = settled["statusChangedAt"].as_f64().unwrap_or_default();
         assert!(

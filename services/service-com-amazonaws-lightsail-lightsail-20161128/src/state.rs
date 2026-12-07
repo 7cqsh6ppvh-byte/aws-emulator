@@ -1219,8 +1219,13 @@ impl ComAmazonawsLightsailLightsail20161128State {
         self.disk_snapshots.contains_key(name) || self.instance_snapshots.contains_key(name)
     }
 
-    /// Store a newly created instance snapshot.
-    pub fn insert_instance_snapshot(&mut self, snapshot: StoredInstanceSnapshot) {
+    /// Store a newly created instance snapshot, located where an instance
+    /// snapshot lives: the Region as a whole
+    /// ([`instance_snapshot_location`]), whatever location the record was built
+    /// with. Every creator of a snapshot reaches the store through here, so no
+    /// stored instance snapshot can report one zone of its Region.
+    pub fn insert_instance_snapshot(&mut self, mut snapshot: StoredInstanceSnapshot) {
+        snapshot.location = instance_snapshot_location(&snapshot.location.region_name);
         self.instance_snapshots
             .insert(snapshot.name.clone(), snapshot);
     }
@@ -4296,7 +4301,10 @@ pub fn support_code(id: &str) -> String {
 /// The ONE owner of that wording: it belongs to the CONDITION — this account
 /// already holds a resource under a name the call would create — and not to any
 /// one resource kind, so every create of this crate that meets the condition
-/// states it from here rather than keeping a sentence of its own.
+/// states it from here rather than keeping a sentence of its own. The refusal
+/// that carries it is built by the owner of that condition's refusal CLASS
+/// ([`crate::scaffolded::names_already_in_use`]), so the sentence and the class a
+/// client branches on travel together.
 pub fn names_already_in_use_message(names: &[&str]) -> String {
     format!("Some names are already in use: {}", names.join(", "))
 }
