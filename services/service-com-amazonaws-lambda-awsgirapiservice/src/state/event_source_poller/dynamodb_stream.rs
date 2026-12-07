@@ -130,20 +130,21 @@ pub(super) fn partition_key(envelope: &Value, attribute: Option<&str>) -> String
         .to_string()
 }
 
-/// One batch off `shard` at `cursor`, each record already rendered as the envelope Lambda
-/// hands a DynamoDB stream record over as; `None` for a shard with no position left to
-/// read from.
+/// The records of ONE read off `shard` at `cursor`, up to `limit` of them, each already
+/// rendered as the envelope Lambda hands a DynamoDB stream record over as; `None` for a shard
+/// with no position left to read from.
 pub(super) async fn read_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
+    limit: usize,
 ) -> Result<Option<Vec<ShardRecord>>, String> {
     let Some(iterator) = shard_iterator(callback, clients, run, shard, cursor).await? else {
         return Ok(None);
     };
-    let records = records_at(callback, clients, run, &iterator).await?;
+    let records = records_at(callback, clients, run, &iterator, limit).await?;
     let mut batch: Vec<ShardRecord> = Vec::with_capacity(records.len());
     for record in &records {
         let body = record.dynamodb.as_ref();
@@ -224,19 +225,19 @@ fn floored_to_the_second(instant: ::std::time::SystemTime) -> ::aws_smithy_types
     ::aws_smithy_types::DateTime::from_secs(::aws_smithy_types::DateTime::from(instant).secs())
 }
 
-/// The records one batch holds: what the shard has at `iterator`, up to the mapping's
-/// batch size.
+/// The records one read holds: what the shard has at `iterator`, up to `limit` of them.
 async fn records_at(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     iterator: &str,
+    limit: usize,
 ) -> Result<Vec<::aws_sdk_dynamodbstreams::types::Record>, String> {
     let answer = clients
         .dynamodbstreams(callback, &run.region)
         .get_records()
         .shard_iterator(iterator)
-        .limit(run.batch_size)
+        .limit(i32::try_from(limit.max(1)).unwrap_or(i32::MAX))
         .send()
         .await
         .map_err(|error| {

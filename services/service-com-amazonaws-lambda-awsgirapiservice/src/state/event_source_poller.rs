@@ -123,16 +123,21 @@
 //!   refused for, and again the rule [`crate::state::sqs_poller`] holds a queue mapping to.
 //! * ONE SHARD IS PROCESSED AS MANY BATCHES AT ONCE AS THE MAPPING ASKS FOR.
 //!   `ParallelizationFactor` is "the number of batches to process from each shard
-//!   concurrently", so a pass takes that many batches off ONE shard and hands them to the
-//!   function TOGETHER ([`in_flight_batches_per_shard`]): the invocations really are in
-//!   flight at the same instant, which is the only way the setting is observable. A mapping
-//!   configuring none processes the one batch per shard it always did. Concurrency is not
-//!   allowed to reorder what a client may rely on: the records of one partition key are
-//!   handed over in ONE of those batches, in shard order ([`concurrent_batches`]), so only
-//!   records of different keys are in flight beside each other. The shard still has ONE
-//!   position, so it reads on from past the run of records at the head of what the pass read
-//!   that the pass handled — a record a batch did not take, or one its invocation did not
-//!   process, is where the next read starts.
+//!   concurrently", so the records of ONE read of a shard are handed over as that many
+//!   batches, TOGETHER ([`concurrent_batches`]): the invocations really are in flight at the
+//!   same instant, which is the only way the setting is observable. A mapping configuring none
+//!   processes the one batch per shard it always did. The factor decides how the records read
+//!   are handed over and NOT how often the shard is read: a consumer reads one shard at that
+//!   shard's own rate, "five transactions per second per account per open shard"
+//!   (`GetShardIterator`), so a pass takes ONE read holding enough records for every batch it
+//!   may have in flight ([`read_window`]) rather than one read per batch — which would spend a
+//!   shard's whole read rate on a single pass and be refused the throughput the mapping needs
+//!   to deliver anything. Concurrency is not allowed to reorder what a client may rely on: the
+//!   records of one partition key are handed over in ONE of those batches, in shard order
+//!   ([`concurrent_batches`]), so only records of different keys are in flight beside each
+//!   other. The shard still has ONE position, so it reads on from past the run of records at
+//!   the head of what the pass read that the pass handled — a record a batch did not take, or
+//!   one its invocation did not process, is where the next read starts.
 //!
 //! * A BATCH IS GATHERED OVER THE WINDOW THE MAPPING ASKS FOR. "The maximum amount of time,
 //!   in seconds, that Lambda spends gathering records before invoking the function"
@@ -229,8 +234,8 @@ const MAX_RECORDS_PER_BATCH: i32 = 1_000;
 ///
 /// This is the EMULATOR's bound, like [`MAX_RECORDS_PER_BATCH`] and for the same reason: every
 /// record a pass read is held in memory until the batches it routed them to have been handed
-/// over. A mapping whose two settings multiply past it reads fewer batches at once, which is
-/// less concurrency and never a dropped record.
+/// over. A mapping whose two settings multiply past it reads fewer records at once, so fewer of
+/// its batches are filled, which is less concurrency and never a dropped record.
 const MAX_RECORDS_PER_PASS: usize = 1_000;
 
 /// The most pages of a stream's shard listing one pass walks, so a stream cannot keep the
@@ -267,11 +272,11 @@ const MAX_PARALLELIZATION_FACTOR: i32 = 10;
 /// many invocations of its function a pass over that shard hands over concurrently.
 ///
 /// "(Kinesis and DynamoDB Streams only) The number of batches to process from each shard
-/// concurrently" (`ParallelizationFactor`) is what a mapping configuring one asks for: that
-/// many batches are read off the shard and handed over together, read inside the range the
-/// member admits ([`MIN_PARALLELIZATION_FACTOR`]). A mapping configuring none keeps this
-/// poller's own cadence of [`ONE_BATCH_PER_SHARD`], which is what it has always handed over
-/// per pass.
+/// concurrently" (`ParallelizationFactor`) is what a mapping configuring one asks for: the
+/// records of one read of the shard are handed over as that many batches, together, read inside
+/// the range the member admits ([`MIN_PARALLELIZATION_FACTOR`]). A mapping configuring none
+/// keeps this poller's own cadence of [`ONE_BATCH_PER_SHARD`], which is what it has always
+/// handed over per pass.
 ///
 /// Two further bounds hold whatever a mapping configures, because neither is the mapping's
 /// to raise — the function's own reservation and the runs this process can hold at once —
@@ -1083,16 +1088,16 @@ fn run_of(
 /// Read what each shard of the mapped stream holds and hand it to the function.
 ///
 /// Each shard is read on its own — a shard's position is its own — so a batch one shard
-/// could not deliver does not stop the others from being read on this pass. What ONE shard
-/// yields is as many batches as the mapping may have in flight for it, "the number of
-/// batches to process from each shard concurrently" (`ParallelizationFactor`): they are read
-/// one after another from the position the shard is at ([`read_window`]) and handed to the
-/// function TOGETHER ([`concurrent_batches`]), so a mapping configured for several of them
-/// really has several invocations running at the same instant.
+/// could not deliver does not stop the others from being read on this pass. ONE read is taken
+/// off a shard, holding enough records for every batch the mapping may have in flight for it
+/// ([`read_window`]), and those records are handed to the function as that many batches
+/// TOGETHER — "the number of batches to process from each shard concurrently"
+/// (`ParallelizationFactor`, [`concurrent_batches`]) — so a mapping configured for several of
+/// them really has several invocations running at the same instant.
 ///
-/// Every batch read is metered before anything is handed over, because the age it meters is a
-/// property of the READ: it is how long the newest record of the batch had been in the
-/// shard at the instant Lambda took it off, whatever the invocation then comes to.
+/// What was read is metered before anything is handed over, because the age it meters is a
+/// property of the READ: it is how long the newest record read had been in the shard at the
+/// instant Lambda took it off, whatever the invocations then come to.
 ///
 /// `work` carries this poller's own working state: the clients this data plane reaches the
 /// rest of the emulator through, and how many attempts the batch at the head of each shard
@@ -1141,7 +1146,7 @@ async fn move_batches(
             .get(shard)
             .cloned()
             .unwrap_or_else(|| run.initial_cursor.clone());
-        let read = match read_window(
+        let records: Vec<ShardRecord> = match read_window(
             callback,
             &mut work.clients,
             &stores.arrivals,
@@ -1161,9 +1166,6 @@ async fn move_batches(
                 continue;
             }
         };
-        // The records the pass read off this shard, in the order the shard holds them: the
-        // batches it read, one after the other.
-        let records: Vec<ShardRecord> = read.concat();
         if records.is_empty() {
             // The shard holds nothing for this mapping, so a tumbling window of it that is
             // over is owed no further record and is finalised here ([`close_due_window`]).
@@ -1311,16 +1313,14 @@ async fn move_batches(
         {
             continue;
         }
-        // One age per BATCH read, because the age is a property of that read: a pass that
-        // took several batches off one shard meters each of them, from the instant its newest
-        // record was WRITTEN ([`stamped_with_the_write`]).
-        for batch in &read {
-            if let Some(last) = batch.last() {
-                stores.metrics.publish_iterator_age(
-                    &run.function_name,
-                    iterator_age_millis(last.written_at.as_ref(), SystemTime::now()),
-                );
-            }
+        // ONE age per READ, because the age is a property of that read: it is how long the
+        // newest record the pass took off this shard had been in it at the instant Lambda
+        // read it ([`stamped_with_the_write`]), whatever the invocations then come to.
+        if let Some(last) = records.last() {
+            stores.metrics.publish_iterator_age(
+                &run.function_name,
+                iterator_age_millis(last.written_at.as_ref(), SystemTime::now()),
+            );
         }
         // What the pass took out of this shard, and what the mapping's criteria rejected of
         // it: the records are in hand, so both are counted whatever the hand-over then comes
@@ -1625,16 +1625,34 @@ fn batch_records(run: &ShardSourcedMapping) -> usize {
     usize::try_from(run.batch_size).unwrap_or(ONE_BATCH_PER_SHARD).max(1)
 }
 
-/// Read what one pass takes off `shard`: the batches the mapping may have in flight for one
-/// shard ([`in_flight_batches_per_shard`]), each read at the position the one before it
-/// ended at, in the order the shard holds them.
+/// How many records ONE pass may take off ONE shard: as many as all the batches the mapping
+/// may have in flight for that shard hold together ([`in_flight_batches_per_shard`]), bounded
+/// by what one pass holds in memory ([`MAX_RECORDS_PER_PASS`]).
 ///
-/// `None` for a shard that has no position left to read from. Reading stops early at the
-/// first batch the shard did not fill, because a shard that handed over less than a batch
-/// has nothing more waiting — so a mapping with no backlog reads exactly the one batch a
-/// serial pass would, and one draining a backlog reads as many as it may hand over at once.
-/// It also stops once the pass holds [`MAX_RECORDS_PER_PASS`] records, so what one pass holds
-/// in memory is bounded whatever `BatchSize` and `ParallelizationFactor` come to together.
+/// A mapping that has one batch in flight reads exactly that batch, which is what a serial
+/// pass has always read; one configured for several reads enough for all of them in ONE read,
+/// so the records the pass routes to them ([`concurrent_batches`]) are there to route. Never
+/// zero: a pass always reads at least the one record a batch can hand over.
+fn records_per_pass(run: &ShardSourcedMapping) -> usize {
+    batch_records(run)
+        .saturating_mul(run.in_flight_batches.max(ONE_BATCH_PER_SHARD))
+        .clamp(1, MAX_RECORDS_PER_PASS)
+}
+
+/// Read what one pass takes off `shard`: ONE read at the position the shard is at, of up to
+/// the records every batch the mapping may have in flight for that shard holds together
+/// ([`records_per_pass`]), in the order the shard holds them.
+///
+/// ONE read, whatever `ParallelizationFactor` the mapping configures, because the rate a
+/// consumer may read one shard at is the SHARD's and not the mapping's: "GetShardIterator has
+/// a limit of five transactions per second per account per open shard", and a reader that took
+/// one iterator per batch in flight would spend that whole rate on a single pass and be
+/// refused the throughput it needs to read anything at all. What the factor decides is how
+/// many batches the records of that one read are handed over in
+/// ([`concurrent_batches`]), which is what AWS documents it as — the batches processed from
+/// each shard concurrently — rather than how often the shard itself is read.
+///
+/// `None` for a shard that has no position left to read from.
 async fn read_window(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
@@ -1642,28 +1660,19 @@ async fn read_window(
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
-) -> Result<Option<Vec<Vec<ShardRecord>>>, String> {
-    let mut read: Vec<Vec<ShardRecord>> = Vec::new();
-    let mut held = 0usize;
-    let mut at = cursor.clone();
-    for _ in 0..run.in_flight_batches.max(ONE_BATCH_PER_SHARD) {
-        let Some(batch) = read_batch(callback, clients, arrivals, run, shard, &at).await? else {
-            // "If the shard has been closed, the shard iterator can't return more data":
-            // such a shard has no position left to read from.
-            return Ok((!read.is_empty()).then_some(read));
-        };
-        let Some(last) = batch.last() else {
-            break;
-        };
-        at = ShardCursor::AfterSequenceNumber(last.sequence_number.clone());
-        let filled = batch.len() >= batch_records(run);
-        held = held.saturating_add(batch.len());
-        read.push(batch);
-        if !filled || held >= MAX_RECORDS_PER_PASS {
-            break;
-        }
-    }
-    Ok(Some(read))
+) -> Result<Option<Vec<ShardRecord>>, String> {
+    // "If the shard has been closed, the shard iterator can't return more data": a shard with
+    // no position left to read from answers `None` here as it does per batch.
+    read_batch(
+        callback,
+        clients,
+        arrivals,
+        run,
+        shard,
+        cursor,
+        records_per_pass(run),
+    )
+    .await
 }
 
 /// The partition key of each of `records`, in the same order — what decides which of a pass's
@@ -2051,8 +2060,8 @@ pub(super) struct StreamShards {
 }
 
 
-/// The records one batch holds: what `shard` has at `cursor`, up to the mapping's batch
-/// size, each already rendered as the envelope its own source hands a record over as and
+/// The records one read takes off a shard: what `shard` has at `cursor`, up to `limit`
+/// records, each already rendered as the envelope its own source hands a record over as and
 /// stamped with the instant it was WRITTEN ([`stamped_with_the_write`]).
 ///
 /// `None` for a shard that has no position left to read from.
@@ -2063,13 +2072,14 @@ async fn read_batch(
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
+    limit: usize,
 ) -> Result<Option<Vec<ShardRecord>>, String> {
     let read = match run.source {
         ShardSource::Kinesis => {
-            kinesis_stream::read_batch(callback, clients, run, shard, cursor).await?
+            kinesis_stream::read_batch(callback, clients, run, shard, cursor, limit).await?
         }
         ShardSource::DynamoDbStream => {
-            dynamodb_stream::read_batch(callback, clients, run, shard, cursor).await?
+            dynamodb_stream::read_batch(callback, clients, run, shard, cursor, limit).await?
         }
     };
     Ok(read.map(|batch| stamped_with_the_write(arrivals, run, batch)))
@@ -2465,6 +2475,43 @@ mod tests {
                 "case {case:?}: a mapping configuring {configured:?} with a reservation of \
                  {reserved:?} must have {expected} batch(es) of one shard in flight, got \
                  {actual}"
+            );
+        }
+    }
+
+    /// RULE: a pass takes ONE read off a shard holding enough records for every batch the
+    /// mapping may have in flight for it — its `BatchSize` times those batches — bounded by
+    /// what one pass holds in memory, so the shard is read once however many batches the
+    /// records are then handed over in.
+    ///
+    /// The rows differ along what the rule generalises over: how large one batch is and how
+    /// many of them may be in flight, including the product past the bound.
+    #[test]
+    fn one_pass_reads_enough_records_for_every_batch_it_may_hand_over() {
+        // (case, `BatchSize`, the batches in flight, the records one read takes)
+        let rows: Vec<(&str, i32, usize, usize)> = vec![
+            ("one-batch-of-one", 1, 1, 1),
+            ("one-batch-of-ten", 10, 1, 10),
+            ("ten-batches-of-one", 1, 10, 10),
+            ("four-batches-of-twenty-five", 25, 4, 100),
+            (
+                "a-product-past-the-pass-bound",
+                super::MAX_RECORDS_PER_BATCH,
+                10,
+                super::MAX_RECORDS_PER_PASS,
+            ),
+            ("no-batch-counted-at-all", 1, 0, 1),
+        ];
+        for (case, batch_size, in_flight_batches, expected) in rows {
+            let mut run = run_over(ShardSource::Kinesis, "arn:aws:kinesis:::stream/read-window");
+            run.batch_size = batch_size;
+            run.in_flight_batches = in_flight_batches;
+            let actual = super::records_per_pass(&run);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: a mapping whose batches hold {batch_size} record(s) with \
+                 {in_flight_batches} of them in flight must read {expected} record(s) in one \
+                 pass, got {actual}"
             );
         }
     }

@@ -144,8 +144,9 @@ pub(super) fn partition_key(envelope: &Value) -> String {
         .to_string()
 }
 
-/// One batch off `shard` at `cursor`, each record already rendered as the envelope Lambda
-/// hands a Kinesis record over as; `None` for a shard with no position left to read from.
+/// The records of ONE read off `shard` at `cursor`, up to `limit` of them, each already
+/// rendered as the envelope Lambda hands a Kinesis record over as; `None` for a shard with no
+/// position left to read from.
 ///
 /// Which reader the records come through is the mapping's event source's own — the
 /// consumer's subscription for an event source naming a stream consumer, the shard iterator
@@ -157,12 +158,13 @@ pub(super) async fn read_batch(
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
+    limit: usize,
 ) -> Result<Option<Vec<ShardRecord>>, String> {
     let read = match fan_out_consumer(run) {
-        Some(consumer_arn) => {
-            Some(subscribed_batch(callback, clients, run, consumer_arn, shard, cursor).await?)
-        }
-        None => iterated_batch(callback, clients, run, shard, cursor).await?,
+        Some(consumer_arn) => Some(
+            subscribed_batch(callback, clients, run, consumer_arn, shard, cursor, limit).await?,
+        ),
+        None => iterated_batch(callback, clients, run, shard, cursor, limit).await?,
     };
     Ok(read.map(|records| {
         records
@@ -180,33 +182,36 @@ pub(super) async fn read_batch(
     }))
 }
 
-/// One batch off `shard` through the SHARED-throughput pull reader: the iterator that reads
-/// the mapped stream from `cursor`, and the records it answers. `None` for a shard that has no
-/// position left to read from.
+/// The records of one read off `shard` through the SHARED-throughput pull reader: the iterator
+/// that reads the mapped stream from `cursor`, and the records it answers, up to `limit` of
+/// them. `None` for a shard that has no position left to read from.
 async fn iterated_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
+    limit: usize,
 ) -> Result<Option<Vec<::aws_sdk_kinesis::types::Record>>, String> {
     let Some(iterator) = shard_iterator(callback, clients, run, shard, cursor).await? else {
         return Ok(None);
     };
-    records_at(callback, clients, run, &iterator).await.map(Some)
+    records_at(callback, clients, run, &iterator, limit)
+        .await
+        .map(Some)
 }
 
-/// One batch off `shard` through the ENHANCED FAN-OUT subscription of the consumer
-/// `consumer_arn` names: `SubscribeToShard` from the position the mapping carries, and the
-/// records the events of that subscription deliver.
+/// The records of one read off `shard` through the ENHANCED FAN-OUT subscription of the
+/// consumer `consumer_arn` names: `SubscribeToShard` from the position the mapping carries, and
+/// the records the events of that subscription deliver.
 ///
 /// "After the connection is successfully established, Kinesis Data Streams pushes records
 /// from the shard to the consumer over this connection" (`SubscribeToShard`), so the records
 /// are read off the events of the stream that call answers, in the order they arrive, until
-/// the subscription's stream ends or the batch is full. One batch holds at most what the
-/// mapping's `BatchSize` admits ([`super::batch_records`]), which is the count the pull
-/// reader asks its page for — a subscription is not asked for a count, so the batch is cut to
-/// it here and the records past it are read again from the position this batch ends at.
+/// the subscription's stream ends or the read is full. One read takes at most `limit` records,
+/// which is the count the pull reader asks its page for — a subscription is not asked for a
+/// count, so the records are cut to it here and the ones past it are read again from the
+/// position this read ends at.
 ///
 /// An in-band exception frame of the subscription — the stream's own CMK no longer usable,
 /// say — is an event the reader cannot deliver and is reported as a failed pass: nothing is
@@ -218,6 +223,7 @@ async fn subscribed_batch(
     consumer_arn: &str,
     shard: &str,
     cursor: &ShardCursor,
+    limit: usize,
 ) -> Result<Vec<::aws_sdk_kinesis::types::Record>, String> {
     let mut subscription = clients
         .kinesis(callback, &run.region)
@@ -233,7 +239,7 @@ async fn subscribed_batch(
                 ::aws_smithy_types::error::display::DisplayErrorContext(&error)
             )
         })?;
-    let wanted = super::batch_records(run);
+    let wanted = limit.max(1);
     let mut records: Vec<::aws_sdk_kinesis::types::Record> = Vec::new();
     for _ in 0..MAX_SUBSCRIPTION_EVENTS {
         if records.len() >= wanted {
@@ -318,19 +324,19 @@ async fn shard_iterator(
     Ok(answer.shard_iterator().map(str::to_string))
 }
 
-/// The records one batch holds: what the shard has at `iterator`, up to the mapping's
-/// batch size.
+/// The records one read holds: what the shard has at `iterator`, up to `limit` of them.
 async fn records_at(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     iterator: &str,
+    limit: usize,
 ) -> Result<Vec<::aws_sdk_kinesis::types::Record>, String> {
     let answer = clients
         .kinesis(callback, &run.region)
         .get_records()
         .shard_iterator(iterator)
-        .limit(run.batch_size)
+        .limit(i32::try_from(limit.max(1)).unwrap_or(i32::MAX))
         .send()
         .await
         .map_err(|error| {
