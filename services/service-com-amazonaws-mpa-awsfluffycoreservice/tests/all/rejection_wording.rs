@@ -36,7 +36,9 @@
 //!    neither the member nor the grammar — which is what distinguishes it from the
 //!    framework's per-member constraint report. The rows cross every ARN-carrying member
 //!    of this service with values outside its grammar, and run each member's published
-//!    length bound and one character past it.
+//!    length bound and one character past it — in the unit a modelled `@length` measures
+//!    a string in, CHARACTERS, so a value whose characters stay inside the bound is
+//!    accepted however many BYTES those characters take.
 //!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the route, the URI bindings, the JSON
@@ -1175,51 +1177,72 @@ async fn the_malformed_arn_refusal_publishes_its_message_on_the_modelled_member(
     }
 }
 
-/// The prefix every policy ARN of this service carries, from `UnqualifiedPolicyArn`'s
-/// pattern `^arn:.{1,63}:mpa:::aws:policy/…$`.
-const POLICY_ARN_PREFIX: &str = "arn:aws:mpa:::aws:policy/";
-
 /// Longest category or name segment a policy ARN may carry, from the
-/// `[a-zA-Z0-9_\.-]{1,1023}` segments that pattern declares.
+/// `[a-zA-Z0-9_\.-]{1,1023}` segments `UnqualifiedPolicyArn`'s pattern declares.
 const MAX_POLICY_ARN_SEGMENT: usize = 1023;
 
-/// A policy reference exactly `total` characters long that satisfies
-/// `UnqualifiedPolicyArn`'s pattern, or `QualifiedPolicyArn`'s when `version` names one.
-/// The length is spent on the two `{1,1023}` segments, the first one filled before the
-/// second.
-fn policy_reference(total: usize, version: Option<&str>) -> String {
+/// `ApprovalTeamArn`, `SessionArn` and `IdcInstanceArn` are each `@length(min: 20,
+/// max: 2048)` (`smithy_query(query="shape",shape="ApprovalTeamArn,SessionArn,
+/// IdcInstanceArn")`).
+const MAX_ADDRESSED_ARN: usize = 2048;
+
+/// `UnqualifiedPolicyArn` and `QualifiedPolicyArn` are each `@length(max: 1224)`
+/// (`smithy_query(query="shape",shape="UnqualifiedPolicyArn,QualifiedPolicyArn")`).
+const MAX_POLICY_REFERENCE: usize = 1224;
+
+/// A policy reference exactly `characters` characters long, carrying `partition` in the
+/// partition position: `UnqualifiedPolicyArn`'s pattern
+/// `^arn:.{1,63}:mpa:::aws:policy/[a-zA-Z0-9_\.-]{1,1023}/[a-zA-Z0-9_\.-]{1,1023}$`, or
+/// `QualifiedPolicyArn`'s when `version` names one. The length is spent on the two
+/// `{1,1023}` segments, the first one filled before the second, and is counted in
+/// CHARACTERS — the unit a modelled `@length` measures a string in, which is observable
+/// here because the partition class admits any character.
+fn policy_reference(partition: &str, characters: usize, version: Option<&str>) -> String {
+    let prefix = format!("arn:{partition}:mpa:::aws:policy/");
     let suffix = version.map(|v| format!("/{v}")).unwrap_or_default();
-    let segments = total - POLICY_ARN_PREFIX.len() - suffix.len() - 1;
+    let segments = characters - prefix.chars().count() - suffix.chars().count() - 1;
     let category = segments.min(MAX_POLICY_ARN_SEGMENT);
     let name = segments - category;
     assert!(
         (1..=MAX_POLICY_ARN_SEGMENT).contains(&category)
             && (1..=MAX_POLICY_ARN_SEGMENT).contains(&name),
-        "a {total}-character reference does not fit the pattern's two {{1,1023}} segments"
+        "a {characters}-character reference does not fit the pattern's two {{1,1023}} segments"
     );
     let reference = format!(
-        "{POLICY_ARN_PREFIX}{}/{}{suffix}",
+        "{prefix}{}/{}{suffix}",
         "c".repeat(category),
         "n".repeat(name)
     );
     assert_eq!(
-        reference.len(),
-        total,
-        "the reference built for {total} characters is {} long",
-        reference.len()
+        reference.chars().count(),
+        characters,
+        "the reference built for {characters} characters holds {}",
+        reference.chars().count()
     );
     reference
 }
 
-/// An ARN exactly `total` characters long made of `base` padded in its last segment with
-/// `filler`, for a member whose pattern admits any length of that segment.
-fn padded_arn(base: &str, filler: char, total: usize) -> String {
+/// An ARN exactly `characters` characters long: `prefix`, then `filler` repeated, then
+/// `suffix` — for a member whose pattern admits any length of the segment between the two.
+/// The length is counted in CHARACTERS, so a `filler` wider than one byte builds a value
+/// inside the bound whose byte count is past it.
+fn padded_arn(prefix: &str, suffix: &str, filler: char, characters: usize) -> String {
+    let fixed = prefix.chars().count() + suffix.chars().count();
     assert!(
-        total > base.len(),
-        "a {total}-character ARN cannot be built from a {}-character base",
-        base.len()
+        characters > fixed,
+        "a {characters}-character ARN cannot be built from {prefix:?} and {suffix:?}"
     );
-    format!("{base}{}", filler.to_string().repeat(total - base.len()))
+    let value = format!(
+        "{prefix}{}{suffix}",
+        filler.to_string().repeat(characters - fixed)
+    );
+    assert_eq!(
+        value.chars().count(),
+        characters,
+        "the ARN built for {characters} characters holds {}",
+        value.chars().count()
+    );
+    value
 }
 
 /// Rule 3, part four: the LENGTH bound is part of each member's grammar. A value the
@@ -1249,49 +1272,49 @@ async fn an_arn_at_its_members_length_maximum_is_accepted_and_one_past_it_is_ref
         (
             "an approval team ARN at ApprovalTeamArn's maximum",
             ArnMember::GetApprovalTeam,
-            padded_arn(&team_base, 't', 2048),
+            padded_arn(&team_base, "", 't', MAX_ADDRESSED_ARN),
             true,
         ),
         (
             "an approval team ARN one character past it",
             ArnMember::GetApprovalTeam,
-            padded_arn(&team_base, 't', 2049),
+            padded_arn(&team_base, "", 't', MAX_ADDRESSED_ARN + 1),
             false,
         ),
         (
             "a session ARN at SessionArn's maximum",
             ArnMember::GetSession,
-            padded_arn(&session_base, 's', 2048),
+            padded_arn(&session_base, "", 's', MAX_ADDRESSED_ARN),
             true,
         ),
         (
             "a session ARN one character past it",
             ArnMember::CancelSession,
-            padded_arn(&session_base, 's', 2049),
+            padded_arn(&session_base, "", 's', MAX_ADDRESSED_ARN + 1),
             false,
         ),
         (
             "a qualified policy reference at QualifiedPolicyArn's maximum",
             ArnMember::GetPolicyVersion,
-            policy_reference(1224, Some("1")),
+            policy_reference("aws", MAX_POLICY_REFERENCE, Some("1")),
             true,
         ),
         (
             "a qualified policy reference one character past it",
             ArnMember::GetPolicyVersion,
-            policy_reference(1225, Some("1")),
+            policy_reference("aws", MAX_POLICY_REFERENCE + 1, Some("1")),
             false,
         ),
         (
             "a policy ARN at UnqualifiedPolicyArn's maximum",
             ArnMember::ListPolicyVersions,
-            policy_reference(1224, None),
+            policy_reference("aws", MAX_POLICY_REFERENCE, None),
             true,
         ),
         (
             "a policy ARN one character past it",
             ArnMember::ListPolicyVersions,
-            policy_reference(1225, None),
+            policy_reference("aws", MAX_POLICY_REFERENCE + 1, None),
             false,
         ),
     ];
@@ -1310,12 +1333,12 @@ async fn an_arn_at_its_members_length_maximum_is_accepted_and_one_past_it_is_ref
     for (case, value, inside) in [
         (
             "a qualified policy reference at QualifiedPolicyArn's maximum",
-            policy_reference(1224, Some("1")),
+            policy_reference("aws", MAX_POLICY_REFERENCE, Some("1")),
             true,
         ),
         (
             "a qualified policy reference one character past it",
-            policy_reference(1225, Some("1")),
+            policy_reference("aws", MAX_POLICY_REFERENCE + 1, Some("1")),
             false,
         ),
     ] {
@@ -1331,20 +1354,378 @@ async fn an_arn_at_its_members_length_maximum_is_accepted_and_one_past_it_is_ref
     }
 
     for (case, total, inside) in [
-        ("an instance ARN at IdcInstanceArn's maximum", 2048, true),
-        ("an instance ARN one character past it", 2049, false),
+        (
+            "an instance ARN at IdcInstanceArn's maximum",
+            MAX_ADDRESSED_ARN,
+            true,
+        ),
+        (
+            "an instance ARN one character past it",
+            MAX_ADDRESSED_ARN + 1,
+            false,
+        ),
     ] {
         let case = format!("IamIdentityCenter$InstanceArn / {case}");
-        let value = format!(
-            "arn:{}{instance_suffix}",
-            "p".repeat(total - "arn:".len() - instance_suffix.len())
-        );
-        assert_eq!(value.len(), total, "case {case:?}: built {} characters", value.len());
+        let value = padded_arn("arn:", instance_suffix, 'p', total);
         let (status, body) = create_identity_source(&harness, &value).await;
         if inside {
             assert_not_malformed_arn(&case, status, &body);
         } else {
             assert_modelled_malformed_arn(&case, status, &body);
         }
+    }
+}
+
+// =============================================================================
+// Rule 3, part five: the UNIT each member's length bound is counted in
+// =============================================================================
+
+/// Characters of filler a policy row spends in the partition — inside the `.{1,63}` both
+/// policy patterns put there, so the rest of a row's length goes on the two
+/// `[a-zA-Z0-9_\.-]{1,1023}` segments, which admit ASCII alone.
+const POLICY_PARTITION_CHARACTERS: usize = 62;
+
+/// The character WIDTHS the rows span, each as a filler for the PARTITION field — the one
+/// field every ARN pattern of this service leaves open to a character outside ASCII:
+/// `aws(-[^:]+)?` for `ApprovalTeamArn` and `SessionArn` (`[^:]` is any character but a
+/// colon), `.{1,63}` for both policy members and `.+` for `IdcInstanceArn`. A modelled
+/// `@length` counts CHARACTERS, so a value built from the wider fillers is inside its
+/// member's bound while its byte count is well past it.
+const PARTITION_FILLERS: [(&str, char); 4] = [
+    ("one-byte characters", 'a'),
+    ("two-byte characters", 'é'),
+    ("three-byte characters", '✓'),
+    ("four-byte characters", '𝄞'),
+];
+
+/// An approval-team ARN of exactly `characters` characters in `account`, its partition
+/// padded with `filler` ([`padded_arn`]): `ApprovalTeamArn`'s pattern puts `aws(-[^:]+)?`
+/// there, so after `aws-` any run of non-colon characters is one the member admits.
+fn team_arn_of(account: &str, filler: char, characters: usize) -> String {
+    padded_arn(
+        "arn:aws-",
+        &format!(":mpa:{REGION}:{account}:approval-team/t"),
+        filler,
+        characters,
+    )
+}
+
+/// A session ARN of exactly `characters` characters in `account`, padded the same way —
+/// `SessionArn`'s pattern declares the same partition field.
+fn session_arn_of(account: &str, filler: char, characters: usize) -> String {
+    padded_arn(
+        "arn:aws-",
+        &format!(":mpa:{REGION}:{account}:session/team/s-1"),
+        filler,
+        characters,
+    )
+}
+
+/// An IAM Identity Center instance ARN of exactly `characters` characters, its `.+`
+/// partition padded with `filler` and the resource segment the one `IdcInstanceArn`'s
+/// pattern fixes.
+fn instance_arn_of(filler: char, characters: usize) -> String {
+    padded_arn(
+        "arn:",
+        ":sso:::instance/ins-0123456789abcdef",
+        filler,
+        characters,
+    )
+}
+
+/// A policy reference of exactly `characters` characters whose partition is
+/// [`POLICY_PARTITION_CHARACTERS`] of `filler` ([`policy_reference`], the builder part four
+/// drives with the `aws` partition), qualified by `version` when one is named.
+fn policy_reference_of(filler: char, characters: usize, version: Option<&str>) -> String {
+    policy_reference(
+        &filler.to_string().repeat(POLICY_PARTITION_CHARACTERS),
+        characters,
+        version,
+    )
+}
+
+/// The members addressed by an `ApprovalTeamArn`, which all take that member's bound.
+const TEAM_ADDRESSED: [ArnMember; 6] = [
+    ArnMember::GetApprovalTeam,
+    ArnMember::UpdateApprovalTeam,
+    ArnMember::StartActiveApprovalTeamDeletion,
+    ArnMember::DeleteInactiveApprovalTeamVersion,
+    ArnMember::ListSessions,
+    ArnMember::StartApprovalTeamBaseline,
+];
+
+/// The members addressed by a `SessionArn`.
+const SESSION_ADDRESSED: [ArnMember; 2] = [ArnMember::GetSession, ArnMember::CancelSession];
+
+/// One row of the unit table: the value, the bound its member declares, and whether that
+/// value's CHARACTER count is inside it.
+struct UnitRow {
+    case: String,
+    member: ArnMember,
+    value: String,
+    bound: usize,
+    inside: bool,
+}
+
+/// The unit table: every ARN-valued member the model gives a `@pattern` and a `@length`,
+/// crossed with the character widths [`PARTITION_FILLERS`] spans, at its bound and one
+/// character past it.
+fn unit_rows() -> Vec<UnitRow> {
+    let own: &str = engine::emulator_account_id();
+    let mut rows = Vec::new();
+    for (width, filler) in PARTITION_FILLERS {
+        for inside in [true, false] {
+            let addressed = MAX_ADDRESSED_ARN + usize::from(!inside);
+            let reference = MAX_POLICY_REFERENCE + usize::from(!inside);
+            let at = if inside { "at" } else { "one character past" };
+            for member in TEAM_ADDRESSED {
+                rows.push(UnitRow {
+                    case: format!("a team ARN of {width} {at} ApprovalTeamArn's maximum"),
+                    member,
+                    value: team_arn_of(own, filler, addressed),
+                    bound: MAX_ADDRESSED_ARN,
+                    inside,
+                });
+            }
+            for member in SESSION_ADDRESSED {
+                rows.push(UnitRow {
+                    case: format!("a session ARN of {width} {at} SessionArn's maximum"),
+                    member,
+                    value: session_arn_of(own, filler, addressed),
+                    bound: MAX_ADDRESSED_ARN,
+                    inside,
+                });
+            }
+            rows.push(UnitRow {
+                case: format!("a qualified reference of {width} {at} QualifiedPolicyArn's maximum"),
+                member: ArnMember::GetPolicyVersion,
+                value: policy_reference_of(filler, reference, Some("1")),
+                bound: MAX_POLICY_REFERENCE,
+                inside,
+            });
+            rows.push(UnitRow {
+                case: format!(
+                    "an unqualified policy ARN of {width} {at} UnqualifiedPolicyArn's maximum"
+                ),
+                member: ArnMember::ListPolicyVersions,
+                value: policy_reference_of(filler, reference, None),
+                bound: MAX_POLICY_REFERENCE,
+                inside,
+            });
+        }
+    }
+    rows
+}
+
+/// Rule 3, part five: the length bound in each member's grammar is counted in the unit a
+/// modelled `@length` measures a string in — CHARACTERS. A value whose characters stay
+/// inside its member's maximum is judged by the rest of the grammar and then by the
+/// lookup, however many BYTES those characters take; one character past the maximum is the
+/// malformed-ARN refusal, at every width.
+#[tokio::test]
+async fn an_arn_inside_its_members_character_length_bound_is_accepted_whatever_its_bytes() {
+    let harness = Harness::new();
+    let mut wider_than_the_bound_in_bytes = 0_usize;
+
+    for row in unit_rows() {
+        let UnitRow {
+            case,
+            member,
+            value,
+            bound,
+            inside,
+        } = row;
+        let case = format!("{member:?} / {case}");
+        let characters = value.chars().count();
+        assert_eq!(
+            characters,
+            bound + usize::from(!inside),
+            "case {case:?}: the row was built {characters} characters long"
+        );
+        if value.len() > bound {
+            wider_than_the_bound_in_bytes += 1;
+        }
+
+        let (status, body) = call_with_arn(&harness, member, &value).await;
+        if inside {
+            assert_not_malformed_arn(&case, status, &body);
+        } else {
+            assert_modelled_malformed_arn(&case, status, &body);
+        }
+    }
+
+    // The table only tests the UNIT if some of its rows are inside the bound in
+    // characters while past it in bytes, which is what the wider fillers are for.
+    assert!(
+        wider_than_the_bound_in_bytes > 0,
+        "no row of the table ran a value past its member's bound in bytes, so the table \
+         says nothing about the unit"
+    );
+}
+
+/// A value of the APPROVAL-TEAM family, in the caller's own account.
+fn own_team_arn(filler: char, characters: usize) -> String {
+    team_arn_of(engine::emulator_account_id(), filler, characters)
+}
+
+/// A value of the SESSION family, in the caller's own account.
+fn own_session_arn(filler: char, characters: usize) -> String {
+    session_arn_of(engine::emulator_account_id(), filler, characters)
+}
+
+/// A value of the QUALIFIED-POLICY family.
+fn qualified_reference(filler: char, characters: usize) -> String {
+    policy_reference_of(filler, characters, Some("1"))
+}
+
+/// A value of the UNQUALIFIED-POLICY family.
+fn unqualified_reference(filler: char, characters: usize) -> String {
+    policy_reference_of(filler, characters, None)
+}
+
+/// The same rule on the grammar predicates themselves, including the one no operation of
+/// this crate addresses a resource with (`IdcInstanceArn`, carried in a create's body):
+/// each grammar accepts a value at its member's maximum in characters and refuses one
+/// character past it, whatever the width of those characters.
+#[test]
+fn every_modelled_arn_grammar_counts_its_length_bound_in_characters() {
+    /// A member family: its name, its grammar, its `@length` maximum, and how a value of
+    /// a given length in that family is built.
+    type Family = (&'static str, fn(&str) -> bool, usize, fn(char, usize) -> String);
+    let families: [Family; 5] = [
+        (
+            "approval team",
+            state::addressed_arn::is_approval_team_arn,
+            MAX_ADDRESSED_ARN,
+            own_team_arn,
+        ),
+        (
+            "session",
+            state::addressed_arn::is_session_arn,
+            MAX_ADDRESSED_ARN,
+            own_session_arn,
+        ),
+        (
+            "identity center instance",
+            state::addressed_arn::is_idc_instance_arn,
+            MAX_ADDRESSED_ARN,
+            instance_arn_of,
+        ),
+        (
+            "qualified policy",
+            state::addressed_arn::is_qualified_policy_arn,
+            MAX_POLICY_REFERENCE,
+            qualified_reference,
+        ),
+        (
+            "unqualified policy",
+            state::addressed_arn::is_unqualified_policy_arn,
+            MAX_POLICY_REFERENCE,
+            unqualified_reference,
+        ),
+    ];
+
+    for (family, grammar, bound, build) in families {
+        for (width, filler) in PARTITION_FILLERS {
+            let at_the_bound = build(filler, bound);
+            // The row is about the unit only if the value's bytes and characters differ
+            // where it matters: a wider filler puts the byte count past the bound.
+            assert_eq!(
+                at_the_bound.len() > bound,
+                !filler.is_ascii(),
+                "case {family:?} / {width}: the value at the bound is {} bytes for a bound \
+                 of {bound}",
+                at_the_bound.len()
+            );
+            assert!(
+                grammar(&at_the_bound),
+                "case {family:?} / {width}: a value at the member's maximum in characters \
+                 was refused ({} bytes)",
+                at_the_bound.len()
+            );
+            let past_the_bound = build(filler, bound + 1);
+            assert!(
+                !grammar(&past_the_bound),
+                "case {family:?} / {width}: a value one character past the member's maximum \
+                 was accepted ({} characters)",
+                past_the_bound.chars().count()
+            );
+        }
+    }
+}
+
+/// What a value inside the bound is then judged by: the ARN grammar having accepted it,
+/// the answer comes from the account boundary and the lookup, exactly as it does for an
+/// all-ASCII ARN — so the refusals a client reads are the resource's, not the grammar's.
+#[tokio::test]
+async fn a_multibyte_arn_inside_the_bound_is_answered_by_the_boundary_and_the_lookup() {
+    let harness = Harness::new();
+    let own: &str = engine::emulator_account_id();
+    const FOREIGN_ACCOUNT: &str = "999999999999";
+
+    for (width, filler) in PARTITION_FILLERS {
+        // A team's existence IS reported, and nothing is stored under this ARN.
+        let case = format!("an unknown team ARN of {width}");
+        let (status, body) = call_with_arn(
+            &harness,
+            ArnMember::GetApprovalTeam,
+            &team_arn_of(own, filler, MAX_ADDRESSED_ARN),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected the lookup's 404, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: wrong error code in {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            state::RESOURCE_NOT_FOUND_MESSAGE,
+            "case {case:?}: wrong refusal wording in {body:?}"
+        );
+
+        // The account boundary is read off the ARN before any lookup.
+        let case = format!("a team ARN of {width} in another account");
+        let (status, body) = call_with_arn(
+            &harness,
+            ArnMember::GetApprovalTeam,
+            &team_arn_of(FOREIGN_ACCOUNT, filler, MAX_ADDRESSED_ARN),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: expected the boundary's 403, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "AccessDeniedException",
+            "case {case:?}: wrong error code in {body:?}"
+        );
+
+        // A session's existence is NOT reported, so an unresolvable one is denied.
+        let case = format!("an unknown session ARN of {width}");
+        let (status, body) = call_with_arn(
+            &harness,
+            ArnMember::GetSession,
+            &session_arn_of(own, filler, MAX_ADDRESSED_ARN),
+        )
+        .await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: expected the undisclosed 403, got {status} with {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "AccessDeniedException",
+            "case {case:?}: wrong error code in {body:?}"
+        );
+        assert_eq!(
+            message(&body),
+            state::ACCESS_DENIED_MESSAGE,
+            "case {case:?}: wrong refusal wording in {body:?}"
+        );
     }
 }

@@ -27,7 +27,12 @@
 //!
 //! Each grammar below reproduces its member's own modelled `@pattern` and `@length`, named
 //! on the function, so what this service accepts cannot drift from what the model
-//! declares. A member whose ARN names one of this service's own account-owned resources is
+//! declares. A `@length` measures a string in CHARACTERS, so every length bound below is
+//! read in characters and never in bytes: every ARN pattern of this service puts a class
+//! in the partition position that admits a character outside ASCII, so a bound counted in
+//! bytes would refuse a value the member's own pattern and length admit.
+//!
+//! A member whose ARN names one of this service's own account-owned resources is
 //! read through the ordered screen [`screen_addressed_arn`] fixes — the ARN grammar (400)
 //! before the account boundary (403) — the same order [`super::screen_resource_arn`]
 //! applies, so a value that is not an ARN at all is told so and a caller asking about
@@ -37,7 +42,8 @@ use super::*;
 
 /// Longest ARN a member that ADDRESSES one of this service's own resources may carry:
 /// `ApprovalTeamArn` and `SessionArn` are both `@length(min: 20, max: 2048)`
-/// (`smithy_query(query="shape",shape="ApprovalTeamArn,SessionArn")`). The lower bound
+/// (`smithy_query(query="shape",shape="ApprovalTeamArn,SessionArn")`), counted in
+/// CHARACTERS, the unit this module's header states for every bound in it. The lower bound
 /// needs no check of its own: the shortest value either pattern admits
 /// (`arn:aws:mpa:<region>:<12 digits>:approval-team/<id>`) is already past 20 characters.
 const MAX_ADDRESSED_ARN: usize = 2048;
@@ -45,9 +51,8 @@ const MAX_ADDRESSED_ARN: usize = 2048;
 /// Longest ARN a policy-valued member may carry: `UnqualifiedPolicyArn` and
 /// `QualifiedPolicyArn` are both `@length(max: 1224)`
 /// (`smithy_query(query="shape",shape="UnqualifiedPolicyArn,QualifiedPolicyArn")`), counted
-/// in CHARACTERS, the unit a modelled `@length` measures a string in — these are the policy
-/// members whose pattern admits a character outside ASCII at all (in the partition), so
-/// they are where the unit is observable.
+/// in CHARACTERS, the same unit — their partition field is the any-character class
+/// `.{1,63}`, so the unit is observable on these members as it is on the addressed ones.
 const MAX_POLICY_REFERENCE: usize = 1224;
 
 /// Longest ARN an `IdcInstanceArn` may carry, from its `@length(min: 20, max: 2048)`
@@ -113,7 +118,8 @@ pub(super) fn service_resource_field(arn: &str) -> Option<&str> {
 /// name a team at all.
 #[must_use]
 pub fn is_approval_team_arn(arn: &str) -> bool {
-    arn.len() <= MAX_ADDRESSED_ARN && is_service_resource_arn(arn, APPROVAL_TEAM_RESOURCE)
+    arn.chars().count() <= MAX_ADDRESSED_ARN
+        && is_service_resource_arn(arn, APPROVAL_TEAM_RESOURCE)
 }
 
 /// Whether `arn` is a session's ARN in the whole grammar `SessionArn` declares:
@@ -126,7 +132,7 @@ pub fn is_approval_team_arn(arn: &str) -> bool {
 /// `.`, a session id may not.
 #[must_use]
 pub fn is_session_arn(arn: &str) -> bool {
-    if arn.len() > MAX_ADDRESSED_ARN {
+    if arn.chars().count() > MAX_ADDRESSED_ARN {
         return false;
     }
     let Some(path) = service_resource_field(arn)

@@ -405,6 +405,10 @@ pub(crate) fn recorded_policy_document(policy_name: &str, version_id: i32) -> St
 }
 
 /// Percent-encode an ARN for a non-greedy `@httpLabel`, which binds ONE path segment.
+///
+/// A request-target carries only ASCII, so a character outside it travels as one escape
+/// per byte of its UTF-8 encoding — which is how a client sends a value whose characters
+/// are not all one byte wide.
 pub(crate) fn encode_label(value: &str) -> String {
     value
         .chars()
@@ -412,7 +416,12 @@ pub(crate) fn encode_label(value: &str) -> String {
             ':' => "%3A".to_string(),
             '/' => "%2F".to_string(),
             '$' => "%24".to_string(),
-            other => other.to_string(),
+            other if other.is_ascii() => other.to_string(),
+            other => other
+                .to_string()
+                .bytes()
+                .map(|byte| format!("%{byte:02X}"))
+                .collect(),
         })
         .collect()
 }

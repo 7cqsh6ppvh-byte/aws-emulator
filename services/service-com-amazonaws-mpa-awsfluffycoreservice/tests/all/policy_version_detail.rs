@@ -756,8 +756,10 @@ struct PartitionCase {
     /// where a row runs past 63 characters.
     idc: bool,
     /// Whether the row can travel in a URI path segment as this suite encodes one
-    /// (`encode_label` escapes `:`, `/` and `$` and nothing else); a row that cannot is
-    /// asserted against the grammar alone.
+    /// (`encode_label` escapes `:`, `/`, `$` and every character outside ASCII, one escape
+    /// per UTF-8 byte, and nothing else); a row that cannot — one carrying a space, a
+    /// character the request target reserves, or a line terminator — is asserted against
+    /// the grammar alone.
     over_the_wire: bool,
 }
 
@@ -843,14 +845,14 @@ fn partition_cases() -> Vec<PartitionCase> {
             partition: "é".repeat(MAX_POLICY_ARN_PARTITION),
             policy: true,
             idc: true,
-            over_the_wire: false,
+            over_the_wire: true,
         },
         PartitionCase {
             case: "64 characters outside ASCII",
             partition: "é".repeat(MAX_POLICY_ARN_PARTITION + 1),
             policy: false,
             idc: true,
-            over_the_wire: false,
+            over_the_wire: true,
         },
         PartitionCase {
             case: "a line feed, which an any-character class does not match",
