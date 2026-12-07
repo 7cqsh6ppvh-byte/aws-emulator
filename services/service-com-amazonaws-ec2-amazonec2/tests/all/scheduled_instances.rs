@@ -317,6 +317,26 @@ fn utc_day(secs: i64) -> ::chrono::NaiveDate {
         .date_naive()
 }
 
+/// The fewest days a month has, which is therefore the greatest day of the month EVERY month
+/// has.
+const SHORTEST_MONTH_DAYS: i64 = 28;
+
+/// A term start `days_ago` days back, moved further back until the day of the month it falls on
+/// is one every month has.
+///
+/// A monthly schedule that names no occurrence day puts its slot on the same day of the month
+/// the term itself started on, and a day a shorter month does not have is no slot in that month
+/// at all (`state::scheduled_instances`) — so a term starting on the 29th, 30th or 31st holds no
+/// slot in February and the longest a caller then waits for the next slot is more than one
+/// interval. The monthly row below is about the INTERVAL rather than about that skip, so its term
+/// starts on a day no month is short of whatever day of the month the test itself runs on; the
+/// skip is the owning module's own rule, stated where that rule lives.
+fn term_start_on_a_day_every_month_has(now: i64, days_ago: i64) -> i64 {
+    let started = now - days_ago * SECONDS_PER_DAY;
+    let day = i64::from(utc_day(started).day());
+    started - (day - SHORTEST_MONTH_DAYS).max(0) * SECONDS_PER_DAY
+}
+
 // ---------------------------------------------------------------------------
 // Rule 1: which purchases a report is answered with
 // ---------------------------------------------------------------------------
@@ -589,7 +609,7 @@ async fn the_timeline_reported_is_the_slot_the_schedule_has_reached() {
         ),
         (
             "every third month on the day the term started",
-            now - 100 * SECONDS_PER_DAY,
+            term_start_on_a_day_every_month_has(now, 100),
             recurrence("Monthly", Some(3), &[], false),
             Some(3 * 31 * SECONDS_PER_DAY),
         ),

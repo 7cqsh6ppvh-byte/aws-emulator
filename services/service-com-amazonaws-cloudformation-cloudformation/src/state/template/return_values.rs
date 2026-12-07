@@ -2164,6 +2164,14 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // same `^[a-z0-9]{4,7}$` shape, and that id is the `ExperimentDefinitionIdentifier`
         // every later call on the definition takes.
         || resource_type == APPCONFIG_EXPERIMENT_DEFINITION
+        // The EXTENSION declared over that estate and an ASSOCIATION of it are two more, for
+        // the same reason ([`APPCONFIG_EXTENSION`]): `CreateExtension` takes the extension's
+        // name and no identifier and `CreateExtensionAssociation` takes no identifier at all,
+        // each answers the `Id` AppConfig minted in that same `^[a-z0-9]{4,7}$` shape, and that
+        // id is the `ExtensionIdentifier` / `ExtensionAssociationId` every later call on the
+        // resource takes.
+        || resource_type == APPCONFIG_EXTENSION
+        || resource_type == APPCONFIG_EXTENSION_ASSOCIATION
         // The two AppConfig ROLLOUT types are two more, for the reason their own constants
         // record ([`APPCONFIG_HOSTED_CONFIGURATION_VERSION`] and its sibling):
         // `CreateHostedConfigurationVersion` takes the content and answers the `VersionNumber`

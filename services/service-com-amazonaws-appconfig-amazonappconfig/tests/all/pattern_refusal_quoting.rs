@@ -101,6 +101,12 @@ async fn a_pattern_refusal_quotes_the_whole_value_expression() {
         r"^((arn):(aws|aws-cn|aws-iso|aws-iso-[a-z]{1}|aws-us-gov|aws-eusc):(iam)::\d{12}:role[/].*)";
     const PROFILE_TYPE: &str = r"^[a-zA-Z0-9\.\-]+$";
     const PROFILE_TYPE_QUOTED: &str = r"^[a-zA-Z0-9\.\-]+";
+    // `smithy_query(query="shape", shape="ExtensionOrParameterName")` — the one shape this
+    // service PUBLISHES as its model declares it, so the clause quotes the expression whole
+    // (`src/service.rs`'s `PUBLISHED_AS_DECLARED` is the row, keyed by this expression, so it
+    // holds for every member targeting the shape).
+    const EXTENSION_NAME: &str = r"^[^\/#:\n]{1,64}$";
+    const EXTENSION_NAME_QUOTED: &str = r"^[^\/#:\n]{1,64}$";
     // `smithy_query(query="shape", shape="Monitor")`: a monitor's `AlarmRoleArn` targets
     // `RoleArn`, so this clause is stated at a LIST ELEMENT's own member.
     let monitor_alarm = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a";
@@ -221,6 +227,25 @@ async fn a_pattern_refusal_quotes_the_whole_value_expression() {
             value: "arn:aws:iam::000000000000:user/not-a-role".to_string(),
             modelled: ROLE_ARN,
             quoted: ROLE_ARN_QUOTED,
+        },
+        Quoted {
+            case: "CreateExtension on a name carrying a slash".to_string(),
+            method: "POST",
+            uri: "/extensions".to_string(),
+            body: json!({
+                "Name": "an-extension/child",
+                "Actions": {
+                    "ON_DEPLOYMENT_START": [{
+                        "Name": "a-notification",
+                        "Uri": "arn:aws:events:us-east-1:000000000000:event-bus/default",
+                    }],
+                },
+            }),
+            headers: Vec::new(),
+            member: "name",
+            value: "an-extension/child".to_string(),
+            modelled: EXTENSION_NAME,
+            quoted: EXTENSION_NAME_QUOTED,
         },
     ];
 

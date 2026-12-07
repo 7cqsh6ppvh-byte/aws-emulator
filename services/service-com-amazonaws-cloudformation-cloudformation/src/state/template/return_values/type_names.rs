@@ -2823,6 +2823,23 @@ pub const APPCONFIG_DEPLOYMENT_STRATEGY: &str = "AWS::AppConfig::DeploymentStrat
 /// resolve to that id rather than to the name the declaration asked for.
 pub const APPCONFIG_EXPERIMENT_DEFINITION: &str = "AWS::AppConfig::ExperimentDefinition";
 
+/// The `AWS::<cloudFormationName>::<Resource>` types of the AWS AppConfig EXTENSION a stack
+/// declares and of one ASSOCIATION of it to a resource of the estate
+/// ([`crate::state::provisioning::appconfig_resources`] is what creates both).
+///
+/// Both are in exactly the position the estate's types are in: `CreateExtension` takes the
+/// extension's `Name` and no identifier for it and `CreateExtensionAssociation` takes no
+/// identifier at all, and each answers the `Id` AppConfig minted — the same `Id` shape,
+/// `^[a-z0-9]{4,7}$` — which is the `ExtensionIdentifier` every later call on the extension
+/// takes (`GetExtension`, `UpdateExtension`, `DeleteExtension`,
+/// `CreateExtensionAssociation$ExtensionIdentifier`) and the `ExtensionAssociationId` every
+/// later call on the association takes (`GetExtensionAssociation`,
+/// `UpdateExtensionAssociation`, `DeleteExtensionAssociation`). That is what
+/// [`identity_is_service_assigned`] names them for, so a `Ref` and a `Fn::GetAtt Id` both
+/// resolve to that id rather than to the name the declaration asked for.
+pub const APPCONFIG_EXTENSION: &str = "AWS::AppConfig::Extension";
+pub const APPCONFIG_EXTENSION_ASSOCIATION: &str = "AWS::AppConfig::ExtensionAssociation";
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS AppConfig resources a
 /// ROLLOUT is declared with: the configuration content hosted for a profile, and the deployment
 /// of one version of it into an environment

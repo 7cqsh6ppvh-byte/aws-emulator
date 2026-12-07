@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! `AWS::AppConfig::Application`, `AWS::AppConfig::Environment`,
-//! `AWS::AppConfig::ConfigurationProfile`, `AWS::AppConfig::DeploymentStrategy` and
-//! `AWS::AppConfig::ExperimentDefinition`: the AppConfig estate a stack declares, created in
+//! `AWS::AppConfig::ConfigurationProfile`, `AWS::AppConfig::DeploymentStrategy`,
+//! `AWS::AppConfig::ExperimentDefinition`, `AWS::AppConfig::Extension` and
+//! `AWS::AppConfig::ExtensionAssociation`: the AppConfig estate a stack declares, created in
 //! AWS AppConfig itself.
 //!
-//! This is the per-type half of provisioning for five resource types, the half
+//! This is the per-type half of provisioning for those resource types, the half
 //! [`super::super::provisioner`] holds for every other type this emulator creates; it lives
 //! in its own module beside [`super::logs_resources`] for the reason that module records —
 //! the catalogue file is far past the length a change to this repository may touch — and is
@@ -14,25 +15,29 @@
 //! ## Why the resources are really created
 //!
 //! AppConfig identifies an application, an environment, a configuration profile, a
-//! deployment strategy and an experiment definition by an id IT mints, modelled `Id` with
+//! deployment strategy, an experiment definition, an extension and an association of one by
+//! an id IT mints, modelled `Id` with
 //! pattern `^[a-z0-9]{4,7}$`
 //! (`smithy_query(query="operation",operation="CreateApplication")` on that service's model).
 //! Every later call addresses the resource by that id: `CreateHostedConfigurationVersion` and
 //! `StartDeployment` take an `ApplicationId`, a `ConfigurationProfileId`, an `EnvironmentId`
 //! and a `DeploymentStrategyId`, `GetExperimentDefinition` and `StartExperimentRun` take an
-//! `ExperimentDefinitionIdentifier`, and each answers `ResourceNotFoundException` for an
+//! `ExperimentDefinitionIdentifier`, `GetExtension` and `CreateExtensionAssociation` take an
+//! `ExtensionIdentifier`, `GetExtensionAssociation` takes an `ExtensionAssociationId`, and
+//! each answers `ResourceNotFoundException` for an
 //! identifier that service holds nothing under. So a stack that reported an AppConfig
 //! application created while nothing created it publishes, through `Ref` and its outputs, a
 //! value no AppConfig call resolves — and every follow-on call a client makes with it is
-//! refused even though the stack reported success. All five types are therefore provisioned
+//! refused even though the stack reported success. All of these types are therefore
+//! provisioned
 //! here rather than left declared-only, and the id each create answers with becomes the
-//! resource's physical id ([`crate::state::template::identity_is_service_assigned`] names the
-//! five), which is what `Ref` returns and what `Fn::GetAtt ApplicationId` /
+//! resource's physical id ([`crate::state::template::identity_is_service_assigned`] names
+//! them), which is what `Ref` returns and what `Fn::GetAtt ApplicationId` /
 //! `EnvironmentId` / `ConfigurationProfileId` / `Id` report.
 //!
 //! ## The properties
 //!
-//! Every property these five types publish is a member of the owning create under the SAME
+//! Every property these types publish is a member of the owning create under the SAME
 //! name: AppConfig's model spells its members in upper camel exactly as the resource types
 //! spell their properties (`CreateConfigurationProfileRequest$LocationUri` against
 //! `AWS::AppConfig::ConfigurationProfile`'s `LocationUri`, `CreateDeploymentStrategyRequest$
@@ -51,7 +56,11 @@
 //!   value stand beside the treatment's own `Weight` — while the create takes them nested
 //!   under `TreatmentInput$FlagValue`, so they are carried there ([`treatment_as_taken`]);
 //! * `Tags` is the `[{Key, Value}]` list a template writes against the `TagMap` AppConfig's
-//!   creates take, so it is rendered as that map ([`appconfig_tags`]).
+//!   creates take, so it is rendered as that map ([`appconfig_tags`]);
+//! * an EXTENSION's `LatestVersionNumber` is the one member of a create here that travels in a
+//!   HEADER rather than in the document — `CreateExtension` binds it
+//!   `@httpHeader("Latest-Version-Number")` — so it is carried there
+//!   ([`latest_version_carried`]).
 //!
 //! A declared property none of those calls carries is REFUSED rather than dropped
 //! ([`refuse_unapplied_properties`]): a resource reported created with less than its
@@ -61,11 +70,15 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::{applicable_tags, call_rest_json, percent_encoded, Created, Readiness, Refusal, Removal};
+use super::{
+    applicable_tags, call_rest_json, call_rest_json_carrying, percent_encoded, Created, Readiness,
+    Refusal, Removal,
+};
 use crate::state::provisioner::{attribute_text, tags_as_map, tags_of};
 use crate::state::template::{
     APPCONFIG_APPLICATION, APPCONFIG_CONFIGURATION_PROFILE, APPCONFIG_DEPLOYMENT_STRATEGY,
-    APPCONFIG_ENVIRONMENT, APPCONFIG_EXPERIMENT_DEFINITION,
+    APPCONFIG_ENVIRONMENT, APPCONFIG_EXPERIMENT_DEFINITION, APPCONFIG_EXTENSION,
+    APPCONFIG_EXTENSION_ASSOCIATION,
 };
 use crate::state::StoredResource;
 
@@ -92,7 +105,7 @@ const MISSING_PROPERTY: &str = "InvalidRequest";
 /// The code a create that answered 2xx without the identifier it assigns is reported under.
 const UNIDENTIFIED_FAILURE: &str = "InternalFailure";
 
-/// Which of the four types one resource is.
+/// Which of the owned types one resource is.
 ///
 /// Visible to the whole of this service's state module, because it travels with
 /// [`super::Owner`]: the algorithm resolves a type's owner once and passes it back here.
@@ -108,6 +121,10 @@ pub(in crate::state) enum Kind {
     ExperimentDefinition,
     /// `AWS::AppConfig::DeploymentStrategy`.
     DeploymentStrategy,
+    /// `AWS::AppConfig::Extension`.
+    Extension,
+    /// `AWS::AppConfig::ExtensionAssociation`.
+    ExtensionAssociation,
 }
 
 /// The kind `resource_type` names, or `None` for a type this module does not own.
@@ -118,6 +135,8 @@ pub(super) fn kind_of(resource_type: &str) -> Option<Kind> {
         APPCONFIG_CONFIGURATION_PROFILE => Some(Kind::ConfigurationProfile),
         APPCONFIG_DEPLOYMENT_STRATEGY => Some(Kind::DeploymentStrategy),
         APPCONFIG_EXPERIMENT_DEFINITION => Some(Kind::ExperimentDefinition),
+        APPCONFIG_EXTENSION => Some(Kind::Extension),
+        APPCONFIG_EXTENSION_ASSOCIATION => Some(Kind::ExtensionAssociation),
         _ => None,
     }
 }
@@ -253,6 +272,50 @@ const TREATMENT_OWN_MEMBERS: &[&str] = &["Description", "Weight"];
 /// parameter reference resolves to is sent as the number it spells.
 const TREATMENT_NUMBERS: &[&str] = &["Weight"];
 
+/// The property carrying the ACTIONS an extension performs at AppConfig's action points, and
+/// the one carrying the PARAMETERS a resource declares: each a member of its own create under
+/// the same name (`CreateExtension$Actions`, `CreateExtension$Parameters` and
+/// `CreateExtensionAssociation$Parameters`), so a declared value travels verbatim.
+const ACTIONS: &str = "Actions";
+const PARAMETERS: &str = "Parameters";
+
+/// The property carrying the version an extension's history must already stand at for the
+/// create to add to it: `CreateExtension` binds it `@httpHeader("Latest-Version-Number")`
+/// (`smithy_query(query="operation",operation="CreateExtension")`), the one member of a create
+/// here that travels outside the document ([`latest_version_carried`]).
+const LATEST_VERSION_NUMBER: &str = "LatestVersionNumber";
+
+/// Every property `AWS::AppConfig::Extension` publishes, each a member of `CreateExtension`
+/// under the same name.
+const EXTENSION_PROPERTIES: &[&str] = &[
+    ACTIONS,
+    "Description",
+    LATEST_VERSION_NUMBER,
+    NAME,
+    PARAMETERS,
+    TAGS,
+];
+
+/// The properties naming what an extension association BINDS: the extension, the version of it
+/// the association uses, and the AppConfig resource the extension is attached to. Each is a
+/// member of `CreateExtensionAssociation` under the same name
+/// (`smithy_query(query="operation",operation="CreateExtensionAssociation")`), and the first
+/// and the last are the two that call declares required.
+const EXTENSION_IDENTIFIER: &str = "ExtensionIdentifier";
+const EXTENSION_VERSION_NUMBER: &str = "ExtensionVersionNumber";
+const RESOURCE_IDENTIFIER: &str = "ResourceIdentifier";
+
+/// Every property `AWS::AppConfig::ExtensionAssociation` publishes. The type declares no name
+/// at all: an association is identified only by the id AppConfig mints for it, so no name
+/// reaches its create.
+const EXTENSION_ASSOCIATION_PROPERTIES: &[&str] = &[
+    EXTENSION_IDENTIFIER,
+    EXTENSION_VERSION_NUMBER,
+    PARAMETERS,
+    RESOURCE_IDENTIFIER,
+    TAGS,
+];
+
 /// Create the resource one of these types declares, in AWS AppConfig itself — so a client
 /// that deployed the stack can pass the stack's own `ApplicationId` output straight to
 /// `CreateHostedConfigurationVersion` and read every resource back with that service's own
@@ -275,6 +338,10 @@ pub(super) async fn create(
         }
         Kind::ExperimentDefinition => {
             create_experiment_definition(ctx, region, resource, propagated).await
+        }
+        Kind::Extension => create_extension(ctx, region, resource, propagated).await,
+        Kind::ExtensionAssociation => {
+            create_extension_association(ctx, region, resource, propagated).await
         }
     }
 }
@@ -495,13 +562,176 @@ async fn create_experiment_definition(
     minted(&answered, "CreateExperimentDefinition")
 }
 
+/// Create the extension an `AWS::AppConfig::Extension` declares — so a client that deployed
+/// the stack can read it back with `GetExtension`, change it with `UpdateExtension` and
+/// associate it to a resource of the estate with `CreateExtensionAssociation`.
+///
+/// "Ref returns the extension ID": `CreateExtension` takes the extension's `Name` and no
+/// identifier for it, and answers the `Id` AppConfig minted, so that id is this resource's
+/// physical id — and the `Arn` and the `VersionNumber` the create reports are the ones that
+/// service built for the version it opened, which nothing here could compute.
+async fn create_extension(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(&resource.properties, resource, EXTENSION_PROPERTIES)?;
+    let mut request = Map::new();
+    named(&mut request, resource);
+    // `Actions` is a required member of the create — an extension that performs nothing at any
+    // action point is no extension — so a declaration stating none describes no extension that
+    // could be made and is refused here, naming the property, rather than sent as a request the
+    // owning service would reject.
+    match resource.properties.get(ACTIONS) {
+        Some(value) if !value.is_null() => {
+            request.insert(ACTIONS.to_string(), value.clone());
+        }
+        _ => return Err(missing(resource, ACTIONS)),
+    }
+    carry(&mut request, &resource.properties, &["Description", PARAMETERS]);
+    tagged(&mut request, &resource.properties, propagated);
+    let carried = latest_version_carried(&resource.properties, resource)?;
+    let answered = call_appconfig_carrying(
+        ctx,
+        region,
+        "POST",
+        EXTENSIONS_URI,
+        Some(&Value::Object(request)),
+        carried,
+    )
+    .await?;
+    let mut created = minted(&answered, "CreateExtension")?;
+    created
+        .attributes
+        .extend(reported_arn(&resource.resource_type, &answered, "Arn"));
+    if let Some(version) = answered.get(VERSION_NUMBER).map(attribute_text) {
+        created
+            .attributes
+            .insert(VERSION_NUMBER.to_string(), version);
+    }
+    Ok(created)
+}
+
+/// Create the association an `AWS::AppConfig::ExtensionAssociation` declares between one
+/// extension and one resource of the estate — so the extension the template declared really
+/// acts at the action points of the application, environment or configuration profile it was
+/// attached to.
+///
+/// "Ref returns the extension association ID": `CreateExtensionAssociation` takes no identifier
+/// for the association — only the extension, the resource and the parameter values the
+/// extension is invoked with — and answers the `Id` AppConfig minted, which is the
+/// `ExtensionAssociationId` every later call on the association takes. The `Arn`, the
+/// `ExtensionArn` and the `ResourceArn` it reports are that service's own and are published as
+/// this resource's attributes.
+async fn create_extension_association(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    propagated: &[(String, String)],
+) -> Result<Created, Refusal> {
+    refuse_unapplied_properties(
+        &resource.properties,
+        resource,
+        EXTENSION_ASSOCIATION_PROPERTIES,
+    )?;
+    let mut request = Map::new();
+    // Each is a required member of the create: an association names the extension it attaches
+    // and the resource it attaches it to, so a declaration stating none of one describes no
+    // association that could be made.
+    for property in [EXTENSION_IDENTIFIER, RESOURCE_IDENTIFIER] {
+        request.insert(
+            property.to_string(),
+            Value::String(required(resource, &resource.properties, property)?),
+        );
+    }
+    carry(&mut request, &resource.properties, &[PARAMETERS]);
+    carry_numbers(
+        &mut request,
+        &resource.properties,
+        resource,
+        &[EXTENSION_VERSION_NUMBER],
+    )?;
+    tagged(&mut request, &resource.properties, propagated);
+    let answered = call_appconfig(
+        ctx,
+        region,
+        "POST",
+        EXTENSION_ASSOCIATIONS_URI,
+        Some(&Value::Object(request)),
+    )
+    .await?;
+    let mut created = minted(&answered, "CreateExtensionAssociation")?;
+    created
+        .attributes
+        .extend(reported_arn(&resource.resource_type, &answered, "Arn"));
+    for member in ["ExtensionArn", "ResourceArn"] {
+        if let Some(arn) = answered.get(member).and_then(Value::as_str) {
+            created
+                .attributes
+                .insert(member.to_string(), arn.to_string());
+        }
+    }
+    Ok(created)
+}
+
+/// The attribute `AWS::AppConfig::Extension` publishes for the version its create opened, which
+/// is also the member `GetExtension` reports it under.
+const VERSION_NUMBER: &str = "VersionNumber";
+
+/// The ARN the owning service reported for the resource, under each of the four spellings a
+/// type's return values may read one off
+/// ([`crate::state::template::arn_attributes`], the one place that set is built) — so the ARN
+/// a `Fn::GetAtt` resolves is the one AppConfig really built rather than a value computed from
+/// the name.
+///
+/// Nothing is published for an answer that carried no ARN: the uniform convention's own value
+/// then stands, exactly as it does for every type whose create reports none.
+fn reported_arn(resource_type: &str, answered: &Value, member: &str) -> Vec<(String, String)> {
+    answered
+        .get(member)
+        .and_then(Value::as_str)
+        .map(|arn| crate::state::template::arn_attributes(resource_type, arn))
+        .unwrap_or_default()
+}
+
+/// The headers an extension's create carries beside the ones the wire needs: the version its
+/// history must already stand at, where the declaration states one.
+///
+/// `CreateExtension$LatestVersionNumber` is bound `@httpHeader("Latest-Version-Number")`, so
+/// the value travels as that header — written into the document it would reach the operation
+/// nowhere. It is a number, so a declaration that writes it as the text a parameter reference
+/// resolves to is carried as the number it spells, and a value that is no number at all is
+/// refused here naming the property.
+fn latest_version_carried(
+    properties: &Value,
+    resource: &StoredResource,
+) -> Result<Vec<(&'static str, String)>, Refusal> {
+    let mut carried = Vec::new();
+    let mut header = Map::new();
+    carry_numbers(
+        &mut header,
+        properties,
+        resource,
+        &[LATEST_VERSION_NUMBER],
+    )?;
+    if let Some(number) = header.get(LATEST_VERSION_NUMBER) {
+        carried.push((LATEST_VERSION_HEADER, number.to_string()));
+    }
+    Ok(carried)
+}
+
+/// The header `CreateExtension` binds its `LatestVersionNumber` to.
+const LATEST_VERSION_HEADER: &str = "Latest-Version-Number";
+
 /// Whether the owning service reports the created resource ready.
 ///
 /// Nothing is asked, and nothing waits: each of these resources EXISTS from the moment its
 /// create answers — an application can be given environments and profiles, a profile can take
 /// a hosted configuration version, a strategy can be deployed with, an experiment definition
-/// can be run — and a brand-new environment is answered in the only state AppConfig reports
-/// one ready for deployment in. None of the five creates reports a non-terminal state for the
+/// can be run, an extension can be associated to a resource of the estate — and a brand-new
+/// environment is answered in the only state AppConfig reports
+/// one ready for deployment in. None of these creates reports a non-terminal state for the
 /// resource to settle out of: a definition nothing has run yet is answered `IDLE`, which is
 /// the state `StartExperimentRun` acts on rather than one it waits out.
 pub(super) fn ready() -> Readiness {
@@ -511,7 +741,8 @@ pub(super) fn ready() -> Readiness {
 /// Whether the owning service has finished removing a deleted resource.
 ///
 /// Nothing is asked: each of `DeleteApplication`, `DeleteEnvironment`,
-/// `DeleteConfigurationProfile`, `DeleteDeploymentStrategy` and `DeleteExperimentDefinition`
+/// `DeleteConfigurationProfile`, `DeleteDeploymentStrategy`, `DeleteExperimentDefinition`,
+/// `DeleteExtension` and `DeleteExtensionAssociation`
 /// takes the resource away as it answers, and AppConfig reports no state a removed one is
 /// still being deleted in.
 pub(super) fn removal() -> Removal {
@@ -566,6 +797,13 @@ pub(super) async fn update(
             DEPLOYMENT_STRATEGY_NUMBERS,
         ),
         Kind::ExperimentDefinition => (EXPERIMENT_DEFINITION_CHANGEABLE, &[][..]),
+        // `UpdateExtension` takes the description, the actions and the parameters of the
+        // extension that exists and no name
+        // (`smithy_query(query="operation",operation="UpdateExtension")`).
+        Kind::Extension => (&["Description", ACTIONS, PARAMETERS][..], &[][..]),
+        // `UpdateExtensionAssociation` takes the association's parameter VALUES and nothing
+        // else: what it binds is fixed when it is made.
+        Kind::ExtensionAssociation => (&[PARAMETERS][..], &[][..]),
     };
     let mut request = Map::new();
     for property in changeable {
@@ -580,7 +818,7 @@ pub(super) async fn update(
                 .get(*property)
                 .is_some_and(|held| !held.is_null()) =>
             {
-                if let Some(empty) = cleared_member(property) {
+                if let Some(empty) = cleared_member(kind, property) {
                     request.insert((*property).to_string(), empty);
                 }
             }
@@ -612,7 +850,8 @@ pub(super) async fn update(
 ///
 /// Each delete addresses the resource by the id the create answered with, as that type's own
 /// read does — an environment and a profile by their application and themselves, an
-/// application and a strategy by themselves. A resource the owning service no longer holds is
+/// application, a strategy, an extension and an association by themselves. A resource the
+/// owning service no longer holds is
 /// already in the state the delete asks for, judged on the CODE and never on a message —
 /// which is also what makes deleting an environment or a profile whose APPLICATION has
 /// already gone a completed deletion rather than a failure.
@@ -664,6 +903,14 @@ const APPLICATIONS_URI: &str = "/applications";
 /// The collection every deployment strategy of the account lives in, which
 /// `CreateDeploymentStrategy` is bound to.
 const DEPLOYMENT_STRATEGIES_URI: &str = "/deploymentstrategies";
+
+/// The collection every extension of the account lives in, which `CreateExtension` is bound
+/// to, and the collection its associations live in, which `CreateExtensionAssociation` is
+/// bound to. Each type's read, update and delete address ONE resource of that collection by
+/// the `@httpLabel` it binds (`/extensions/{ExtensionIdentifier}`,
+/// `/extensionassociations/{ExtensionAssociationId}`).
+const EXTENSIONS_URI: &str = "/extensions";
+const EXTENSION_ASSOCIATIONS_URI: &str = "/extensionassociations";
 
 /// The URI that addresses ONE application: the `@httpLabel` every call on it binds.
 fn application_uri(application_id: &str) -> String {
@@ -739,6 +986,16 @@ fn addressed(kind: Kind, resource: &StoredResource, for_delete: bool) -> Result<
                 String::new()
             }
         ),
+        // `GetExtension`, `UpdateExtension` and `DeleteExtension` are all bound to
+        // `/extensions/{ExtensionIdentifier}`, and the association's three calls to
+        // `/extensionassociations/{ExtensionAssociationId}`, so one URI addresses each resource
+        // for every call made on it. (A delete of either takes no version: `DeleteExtension`'s
+        // optional `version` query parameter removes ONE version of an extension, and a stack's
+        // deletion has to remove the whole extension its creation made.)
+        Kind::Extension => format!("{EXTENSIONS_URI}/{}", percent_encoded(id)),
+        Kind::ExtensionAssociation => {
+            format!("{EXTENSION_ASSOCIATIONS_URI}/{}", percent_encoded(id))
+        }
     };
     Ok(uri)
 }
@@ -752,6 +1009,8 @@ fn properties_of(kind: Kind) -> &'static [&'static str] {
         Kind::ConfigurationProfile => CONFIGURATION_PROFILE_PROPERTIES,
         Kind::DeploymentStrategy => DEPLOYMENT_STRATEGY_PROPERTIES,
         Kind::ExperimentDefinition => EXPERIMENT_DEFINITION_PROPERTIES,
+        Kind::Extension => EXTENSION_PROPERTIES,
+        Kind::ExtensionAssociation => EXTENSION_ASSOCIATION_PROPERTIES,
     }
 }
 
@@ -782,6 +1041,17 @@ fn create_only(kind: Kind) -> &'static [&'static str] {
             "EnvironmentIdentifier",
             "FlagKey",
             NAME,
+        ],
+        // An extension was created against the version its history stood at, which is the
+        // optimistic lock `CreateExtension` takes and no member of `UpdateExtension`.
+        Kind::Extension => &[LATEST_VERSION_NUMBER, NAME],
+        // An association binds ONE version of ONE extension to ONE resource:
+        // `UpdateExtensionAssociation` takes the association's parameter values and none of
+        // those three.
+        Kind::ExtensionAssociation => &[
+            EXTENSION_IDENTIFIER,
+            EXTENSION_VERSION_NUMBER,
+            RESOURCE_IDENTIFIER,
         ],
     }
 }
@@ -823,6 +1093,14 @@ fn reported_properties(kind: Kind) -> &'static [&'static str] {
             "Hypothesis",
             "LaunchCriteria",
         ],
+        // `GetExtension` reports the extension's name, description, actions and parameters,
+        // each of which a declaration states under that same name.
+        Kind::Extension => &[NAME, "Description", ACTIONS, PARAMETERS],
+        // `GetExtensionAssociation` reports the association's parameter values and the version
+        // of the extension it uses under the names a declaration states them; what it binds it
+        // reports as the ARNs that service built (`ExtensionArn`, `ResourceArn`), which are not
+        // what a declaration states, so neither is compared.
+        Kind::ExtensionAssociation => &[PARAMETERS, EXTENSION_VERSION_NUMBER],
     }
 }
 
@@ -835,11 +1113,18 @@ fn reported_properties(kind: Kind) -> &'static [&'static str] {
 /// list with the empty list. An experiment definition's three free-text members target that
 /// same `Description`, so each is cleared the same way. A member with no such value is left
 /// out rather than sent, since omitting it is what leaves the resource as it is.
-fn cleared_member(property: &str) -> Option<Value> {
+///
+/// `Parameters` is the one property whose empty value depends on the TYPE: an association's
+/// parameter values target `ParameterValueMap`, `@length(min: 0, max: 10)`, so the empty map
+/// takes them away, while an extension's own `Parameters` target `ParameterMap`,
+/// `@length(min: 1, max: 10)` — a map the owning service would refuse — so an extension's
+/// parameters are left as they are rather than cleared with a value that call cannot carry.
+fn cleared_member(kind: Kind, property: &str) -> Option<Value> {
     match property {
         "Description" | "KmsKeyIdentifier" | "AudienceDescription" | "Hypothesis"
         | "LaunchCriteria" => Some(Value::String(String::new())),
         "Monitors" | "Validators" => Some(Value::Array(Vec::new())),
+        PARAMETERS if kind == Kind::ExtensionAssociation => Some(Value::Object(Map::new())),
         _ => None,
     }
 }
@@ -1131,6 +1416,28 @@ async fn call_appconfig(
     call_rest_json(ctx, APPCONFIG_SIGNING_NAME, region, method, uri, body).await
 }
 
+/// [`call_appconfig`] for the one operation here with a member bound to a HEADER rather than
+/// into its document ([`latest_version_carried`]).
+async fn call_appconfig_carrying(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    method: &'static str,
+    uri: &str,
+    body: Option<&Value>,
+    carried: Vec<(&'static str, String)>,
+) -> Result<Value, Refusal> {
+    call_rest_json_carrying(
+        ctx,
+        APPCONFIG_SIGNING_NAME,
+        region,
+        method,
+        uri,
+        body,
+        carried,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1150,10 +1457,10 @@ mod tests {
         }
     }
 
-    /// The five type names this module owns are exactly the ones it claims, and nothing else:
+    /// The type names this module owns are exactly the ones it claims, and nothing else:
     /// a near miss of one is another type's, which this module must not answer for.
     #[test]
-    fn the_owned_types_are_the_five_appconfig_types() {
+    fn the_owned_types_are_the_appconfig_types_this_module_creates() {
         let cases: &[(&str, Option<Kind>)] = &[
             (APPCONFIG_APPLICATION, Some(Kind::Application)),
             (APPCONFIG_ENVIRONMENT, Some(Kind::Environment)),
@@ -1169,9 +1476,14 @@ mod tests {
                 APPCONFIG_EXPERIMENT_DEFINITION,
                 Some(Kind::ExperimentDefinition),
             ),
+            (APPCONFIG_EXTENSION, Some(Kind::Extension)),
+            (
+                APPCONFIG_EXTENSION_ASSOCIATION,
+                Some(Kind::ExtensionAssociation),
+            ),
             ("AWS::AppConfig::HostedConfigurationVersion", None),
             ("AWS::AppConfig::Deployment", None),
-            ("AWS::AppConfig::Extension", None),
+            ("AWS::AppConfig::Extensions", None),
             ("AWS::AppConfig::ExperimentDefinitions", None),
             ("AWS::SQS::Queue", None),
             ("", None),
@@ -1239,6 +1551,27 @@ mod tests {
                 serde_json::json!({ "ApplicationIdentifier": "abc1234" }),
                 true,
                 "/applications/abc1234/experimentdefinitions/a-name?delete_type=DESTROY",
+            ),
+            (
+                "an extension",
+                Kind::Extension,
+                serde_json::json!({}),
+                false,
+                "/extensions/a-name",
+            ),
+            (
+                "an extension delete, which takes no version",
+                Kind::Extension,
+                serde_json::json!({}),
+                true,
+                "/extensions/a-name",
+            ),
+            (
+                "an extension association",
+                Kind::ExtensionAssociation,
+                serde_json::json!({}),
+                false,
+                "/extensionassociations/a-name",
             ),
         ];
         for (case, kind, properties, for_delete, expected) in cases {
@@ -1484,5 +1817,155 @@ mod tests {
             "case \"no treatment at all\": expected the refusal to name the property, got {:?}",
             refusal.message
         );
+    }
+
+    /// Every property an extension and an association of one publish is a member of its own
+    /// create, so a declaration stating all of them is applied whole — and one stating a
+    /// property no call of this module carries is refused naming it.
+    #[test]
+    fn the_extension_types_published_properties_are_applied() {
+        let cases: &[(&str, &str, &[&str], Value, &str)] = &[
+            (
+                "an extension",
+                APPCONFIG_EXTENSION,
+                EXTENSION_PROPERTIES,
+                serde_json::json!({
+                    "Name": "an-extension",
+                    "Description": "the extension",
+                    "Actions": {
+                        "ON_DEPLOYMENT_START": [{
+                            "Name": "a-notification",
+                            "Uri": "arn:aws:events:us-east-1:000000000000:event-bus/default",
+                            "RoleArn": "arn:aws:iam::000000000000:role/a-role"
+                        }]
+                    },
+                    "Parameters": { "topic": { "Required": false } },
+                    "LatestVersionNumber": 1,
+                    "Tags": []
+                }),
+                "VersionLabel",
+            ),
+            (
+                "an extension association",
+                APPCONFIG_EXTENSION_ASSOCIATION,
+                EXTENSION_ASSOCIATION_PROPERTIES,
+                serde_json::json!({
+                    "ExtensionIdentifier": "abc1234",
+                    "ExtensionVersionNumber": 1,
+                    "ResourceIdentifier": "def5678",
+                    "Parameters": { "topic": "a-value" },
+                    "Tags": []
+                }),
+                "DeletionProtectionCheck",
+            ),
+        ];
+        for (case, resource_type, published, declaration, unapplied) in cases {
+            let resource = declared(resource_type, Value::Null);
+            assert!(
+                refuse_unapplied_properties(declaration, &resource, published).is_ok(),
+                "case {case:?}: expected every published property to be applied, got a refusal"
+            );
+            let unknown = serde_json::json!({ *unapplied: "a-value" });
+            let refusal = refuse_unapplied_properties(&unknown, &resource, published)
+                .expect_err(&format!("case {case:?}: expected a refusal"));
+            assert!(
+                refusal.message.contains(unapplied),
+                "case {case:?}: expected the refusal to name {unapplied:?}, got {:?}",
+                refusal.message
+            );
+        }
+    }
+
+    /// One row of the table below: the properties a declaration states, and the headers the
+    /// create must carry for them.
+    type HeaderCase = (&'static str, Value, Vec<(&'static str, String)>);
+
+    /// An extension's `LatestVersionNumber` travels as the header `CreateExtension` binds it
+    /// to, as the number it spells in either spelling a template gives one — and a value that
+    /// is no number at all is refused naming the property, rather than sent as a header that
+    /// member cannot carry.
+    #[test]
+    fn an_extensions_version_lock_travels_as_the_header_the_create_binds() {
+        let resource = declared(APPCONFIG_EXTENSION, Value::Null);
+        let cases: &[HeaderCase] = &[
+            (
+                "no lock stated",
+                serde_json::json!({ "Name": "an-extension" }),
+                Vec::new(),
+            ),
+            (
+                "the number JSON's own way",
+                serde_json::json!({ "LatestVersionNumber": 2 }),
+                vec![(LATEST_VERSION_HEADER, "2".to_string())],
+            ),
+            (
+                "the text a parameter resolves to",
+                serde_json::json!({ "LatestVersionNumber": "3" }),
+                vec![(LATEST_VERSION_HEADER, "3".to_string())],
+            ),
+            (
+                "the first version, which is zero",
+                serde_json::json!({ "LatestVersionNumber": 0 }),
+                vec![(LATEST_VERSION_HEADER, "0".to_string())],
+            ),
+        ];
+        for (case, properties, expected) in cases {
+            let actual = latest_version_carried(properties, &resource)
+                .unwrap_or_else(|refusal| panic!("case {case:?}: expected it carried, got {refusal}"));
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected the headers {expected:?}, got {actual:?}"
+            );
+        }
+        let refusal = latest_version_carried(
+            &serde_json::json!({ "LatestVersionNumber": "latest" }),
+            &resource,
+        )
+        .expect_err("case \"no number at all\": expected a refusal");
+        assert!(
+            refusal.message.contains(LATEST_VERSION_NUMBER),
+            "case \"no number at all\": expected the refusal to name the property, got {:?}",
+            refusal.message
+        );
+    }
+
+    /// A member is cleared with the value its OWN API takes to mean none: an association's
+    /// parameter values with the empty map `ParameterValueMap` admits, while an extension's own
+    /// `Parameters` have no such value at all and are left as they are.
+    #[test]
+    fn a_cleared_member_carries_the_value_its_own_api_takes_for_none() {
+        let cases: &[(&str, Kind, &str, Option<Value>)] = &[
+            (
+                "an association's parameter values",
+                Kind::ExtensionAssociation,
+                PARAMETERS,
+                Some(serde_json::json!({})),
+            ),
+            (
+                "an extension's own parameters",
+                Kind::Extension,
+                PARAMETERS,
+                None,
+            ),
+            (
+                "an extension's actions",
+                Kind::Extension,
+                ACTIONS,
+                None,
+            ),
+            (
+                "a description",
+                Kind::Extension,
+                "Description",
+                Some(serde_json::json!("")),
+            ),
+        ];
+        for (case, kind, property, expected) in cases {
+            let actual = cleared_member(*kind, property);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected cleared_member {expected:?}, got {actual:?}"
+            );
+        }
     }
 }

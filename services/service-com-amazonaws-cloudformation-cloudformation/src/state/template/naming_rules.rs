@@ -251,6 +251,12 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // character, at most 64 of them, as long as the name does not open with the prefix
         // AppConfig reserves for its own definitions, which a generated name never does.
         APPCONFIG_EXPERIMENT_DEFINITION => rules(64, Characters::AsGenerated),
+        // The same service's `CreateExtension.Name`: `ExtensionOrParameterName`, pattern
+        // `^[^\/#:\n]{1,64}$` (that same model) — at most 64 characters, none of them a slash,
+        // a hash, a colon or a newline, which a generated name carries none of. (An extension
+        // ASSOCIATION declares no name at all, so it has no row here: AppConfig identifies one
+        // only by the id it mints for it.)
+        APPCONFIG_EXTENSION => rules(64, Characters::AsGenerated),
         // Amazon SQS `CreateQueue.QueueName`: "A queue name can have up to 80 characters"
         // (Amazon SQS API reference) — SQS's model carries no `@length` for it.
         SQS_QUEUE => rules(80, Characters::AsGenerated),

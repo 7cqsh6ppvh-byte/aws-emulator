@@ -1110,6 +1110,22 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "EnvironmentIdentifier",
             "FlagKey",
         ],
+        // An EXTENSION was created against the version its history stood at, which is the
+        // optimistic lock `CreateExtension` takes and no member of `UpdateExtension`: a
+        // declaration restating it asks for another version history, not for a change to this
+        // extension. (Its NAME is in that position through [`name_is_create_only`], that update
+        // taking no name either.)
+        APPCONFIG_EXTENSION => &["LatestVersionNumber"],
+        // An extension ASSOCIATION binds ONE version of ONE extension to ONE resource: each of
+        // those three is a member of `CreateExtensionAssociation` and of no member of
+        // `UpdateExtensionAssociation`, which takes the association's parameter values and
+        // nothing else — so a declaration restating one asks for a different association. (The
+        // type declares no name, so [`name_is_create_only`] has nothing to catch here.)
+        APPCONFIG_EXTENSION_ASSOCIATION => &[
+            "ExtensionIdentifier",
+            "ExtensionVersionNumber",
+            "ResourceIdentifier",
+        ],
         // A hosted configuration VERSION is its content under the number AppConfig minted, and a
         // DEPLOYMENT is one rollout of one version into one environment: that service publishes
         // no call that edits either — `CreateHostedConfigurationVersion` and `StartDeployment`

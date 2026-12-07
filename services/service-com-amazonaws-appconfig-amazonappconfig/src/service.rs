@@ -88,6 +88,27 @@ const MODELLED_ERROR_SHAPES: [&str; 6] = [
 /// The unconstrained run a quoted `@pattern` spells for an end the model leaves OPEN.
 const ANY_RUN: &str = ".*";
 
+/// The expressions this service publishes EXACTLY as its model declares them, anchors and
+/// all — the rows that opt out of the end-anchor drop [`quoted_pattern`] otherwise applies.
+///
+/// A service's `@pattern` clause quotes the expression that service PUBLISHES for the
+/// member's shape — the `Pattern` its API reference documents — and one API can publish both
+/// forms: for most of this service's shapes the expression without the `$` that closes it,
+/// and for the one below the model's own text. Which of the two a shape is published with
+/// cannot be read off the text, because both are spelled `^…$` in the model, so it is
+/// reference data about the SHAPE — keyed by the EXPRESSION, since what is published belongs
+/// to the shape and so holds for every member targeting it, in any operation and in whatever
+/// binding carried the value. That keying is the rule
+/// `service_common::validation::unanchored_unless_published_as_declared` states for the
+/// dialects that drop the whole pair; this is the same rule read against the one anchor this
+/// dialect drops, and only this service's own rows live here.
+///
+/// The row is `ExtensionOrParameterName`, `^[^\/#:\n]{1,64}$`
+/// (`smithy_query(query="shape",shape="ExtensionOrParameterName")`): the name an extension is
+/// created under (`CreateExtension$Name`) and the name of a parameter it accepts
+/// (`ParameterMap`'s key), whose refusal quotes the expression as the model declares it.
+const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[^\/#:\n]{1,64}$"];
+
 /// A `@pattern` requirement as this service quotes it: the expression the WHOLE value has
 /// to satisfy.
 ///
@@ -123,12 +144,19 @@ const ANY_RUN: &str = ".*";
 /// Only the RENDERING decides the ends. The CHECK runs the model's pattern as written, so a
 /// value that satisfies the quoted expression over a PREFIX of itself is still refused.
 ///
+/// An expression this service publishes as the model declares it is quoted that way instead,
+/// which is reference data about the shape rather than about the expression's text
+/// ([`PUBLISHED_AS_DECLARED`]).
+///
 /// This is NOT the fleet rule `service_common::validation::whole_value_expression` states
 /// (which drops the anchor at BOTH ends, the rendering those services' own recordings
 /// show): AppConfig's refusals keep the leading `^` of an expression that does not pin its
 /// own ends, so quoting a pattern is part of this service's validation-message dialect and
 /// is stated here, for every operation at once.
 fn quoted_pattern(pattern: &str) -> String {
+    if PUBLISHED_AS_DECLARED.contains(&pattern) {
+        return pattern.to_string();
+    }
     let (body, anchored_at_start, anchored_at_end) = split_outer_anchors(pattern);
     // An enclosed expression that pins its own ends is already the whole-value one, so the
     // pair around it is the model's wrapping and neither end of it is advertised.
@@ -829,7 +857,8 @@ mod tests {
     /// without that pair, an end the model anchors around an expression that does not keeps
     /// the model's text there except the trailing `$`, which goes, and an end the model
     /// leaves open is spelled with the unconstrained run `.*`. Nothing else about the
-    /// expression is touched.
+    /// expression is touched — and an expression this service PUBLISHES as the model declares
+    /// it keeps that text whole ([`super::PUBLISHED_AS_DECLARED`]).
     ///
     /// The rows are every distinct SHAPE of `@pattern` this service's model carries
     /// (`smithy_query(query="shape", shape="FlagKey,Id,DeploymentStrategyId,VersionLabel,Arn")`
@@ -839,11 +868,18 @@ mod tests {
     #[test]
     fn a_pattern_is_quoted_as_the_whole_value_expression() {
         // (case, the modelled expression, the expression a clause quotes)
-        let rows: [(&str, &str, &str); 12] = [
+        let rows: [(&str, &str, &str); 13] = [
             (
                 "the experiment flag key",
                 r"^[a-z][a-zA-Z0-9_-]{1,64}$",
                 r"^[a-z][a-zA-Z0-9_-]{1,64}",
+            ),
+            // The one shape this service publishes as its model declares it, so the clause
+            // quotes the expression whole.
+            (
+                "an extension or parameter name",
+                r"^[^\/#:\n]{1,64}$",
+                r"^[^\/#:\n]{1,64}$",
             ),
             ("a minted resource id", r"^[a-z0-9]{4,7}$", r"^[a-z0-9]{4,7}"),
             // Branches that carry anchors of their own already demand the whole value, so

@@ -29,10 +29,12 @@
 //! plural, a wrong case, an invented resource and the service model's own name as the
 //! namespace — so admitting the published set is not admitting `AWS::AppConfig::<anything>`.
 //!
-//! The five types whose resources a stack really creates in AWS AppConfig
+//! The types whose resources a stack really creates in AWS AppConfig
 //! (`state::provisioning::appconfig_resources`) carry the identifier that service minted as
 //! their physical resource id, which is what a `Ref` to one resolves to;
-//! `appconfig_estate_provisioning.rs` is the suite for that half of the rule. The two ROLLOUT
+//! `appconfig_estate_provisioning.rs` is the suite for that half of the rule, and
+//! `appconfig_extension_provisioning.rs` the suite for the EXTENSION and its association. The
+//! two ROLLOUT
 //! types (`state::provisioning::appconfig_rollout`) carry the TRIPLE their own API addresses one
 //! resource by, the last part of which is the number AppConfig minted;
 //! `appconfig_rollout_provisioning.rs` is the suite for them. Every OTHER
@@ -96,7 +98,7 @@ fn stack_name_for(resource_type: &str) -> String {
     format!("appconfig-{resource}")
 }
 
-/// The five types of this namespace whose resources a stack really CREATES in AWS AppConfig
+/// The types of this namespace whose resources a stack really CREATES in AWS AppConfig
 /// under the identifier that service MINTS
 /// (`state::provisioning::appconfig_resources`): each one's physical resource id is the `Id`
 /// that service minted — modelled `^[a-z0-9]{4,7}$` — rather than a name CloudFormation
@@ -107,6 +109,8 @@ const PROVISIONED: &[&str] = &[
     "AWS::AppConfig::DeploymentStrategy",
     "AWS::AppConfig::Environment",
     "AWS::AppConfig::ExperimentDefinition",
+    "AWS::AppConfig::Extension",
+    "AWS::AppConfig::ExtensionAssociation",
 ];
 
 /// The two types of this namespace whose resources a stack creates under the TRIPLE their own
@@ -130,6 +134,9 @@ const PARENT_PROFILE: &str = "ParentProfile";
 const PARENT_ENVIRONMENT: &str = "ParentEnvironment";
 const PARENT_STRATEGY: &str = "ParentStrategy";
 const PARENT_VERSION: &str = "ParentVersion";
+
+/// The logical id of the extension an ASSOCIATION row attaches to the application beside it.
+const PARENT_EXTENSION: &str = "ParentExtension";
 
 /// A one-resource template declaring `resource_type` under the logical id `Subject`.
 ///
@@ -224,6 +231,26 @@ fn one_resource_template(resource_type: &str) -> String {
                 }
             })
         }
+        // `CreateExtension` requires the actions the extension performs beside its name, so the
+        // subject declares one action at one of AppConfig's action points
+        // (`smithy_query(query="shape",shape="ActionPoint")`).
+        "AWS::AppConfig::Extension" => json!({
+            "Type": resource_type,
+            "Properties": { "Actions": subject_actions() }
+        }),
+        // `CreateExtensionAssociation` requires the extension it attaches and the AppConfig
+        // resource it attaches it to, so an extension and an application are declared with it.
+        "AWS::AppConfig::ExtensionAssociation" => {
+            resources.insert(PARENT.to_string(), parent_application());
+            resources.insert(PARENT_EXTENSION.to_string(), parent_extension());
+            json!({
+                "Type": resource_type,
+                "Properties": {
+                    "ExtensionIdentifier": { "Ref": PARENT_EXTENSION },
+                    "ResourceIdentifier": { "Ref": PARENT }
+                }
+            })
+        }
         _ => json!({ "Type": resource_type }),
     };
     resources.insert("Subject".to_string(), subject);
@@ -297,6 +324,29 @@ fn parent_hosted_version() -> Value {
             "ContentType": "application/json",
             "Content": "{\"enabled\": true}"
         }
+    })
+}
+
+/// The actions the extension rows declare: one action at one of AppConfig's action points,
+/// whose `Uri` is the default event bus of the account — the form the reference gives a custom
+/// EventBridge notification extension.
+///
+/// Source: `smithy_query(query="shape",shape="ActionPoint")` for the point, and
+/// `smithy_query(query="shape",shape="Action")` for the members of an action.
+fn subject_actions() -> Value {
+    json!({
+        "ON_DEPLOYMENT_START": [{
+            "Name": "a-notification",
+            "Uri": "arn:aws:events:us-east-1:000000000000:event-bus/default"
+        }]
+    })
+}
+
+/// The extension an ASSOCIATION row attaches, named by CloudFormation itself.
+fn parent_extension() -> Value {
+    json!({
+        "Type": "AWS::AppConfig::Extension",
+        "Properties": { "Actions": subject_actions() }
     })
 }
 
@@ -714,7 +764,7 @@ async fn the_reported_experiment_estate_deploys() {
     let mut updated: Value = serde_json::from_str(&template).expect("the template is JSON");
     updated["Resources"]["Extension"] = json!({
         "Type": "AWS::AppConfig::Extension",
-        "Properties": { "Name": "an-extension" }
+        "Properties": { "Name": "an-extension", "Actions": subject_actions() }
     });
     let (status_code, body) = call(
         &router,

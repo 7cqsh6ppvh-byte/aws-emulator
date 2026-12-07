@@ -395,7 +395,37 @@ pub(crate) async fn call_rest_json(
     uri: &str,
     body: Option<&Value>,
 ) -> Result<Value, Refusal> {
-    rest_json(ctx, signing_name, region, None, method, uri, body).await
+    rest_json(
+        ctx,
+        signing_name,
+        region,
+        None,
+        method,
+        uri,
+        body,
+        Vec::new(),
+    )
+    .await
+}
+
+/// [`call_rest_json`], with HEADERS the caller adds to the request beside the ones the wire
+/// needs.
+///
+/// For an operation that binds an input member to a HEADER rather than into its document: AWS
+/// AppConfig's `CreateExtension` takes the version an extension's history is at as
+/// `@httpHeader("Latest-Version-Number")`, so a caller with such a member to carry states it
+/// here — a member written into the body instead is one that operation never reads. Everything
+/// else is [`call_rest_json`]'s.
+pub(crate) async fn call_rest_json_carrying(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    signing_name: &str,
+    region: &str,
+    method: &'static str,
+    uri: &str,
+    body: Option<&Value>,
+    carried: Vec<(&'static str, String)>,
+) -> Result<Value, Refusal> {
+    rest_json(ctx, signing_name, region, None, method, uri, body, carried).await
 }
 
 /// [`call_rest_json`] for a caller that also states WHICH operation of that service the
@@ -415,11 +445,23 @@ pub(crate) async fn call_rest_json_named(
     uri: &str,
     body: Option<&Value>,
 ) -> Result<Value, Refusal> {
-    rest_json(ctx, signing_name, region, Some(operation), method, uri, body).await
+    rest_json(
+        ctx,
+        signing_name,
+        region,
+        Some(operation),
+        method,
+        uri,
+        body,
+        Vec::new(),
+    )
+    .await
 }
 
-/// The one REST-JSON call both of the two above are: `operation` is the called operation's
-/// own name where the caller stated it.
+/// The one REST-JSON call the three above are: `operation` is the called operation's own name
+/// where the caller stated it, and `carried` the headers it adds to the request
+/// ([`call_rest_json_carrying`]).
+#[allow(clippy::too_many_arguments)]
 async fn rest_json(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     signing_name: &str,
@@ -428,6 +470,7 @@ async fn rest_json(
     method: &'static str,
     uri: &str,
     body: Option<&Value>,
+    carried: Vec<(&'static str, String)>,
 ) -> Result<Value, Refusal> {
     let payload = match body {
         Some(document) => serde_json::to_vec(document).map_err(|error| Refusal {
@@ -436,7 +479,8 @@ async fn rest_json(
         })?,
         None => Vec::new(),
     };
-    let headers = vec![("content-type", REST_JSON.to_string())];
+    let mut headers = vec![("content-type", REST_JSON.to_string())];
+    headers.extend(carried);
     let (status, _answered, answer) =
         dispatch(ctx, signing_name, region, method, uri, headers, payload, &[])
             .await
