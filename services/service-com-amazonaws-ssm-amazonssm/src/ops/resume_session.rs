@@ -233,12 +233,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(not_resumable());
         }
+        // What the session's own data channel admits a connection on from now on: the DIGEST
+        // of the token this call handed out, so the token the reconnect replaced opens nothing.
+        state
+            .lock()
+            .record_session_token(&region, &input.session_id, &token_value);
+
+        // The SOCKET the re-established stream is carried on is the one every session of this
+        // store is carried on, opened on the first session and kept for its life
+        // ([`crate::state::session_data_channel`]).
+        let Some(authority) = crate::state::session_data_channel::ensure_session_data_channel(
+            &self.engine,
+            ctx.callback().clone(),
+        )
+        .await
+        else {
+            return Err(ResumeSessionErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some(
+                        "this endpoint could not open the session's data channel".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
 
         Ok(ResumeSessionOutput {
-            stream_url: Some(sessions::stream_url(
-                &::service_common::data_plane_addressing::emulator_endpoint_authority(ctx),
-                &input.session_id,
-            )),
+            stream_url: Some(sessions::stream_url(&authority, &input.session_id)),
             session_id: Some(input.session_id),
             token_value: Some(token_value),
         })

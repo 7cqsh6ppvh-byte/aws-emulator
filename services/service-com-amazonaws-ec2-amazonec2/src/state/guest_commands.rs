@@ -251,6 +251,119 @@ impl PreparedGuestRun {
     }
 }
 
+/// One INTERACTIVE session in a guest: the shell a client is TYPING into, kept between the
+/// lines it types.
+///
+/// The counterpart of [`PreparedGuestRun`] for a caller whose script is not known in advance
+/// — an agent carrying a session's stream, which reads each line off a connection and the
+/// output of it back to the client before the next line arrives. It is the SAME session a
+/// delivered script runs in, so what one line sets is there for the line after it (its
+/// variables, its working directory, its traps and its files) and `exit` ends the session the
+/// way it ends a shell reading its input.
+///
+/// What it holds is a session and nothing of the store, so a line is performed with NO guard
+/// of this store held; what the session LEFT becomes the machine's storage when the session is
+/// given up ([`ComAmazonawsEc2Amazonec2State::commit_instance_guest_shell`]).
+#[derive(Debug)]
+pub struct GuestShell {
+    /// The session every line of this shell is performed in.
+    prepared: PreparedGuestRun,
+}
+
+/// What ONE typed line of such a session came to: what it wrote on each of the two streams,
+/// the status the shell answered for it, and whether the session is over.
+#[derive(Debug, Clone, Default)]
+pub struct GuestShellLine {
+    /// The lines it wrote to standard output, in the order it wrote them — and only this
+    /// line's, because a client has already read what the lines before it wrote.
+    pub output: Vec<String>,
+    /// The lines it wrote to standard ERROR, read the same way.
+    pub errors: Vec<String>,
+    /// The status the shell answered for it.
+    pub status: i32,
+    /// Whether the session ENDED on this line, which is what `exit` does to a shell.
+    pub ended: bool,
+}
+
+impl GuestShell {
+    /// Perform one typed `line` in this session and answer what it came to.
+    ///
+    /// SYNCHRONOUS and CPU-bound, performed the way a delivered script is ([`performed`]): on a
+    /// thread of its own, with a stack sized for the nesting bound the session carries and the
+    /// run contained there, so neither a deeply nested line nor one that unwound reaches the
+    /// caller's own thread. What one line may spend, write and keep is the session's own bounds
+    /// ([`MAX_GUEST_RUN_COMMANDS`] across the whole session, [`MAX_GUEST_RUN_OUTPUT_LINES`]
+    /// between two reads of its output), so a client typing without end is bounded by them
+    /// rather than by this host's memory.
+    pub fn run_typed_line(&mut self, line: &str) -> GuestShellLine {
+        let status = performed_line(&mut self.prepared.session, line);
+        let session = &mut self.prepared.session;
+        GuestShellLine {
+            // Taken rather than borrowed, so each line answers what IT wrote and the ceiling
+            // on what the session holds bounds what waits between two reads.
+            output: session.take_output(),
+            errors: session.take_errors(),
+            // A line this process could not perform at all is reported as a command the shell
+            // could not run, which is what a shell answers for one.
+            status: status.unwrap_or(
+                ::service_common::posix_shell_session::Statuses::default().could_not_run,
+            ),
+            ended: session.exit_status().is_some(),
+        }
+    }
+
+    /// Whether this session is over: a line ended it ([`GuestShellLine::ended`]).
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.prepared.session.exit_status().is_some()
+    }
+
+    /// What this session LEFT on the machine, as the store takes it back.
+    ///
+    /// The lines the session wrote have already been answered line by line, so what is left is
+    /// the TREE and what the session left running and wrote through a device — the same three
+    /// writes a delivered script's run leaves ([`PreparedGuestRun::performed`]).
+    fn taken(self) -> PerformedGuestRun {
+        let PreparedGuestRun {
+            instance_id,
+            session,
+            services,
+            services_disks,
+        } = self.prepared;
+        PerformedGuestRun {
+            instance_id,
+            run: GuestRun::default(),
+            files: session
+                .into_volume()
+                .unwrap_or_default()
+                .stored_files()
+                .map(|(path, contents)| (path.to_string(), contents.to_string()))
+                .collect(),
+            services: services.taken(),
+            disks: services_disks.taken(),
+        }
+    }
+}
+
+/// Perform one LINE in `session` and answer the status the shell answered for it — `None` for
+/// a line this process could not perform at all, which leaves the session as it was.
+///
+/// The same containment a delivered script's run is performed under ([`performed`], which
+/// states why the thread and the stack are what they are): the stack is sized for the session's
+/// nesting bound and an unwind becomes the `None` above rather than reaching the caller.
+fn performed_line(session: &mut ShellSession, line: &str) -> Option<i32> {
+    let run = ::std::panic::AssertUnwindSafe(move || session.run(line));
+    let contained = move || ::std::panic::catch_unwind(run).ok();
+    ::std::thread::scope(|scope| {
+        ::std::thread::Builder::new()
+            .stack_size(MAX_GUEST_SCRIPT_STACK_BYTES)
+            .spawn_scoped(scope, contained)
+            .ok()
+            .and_then(|thread| thread.join().ok())
+            .flatten()
+    })
+}
+
 /// Perform `script` in `session` and answer what it wrote on each stream, the status it ended
 /// on, how long it stated it took, and the tree it left behind — `None` for a run this process
 /// could not perform at all.
@@ -496,6 +609,32 @@ impl ComAmazonawsEc2Amazonec2State {
             services,
             services_disks: disks,
         })
+    }
+
+    /// The INTERACTIVE session a client types into the guest of the instance `instance_id`
+    /// names, or `None` when there is no running, booted guest to run one in
+    /// ([`Self::run_in_instance_guest_with`] states what a guest has to be).
+    ///
+    /// The same session a delivered script is performed in ([`Self::prepare_instance_guest_run`],
+    /// which is what builds it), handed back so each line the client types is performed with NO
+    /// guard of this store held and what the session left is kept when it is given up
+    /// ([`Self::commit_instance_guest_shell`]). The machine's own programs are what such a
+    /// session has: the programs a CALLER installs in a guest are resolved from a request's own
+    /// context, and a session carried over a connection has none, so it is given the machine's
+    /// and nothing beside them.
+    pub fn prepare_instance_guest_shell(&self, instance_id: &str) -> Option<GuestShell> {
+        let prepared =
+            self.prepare_instance_guest_run(instance_id, None, &GuestIdentity::default())?;
+        Some(GuestShell { prepared })
+    }
+
+    /// Keep what one interactive session left on the machine it ran in.
+    ///
+    /// The write half of [`Self::prepare_instance_guest_shell`]: the three writes a delivered
+    /// script's run leaves ([`Self::commit_instance_guest_run`]), for a session whose lines the
+    /// client has already read back one by one.
+    pub fn commit_instance_guest_shell(&mut self, shell: GuestShell) {
+        let _ = self.commit_instance_guest_run(shell.taken());
     }
 
     /// Keep what one run left on the machine it ran in, and answer what that run came to.

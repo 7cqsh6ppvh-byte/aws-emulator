@@ -33,7 +33,6 @@ pub const SESSION_STATUS_TERMINATED: &str = "Terminated";
 /// The `SessionState` of a session a client can still use (from the modelled enum,
 /// `crate::ops::types::SESSION_STATE_VALUES`).
 pub const SESSION_STATE_ACTIVE: &str = "Active";
-
 /// The `SessionState` of a session that has ended.
 pub const SESSION_STATE_HISTORY: &str = "History";
 
@@ -272,6 +271,30 @@ pub struct SessionRecord {
     pub owner: String,
     /// "The reason for connecting to the instance" (`Session$Reason`), as supplied.
     pub reason: Option<String>,
+    /// The DIGEST of the token the data channel of this session admits a connection on
+    /// ([`token_digest`]), and `None` for a session nothing has been handed a token for.
+    ///
+    /// The token itself is reported once, to the caller whose call minted it, and never kept:
+    /// what a session needs of it is to RECOGNISE the one presented on its channel, which a
+    /// digest answers, so nothing of the secret is in this store, in a log or in any later
+    /// response. A reconnect mints another token (`ResumeSession`), and this is the one the
+    /// channel then admits — so a token the session has moved on from opens nothing.
+    pub token_value: Option<String>,
+    /// Whether a data channel is being CARRIED for this session right now: a session's stream
+    /// is carried over one connection, so a second connection presenting the same token is
+    /// closed rather than handed the same session.
+    pub carried: bool,
+    /// What the client of this session has READ on its stream, as the terminal wrote it: the
+    /// lines it typed, echoed, and the output of running them.
+    ///
+    /// This is the session's LOG — "you can log session data … to an Amazon S3 bucket" — so it
+    /// is what the agent uploads when the session ends ([`super::session_logging`]). Bounded
+    /// ([`MAX_SESSION_LOG_BYTES`]): a client typing without end would otherwise grow it
+    /// without end.
+    pub transcript: String,
+    /// Whether the log of this session has already been delivered to the bucket its
+    /// preferences document names, so the end of a session delivers it once.
+    pub log_delivered: bool,
 }
 
 impl SessionRecord {
@@ -293,6 +316,10 @@ impl SessionRecord {
             document_name,
             owner,
             reason,
+            token_value: None,
+            carried: false,
+            transcript: String::new(),
+            log_delivered: false,
         }
     }
 
@@ -536,13 +563,15 @@ const MAX_SESSION_ID_NAME_CHARS: usize = 32;
 /// commands and receive output from the node" (`StartSessionResponse$StreamUrl`), on the
 /// data-channel path the model documents that URL's format with.
 ///
-/// `authority` is the `host[:port]` THIS emulator is served at
-/// (`::service_common::data_plane_addressing::emulator_endpoint_authority`), never a
-/// Systems Manager hostname: a URL this emulator hands a client to connect to later has to
-/// lead back to this emulator, which is the only address a client on this machine can
-/// reach.
+/// `authority` is the `host[:port]` the SOCKET this emulator serves that channel on is
+/// reached at ([`super::session_data_channel`]), never a Systems Manager hostname: a URL this
+/// emulator hands a client to connect to later has to lead back to this emulator, which is
+/// the only address a client on this machine can reach.
 pub fn stream_url(authority: &str, session_id: &str) -> String {
-    format!("wss://{authority}/v1/data-channel/{session_id}?stream=input")
+    let scheme = super::session_data_channel::DATA_CHANNEL_SCHEME;
+    let path = super::session_data_channel::DATA_CHANNEL_PATH_PREFIX;
+    let stream = super::session_data_channel::DATA_CHANNEL_STREAM;
+    format!("{scheme}://{authority}{path}{session_id}?stream={stream}")
 }
 
 /// The token a call hands the caller of a session it opened or reconnected: "an encrypted
@@ -571,6 +600,40 @@ pub fn mint_token_value(ctx: &::smithy_server_runtime::OperationContext<'_>) -> 
     // nothing of this token in the store.
     let _ = ctx.credential_store().delete(&minted.id);
     token_value
+}
+
+/// The DIGEST one session's token is recognised by: the SHA-256 of the secret, spelled hex.
+///
+/// What a session needs of its token is to recognise the one presented on its channel, and a
+/// digest answers that without this store holding the secret at all
+/// ([`SessionRecord::token_value`]). A comparison over two digests costs the same whatever
+/// the two tokens share, so nothing about a presented token is learnable from how long the
+/// comparison took.
+pub fn token_digest(token: &str) -> String {
+    use ::sha2::Digest as _;
+    let mut hasher = ::sha2::Sha256::new();
+    hasher.update(token.as_bytes());
+    ::hex::encode(hasher.finalize())
+}
+
+/// How many bytes of a session's stream are kept as its LOG ([`SessionRecord::transcript`]).
+///
+/// THIS NUMBER IS THE EMULATOR'S: the stream is a client's own text and the output of running
+/// it, so what one session can make this process hold is bounded here. Far above the output of
+/// any session a test or a client drives by hand, and a session that reached it keeps the
+/// bytes it had — which is the head of the log, the part a reader of a session's transcript
+/// reads first.
+pub const MAX_SESSION_LOG_BYTES: usize = 256 * 1024;
+
+/// What a connection to a session's data channel was admitted to carry: the session it names
+/// and the node its stream reaches.
+#[derive(Debug, Clone)]
+pub struct AdmittedSession {
+    /// The Region whose endpoint holds the session, which is where its record is reached.
+    pub region: String,
+    /// "The managed node that the Session Manager session connected to" (`Session$Target`),
+    /// which is the guest the stream is carried to and from.
+    pub target: String,
 }
 
 /// How this service refuses a `SessionId` there is no session to reconnect behind:
@@ -640,6 +703,78 @@ impl super::ComAmazonawsSsmAmazonssmState {
             .iter()
             .filter(move |((held, _), _)| held == region)
             .map(|((_, id), record)| (id.as_str(), record))
+    }
+
+    /// Record the token the call that opened or reconnected `session_id` handed its caller, as
+    /// the digest its channel then recognises ([`token_digest`]).
+    ///
+    /// The token the session admits is the LAST one handed out for it: a reconnect mints
+    /// another, and from then on that is the one its channel opens on.
+    pub fn record_session_token(&mut self, region: &str, session_id: &str, token: &str) {
+        if let Some(session) = self.session_mut(region, session_id) {
+            session.token_value = Some(token_digest(token));
+        }
+    }
+
+    /// Whether a connection presenting `token` may carry the session `session_id` names, and
+    /// what it then carries ([`AdmittedSession`]) — `None` for one that may not.
+    ///
+    /// Three conditions, each read off the session itself: it is a session this endpoint
+    /// holds, it is one a connection can still be established to
+    /// ([`SessionRecord::is_resumable`] — "connections can be resumed for disconnected
+    /// sessions, but not terminated sessions"), and the token presented is the one that
+    /// session was last handed ([`SessionRecord::token_value`]). A session whose stream is
+    /// ALREADY being carried admits no second connection, because a session's stream is one
+    /// stream.
+    ///
+    /// The session is reached by its id ALONE, because that is all a connection carries: the
+    /// id this service mints is unique across the store ([`mint_session_id`]), so the Region
+    /// the session was started at is read back off the record rather than guessed.
+    pub fn admit_session_data_channel(
+        &mut self,
+        session_id: &str,
+        token: &str,
+    ) -> Option<AdmittedSession> {
+        let presented = token_digest(token);
+        let (region, session) = self.sessions.iter_mut().find_map(|((region, held), session)| {
+            (held == session_id).then_some((region.clone(), session))
+        })?;
+        if session.carried
+            || !session.is_resumable()
+            || session.token_value.as_deref() != Some(presented.as_str())
+        {
+            return None;
+        }
+        session.carried = true;
+        Some(AdmittedSession {
+            region,
+            target: session.target.clone(),
+        })
+    }
+
+    /// Give up the connection carrying `session_id`: another connection may carry its stream
+    /// from then on, which is what a client reconnecting to a session does.
+    pub fn release_session_data_channel(&mut self, region: &str, session_id: &str) {
+        if let Some(session) = self.session_mut(region, session_id) {
+            session.carried = false;
+        }
+    }
+
+    /// Append `written` to the log of the session `session_id` names — what its client read on
+    /// the stream — up to the bytes a session's log holds ([`MAX_SESSION_LOG_BYTES`]).
+    pub fn append_session_log(&mut self, region: &str, session_id: &str, written: &str) {
+        let Some(session) = self.session_mut(region, session_id) else {
+            return;
+        };
+        let room = MAX_SESSION_LOG_BYTES.saturating_sub(session.transcript.len());
+        if room == 0 {
+            return;
+        }
+        let mut end = written.len().min(room);
+        while end > 0 && !written.is_char_boundary(end) {
+            end -= 1;
+        }
+        session.transcript.push_str(&written[..end]);
     }
 }
 

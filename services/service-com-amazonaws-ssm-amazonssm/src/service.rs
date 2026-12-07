@@ -115,6 +115,11 @@
 /// nothing.
 pub mod management_events;
 mod recorded_response_members;
+/// The DATA CHANNEL a Session Manager session's stream is carried over, in
+/// `service/session_data_channel.rs`: the socket the core lends this service for it serves the
+/// `StreamUrl` a start announces, which the front door below cannot — it serves one buffered
+/// request per call and refuses a protocol upgrade.
+pub mod session_data_channel;
 // `pub(crate)` for its `refusal::stated_constraints::quoted_pattern` alone: a clause a
 // HANDLER words about a value no walk ahead of it reported quotes a `@pattern` through the
 // same reading as one the walk reported, so the two halves of one shape's refusal cannot

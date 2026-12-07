@@ -471,6 +471,14 @@ pub mod node_summary;
 /// ends one, and how a report filters and pages them.
 pub mod sessions;
 
+/// The SOCKET a session's stream is carried on: the core-owned listener the announced
+/// `StreamUrl` addresses, and the path a connection names its session on.
+pub mod session_data_channel;
+
+/// The LOG a session leaves in Amazon S3: where the session's own preferences document says
+/// to put it, and the object the agent writes there when the session ends.
+pub mod session_logging;
+
 /// The resource data sync configurations this service holds: the record a create
 /// persists, the configuration rules it is held to, and how a listing, an update and a
 /// delete address one.
@@ -3062,6 +3070,12 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// id it stopped at rather than from an offset. See [`sessions`].
     pub sessions: BTreeMap<(String, String), sessions::SessionRecord>,
 
+    /// The SOCKET every session of this store's data channel is served on, opened on the
+    /// first session and kept for the life of the store — so the `StreamUrl` a start
+    /// announced never moves under a client ([`session_data_channel`]). `None` until a
+    /// session is started.
+    pub session_data_channel: Option<session_data_channel::SessionDataChannelEndpoint>,
+
     /// The secret this store's Parameter Store continuation tokens are authenticated
     /// under, drawn from the system's randomness when the store is created
     /// ([`parameter_pagination`]): it is what lets a paginated read tell a token it ISSUED
@@ -3127,6 +3141,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             armed_policy_tasks: 0,
             armed_delivery_tasks: 0,
             sessions: BTreeMap::new(),
+            session_data_channel: None,
             // One key per store, from the system's randomness: see `parameter_pagination`.
             page_token_key: parameter_pagination::PageTokenKey::new(),
         }

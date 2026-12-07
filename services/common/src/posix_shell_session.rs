@@ -2452,6 +2452,24 @@ impl ShellSession {
         self.output
     }
 
+    /// The lines kept so far, TAKEN out of this session: what it has written since the last
+    /// time they were taken.
+    ///
+    /// For a caller that reads a session's output AS IT IS WRITTEN rather than once at the
+    /// end — an INTERACTIVE session, whose client reads back what each line it typed wrote
+    /// before it types the next. Taking them is also what keeps such a session inside the
+    /// ceiling its configuration states ([`OutputLimits::lines`]): the ceiling then bounds
+    /// what is held BETWEEN two reads, which is the memory one client can pin, rather than
+    /// the whole of a session nobody closes.
+    pub fn take_output(&mut self) -> Vec<String> {
+        ::std::mem::take(&mut self.output)
+    }
+
+    /// [`Self::take_output`] for standard ERROR.
+    pub fn take_errors(&mut self) -> Vec<String> {
+        ::std::mem::take(&mut self.errors)
+    }
+
     /// The lines this session's commands wrote to standard ERROR, in the order they wrote
     /// them — what a command reported it could not do.
     ///

@@ -16,7 +16,11 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true, features = ["time", "sync"] }
+# `io-util`: a session's data channel reads and writes the core-owned socket its stream is
+# carried over (`src/service/session_data_channel.rs`). `rt`: each line a client types into that
+# session is performed by the guest's own synchronous shell, so it is handed to the blocking pool
+# rather than performed on the worker serving the connection.
+tokio = { workspace = true, features = ["io-util", "rt", "time", "sync"] }
 bytes = { workspace = true }
 http = { workspace = true }
 # `raw_value` is what lets the one body this service writes a member onto be read and
@@ -163,6 +167,21 @@ indexmap = "2.14"
 # (`state::secure_string::envelope`). The same AES-256-GCM implementation the key service's own
 # ciphertext envelope uses, so this crate implements no cipher of its own.
 ring = "0.17"
+# The RFC 6455 WebSocket protocol, server side: a Session Manager session's data channel
+# completes the opening handshake and frames every agent message with this maintained
+# implementation over the core-owned socket (`src/service/session_data_channel.rs`) rather than
+# with anything hand-written. `handshake` only — this crate serves the SERVER half and opens no
+# connection of its own, and the core owns TLS.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# The `Stream`/`Sink` halves of that socket, so a frame arriving and a frame written back are
+# awaited on the one connection.
+futures-util = { version = "0.3", default-features = false }
+# The object store a session's LOG is written into: "you can log session data … to an Amazon S3
+# bucket", and which bucket is stated in the session's own preferences document — so the object
+# is recorded in that service's own store, under that bucket's own default encryption
+# configuration, through its own state accessors rather than into a second copy of them here
+# (`state::session_logging`).
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -178,8 +197,13 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # (`state::guest_aws_cli`) drives them against Amazon S3's own front door and reads the object
 # events that bucket's notification configuration publishes off an Amazon SQS queue, which is
 # what a client that ships an in-VPC node a job observes its effects through.
-service-com-amazonaws-s3-amazons3 = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The client half of the session data-channel suite: a case dials the announced session socket
+# over TCP (`tokio/net`) in this process, as a Session Manager client handed that address does,
+# and frames every agent message with the same maintained WebSocket implementation.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false }
 # The suite about the CloudWatch output of a Run Command invocation
 # (`state::command_cloudwatch_output`) reads the delivered records back through CloudWatch
 # Logs' own `DescribeLogStreams` and `GetLogEvents`, so that service is mounted on the same

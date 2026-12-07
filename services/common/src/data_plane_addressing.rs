@@ -233,6 +233,43 @@ pub fn listener_authority(listener: &::emulator_server::ResourceListener) -> Str
     listener.authority()
 }
 
+/// The core's verdict on the browser-set fields of a handshake made to one of this emulator's
+/// OWN data-plane sockets, read against the address that handshake was addressed to.
+///
+/// An RFC 6455 handshake is one of the few requests a page can make to a port on the
+/// developer's own machine with no CORS preflight to stop it, and the frames it then carries
+/// are frames that page may read — so the fields a browser sets are read by the CORE's own
+/// reading of them ([`::emulator_server::classify_browser_request`]) rather than by a second
+/// rule written per plane.
+///
+/// What such an address admits is its OWN origin. A client library states, as the `Origin` of
+/// its handshake, the very address it dialled — `https://<authority>` for a `wss://` URI,
+/// `http://<authority>` for a `ws://` one — and a page served from that address states the
+/// same, so both spellings of `authority` are the self-origin the reading is made against. A
+/// page of ANOTHER site states that site's origin and cannot forge one, so it is refused; so
+/// is the `null` origin of a sandboxed document. A request carrying neither field is no
+/// browser's and is admitted, which is what lets an SDK, a CLI and a test harness reach the
+/// plane at all.
+///
+/// `authority` is the `host:port` the request was ADDRESSED to (its `Host`), which every plane
+/// of this emulator holds to its own bind.
+#[must_use]
+pub fn self_origin_handshake_verdict(
+    origin: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    authority: &str,
+) -> ::emulator_server::BrowserVerdict {
+    ::emulator_server::classify_browser_request(
+        origin,
+        sec_fetch_site,
+        &::emulator_server::RemoteOrigins::Exact(vec![
+            format!("https://{authority}"),
+            format!("http://{authority}"),
+        ]),
+        true,
+    )
+}
+
 /// The `host:port` a service PUBLISHES for a resource whose data plane is served on a core
 /// listener of its OWN, to the caller whose request `parts` provisioned it.
 ///

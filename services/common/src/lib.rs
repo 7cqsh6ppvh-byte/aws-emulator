@@ -530,6 +530,10 @@ pub mod presigned_url_credential;
 /// there, for the hand-offs where that service already reads the reader's own store and so
 /// cannot be read back by it.
 pub mod served_http_addresses;
+/// The FRAMING a Session Manager data channel carries its messages in — the header's fields,
+/// the message types and the payload types — for every service of this workspace whose data
+/// plane is one of those channels, so two of them cannot frame one message differently.
+pub mod session_manager_agent_message;
 /// The STATIC WEB SERVERS a caller-supplied program can start — which server an invocation
 /// names, the port and directory its shipped configuration serves, and the directory and port
 /// an interpreter's own HTTP server module was invoked for — for every service that runs such a

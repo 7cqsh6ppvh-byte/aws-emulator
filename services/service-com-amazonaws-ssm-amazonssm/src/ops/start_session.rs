@@ -55,12 +55,15 @@
 //!
 //! `StreamUrl` is "a URL back to SSM Agent on the managed node that the Session Manager
 //! client uses to send commands and receive output from the node", on the data-channel path
-//! the model documents — addressed at THIS emulator
-//! ([`crate::state::sessions::stream_url`]), the only address a client on this machine can
-//! reach. `TokenValue` is "an encrypted token value containing session and caller
-//! information": a secret, so it is drawn from the emulator's own credential store and
-//! never constructed here, and the entry minted for it is removed again because it is not a
-//! credential of this emulator.
+//! the model documents — addressed at the SOCKET this emulator serves that channel on
+//! ([`crate::state::session_data_channel`], which the front door cannot serve because it
+//! serves one buffered request per call and refuses a protocol upgrade), the only address a
+//! client on this machine can reach. `TokenValue` is "an encrypted token value containing
+//! session and caller information": a secret, so it is drawn from the emulator's own
+//! credential store and never constructed here, the entry minted for it is removed again
+//! because it is not a credential of this emulator, and what the session keeps of it is the
+//! digest its own channel then recognises it by
+//! ([`crate::state::sessions::SessionRecord::token_value`]).
 //!
 //! ## Shape of an operation
 //!
@@ -292,115 +295,148 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stores.
         let owner = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
 
-        let mut store = state.lock();
-        // "Initiates a connection to a target (for example, a managed node)": a session is
-        // a connection to a node Systems Manager MANAGES, so the target has to be a node
-        // this endpoint holds and the agent on it has to be reachable — which is what
-        // `PingStatus` reports. A target no such node answers for is what
-        // `TargetNotConnected` exists for, including "a managed node that is located in a
-        // different account or Region", since a node is held per Region.
-        if !store.node_agent_is_responding(&region, &input.target) {
-            return Err(StartSessionErrorModeled::TargetNotConnected(
-                TargetNotConnected {
-                    message: Some(format!("{} is not connected.", input.target)),
-                },
-            )
-            .into());
-        }
-
-        // "The name of the SSM document you want to use to define the type of session …
-        // You can call the GetDocument API to verify the document exists before attempting
-        // to start a session": a name this endpoint resolves no document for is what
-        // `InvalidDocument` reports. A request that names none launches "a shell to the
-        // managed node … by default", which is no document of this account, so there is
-        // nothing to resolve, nothing to refuse, and no declaration for the parameters to
-        // be read against.
-        let document_name = match crate::state::non_empty(input.document_name.as_deref()) {
-            Some(named) => {
-                let Some(document) = store.resolve_document_for_request(named, &region, now) else {
-                    return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
-                        message: Some(crate::state::document_not_found_message(named)),
-                    })
-                    .into());
-                };
-                // What a start runs is a SESSION document: the name is "the SSM document you
-                // want to use to define the type of session", whose parameters are "the
-                // parameters defined in the Session document". A document is of one type, so
-                // a name that resolves to a document of any other type names no session
-                // document — the same reading every operation of this service applies to a
-                // document of the wrong type, and the miss `InvalidDocument` reports.
-                if !sessions::is_session_document_type(&document.document_type) {
-                    return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
-                        message: Some(sessions::not_a_session_document_message(named)),
-                    })
-                    .into());
-                }
-                // "The values you want to specify for the parameters defined in the Session
-                // document" (`Parameters`): the values a start supplies are values of THAT
-                // document's own parameters — "you must specify values for all required
-                // parameters … You can only supply values to parameters defined in the SSM
-                // document" (`InvalidParameters`). Read with the reading every
-                // document-running operation of this service applies
-                // (`crate::state::commands::parameter_mismatch`), against the DEFAULT version:
-                // a start carries no `DocumentVersion`, so that is the version this session
-                // runs, and a document in the store always holds one.
-                let Some(version) = document.select(crate::state::DOCUMENT_VERSION_DEFAULT) else {
-                    return Err(StartSessionErrorModeled::InternalServerError(
-                        InternalServerError {
-                            message: Some(
-                                "the session document holds no version".to_string(),
-                            ),
-                        },
-                    )
-                    .into());
-                };
-                if let Some(mismatch) =
-                    crate::state::commands::parameter_mismatch(&version.parsed, &supplied)
-                {
-                    return Err(StartSessionErrorModeled::InvalidParameters(
-                        InvalidParameters {
-                            message: Some(sessions::parameter_refusal_message(&mismatch)),
-                        },
-                    )
-                    .into());
-                }
-                // `Session$DocumentName` is the document's own name, so a request that
-                // named it by ARN reports the name that ARN resolved to.
-                Some(document.name)
+        // The guard is taken inside a BLOCK of its own: what follows it awaits the core
+        // binding this session's data channel, and a guard that is merely dropped before an
+        // await is still part of the future's own storage.
+        let session_id = {
+            let mut store = state.lock();
+            // "Initiates a connection to a target (for example, a managed node)": a session is
+            // a connection to a node Systems Manager MANAGES, so the target has to be a node
+            // this endpoint holds and the agent on it has to be reachable — which is what
+            // `PingStatus` reports. A target no such node answers for is what
+            // `TargetNotConnected` exists for, including "a managed node that is located in a
+            // different account or Region", since a node is held per Region.
+            if !store.node_agent_is_responding(&region, &input.target) {
+                return Err(StartSessionErrorModeled::TargetNotConnected(
+                    TargetNotConnected {
+                        message: Some(format!("{} is not connected.", input.target)),
+                    },
+                )
+                .into());
             }
-            None => None,
+
+            // "The name of the SSM document you want to use to define the type of session …
+            // You can call the GetDocument API to verify the document exists before attempting
+            // to start a session": a name this endpoint resolves no document for is what
+            // `InvalidDocument` reports. A request that names none launches "a shell to the
+            // managed node … by default", which is no document of this account, so there is
+            // nothing to resolve, nothing to refuse, and no declaration for the parameters to
+            // be read against.
+            let document_name = match crate::state::non_empty(input.document_name.as_deref()) {
+                Some(named) => {
+                    let Some(document) =
+                        store.resolve_document_for_request(named, &region, now)
+                    else {
+                        return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
+                            message: Some(crate::state::document_not_found_message(named)),
+                        })
+                        .into());
+                    };
+                    // What a start runs is a SESSION document: the name is "the SSM document
+                    // you want to use to define the type of session", whose parameters are "the
+                    // parameters defined in the Session document". A document is of one type,
+                    // so a name that resolves to a document of any other type names no session
+                    // document — the same reading every operation of this service applies to a
+                    // document of the wrong type, and the miss `InvalidDocument` reports.
+                    if !sessions::is_session_document_type(&document.document_type) {
+                        return Err(StartSessionErrorModeled::InvalidDocument(InvalidDocument {
+                            message: Some(sessions::not_a_session_document_message(named)),
+                        })
+                        .into());
+                    }
+                    // "The values you want to specify for the parameters defined in the Session
+                    // document" (`Parameters`): the values a start supplies are values of THAT
+                    // document's own parameters — "you must specify values for all required
+                    // parameters … You can only supply values to parameters defined in the SSM
+                    // document" (`InvalidParameters`). Read with the reading every
+                    // document-running operation of this service applies
+                    // (`crate::state::commands::parameter_mismatch`), against the DEFAULT
+                    // version: a start carries no `DocumentVersion`, so that is the version
+                    // this session runs, and a document in the store always holds one.
+                    let Some(version) = document.select(crate::state::DOCUMENT_VERSION_DEFAULT)
+                    else {
+                        return Err(StartSessionErrorModeled::InternalServerError(
+                            InternalServerError {
+                                message: Some(
+                                    "the session document holds no version".to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    };
+                    if let Some(mismatch) =
+                        crate::state::commands::parameter_mismatch(&version.parsed, &supplied)
+                    {
+                        return Err(StartSessionErrorModeled::InvalidParameters(
+                            InvalidParameters {
+                                message: Some(sessions::parameter_refusal_message(&mismatch)),
+                            },
+                        )
+                        .into());
+                    }
+                    // `Session$DocumentName` is the document's own name, so a request that
+                    // named it by ARN reports the name that ARN resolved to.
+                    Some(document.name)
+                }
+                None => None,
+            };
+
+            // What keeps this process finite: nothing in the model bounds how many sessions an
+            // account starts, and a session that has ended stays in the store because
+            // `DescribeSessions` reports it under `History`. A store with no room left is a
+            // condition of this side rather than a defect in the request, which is what the
+            // modelled server error says.
+            if !store.can_hold_another_session() {
+                return Err(StartSessionErrorModeled::InternalServerError(
+                    InternalServerError {
+                        message: Some(format!(
+                            "This emulator holds at most {} sessions across every Region",
+                            sessions::MAX_SESSIONS_TOTAL
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            let session_id = sessions::mint_session_id(&owner);
+            store.insert_session(
+                &region,
+                sessions::SessionRecord::started(
+                    session_id.clone(),
+                    input.target,
+                    owner,
+                    document_name,
+                    crate::state::non_empty(input.reason.as_deref()).map(str::to_string),
+                    now,
+                ),
+            );
+            session_id
         };
 
-        // What keeps this process finite: nothing in the model bounds how many sessions an
-        // account starts, and a session that has ended stays in the store because
-        // `DescribeSessions` reports it under `History`. A store with no room left is a
-        // condition of this side rather than a defect in the request, which is what the
-        // modelled server error says.
-        if !store.can_hold_another_session() {
+        // The SOCKET the session's stream is carried on, opened on the first session of this
+        // store and kept for its life ([`crate::state::session_data_channel`]) — with no store
+        // guard held, because binding is the core's own asynchronous work. A start that could
+        // not open one reports no `StreamUrl`, because there would be nothing at it: the
+        // session is not recorded for a client that cannot reach its stream.
+        let channel = crate::state::session_data_channel::ensure_session_data_channel(
+            &self.engine,
+            ctx.callback().clone(),
+        )
+        .await;
+        let Some(authority) = channel else {
+            state
+                .lock()
+                .sessions
+                .remove(&(region.clone(), session_id.clone()));
             return Err(StartSessionErrorModeled::InternalServerError(
                 InternalServerError {
-                    message: Some(format!(
-                        "This emulator holds at most {} sessions across every Region",
-                        sessions::MAX_SESSIONS_TOTAL
-                    )),
+                    message: Some(
+                        "this endpoint could not open the session's data channel".to_string(),
+                    ),
                 },
             )
             .into());
-        }
-
-        let session_id = sessions::mint_session_id(&owner);
-        store.insert_session(
-            &region,
-            sessions::SessionRecord::started(
-                session_id.clone(),
-                input.target,
-                owner,
-                document_name,
-                crate::state::non_empty(input.reason.as_deref()).map(str::to_string),
-                now,
-            ),
-        );
-        drop(store);
+        };
 
         // The token the caller authenticates the connection with, drawn from the one place
         // every session token of this service is drawn from, with no store guard held.
@@ -414,12 +450,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // What the session's own data channel then admits a connection on: the DIGEST of that
+        // token, which is all a session needs to recognise the one presented on its channel.
+        state
+            .lock()
+            .record_session_token(&region, &session_id, &token_value);
 
         Ok(StartSessionOutput {
-            stream_url: Some(sessions::stream_url(
-                &::service_common::data_plane_addressing::emulator_endpoint_authority(ctx),
-                &session_id,
-            )),
+            stream_url: Some(sessions::stream_url(&authority, &session_id)),
             session_id: Some(session_id),
             token_value: Some(token_value),
         })

@@ -321,6 +321,36 @@ impl Emulator {
         )
     }
 
+    /// One Amazon S3 `HEAD` of `path` answering the status and the value of each header named
+    /// in `wanted` — for a case that checks a property Amazon S3 reports about a stored object
+    /// in HEADERS rather than in a body, such as the encryption it is stored under.
+    pub(crate) async fn s3_head_headers(
+        &self,
+        path: &str,
+        wanted: &[&str],
+    ) -> (u16, Vec<Option<String>>) {
+        let host = format!("s3.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("HEAD")
+            .uri(format!("https://{host}{path}"))
+            .header("host", host)
+            .header("authorization", authorization("s3", REGION))
+            .body(Bytes::new())
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let read = wanted
+            .iter()
+            .map(|name| {
+                response
+                    .headers()
+                    .get(*name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string)
+            })
+            .collect();
+        (response.status().as_u16(), read)
+    }
+
     /// One Amazon SQS call over that service's `awsJson1_0` wire.
     pub(crate) async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
         let host = format!("sqs.{REGION}.amazonaws.com");

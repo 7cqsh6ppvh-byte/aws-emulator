@@ -1300,17 +1300,15 @@ fn addressing_refusal(offer: &Offer) -> Option<Refusal> {
     }
     let origin = offer.header(::http::header::ORIGIN.as_str());
     let classification = offer.header("sec-fetch-site");
-    let verdict = ::emulator_server::classify_browser_request(
+    // The origin this very address is addressed by, in both spellings of the scheme the one
+    // announced socket serves: the handshake's own authority is what it admits, and the `Host`
+    // it names is confined to this emulator's own bind by the reading above. ONE reading of
+    // that, shared with every other data plane of this emulator that completes a handshake
+    // ([`::service_common::data_plane_addressing::self_origin_handshake_verdict`]).
+    let verdict = ::service_common::data_plane_addressing::self_origin_handshake_verdict(
         origin.as_deref(),
         classification.as_deref(),
-        // The origin this very address is addressed by, in both spellings of the scheme the
-        // one announced socket serves: the handshake's own authority is what it admits, and
-        // the `Host` it names is confined to this emulator's own bind by the reading above.
-        &::emulator_server::RemoteOrigins::Exact(vec![
-            format!("https://{authority}"),
-            format!("http://{authority}"),
-        ]),
-        true,
+        &authority,
     );
     match verdict {
         ::emulator_server::BrowserVerdict::Allow => {

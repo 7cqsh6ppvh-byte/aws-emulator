@@ -930,7 +930,11 @@ fn a_groups_instance_takes_a_session_exactly_when_its_profile_lets_the_agent_reg
             // Signatures are not what this suite is about; the router still reads the SigV4
             // credential scope, which is where each call's Region comes from.
             router.set_request_authentication(false);
+            // `enable_io()`: a start hands the caller the address of the SOCKET this
+            // emulator carries that session's stream on, which the core binds on the runtime
+            // serving the call ([`service_com_amazonaws_ssm_amazonssm::state::session_data_channel`]).
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
                 .build()
                 .expect("a current-thread runtime");
 

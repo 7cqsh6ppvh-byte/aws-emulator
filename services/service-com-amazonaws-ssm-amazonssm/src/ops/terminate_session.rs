@@ -177,6 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         session.terminate(now);
+        drop(store);
+
+        // "Permanently ends a session and closes the data connection": the session is over, so
+        // its LOG is delivered to the bucket its own preferences document names — with no store
+        // guard held, because the write is the object store's
+        // ([`crate::state::session_logging`]). A session whose log was already delivered, and
+        // one whose document states no bucket, write nothing.
+        crate::state::session_logging::deliver_session_log(
+            &*self.engine,
+            &region,
+            &input.session_id,
+        );
 
         Ok(TerminateSessionOutput {
             session_id: Some(input.session_id),

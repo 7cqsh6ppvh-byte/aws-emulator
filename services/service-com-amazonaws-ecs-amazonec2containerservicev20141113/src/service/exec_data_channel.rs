@@ -38,13 +38,16 @@
 //! await, and the session's own program runs where the connection does: nothing of a session
 //! outlives the channel carrying it.
 
+/// The FRAMING this channel's messages travel in, which is the Session Manager data
+/// channel's own and so the one every service of this workspace that carries one frames with
+/// ([`::service_common::session_manager_agent_message`]).
 pub mod agent_message;
 
 use ::std::pin::Pin;
 use ::std::sync::{Arc, Mutex, PoisonError};
 use ::std::time::{Duration, SystemTime};
 
-use ::emulator_server::{ListenerConn, NativeHandler, RemoteOrigins, TlsUpgrader};
+use ::emulator_server::{ListenerConn, NativeHandler, TlsUpgrader};
 use ::futures_util::{SinkExt as _, StreamExt as _};
 use ::tokio::io::{AsyncRead, AsyncWrite};
 use ::tokio_tungstenite::tungstenite::handshake::server::{
@@ -267,7 +270,10 @@ async fn serve_connection<Eng: Send + Sync + 'static>(
 ///
 /// The browser check the core applies to every request on one of its own HTTP listeners is
 /// applied first, because an opening handshake is a request a page can make to a loopback port
-/// without a CORS preflight.
+/// without a CORS preflight. It is read against the address the handshake was ADDRESSED to
+/// ([`::service_common::data_plane_addressing::self_origin_handshake_verdict`]): a Session
+/// Manager client states, as the `Origin` of its handshake, the very address it dialled, and a
+/// page of another site cannot.
 fn admission(request: &HandshakeRequest) -> Result<String, Refusal> {
     let header = |name: &str| {
         request
@@ -276,13 +282,10 @@ fn admission(request: &HandshakeRequest) -> Result<String, Refusal> {
             .and_then(|value| value.to_str().ok())
     };
     if let ::emulator_server::BrowserVerdict::Forbid(reason) =
-        ::emulator_server::classify_browser_request(
+        ::service_common::data_plane_addressing::self_origin_handshake_verdict(
             header("origin"),
             header("sec-fetch-site"),
-            // This socket is this emulator's, reached from the machine it runs on: the same
-            // default a core HTTP listener carries.
-            &RemoteOrigins::SameOriginOnly,
-            false,
+            header(::http::header::HOST.as_str()).unwrap_or_default(),
         )
     {
         ::tracing::info!(%reason, "refusing a data-channel handshake a browser made cross-site");
@@ -601,7 +604,7 @@ impl Stream {
             sequence,
             payload_type,
             payload,
-            message_id(&self.session_id, sequence),
+            agent_message::message_id(&self.session_id, sequence),
             u64::try_from(created).unwrap_or(u64::MAX),
             flags,
         )
@@ -683,20 +686,6 @@ impl Stream {
             payload.into_bytes(),
         )
     }
-}
-
-/// The id of the `sequence`-th message of the session `session_id`: the 16 bytes a message
-/// carries its id in, derived from the session and that number so no two messages of this
-/// emulator share one and nothing of the session is readable out of it.
-fn message_id(session_id: &str, sequence: i64) -> [u8; 16] {
-    use ::sha2::Digest as _;
-    let mut hasher = ::sha2::Sha256::new();
-    hasher.update(session_id.as_bytes());
-    hasher.update(sequence.to_be_bytes());
-    let digest: [u8; 32] = hasher.finalize().into();
-    let mut id = [0u8; 16];
-    id.copy_from_slice(&digest[..16]);
-    id
 }
 
 #[cfg(test)]
