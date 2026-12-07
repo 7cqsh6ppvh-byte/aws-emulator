@@ -18,14 +18,13 @@
 //! fronts, so standing in front of an operation cannot change what authentication its
 //! requests are held to.
 //!
-//! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models,
-//! which the model leaves optional because a code-generated client fills it in: a request
-//! stating one is served and mints its resource, a repeat
+//! RULE 2 — the `@idempotencyToken` `ClientToken` each create of this service models, which
+//! the call that takes it REQUIRES (a code-generated client fills it in): a request stating one
+//! is served and mints its resource, a repeat
 //! carrying the same token replays the one resource that token minted, and a second create
 //! of a name already taken under a token of its own is the name collision. What a create
-//! STATING that member with nothing in it is answered is
-//! `crate::an_idempotency_token_is_required`'s rule; what a create OMITTING it is answered is
-//! `crate::a_call_omitting_the_idempotency_token_is_served`'s.
+//! stating NO value in that member is answered is
+//! `crate::an_idempotency_token_is_required`'s rule.
 //!
 //! RULE 3 — `DescribeEventBus` resolves the whole `EventBusArn` it is given, identifier
 //! segment included: an ARN carrying an identifier this service never minted addresses no
@@ -445,10 +444,9 @@ pub(crate) fn unminted_arn(region: &str, name: &str, bus_id: &str) -> String {
 }
 
 /// A `CreateEventBusInput` naming `name`, with `client_token` as the caller supplied it:
-/// `None` is the request that OMITS the token, which asks for no idempotency and is served
-/// (`crate::a_call_omitting_the_idempotency_token_is_served`), while `Some("")` states the
-/// parameter with nothing in it and is refused for it
-/// (`crate::an_idempotency_token_is_required`).
+/// `None` is the request that OMITS the token and `Some("")` the one that states it with
+/// nothing in it, both of which state no value for the parameter the create is idempotent on
+/// and are refused for it (`crate::an_idempotency_token_is_required`).
 pub(crate) fn create_bus(name: &str, client_token: Option<&str>) -> CreateEventBusInput {
     CreateEventBusInput {
         name: name.to_string(),

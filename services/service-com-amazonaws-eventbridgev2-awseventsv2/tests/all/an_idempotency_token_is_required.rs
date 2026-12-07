@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a call of this service that is idempotent on a token answers when the request STATES
-//! that member with nothing in it — read where a client reads it: off the `rpcv2Cbor` wire.
+//! What a call of this service that is idempotent on a token answers when the request states
+//! NO value in that member — read where a client reads it: off the `rpcv2Cbor` wire.
 //!
-//! The rule under test: **a call of this service that is idempotent on a token requires a
-//! usable value in that member wherever the request STATES it. A request that states the
-//! member with a value of ZERO LENGTH — no value the member could carry, its `@length`
+//! The rule under test: **a call of this service that is idempotent on a token REQUIRES a
+//! usable value in that member. A request that states no such value — the member OMITTED, or
+//! stated with a value of ZERO LENGTH, no value the member could carry with its `@length`
 //! starting at one — states that parameter with nothing in it: the call is refused `400`
 //! `InvalidInputException` whose whole `Message` is `ClientToken is required`, decided from the
 //! REQUEST alone and so answered before the resource the request names is resolved, and the
@@ -14,12 +14,14 @@
 //! the constraint envelope (`crate::modelled_input_refusal`,
 //! `crate::idempotency_token_value_boundary`).**
 //!
-//! The member OMITTED is not this refusal and is not driven here: the model leaves it
-//! `@idempotencyToken` rather than `@required` and documents that a code-generated client fills
-//! it in, and recorded behaviour serves such a call as one that is idempotent on nothing
-//! (`crate::a_call_omitting_the_idempotency_token_is_served`). Recorded behaviour is likewise
-//! what makes a STATED-but-empty member a refusal rather than a non-idempotent call, and it is
-//! recorded for the creates of a bus, of an EventSource and of a subscriber alike.
+//! Recorded behaviour is what puts the requirement here: the corpus answers that refusal for a
+//! create whose request carries no such value, and answers it for the creates of a bus, of an
+//! EventSource and of a subscriber alike — in the last two even where the request goes on to
+//! name an event bus that does not exist, which is what says the parameter is read before the
+//! resource is resolved. The model leaves the member `@idempotencyToken` rather than
+//! `@required` and documents that "The SDK generates one automatically when the field is
+//! omitted": a code-generated client therefore never meets this refusal, and a request that
+//! reaches the service without the member is the one it refuses.
 //!
 //! `smithy_query(query="shape",
 //! shape="CreateEventBusRequest,CreateEventSourceRequest,CreateSubscriberRequest,RotateWebhookCredentialsRequest")`
@@ -35,6 +37,8 @@
 //! * every operation that takes the token — the creates of a bus, of an EventSource and of a
 //!   subscriber, and the rotation of a webhook credential — so the rule is keyed to no one
 //!   operation and to creates alone;
+//! * both ways a request states no value in the member: the member omitted, and the member
+//!   stated with a value of zero length;
 //! * whether the resource the request names is there or not: either way the refusal is for
 //!   the TOKEN, which is what says it is decided before the resource is resolved;
 //! * the complement — the same request stating a usable token is served and the resource it
@@ -75,11 +79,15 @@ use crate::webhook_event_source::{static_token, webhook, Webhooks};
 /// The status that refusal is served on: `InvalidInputException`'s own `@httpError(400)`.
 const INVALID_INPUT_STATUS: u16 = 400;
 
-/// How a request states the member with no usable value in it: stating it with a value of zero
-/// length — `ClientToken`'s own `@length` starts at one, so that is no token the member could
-/// carry. That is the parameter being MISSING, and it earns the one wording of that refusal.
+/// How a request states no usable value in the member: stating it with a value of zero length
+/// — `ClientToken`'s own `@length` starts at one, so that is no token the member could carry —
+/// and stating the member not at all. Either way the parameter is MISSING, and earns the one
+/// wording of that refusal.
 /// Source: `smithy_query(query="shape", shape="ClientToken")`.
-const STATES_NO_VALUE: [(&str, Option<&str>); 1] = [("stating the member empty", Some(""))];
+const STATES_NO_VALUE: [(&str, Option<&str>); 2] = [
+    ("stating the member empty", Some("")),
+    ("omitting the member", None),
+];
 
 /// Assert `status` and the body are the refusal of a request that states no value in the
 /// member.
@@ -104,9 +112,9 @@ fn assert_token_required(case: &str, status: u16, body: &[u8]) {
 // The rule, over every create
 // ---------------------------------------------------------------------------
 
-/// Every create of this service refuses a request that states the member with nothing in it —
-/// whichever create it is and whether or not the bus it names is there — and each refused
-/// create mints nothing.
+/// Every create of this service refuses a request that states no value in the member —
+/// whichever create it is, whichever way the request states none, and whether or not the bus
+/// it names is there — and each refused create mints nothing.
 #[tokio::test]
 async fn every_create_refuses_a_request_that_states_no_token() {
     let wire = Wire::new();
@@ -316,9 +324,9 @@ async fn the_same_create_stating_a_token_is_served() {
 // ---------------------------------------------------------------------------
 
 /// The one operation that takes the token and mints no resource — the rotation of a webhook
-/// credential — is held to the same rule: a request that states the member with nothing in it
-/// is refused for the token, whether or not the EventSource it names is there, and the
-/// credential the EventSource holds is left exactly as it was.
+/// credential — is held to the same rule: a request that states no value in the member is
+/// refused for the token, whichever way it states none and whether or not the EventSource it
+/// names is there, and the credential the EventSource holds is left exactly as it was.
 #[tokio::test]
 async fn a_rotation_refuses_a_request_that_states_no_token() {
     let wire = Webhooks::new();

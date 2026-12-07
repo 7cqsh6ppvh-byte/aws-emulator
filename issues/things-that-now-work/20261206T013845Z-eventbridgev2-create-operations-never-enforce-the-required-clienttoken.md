@@ -75,3 +75,24 @@ Model evidence (services/service-com-amazonaws-eventbridgev2-awseventsv2/smithy-
 4. Cause 2: replay fixture eventbridgev2-event-source-and-subscriber-reference-missing-bus, step task#2 — a CreateEventSource whose EventBusArn names an event bus that was never created and whose payload omits ClientToken. Observe HTTP 404 / ResourceNotFoundException / "Event bus not found: <bus-name>"; AWS answers HTTP 400 / InvalidInputException / "ClientToken is required".
 5. Cause 3: replay the same fixture, step task#3 — a CreateSubscriber against that same non-existent bus with no ClientToken. Observe the same 404 ResourceNotFoundException instead of the 400 InvalidInputException.
 6. Each of the three steps must pass before the issue is closed.
+
+## Resolution note (for the next sweep of this service)
+Resolved by requiring the member: a call of this service whose input declares `ClientToken` is
+refused `400` `InvalidInputException` / `ClientToken is required` when the request states no value
+that member could carry — the member omitted, or stated with a value of zero length — decided from
+the request alone, before any resource the request names is resolved. All three steps above pass.
+
+This rule has been filed in BOTH directions several times (20261116T144630Z, 20261118T173127Z,
+20261121T184930Z, 20261125T160355Z, 20261127T021207Z, 20261129T140444Z), because the corpus itself
+disagrees about it: the three steps above record `400` / "ClientToken is required" for a create
+carrying no `ClientToken`, while `eventbridgev2-subscriber-delivers-published-event-to-sqs#task#4`
+records `200` for a `CreateEventBus` whose stored request also carries no `ClientToken`, and will
+diverge under this rule. The two readings were reconciled in favour of the requirement because the
+evidence is asymmetric, not because the 200 was overlooked: a recorded `400` whose `Message` names
+the member can only come from the service enforcing it, whereas a recorded `200` whose request
+lacks a member every code-generated client fills in automatically ("The SDK generates one
+automatically when the field is omitted" — the member's own documentation) is equally consistent
+with that generated token not being part of the recording. The earlier reconciliation attempt
+(refuse a stated-but-empty token, serve an omitted one) was implemented and does NOT separate the
+two: the request replayed for the validation-errors step states the member not at all. A sweep that
+re-files the 200-expecting step should weigh that asymmetry rather than flip the rule back.

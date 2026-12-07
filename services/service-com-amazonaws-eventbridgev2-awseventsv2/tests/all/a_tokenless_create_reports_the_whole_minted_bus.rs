@@ -3,13 +3,11 @@
 //! What a create of an event bus answers, read where a client reads it: off the `rpcv2Cbor`
 //! wire, member by member.
 //!
-//! The premise this suite was first written on — that a create stating no idempotency token
-//! is served — IS this service's rule again, for the one way of stating none the recorded wire
-//! serves: a create that OMITS `ClientToken` asks for no idempotency and is served
-//! (`crate::a_call_omitting_the_idempotency_token_is_served`), while one that STATES the member
-//! with nothing in it is refused for that member
-//! (`crate::an_idempotency_token_is_required`). Every request below states a token anyway,
-//! and what is pinned HERE is unchanged: the whole BODY a served create answers.
+//! The premise this suite was first written on — that a create stating no idempotency token is
+//! served — is NOT this service's rule: a create requires a usable `ClientToken`, and a request
+//! that states none is refused for that member (`crate::an_idempotency_token_is_required`,
+//! `crate::a_create_states_its_client_token_or_writes_nothing`). Every request below states a
+//! token, and what is pinned HERE is unchanged: the whole BODY a served create answers.
 //!
 //! The rule under test: **a create answers the operation's WHOLE modelled success body,
 //! computed from the resource it minted — no output member is dropped, defaulted differently
