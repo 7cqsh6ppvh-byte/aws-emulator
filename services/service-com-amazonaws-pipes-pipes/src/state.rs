@@ -326,34 +326,13 @@ fn length_requirements(bound: &std::ops::RangeInclusive<usize>) -> String {
 /// One refused request as request validation states it: how many clauses, then the
 /// clause. The writes below refuse one tag at a time, so one clause is stated.
 ///
-/// The sentence travels inside [`validation_document`], because the layer that reports a
-/// constraint violation on the tagging path hands the sentence on as a document of its own
-/// rather than as prose.
+/// The report is the SENTENCE itself, in prose, with the apostrophes it quotes a value and a
+/// member name with written plain: it is the value of the error's own `message` member, and
+/// the `{"message": "…"}` document a client reads it out of is the error document the wire
+/// protocol already serializes around that member. Rendering that document here as well
+/// would nest one inside the other, which is a JSON blob where the service words prose.
 fn one_validation_error(clause: String) -> String {
-    validation_document(&format!("1 validation error detected: {clause}"))
-}
-
-/// The request-validation report `sentence` as the tagging layer passes it on: a document
-/// with ONE member, `message`, carrying that sentence.
-///
-/// Recorded behaviour for the refusals the layer in front of the tagging operations words
-/// from a constraint violation: the whole value of such a refusal's own `message` member is
-/// this document, and inside it every apostrophe the sentence quotes a value and a member
-/// name with is backslash-escaped by that layer's own renderer, on top of the escaping a
-/// JSON string needs — so a client reads `\'` where the sentence states `'`. The one space
-/// after the member's colon is the same renderer's.
-///
-/// The escaping is this layer's, not a general rule: it is what the recorded refusals of
-/// THESE operations carry (a refusal rendered without it is not the recorded one), while the
-/// tagging layer that fronts another service of this emulator passes the same kind of report
-/// on with its apostrophes plain. So it is rendered here, for this service's own refusals,
-/// rather than in the wording this tree shares between services.
-fn validation_document(sentence: &str) -> String {
-    // The sentence as a JSON string first, so whatever it echoes from the request is
-    // escaped as a JSON string requires; the apostrophe escaping is the layer's own and
-    // goes on top of it.
-    let quoted = ::serde_json::Value::String(sentence.to_string()).to_string();
-    format!("{{\"message\": {}}}", quoted.replace('\'', "\\'"))
+    format!("1 validation error detected: {clause}")
 }
 
 /// The tags a request carried, as a validation message echoes the member's value: every
@@ -377,8 +356,8 @@ pub fn echoed_tags<'a>(tags: impl IntoIterator<Item = (&'a str, &'a str)>) -> St
 ///
 /// A violated published BOUND is stated as request validation states one — the member,
 /// its value, and the bounds that value had to satisfy, all from this request and the
-/// model — and that sentence travels as the document the layer passes a constraint report
-/// on in ([`one_validation_error`]). The character-set and reserved-prefix rules are not
+/// model — worded as the one sentence that report is ([`one_validation_error`]). The
+/// character-set and reserved-prefix rules are not
 /// modelled constraints and no validation sentence states them: each is the documented
 /// rule itself, stated bare, because no report is being passed on.
 pub fn tag_refusal(member: &str, violation: TagViolation, tags_shown: &str) -> String {

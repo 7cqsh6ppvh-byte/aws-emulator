@@ -14,10 +14,50 @@
 //! out, and the reporting operations run against these records rather than against a canned
 //! answer, so they report exactly what is stored.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::{PendingChange, PendingStatus};
 use crate::ops::types::CancelExportTaskOutput;
+
+/// The span ONE step of an export's progression takes.
+///
+/// `ExportTask$Status` is "the progress status of the export task" and
+/// `DescribeExportTasks` is the call a client POLLS it with, so the progression exists to be
+/// OBSERVED: a caller that reads the task after the start has to find it on its way before it
+/// finds it finished. A span shorter than the round trip of one such read is a progression no
+/// client out of this process can ever see — the task is already terminal by the time its
+/// first read arrives — so the span is this family's own rather than the one a resource of
+/// this service settles on, which no caller polls for a transient value.
+///
+/// It is still bounded, and short beside the poll interval any client of a long-running
+/// export uses: both steps are due within a few seconds of the call that started the export,
+/// so the next poll of a client that found the task under way reports it finished.
+pub const EXPORT_STEP_SPAN: Duration = Duration::from_secs(3);
+
+/// The two steps of a progression whose span is the FAMILY's own rather than the span a
+/// resource of this service settles on ([`super::STATUS_TRANSITION_DELAY`]).
+///
+/// They live beside [`EXPORT_STEP_SPAN`], the one span charged this way, because that is the
+/// reason they exist: a status a client POLLS for has to outlast the read that looks for it,
+/// so the caller states the span instead of taking the service's shared one.
+impl PendingStatus {
+    /// A transition to `status`, due `span` from now.
+    pub fn in_a_span(status: &str, span: Duration) -> Self {
+        Self {
+            change: PendingChange::Status(status.to_string()),
+            due_at: Instant::now() + span,
+        }
+    }
+
+    /// [`super::PendingStatus::in_a_moment_after`] with the span of [`Self::in_a_span`]: the
+    /// next step of such a progression, owed `span` after the step before it became due.
+    pub fn in_a_span_after(previous: Instant, status: &str, span: Duration) -> Self {
+        Self {
+            change: PendingChange::Status(status.to_string()),
+            due_at: previous + span,
+        }
+    }
+}
 
 /// `ExportTask$Status` — "The progress status of the export task": the export has been
 /// accepted and is being set up.
@@ -520,9 +560,10 @@ impl ExportTaskRecord {
                         // so its `COMPLETE` is owed one span after it began — the window a
                         // client that polled the task to a status it can act on then
                         // cancels it in.
-                        self.pending_status = Some(PendingStatus::in_a_moment_after(
+                        self.pending_status = Some(PendingStatus::in_a_span_after(
                             pending.due_at.max(self.started_at),
                             EXPORT_TASK_STATUS_COMPLETE,
+                            EXPORT_STEP_SPAN,
                         ));
                     }
                     if self.status == EXPORT_TASK_STATUS_COMPLETE {
@@ -559,9 +600,17 @@ impl ExportTaskRecord {
     /// Accept a cancellation: the task reports `CANCELING` and the clock owes it
     /// `CANCELED`, so a caller reading straight after the cancel still sees the transient
     /// status, exactly as it would against the real service.
+    ///
+    /// Owed after the same span the rest of the progression runs on
+    /// ([`EXPORT_STEP_SPAN`]): `CANCELING` is a status a client POLLS
+    /// `DescribeExportTasks` for, so it has to outlast the round trip of the read that looks
+    /// for it.
     pub fn begin_cancellation(&mut self) {
         self.status = EXPORT_TASK_STATUS_CANCELING.to_string();
-        self.pending_status = Some(PendingStatus::in_a_moment(EXPORT_TASK_STATUS_CANCELED));
+        self.pending_status = Some(PendingStatus::in_a_span(
+            EXPORT_TASK_STATUS_CANCELED,
+            EXPORT_STEP_SPAN,
+        ));
     }
 
     /// End the task as `FAILED`, carrying `cause` — "the reason the export failed, if it
@@ -633,7 +682,10 @@ mod tests {
             iam_role_arn: "arn:aws:iam::000000000000:role/export".to_string(),
             kms_key_id: "key".to_string(),
             status: EXPORT_TASK_STATUS_STARTING.to_string(),
-            pending_status: Some(PendingStatus::in_a_moment(EXPORT_TASK_STATUS_IN_PROGRESS)),
+            pending_status: Some(PendingStatus::in_a_span(
+                EXPORT_TASK_STATUS_IN_PROGRESS,
+                EXPORT_STEP_SPAN,
+            )),
             percent_progress: INITIAL_PERCENT_PROGRESS,
             total_extracted_data_in_gb: 0,
             failure_cause: None,
@@ -649,7 +701,7 @@ mod tests {
     /// task at a chosen instant after its start.
     #[test]
     fn one_read_reports_every_step_the_clock_already_owed() {
-        let span = super::super::STATUS_TRANSITION_DELAY;
+        let span = EXPORT_STEP_SPAN;
         // (case, how long after the start the ONE read comes, the status it reports, the
         // progress it reports). The offsets sit between the due instants rather than on
         // them, so no row depends on how fast the host runs.

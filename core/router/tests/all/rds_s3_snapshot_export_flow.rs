@@ -71,15 +71,37 @@ const EXPORT_ROLE_POLICY: &str = concat!(
     r#""arn:aws:s3:::rds-export-flow-destination/*"]}]}"#
 );
 
-/// How long the flow waits for a transition the RDS control plane owes before reading the
-/// resource back: well over this emulator's own span, and nothing here sleeps for longer.
-const SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+/// How long the flow waits for a transition this emulator owes before deciding it is never
+/// coming: generous beside every span it waits on, so a loaded machine never cuts a wait
+/// short. What ends a wait is the CONDITION, not this budget.
+const WAIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// How many times the flow reads an export task while waiting for the terminal status it
-/// polls for: the task walks two spans (`STARTING` -> `IN_PROGRESS` -> `COMPLETE`), and a
-/// few more reads than that leave room on a loaded machine without waiting on a task that
-/// is never going to settle.
-const TERMINAL_STATUS_READS: usize = 6;
+/// How long the flow leaves between two reads of the same resource while it waits.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Read until `settled` holds of the answer, and hand that answer back; panics naming `what`
+/// when [`WAIT_DEADLINE`] passes first.
+///
+/// The shape of the loop a real client writes: `read` makes a REPORTING call and nothing
+/// else, so only a transition this emulator's own clock owes can end the loop. Called from a
+/// sized thread of its own, which is why it blocks rather than awaits.
+fn poll_until(
+    what: &str,
+    mut read: impl FnMut() -> String,
+    settled: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = std::time::Instant::now() + WAIT_DEADLINE;
+    let mut last = read();
+    while !settled(&last) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} never settled in {WAIT_DEADLINE:?}; last answer: {last}"
+        );
+        std::thread::sleep(LOOK_AGAIN);
+        last = read();
+    }
+    last
+}
 
 /// What one call answered.
 struct Answer {
@@ -342,14 +364,19 @@ fn the_snapshot_export_to_s3_flow_converges() {
             .served("create the member DB instance");
 
             // The first state the flow waits for: the member instance is available.
-            std::thread::sleep(SETTLE);
-            let instance = rds(
-                &router,
-                &runtime,
-                "DescribeDBInstances",
-                &params!["DBInstanceIdentifier" => "flow-export-instance"],
-            )
-            .served("describe the member DB instance");
+            let instance = poll_until(
+                "the member DB instance becoming available",
+                || {
+                    rds(
+                        &router,
+                        &runtime,
+                        "DescribeDBInstances",
+                        &params!["DBInstanceIdentifier" => "flow-export-instance"],
+                    )
+                    .served("describe the member DB instance")
+                },
+                |body| element(body, "DBInstanceStatus") == "available",
+            );
             assert_eq!(
                 element(&instance, "DBInstanceStatus"),
                 "available",
@@ -428,14 +455,19 @@ fn the_snapshot_export_to_s3_flow_converges() {
                 ],
             )
             .served("snapshot the DB cluster");
-            std::thread::sleep(SETTLE);
-            let snapshot = rds(
-                &router,
-                &runtime,
-                "DescribeDBClusterSnapshots",
-                &params!["DBClusterSnapshotIdentifier" => "flow-export-snapshot"],
-            )
-            .served("describe the DB cluster snapshot");
+            let snapshot = poll_until(
+                "the DB cluster snapshot becoming available",
+                || {
+                    rds(
+                        &router,
+                        &runtime,
+                        "DescribeDBClusterSnapshots",
+                        &params!["DBClusterSnapshotIdentifier" => "flow-export-snapshot"],
+                    )
+                    .served("describe the DB cluster snapshot")
+                },
+                |body| element(body, "Status") == "available",
+            );
             assert_eq!(
                 element(&snapshot, "Status"),
                 "available",
@@ -466,23 +498,24 @@ fn the_snapshot_export_to_s3_flow_converges() {
 
             // The last state the flow waits for: a terminal export status, which a client
             // polls for and which is COMPLETE for an export that wrote its objects. The
-            // task walks STARTING -> IN_PROGRESS -> COMPLETE, so the poll reads it until it
+            // task walks STARTING -> IN_PROGRESS -> COMPLETE, so the flow reads it until it
             // is terminal rather than once.
-            let mut described = String::new();
-            for _ in 0..TERMINAL_STATUS_READS {
-                std::thread::sleep(SETTLE);
-                described = rds(
-                    &router,
-                    &runtime,
-                    "DescribeExportTasks",
-                    &params!["ExportTaskIdentifier" => EXPORT_TASK],
-                )
-                .served("describe the export task");
-                if ["COMPLETE", "FAILED", "CANCELED"].contains(&element(&described, "Status").as_str())
-                {
-                    break;
-                }
-            }
+            let described = poll_until(
+                "the export task reaching a terminal status",
+                || {
+                    rds(
+                        &router,
+                        &runtime,
+                        "DescribeExportTasks",
+                        &params!["ExportTaskIdentifier" => EXPORT_TASK],
+                    )
+                    .served("describe the export task")
+                },
+                |body| {
+                    ["COMPLETE", "FAILED", "CANCELED"]
+                        .contains(&element(body, "Status").as_str())
+                },
+            );
             assert_eq!(
                 element(&described, "Status"),
                 "COMPLETE",

@@ -643,13 +643,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // The export's progression runs on the clock of the CALL that started it:
                     // the task is accepted `STARTING`, the step that has it writing comes due
                     // one span after that call, and its `COMPLETE` one span after the step
-                    // before it (`crate::state::ExportTaskRecord::settle`). So a client that
-                    // polls `DescribeExportTasks` straight after the start sees the task still
-                    // on its way — which is what the progression the real service reports is
-                    // for — and the statuses an export can be acted on in are reachable.
+                    // before it (`crate::state::ExportTaskRecord::settle`). The span is the
+                    // export family's own (`crate::state::EXPORT_STEP_SPAN`), long enough
+                    // that the first read a client makes AFTER this call returns still finds
+                    // the task on its way — which is what the progression the real service
+                    // reports is for — and the statuses an export can be acted on in are
+                    // reachable.
                     status: crate::state::EXPORT_TASK_STATUS_STARTING.to_string(),
-                    pending_status: Some(crate::state::PendingStatus::in_a_moment(
+                    pending_status: Some(crate::state::PendingStatus::in_a_span(
                         crate::state::EXPORT_TASK_STATUS_IN_PROGRESS,
+                        crate::state::EXPORT_STEP_SPAN,
                     )),
                     percent_progress: crate::state::INITIAL_PERCENT_PROGRESS,
                     // Nothing is extracted yet; the size the export really wrote is

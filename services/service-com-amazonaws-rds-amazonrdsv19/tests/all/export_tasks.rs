@@ -774,17 +774,16 @@ async fn cancel_export_task_moves_a_running_task_and_the_clock_ends_it() {
         "InvalidExportTaskStateFault",
     );
 
-    wait_for_settle();
-
-    let body = expect_ok(
+    // The clock then ends the task on its own: a client reaches that status by POLLING a
+    // reporting call, which is the only thing that can end this loop.
+    let request = params(&[("ExportTaskIdentifier", "exp-in-progress")]);
+    let (body, _polls) = crate::lifecycle_poll_loops::poll_until(
         "the cancelled task after the clock",
-        call(
-            &router,
-            "DescribeExportTasks",
-            &params(&[("ExportTaskIdentifier", "exp-in-progress")]),
-        )
-        .await,
-    );
+        "the cancelled export reaching CANCELED",
+        || call(&router, "DescribeExportTasks", &request),
+        |status, body| status == 200 && text(body, "Status") == EXPORT_TASK_STATUS_CANCELED,
+    )
+    .await;
     assert_eq!(
         text(&body, "Status"),
         EXPORT_TASK_STATUS_CANCELED,

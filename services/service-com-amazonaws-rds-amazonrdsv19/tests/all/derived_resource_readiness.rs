@@ -746,11 +746,11 @@ async fn an_export_task_charges_its_steps_from_the_call_that_started_it() {
             .unwrap_or_else(|| panic!("case {case:?}: the started task owes the clock a step"))
     };
     assert!(
-        due_at >= before_the_call + st::STATUS_TRANSITION_DELAY
-            && due_at <= after_the_call + st::STATUS_TRANSITION_DELAY,
+        due_at >= before_the_call + st::EXPORT_STEP_SPAN
+            && due_at <= after_the_call + st::EXPORT_STEP_SPAN,
         "case {case:?}: the task's first step must be due one span ({:?}) after the call that \
          started it, which ran between {before_the_call:?} and {after_the_call:?}, got {due_at:?}",
-        st::STATUS_TRANSITION_DELAY
+        st::EXPORT_STEP_SPAN
     );
     assert!(
         due_at > snapshot_ready + st::STATUS_TRANSITION_DELAY,

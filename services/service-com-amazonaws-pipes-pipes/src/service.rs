@@ -74,9 +74,10 @@
 //! because the layer is not the service. `crate::state::tag_refusal` states the same
 //! sentences for the rules the handlers enforce themselves, so one tag rule is worded one
 //! way whichever layer catches it. A rule the model states as a `@length` is reported as the
-//! request-validation sentence, carried in the single-member JSON document that layer passes
-//! a constraint report on in, while a rule the model states nowhere is the documented
-//! sentence itself — see `crate::state::tag_refusal` for both.
+//! request-validation sentence itself — prose, as the value of the refusal's own `message`
+//! member, which the protocol serializes into the error document a client reads it out of —
+//! while a rule the model states nowhere is the documented sentence itself — see
+//! `crate::state::tag_refusal` for both.
 //!
 //! # How an answer that carries no content is framed
 //!

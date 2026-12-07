@@ -91,19 +91,18 @@ enum Broken {
 impl Broken {
     /// The message this refusal carries for a write whose tags arrived on `member`.
     ///
-    /// A broken `@length` is stated as request validation states one, and that sentence
-    /// travels inside the single-member document the tagging layer passes a validation
-    /// report on in, apostrophes escaped (`tagging_refusal_wording` owns that rule); a rule
+    /// A broken `@length` is stated as request validation states one — the sentence itself,
+    /// in prose, with plain apostrophes (`tagging_refusal_wording` owns that rule); a rule
     /// the model expresses nowhere is the documented sentence itself, stated bare.
     fn message(&self, member: &str) -> String {
         match self {
-            Self::KeyBound(shown) => validation_document(&format!(
+            Self::KeyBound(shown) => validation_sentence(&format!(
                 "1 validation error detected: Value '{shown}' at '{member}' failed to \
                  satisfy constraint: Map keys must satisfy constraint: [Member must have \
                  length less than or equal to {MAX_TAG_KEY_LEN}, Member must have length \
                  greater than or equal to {MIN_TAG_KEY_LEN}]"
             )),
-            Self::ValueBound(shown) => validation_document(&format!(
+            Self::ValueBound(shown) => validation_sentence(&format!(
                 "1 validation error detected: Value '{shown}' at '{CREATE_TAGS}' failed to \
                  satisfy constraint: Map value must satisfy constraint: [Member must have \
                  length less than or equal to {MAX_TAG_VALUE_LEN}, Member must have length \
@@ -115,13 +114,12 @@ impl Broken {
     }
 }
 
-/// A validation `sentence` as the tagging layer passes its report on: the layer's own
-/// single-member document, with the sentence written as a JSON string and every apostrophe
-/// it quotes a value or a member name with backslash-escaped on top of that
-/// (`tagging_refusal_wording` owns that rule and spells one such message out whole).
-pub(crate) fn validation_document(sentence: &str) -> String {
-    let quoted = Value::String(sentence.to_string()).to_string();
-    format!("{{\"message\": {}}}", quoted.replace('\'', "\\'"))
+/// A validation `sentence` as the tagging layer reports it: the sentence itself, which is
+/// the value of the refusal's `message` member — prose, with the apostrophes it quotes a
+/// value and a member name with written plain (`tagging_refusal_wording` owns that rule and
+/// spells one such message out whole).
+pub(crate) fn validation_sentence(sentence: &str) -> String {
+    sentence.to_string()
 }
 
 /// The tags of a request as a validation sentence echoes the member's value: every entry
@@ -436,10 +434,10 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
         (400, TAG_RULE_CODE),
         "TagResource must refuse an over-long key with 400 {TAG_RULE_CODE}, got {refused:?}"
     );
-    // The sentence travels inside the layer's document, which escapes the apostrophes it
-    // quotes the member name with.
+    // The report is the sentence itself, which quotes the member name with plain
+    // apostrophes.
     assert!(
-        refused.message().contains(&format!("at \\'{ADDED_TAGS}\\'")),
+        refused.message().contains(&format!("at '{ADDED_TAGS}'")),
         "TagResource's refusal must name its own validation member, got {refused:?}"
     );
     assert_eq!(
@@ -463,7 +461,7 @@ async fn a_refused_tag_names_the_input_member_it_arrived_on() {
     assert!(
         refused_create
             .message()
-            .contains(&format!("at \\'{CREATE_TAGS}\\'")),
+            .contains(&format!("at '{CREATE_TAGS}'")),
         "CreatePipe's refusal must name its own member, got {refused_create:?}"
     );
 
