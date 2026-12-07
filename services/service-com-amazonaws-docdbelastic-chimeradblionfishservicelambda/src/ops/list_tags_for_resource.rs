@@ -3,8 +3,10 @@
 //! @op ListTagsForResource
 //!
 //! Reports the tag map persisted on the resource the request's `resourceArn` names.
-//! `@readonly`: the record is read, never written, so two calls in a row answer the
-//! same and nothing a later caller sees changes.
+//! `@readonly`: nothing this call is asked to do changes the resource, so two calls in a
+//! row answer the same tags. The ONE write it makes is the settle every call that reaches
+//! a record of this store makes — the status move the clock already owed that record —
+//! so which read a client happens to make never decides what status its next call meets.
 //!
 //! ## Shape of an operation
 //!
@@ -149,7 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let guard = store.lock();
+        // Resolving the resource completes the status move the clock owed its record
+        // from the moment the call that started it answered, exactly as the other reads
+        // of a cluster or a snapshot do, so a lifecycle call following this read meets
+        // the status the record is owed rather than the transient one it was left in.
+        let mut guard = store.lock();
         let Some(tags) = guard.tags_of(&input.resource_arn) else {
             // An ARN-addressed tag call is served by the shared tagging frontend in front
             // of this service, so an ARN that resolves to no resource is refused with that

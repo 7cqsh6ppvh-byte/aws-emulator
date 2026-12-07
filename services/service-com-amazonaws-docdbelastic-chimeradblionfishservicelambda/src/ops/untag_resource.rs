@@ -147,6 +147,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // Resolving the resource also completes the status move the clock already owed
+        // its record, exactly as the other calls that reach a record of this store do.
         let mut guard = store.lock();
         let Some(tags) = guard.tags_of_mut(&input.resource_arn) else {
             // An ARN-addressed tag call is served by the shared tagging frontend in front

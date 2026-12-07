@@ -90,21 +90,32 @@ impl ComAmazonawsDocdbelasticChimeradblionfishservicelambdaState {
     /// A tagging call is addressed by ARN alone, so the lookup spans every taggable
     /// collection rather than one kind's: the ARN is each record's own key, so at most
     /// one collection can hold it.
-    pub fn tags_of(&self, arn: &str) -> Option<&BTreeMap<String, String>> {
-        self.clusters
-            .get(arn)
-            .map(|cluster| &cluster.tags)
-            .or_else(|| self.snapshots.get(arn).map(|snapshot| &snapshot.tags))
+    ///
+    /// Resolving the resource also MATERIALISES the transition the clock already owes
+    /// its record ([`tags_of_mut`](Self::tags_of_mut)), exactly as every other call that
+    /// reaches a record of this store does.
+    pub fn tags_of(&mut self, arn: &str) -> Option<&BTreeMap<String, String>> {
+        self.tags_of_mut(arn).map(|tags| &*tags)
     }
 
     /// The same lookup as [`tags_of`](Self::tags_of), for the tagging operations that
     /// WRITE the map: the tags live on the resource's own record, so adding and
     /// removing them is an edit of that record and never of a map beside it.
+    ///
+    /// The ONE write this lookup makes by itself is the settle: the record it resolves
+    /// completes the status move the clock has owed it since the call that started that
+    /// move answered ([`ClusterRecord::settle_reported`],
+    /// [`SnapshotRecord::settle_reported`]), which is what every other call reaching a
+    /// record of this store does, so which call a client happens to make never decides
+    /// what status its next call meets.
     pub fn tags_of_mut(&mut self, arn: &str) -> Option<&mut BTreeMap<String, String>> {
         if let Some(cluster) = self.clusters.get_mut(arn) {
+            cluster.settle_reported();
             return Some(&mut cluster.tags);
         }
-        self.snapshots.get_mut(arn).map(|snapshot| &mut snapshot.tags)
+        let snapshot = self.snapshots.get_mut(arn)?;
+        snapshot.settle_reported();
+        Some(&mut snapshot.tags)
     }
 
     /// The ARN of the snapshot already holding the name `name`, or `None` when the name

@@ -426,8 +426,10 @@ async fn one_resources_tags_are_never_anothers() {
 
 #[tokio::test]
 async fn listing_tags_changes_nothing_a_later_caller_sees() {
-    // `ListTagsForResource` is `@readonly`, so repeating it answers the same and leaves
-    // the resources it read exactly as they were. Rows span both kinds.
+    // `ListTagsForResource` is `@readonly`, so repeating it answers the same tags and
+    // leaves the resources it read readable, with their tag maps untouched — the one
+    // write a read makes is completing the status move the clock already owed the record
+    // (`all/tagging_calls_settle_the_resource.rs`). Rows span both kinds.
     let router = emulator();
 
     let case = TagCase {
