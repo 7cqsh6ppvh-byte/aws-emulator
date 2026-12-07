@@ -166,6 +166,41 @@ pub(crate) async fn object(router: &MultiServiceRouter, key: &str) -> Option<Str
         .then(|| String::from_utf8_lossy(&body).to_string())
 }
 
+/// The digest of `bytes` under the algorithm the cluster-node utility `utility` is named for,
+/// computed by the maintained implementation of that algorithm — so a suite's expectation is a
+/// function of the bytes it uploaded and never a value read back out of the emulator.
+///
+/// The whole family a node provides (`md5sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`,
+/// `sha512sum`), in one place, because every suite that asserts what one of those utilities wrote
+/// needs exactly this.
+pub(crate) fn digest_of(utility: &str, bytes: &[u8]) -> String {
+    use ::sha2::Digest;
+
+    match utility {
+        "md5sum" => ::hex::encode(::md5::Md5::digest(bytes)),
+        "sha1sum" => ::hex::encode(::sha1::Sha1::digest(bytes)),
+        "sha224sum" => ::hex::encode(::sha2::Sha224::digest(bytes)),
+        "sha256sum" => ::hex::encode(::sha2::Sha256::digest(bytes)),
+        "sha384sum" => ::hex::encode(::sha2::Sha384::digest(bytes)),
+        "sha512sum" => ::hex::encode(::sha2::Sha512::digest(bytes)),
+        other => panic!("no digest is known for {other:?}"),
+    }
+}
+
+/// A fifty-line dataset a step's command line reads: the shape a client's own input file has.
+pub(crate) fn dataset() -> String {
+    (0..50)
+        .map(|line| format!("row-{line},value-{}\n", line * 7))
+        .collect()
+}
+
+/// A long single line, built rather than written out: an input with no line structure at all.
+pub(crate) fn long_line() -> String {
+    let mut line: String = "0123456789abcdef".repeat(64);
+    line.push('\n');
+    line
+}
+
 /// A command line wrapped in a shell program, which is the form the CLI's `--steps` writes.
 pub(crate) fn shell(program: &str) -> Vec<String> {
     vec!["bash".to_string(), "-c".to_string(), program.to_string()]

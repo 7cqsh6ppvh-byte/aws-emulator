@@ -37,12 +37,12 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use sha2::Digest;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::node_hadoop_filesystem::{
-    create_bucket, drained, emr_ok, emulator, object, put_object, s3, shell, step_config, BUCKET,
-    DEADLINE, INSTANCE_PROFILE, POLL_INTERVAL, RELEASE_LABEL, SERVICE_ROLE,
+    create_bucket, dataset, digest_of, drained, emr_ok, emulator, long_line, object, put_object,
+    s3, shell, step_config, BUCKET, DEADLINE, INSTANCE_PROFILE, POLL_INTERVAL, RELEASE_LABEL,
+    SERVICE_ROLE,
 };
 
 /// The key prefix the launch's `LogUri` names inside the suite's bucket.
@@ -60,21 +60,6 @@ struct Case {
     /// The bytes the input object holds. Every one of them ends in a newline, which is what a
     /// text dataset holds and what the filesystem shell writes back for one.
     contents: String,
-}
-
-/// The fifty-line dataset one row digests: the shape a client's own input file has.
-fn dataset() -> String {
-    (0..50)
-        .map(|line| format!("row-{line},value-{}\n", line * 7))
-        .collect()
-}
-
-/// A long single line, built rather than written out: one row's input is a stream with no line
-/// structure at all.
-fn long_line() -> String {
-    let mut line: String = "0123456789abcdef".repeat(64);
-    line.push('\n');
-    line
 }
 
 fn cases() -> Vec<Case> {
@@ -132,16 +117,7 @@ fn output_key(case: &Case) -> String {
 /// implementation of the algorithm the row's utility is named for — never read back out of the
 /// emulator.
 fn expected_digest(case: &Case) -> String {
-    let bytes = case.contents.as_bytes();
-    match case.utility {
-        "md5sum" => ::hex::encode(::md5::Md5::digest(bytes)),
-        "sha1sum" => ::hex::encode(::sha1::Sha1::digest(bytes)),
-        "sha224sum" => ::hex::encode(::sha2::Sha224::digest(bytes)),
-        "sha256sum" => ::hex::encode(::sha2::Sha256::digest(bytes)),
-        "sha384sum" => ::hex::encode(::sha2::Sha384::digest(bytes)),
-        "sha512sum" => ::hex::encode(::sha2::Sha512::digest(bytes)),
-        other => panic!("case {:?}: no digest is known for {other:?}", case.label),
-    }
+    digest_of(case.utility, case.contents.as_bytes())
 }
 
 /// The command line one row's step submits: read the input object through the cluster's EMRFS
