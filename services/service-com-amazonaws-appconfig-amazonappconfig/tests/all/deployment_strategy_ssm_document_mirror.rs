@@ -11,10 +11,10 @@
 //! service's `DocumentType` enum) named after the strategy, whose body declares schema
 //! version `1.0` and the strategy's rollout criteria
 //! (`deploymentDurationInMinutes`, `growthType`, `growthFactor`,
-//! `finalBakeTimeInMinutes`); the create is REFUSED, storing no strategy, when that service
-//! already holds the name; and deleting the strategy deletes the document, freeing the
-//! name. A strategy that replicates nowhere — `NONE`, and the request that names no
-//! `ReplicateTo` at all — has no document at all.
+//! `finalBakeTimeInMinutes`); the create is REFUSED, storing no strategy and relaying that
+//! service's own failure, when it already holds the name; and deleting the strategy deletes
+//! the document, freeing the name. A strategy that replicates nowhere — `NONE`, and the
+//! request that names no `ReplicateTo` at all — has no document at all.
 //!
 //! The mirror is asserted where a client reads it: through Systems Manager's own
 //! `DescribeDocument`, `GetDocument` and `ListDocuments`, so a document AppConfig only
@@ -58,7 +58,10 @@ async fn list_strategies(router: &MultiServiceRouter) -> Answer {
 
 /// AppConfig and Systems Manager on ONE engine: the mirror a strategy is replicated to is
 /// Systems Manager's resource, and it is read there.
-fn emulator() -> MultiServiceRouter {
+///
+/// `pub(crate)` because the suite that asserts how a refusal of the document hop is RELAYED
+/// drives the same two services.
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -73,7 +76,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// One `awsJson1_1` RPC against the Systems Manager emulator; the credential scope is what
 /// routes it. Answers `(status, body)`.
-async fn ssm(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn ssm(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let credential = format!(
         "AKIDTESTTESTTEST/20260101/{REGION}/ssm/aws4_request, SignedHeaders=host, Signature=0000"
     );
@@ -105,7 +112,7 @@ async fn ssm(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 }
 
 /// `POST /deploymentstrategies` with `body`.
-async fn create_strategy(router: &MultiServiceRouter, body: &Value) -> Answer {
+pub(crate) async fn create_strategy(router: &MultiServiceRouter, body: &Value) -> Answer {
     json_call(router, "POST", "/deploymentstrategies", body).await
 }
 
@@ -186,7 +193,7 @@ async fn listed(router: &MultiServiceRouter, name: &str) -> bool {
 
 /// A command document a CLIENT creates, to take a document name before AppConfig asks for
 /// it. Schema 2.2 with the `mainSteps` such a body has to declare.
-fn command_document_body(name: &str) -> Value {
+pub(crate) fn command_document_body(name: &str) -> Value {
     json!({
         "Name": name,
         "DocumentType": "Command",
@@ -552,16 +559,28 @@ async fn a_taken_document_name_refuses_the_create_and_stores_no_strategy() {
         let stated = refused
             .string("Message")
             .unwrap_or_else(|| String::from_utf8_lossy(&refused.body).to_string());
-        // AppConfig's own sentence for a name that is already taken, with the name coming
-        // from the request: the fixed text is asserted here, so a wording change is a
-        // failing test rather than a silent drift.
-        assert_eq!(
-            stated,
-            format!(
-                "Deployment strategy with name {name} already exists as a Systems Manager \
-                 document"
-            ),
-            "case {taken_by:?}: the refusal must state the document conflict, got {stated:?}"
+        // The sentence is the DOCUMENT service's own, relayed verbatim inside the clause
+        // naming the call it came from — the fixed text is asserted here, so a wording
+        // change is a failing test rather than a silent drift, and the per-call request id
+        // is asserted by its form rather than by its value.
+        let head = format!(
+            "Document with same name {name} already exists (Service: \
+             AWSSimpleSystemsManagement; Status Code: 400; Error Code: DocumentAlreadyExists; \
+             Request ID: "
+        );
+        assert!(
+            stated.starts_with(&head) && stated.ends_with("; Proxy: null)"),
+            "case {taken_by:?}: the refusal must relay the document service's own failure \
+             ({head:?}…\"; Proxy: null)\"), got {stated:?}"
+        );
+        let request_id = stated
+            .strip_prefix(&head)
+            .and_then(|rest| rest.strip_suffix("; Proxy: null)"))
+            .unwrap_or_default();
+        assert!(
+            ::service_common::query_error_envelope::is_request_id(request_id),
+            "case {taken_by:?}: the clause must name the relayed call by a request id, got \
+             {request_id:?} in {stated:?}"
         );
 
         // No strategy was stored for the refused create: nothing of this name is reported

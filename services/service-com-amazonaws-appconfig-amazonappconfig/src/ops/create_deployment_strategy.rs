@@ -9,7 +9,7 @@
 //! A request whose `ReplicateTo` asks for it also SAVES the strategy as a Systems Manager
 //! document named after it, written through that service before the strategy is stored
 //! ([`crate::state::strategy_documents`]), so a name that service already holds refuses
-//! this call with nothing left behind.
+//! this call with nothing left behind — in that service's own words, relayed.
 //!
 //! ## Shape of an operation
 //!
@@ -266,7 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // `BadRequestException` is "the input fails to satisfy the constraints
                 // specified by an Amazon Web Services service" (its own documentation),
                 // which is exactly this: the name the request asked to be saved under is
-                // one the document service will not give out.
+                // one the document service will not give out. The sentence is that
+                // service's own, relayed rather than re-worded
+                // ([`crate::state::strategy_documents`]).
                 return Err(CreateDeploymentStrategyErrorModeled::BadRequestException(
                     BadRequestException {
                         message: Some(refusal),

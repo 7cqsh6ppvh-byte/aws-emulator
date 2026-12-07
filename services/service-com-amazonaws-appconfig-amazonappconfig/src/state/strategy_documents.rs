@@ -22,11 +22,24 @@
 //! * `DeleteDeploymentStrategy` removes the document with the strategy, so the name is free
 //!   again for whoever asks for it next.
 //!
+//! Because the document is that service's resource, a refusal of either hop is that
+//! service's answer rather than something AppConfig decides: it is RELAYED, not re-worded.
+//! The caller reads the answering service's own sentence verbatim, followed by the clause the
+//! SDK layer that relayed the call states around a failed call — which service answered, with
+//! what HTTP status, under which error code and for which request ([`relayed_refusal`]). That
+//! clause is the workspace's ONE rendering of it
+//! ([`::service_common::relayed_refusal::caught_exception_message`]), so a client branching on
+//! the relayed code — the taken document name it renames for, the throttle it retries — reads
+//! one form whichever emulated service relayed the call.
+//!
 //! An assembly of this emulator that mounts no Systems Manager at all has no document
 //! namespace for either call to reach: the hop is answered by the router rather than by that
 //! service ([`TRANSPORT_REFUSALS`]), which refuses no name and reports no document, so
 //! neither call is refused for it.
 
+use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+use ::service_common::query_error_envelope::new_request_id;
+use ::service_common::relayed_refusal::{answered_request_id, caught_exception_message, CaughtCall};
 use smithy_server_runtime::EmbeddedEmulator;
 
 use super::DeploymentStrategy;
@@ -48,11 +61,6 @@ pub const STRATEGY_DOCUMENT_TYPE: &str = "DeploymentStrategy";
 /// default, because the body's format is not a thing to leave implied.
 const DOCUMENT_FORMAT_JSON: &str = "JSON";
 
-/// The error code Systems Manager refuses a create of a document name it already holds
-/// with (`DocumentAlreadyExists`, "the specified document already exists"), the one refusal
-/// of the write a caller acts on by choosing another name.
-const DOCUMENT_TAKEN_CODE: &str = "DocumentAlreadyExists";
-
 /// The error code Systems Manager refuses a call naming a document it does not hold with
 /// (`InvalidDocument`, "the specified SSM document doesn't exist"), which for a REMOVAL
 /// means the mirror is already gone.
@@ -68,6 +76,18 @@ const TRANSPORT_REFUSALS: [&str; 2] = ["UnknownService", "AmbiguousService"];
 /// What a refusal states when the service that answered it stated no code of its own — a
 /// transport-level failure of the in-process hop, which carries no service error at all.
 const UNSTATED_CODE: &str = "unstated";
+
+/// Systems Manager's name as the SDK layer that relayed the call reports it, which is
+/// neither that service's `sdkId` (`SSM`) nor its endpoint prefix: it is the name the
+/// exception classes of that service's own SDK carry, and so the one a relayed refusal
+/// attributes the failure to.
+const DOCUMENT_SERVICE: &str = "AWSSimpleSystemsManagement";
+
+/// The status a relayed refusal states when the answer carried none to read — a hop that
+/// failed before any response came back. Every refusal AppConfig relays about a document
+/// NAME is a client error, and `BadRequestException`, the class it relays one inside, is
+/// itself an HTTP 400.
+const UNSTATED_STATUS: u16 = 400;
 
 /// The `schemaVersion` the body of a replicated deployment strategy declares.
 ///
@@ -130,11 +150,10 @@ pub fn document_body(strategy: &DeploymentStrategy) -> String {
 /// strategy created there belongs in.
 ///
 /// Answers `Err` with the refusal AppConfig states for the write when the document was NOT
-/// written: [`strategy_document_name_taken`] for the one a caller acts on by choosing
-/// another name, and the answering service's own sentence for anything else it refused with
-/// — a name it does not accept, its document quota ([`stated_answer`]). Nothing is written
-/// here, so a caller that relays this refusal has created neither the document nor the
-/// strategy.
+/// written: the answering service's OWN sentence inside the clause naming the call it came
+/// from ([`relayed_refusal`]) — the name that service already holds, a name it does not
+/// accept, its document quota. Nothing is written here, so a caller that relays this refusal
+/// has created neither the document nor the strategy.
 pub async fn write(
     callback: &EmbeddedEmulator,
     region: &str,
@@ -151,26 +170,8 @@ pub async fn write(
     match answered {
         Ok(_) => Ok(()),
         Err(error) if reached_no_service(&error) => Ok(()),
-        Err(error) if stated_code(&error) == Some(DOCUMENT_TAKEN_CODE) => {
-            Err(strategy_document_name_taken(&strategy.name))
-        }
-        Err(error) => Err(stated_answer(&error)),
+        Err(error) => Err(relayed_refusal(&error)),
     }
-}
-
-/// `Message` for a create refused because the name the strategy would be saved under is one
-/// the Systems Manager document namespace already holds.
-///
-/// AppConfig's own sentence, not the answering service's internal one: the name is derived
-/// from the request's `Name`, and the clause after it names WHAT holds that name, because
-/// that is what tells the caller why a name no deployment strategy of theirs carries is
-/// nevertheless taken. The form is the one this service states a name collision in
-/// elsewhere — `<kind> with name <name> already exists` followed by the clause that
-/// identifies the holder ([`super::application_name_taken`], where the holder is another
-/// application and the clause names its id and the account).
-#[must_use]
-pub fn strategy_document_name_taken(name: &str) -> String {
-    format!("Deployment strategy with name {name} already exists as a Systems Manager document")
 }
 
 /// Remove the document that mirrors the strategy named `name`, in the Region the AppConfig
@@ -198,17 +199,53 @@ pub async fn remove(
             if stated_code(&error) == Some(DOCUMENT_ABSENT_CODE) {
                 Ok(())
             } else {
-                Err(stated_answer(&error))
+                Err(relayed_refusal(&error))
             }
         }
     }
 }
 
+/// One refused in-process call to Systems Manager, as the SDK reports it: that service's
+/// stated code and sentence, and the raw answer the status and the request id are read off.
+type RefusedCall<E> = ::aws_smithy_runtime_api::client::result::SdkError<
+    E,
+    ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+>;
+
+/// The refusal AppConfig states for a document call Systems Manager refused: that service's
+/// own sentence, verbatim, then the clause naming the call it came from.
+///
+/// AppConfig words nothing here. The document is Systems Manager's resource, so what the
+/// caller has to change is in that service's sentence — the name it already holds, the name
+/// it will not accept, the quota that is full — and the clause states who answered, with
+/// what status, under which error code and for which request, which is how a client tells a
+/// document-side collision from an AppConfig-side duplicate and how a retry layer reads the
+/// relayed code back out. Every fact comes off the ANSWER: the code and the sentence from
+/// the refusal's own metadata, the status and the request id from the response it came in. A
+/// hop that carried no answer at all is still one call, so the clause states a request id of
+/// the usual form ([`new_request_id`]) and the status a client error is answered with
+/// ([`UNSTATED_STATUS`]) rather than leaving out a field it states.
+fn relayed_refusal<E: ProvideErrorMetadata>(error: &RefusedCall<E>) -> String {
+    let answered = error.raw_response();
+    let request_id = answered.map_or_else(new_request_id, |answer| {
+        answered_request_id(answer.headers())
+    });
+    caught_exception_message(
+        "",
+        "",
+        error.message().unwrap_or_default(),
+        CaughtCall {
+            service: DOCUMENT_SERVICE,
+            status: answered.map_or(UNSTATED_STATUS, |answer| answer.status().as_u16()),
+            code: error.code().unwrap_or(UNSTATED_CODE),
+            request_id: &request_id,
+        },
+    )
+}
+
 /// Whether this refused call reached no Systems Manager at all ([`TRANSPORT_REFUSALS`]), in
 /// which case it is not an answer ABOUT the document and nothing is relayed for it.
-fn reached_no_service<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
-    error: &E,
-) -> bool {
+fn reached_no_service<E: ProvideErrorMetadata>(error: &E) -> bool {
     stated_code(error).is_some_and(|code| {
         TRANSPORT_REFUSALS
             .iter()
@@ -218,24 +255,6 @@ fn reached_no_service<E: ::aws_smithy_types::error::metadata::ProvideErrorMetada
 
 /// The error code the service that refused an in-process call stated, read through the
 /// SDK's own error metadata so it is that service's code and not one invented here.
-fn stated_code<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
-    error: &E,
-) -> Option<&str> {
+fn stated_code<E: ProvideErrorMetadata>(error: &E) -> Option<&str> {
     error.code()
-}
-
-/// The sentence to relay for a refused in-process call: the one the answering service
-/// stated, verbatim.
-///
-/// What the caller has to change is in that sentence and nowhere else — the name that is
-/// taken, the name that is not a document name, the quota that is full — so it is passed on
-/// as the owning service worded it rather than re-worded or wrapped here. A refusal that
-/// carried no sentence at all is reported by its CODE, which is the only thing it stated.
-fn stated_answer<E: ::aws_smithy_types::error::metadata::ProvideErrorMetadata>(
-    error: &E,
-) -> String {
-    match error.message() {
-        Some(message) => message.to_string(),
-        None => error.code().unwrap_or(UNSTATED_CODE).to_string(),
-    }
 }
