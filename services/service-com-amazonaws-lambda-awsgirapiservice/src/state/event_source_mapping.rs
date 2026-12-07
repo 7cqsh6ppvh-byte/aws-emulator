@@ -156,9 +156,12 @@ pub const EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE: &str =
 /// change to a running one, is not in the model), deliberately non-zero for the same
 /// reason as [`crate::state::ACTIVATION_DELAY`]: a caller that reads the mapping straight
 /// after creating or updating it sees the `Creating` or `Updating` state the call answered
-/// with — and, because that state is one a mapping is NOT available for a further write in
-/// ([`EventSourceMappingRecord::is_settling`]), a caller acting straight after the call
-/// also meets the refusal that state carries. It is SEVERAL seconds and not a fraction of
+/// with. Which WRITES that state withholds is its own question and not this span's: the
+/// mapping being stood up by its create withholds an update
+/// ([`EventSourceMappingRecord::is_being_stood_up`]) and one applying a change it accepted
+/// withholds its teardown ([`EventSourceMappingRecord::is_settling`]), each because the
+/// model's own sentence pairs that call with that phase — not because the clock still owes
+/// the mapping a move. It is SEVERAL seconds and not a fraction of
 /// one for the same reason [`EVENT_SOURCE_MAPPING_DELETE_DELAY`] is: every observation of
 /// the window costs the client a round trip, so a window shorter than one round trip is a
 /// state no client can act on. The instant the move becomes due is stored on the record and
@@ -912,17 +915,19 @@ impl EventSourceMappingRecord {
     /// window `Creating`, `Enabling`, `Disabling` and `Updating` name, which the clock
     /// closes at [`Self::settled_due`].
     ///
-    /// It is also the window the mapping is NOT AVAILABLE to be written in:
-    /// `ResourceInUseException` is "The operation conflicts with the resource's
-    /// availability. For example, you tried to update an event source mapping in the
-    /// CREATING state, or you tried to delete an event source mapping currently UPDATING",
-    /// so a mapping in it refuses both of the calls that change it
-    /// ([`EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`] and
-    /// [`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]) and the identical call is accepted
-    /// once the clock has closed it. Both states the sentence names are states a change the
-    /// clock still owes is outstanding in, and so are the two it leaves unnamed — a mapping
-    /// being resumed or paused is applying an accepted change exactly as one taking a
-    /// configuration change is — so the one window answers for all of them.
+    /// It is also the window the mapping is not available to be TORN DOWN in, which is the
+    /// half of `ResourceInUseException` the model pairs with the delete: "The operation
+    /// conflicts with the resource's availability. For example, you tried to update an event
+    /// source mapping in the CREATING state, or you tried to delete an event source mapping
+    /// currently UPDATING" — so a delete inside it is refused
+    /// ([`EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE`]) and the identical delete is accepted
+    /// once the clock has closed it. The state that sentence names for the delete is one a
+    /// change the clock still owes is outstanding in, and so are the two it leaves unnamed —
+    /// a mapping being resumed or paused is applying an accepted change exactly as one
+    /// taking a configuration change is — so the one window answers for all of them.
+    ///
+    /// It is NOT what withholds an UPDATE: the phase the same sentence pairs with that call
+    /// is the narrower [`Self::is_being_stood_up`].
     ///
     /// Read it only after [`Self::materialize`], so a window the clock has already closed
     /// is not reported as still open.
@@ -935,6 +940,29 @@ impl EventSourceMappingRecord {
                 | EVENT_SOURCE_MAPPING_STATE_ENABLING
                 | EVENT_SOURCE_MAPPING_STATE_DISABLING
         )
+    }
+
+    /// Whether this mapping is still being STOOD UP by its own create — the `Creating` state
+    /// its create answered with, which the clock closes at [`Self::settled_due`].
+    ///
+    /// That is the one phase an UPDATE conflicts with: `ResourceInUseException` is "The
+    /// operation conflicts with the resource's availability. For example, you tried to update
+    /// an event source mapping in the CREATING state, or you tried to delete an event source
+    /// mapping currently UPDATING", and the update half of that sentence names `Creating`
+    /// alone — the phase in which the poller the mapping's settings describe is not standing
+    /// yet, so there is nothing to reconfigure ([`EVENT_SOURCE_MAPPING_UPDATE_IN_USE_MESSAGE`]).
+    ///
+    /// A mapping that is APPLYING a change it already accepted is NOT in that phase: it has
+    /// been stood up, so a further update of it is taken and supersedes the change still being
+    /// applied, which is what lets a client tune a mapping over consecutive calls rather than
+    /// having to wait a window out between them. The transitional state such a change reports
+    /// stays observable ([`Self::begin_update`]); it just withholds nothing.
+    ///
+    /// Read it only after [`Self::materialize`], so a window the clock has already closed is
+    /// not reported as still open.
+    #[must_use]
+    pub fn is_being_stood_up(&self) -> bool {
+        self.state == EVENT_SOURCE_MAPPING_STATE_CREATING
     }
 
     /// Accept an `UpdateEventSourceMapping` of this mapping, which found it polling (or

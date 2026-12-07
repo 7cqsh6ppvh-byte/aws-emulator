@@ -91,18 +91,26 @@
 //! `Updating` — so a client that paused a consumer and is waiting for the pause to take hold
 //! reads the pause's own window rather than a state that names an unrelated change.
 //!
-//! A mapping this operation finds has to be AVAILABLE to take the change: a move the clock
-//! still owes it — the one its own create opened as much as the one an earlier accepted change
-//! opened — is a conflict with "the resource's availability", which is what
-//! `ResourceInUseException` (HTTP 400) states: "The operation conflicts with the resource's
-//! availability. For example, you tried to update an event source mapping in the CREATING
-//! state, or you tried to delete an event source mapping currently UPDATING." So while the
-//! mapping reports one of the transitional states that move is outstanding in, the update is
-//! refused with that modelled error carrying its own fixed sentence and NOTHING is changed —
-//! an independent read still reports every member as it was — and the identical update is
-//! accepted once the clock has closed the window. That is what makes two writers racing a
-//! freshly created mapping one accepted and one refused, which is the signal a client backs
-//! off and retries on.
+//! A mapping this operation finds has to be AVAILABLE to take the change, and the phase that
+//! withholds it is the one `ResourceInUseException` (HTTP 400) pairs with this very call: "The
+//! operation conflicts with the resource's availability. For example, you tried to update an
+//! event source mapping in the CREATING state, or you tried to delete an event source mapping
+//! currently UPDATING." The update half of that sentence names the mapping still being STOOD
+//! UP by its own create — the one phase in which the poller its settings describe is not
+//! standing yet, so there is nothing to reconfigure — so an update inside it is refused with
+//! that modelled error carrying its own fixed sentence and NOTHING is changed (an independent
+//! read still reports every member as it was), and the identical update is accepted once the
+//! clock has closed that window
+//! ([`crate::state::EventSourceMappingRecord::is_being_stood_up`]).
+//!
+//! A mapping that is APPLYING a change it already accepted is NOT in that phase: it has been
+//! stood up, so a further update of it is TAKEN and supersedes the change still being applied,
+//! and the mapping settles into the state the last accepted update asked for. That is what
+//! lets a client raise a setting and then clear it over consecutive calls without waiting a
+//! window out between them — the transitional state each accepted change reports is observable
+//! to a client watching the mapping, and it withholds nothing. The one phase that still
+//! withholds the OTHER write is the one the same sentence pairs with it: a mapping applying an
+//! accepted change refuses its teardown (`DeleteEventSourceMapping`).
 //!
 //! A mapping whose DELETION has already been accepted is the one case an update does not
 //! reach: it is one on its way out, with nothing left to change, so an update of it answers
@@ -855,13 +863,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every value this request states has been judged by now, so what is left is whether
-        // the MAPPING is available to take them: a move the clock still owes it — out of the
-        // state its own create answered with as much as out of the one an earlier accepted
-        // update answered with — is a conflict with "the resource's availability", so the
-        // update is refused with the modelled `ResourceInUseException` and changes nothing,
-        // and the identical update is accepted once the clock has closed that window
-        // ([`crate::state::EventSourceMappingRecord::is_settling`]). See the module docs.
-        if record.is_settling() {
+        // the MAPPING is available to take them. The phase that withholds an update is the one
+        // the modelled sentence pairs with this call — the mapping still being STOOD UP by its
+        // own create ("you tried to update an event source mapping in the CREATING state"),
+        // which has no poller to reconfigure yet — so an update inside it is refused with the
+        // modelled `ResourceInUseException` and changes nothing, and the identical update is
+        // accepted once the clock has closed that window. A mapping that is APPLYING a change
+        // it already accepted has been stood up, so this update is taken and supersedes that
+        // change ([`crate::state::EventSourceMappingRecord::is_being_stood_up`]). See the
+        // module docs.
+        if record.is_being_stood_up() {
             return Err(UpdateEventSourceMappingErrorModeled::ResourceInUseException(
                 ResourceInUseException {
                     r#type: None,

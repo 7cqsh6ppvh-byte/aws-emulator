@@ -4,13 +4,13 @@
 //! `UpdateEventSourceMapping` "updates an event source mapping. You can change the function
 //! that Lambda invokes, or pause invocation and resume later from the same location."
 //!
-//! RULE: a mapping is available to be updated exactly when no move the clock owes it is
-//! outstanding — an update sent while the create that stood its poller up, or the update it
-//! last accepted, is still settling is refused with the modelled `ResourceInUseException`
-//! (HTTP 400) and changes nothing, while a create that stood no poller up (one that asked for
-//! polling to be paused) leaves nothing outstanding and takes the update in the very next
-//! call. Each accepted update stores every member the request states and answers the
-//! transitional `State` of the change it accepted. A member whose own
+//! RULE: a mapping is available to be updated except while its own create is still STANDING IT
+//! UP — an update sent inside that window is refused with the modelled `ResourceInUseException`
+//! (HTTP 400) and changes nothing, which is the phase the model's own sentence pairs with this
+//! call ("you tried to update an event source mapping in the CREATING state"), while a create
+//! that stood no poller up (one that asked for polling to be paused) opens no such window and
+//! takes the update in the very next call. Each accepted update stores every member the request
+//! states and answers the transitional `State` of the change it accepted. A member whose own
 //! documentation gives the EMPTY value a meaning is read that way: `ScalingConfig` is
 //! "(Amazon SQS only) The scaling configuration for the event source. To remove the
 //! configuration, pass an empty value" (`smithy_query(query="doc",

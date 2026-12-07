@@ -2,17 +2,19 @@
 
 //! End-to-end tests for the CONFLICT WINDOW a write of an event source mapping meets.
 //!
-//! RULE: while a move the clock owes a mapping is still outstanding — the one its own
-//! `CreateEventSourceMapping` opened as much as the one an `UpdateEventSourceMapping` it
-//! already accepted opened — the mapping is not available to be WRITTEN, so both calls that
-//! change it are refused with the modelled `ResourceInUseException` (HTTP 400) and change
-//! nothing, and the IDENTICAL call is accepted once the clock has closed that window. The
-//! model documents exactly that: `ResourceInUseException` is "The operation conflicts with the
+//! RULE: the phase a mapping is not available to a write in is the phase the modelled refusal
+//! pairs with THAT write. `ResourceInUseException` is "The operation conflicts with the
 //! resource's availability. For example, you tried to update an event source mapping in the
 //! CREATING state, or you tried to delete an event source mapping currently UPDATING"
 //! (`smithy_query(query="operation", operation="UpdateEventSourceMapping,\
-//! DeleteEventSourceMapping")` binds it to both, at `httpError` 400). Each of the two calls
-//! carries its own FIXED sentence, naming neither the mapping nor the state it is in.
+//! DeleteEventSourceMapping")` binds it to both, at `httpError` 400): an UPDATE conflicts with
+//! the mapping still being STOOD UP by its create, and a DELETE with a mapping still applying a
+//! change it accepted. So inside the window its own create opened both writes are refused (HTTP
+//! 400) and change nothing, and the identical call is accepted once the clock has closed that
+//! window — while inside the window an ACCEPTED UPDATE opened the mapping has been stood up, so
+//! a further update is TAKEN and supersedes the change in flight and only the delete is
+//! refused. Each of the two refusals carries its own FIXED sentence, naming neither the mapping
+//! nor the state it is in.
 //!
 //! Two further halves of the rule are pinned here, because a refusal that is not one is worse
 //! than no refusal: the refused update leaves the mapping's stored configuration untouched (an
@@ -266,11 +268,12 @@ async fn both_writes_are_refused_inside_the_window_a_create_opened() {
     }
 }
 
-/// RULE: the window an ACCEPTED UPDATE opens is the same one — a second update and a delete
-/// arriving inside it are refused with the same two sentences, the first writer's change
-/// stands, and both are accepted once the clock has closed it.
+/// RULE: the window an ACCEPTED UPDATE opens withholds only the TEARDOWN — the mapping has
+/// been stood up, so a second update arriving inside it is taken and supersedes the change
+/// still being applied, while the delete is refused with its own sentence and is accepted once
+/// the clock has closed the window.
 #[tokio::test]
-async fn both_writes_are_refused_inside_the_window_an_accepted_update_opened() {
+async fn an_accepted_updates_window_withholds_the_delete_and_takes_a_further_update() {
     for row in rows() {
         let case = row.case;
         let engine = Arc::new(engine::InMemoryEngine::new());
@@ -289,32 +292,33 @@ async fn both_writes_are_refused_inside_the_window_an_accepted_update_opened() {
             admitted.text()
         );
 
-        // A second update inside that window is refused, and the admitted writer's value is
-        // the one the mapping still carries.
-        let refused_update = update_mapping(
+        // A second update inside that window is taken too, and ITS value is the one the
+        // mapping carries from then on: the change still being applied is superseded.
+        let superseding = update_mapping(
             &router,
             &uuid,
             &json!({ "BatchSize": row.created_batch_size }),
         )
         .await;
-        assert_in_use(
-            case,
-            "a second UpdateEventSourceMapping",
-            UPDATE_IN_USE_MESSAGE,
-            &refused_update,
+        assert_eq!(
+            (superseding.status, batch_size(&superseding)),
+            (202, Some(row.created_batch_size)),
+            "case {case:?}: an update inside the window an accepted update opened must be \
+             accepted with the batch size it states, got {} {}",
+            superseding.status,
+            superseding.text()
         );
         let reading = get_mapping(&router, &uuid).await;
         assert_eq!(
             (reading.status, batch_size(&reading)),
-            (200, Some(row.updated_batch_size)),
-            "case {case:?}: the refused update must leave the admitted writer's BatchSize {}, \
-             got {} {}",
-            row.updated_batch_size,
+            (200, Some(row.created_batch_size)),
+            "case {case:?}: the superseding update must be the one every reader reports, got {} \
+             {}",
             reading.status,
             reading.text()
         );
 
-        // And so is the delete, with its own sentence.
+        // The delete, whose own conflict IS that window, is refused with its own sentence.
         let refused_delete = delete_mapping(&router, &uuid).await;
         assert_in_use(
             case,
@@ -322,25 +326,16 @@ async fn both_writes_are_refused_inside_the_window_an_accepted_update_opened() {
             DELETE_IN_USE_MESSAGE,
             &refused_delete,
         );
-
-        // Once the clock has closed that window both are accepted: the refused update first,
-        // which takes effect, and then the delete once ITS window has closed as well.
-        await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
-        let accepted = update_mapping(
-            &router,
-            &uuid,
-            &json!({ "BatchSize": row.created_batch_size }),
-        )
-        .await;
+        let still_there = get_mapping(&router, &uuid).await;
         assert_eq!(
-            (accepted.status, batch_size(&accepted)),
-            (202, Some(row.created_batch_size)),
-            "case {case:?}: the identical update must be accepted once the mapping settled, \
-             got {} {}",
-            accepted.status,
-            accepted.text()
+            (still_there.status, batch_size(&still_there)),
+            (200, Some(row.created_batch_size)),
+            "case {case:?}: the refused delete must leave the mapping where it was, got {} {}",
+            still_there.status,
+            still_there.text()
         );
 
+        // And once the clock has closed that window the identical delete is accepted.
         await_mapping_state(&router, case, &uuid, STATE_ENABLED).await;
         let deleted = delete_mapping(&router, &uuid).await;
         assert_eq!(
