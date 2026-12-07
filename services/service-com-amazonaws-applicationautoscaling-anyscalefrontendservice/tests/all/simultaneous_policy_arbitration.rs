@@ -36,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::emulator::{is_policy_invocation, Emulator};
+use super::emulator::{is_not_scaled_record, Emulator};
 
 /// The namespace and dimension every row scales: "ecs:service:DesiredCount - The task count of
 /// an ECS service".
@@ -416,9 +416,8 @@ async fn drive(row: &ArbitrationRow) {
     if row.one_activity {
         assert_eq!(
             listed.len(),
-            2,
-            "case {case:?}: expected the one invocation of the pair and the movement it issued, \
-             got {causes:?}"
+            1,
+            "case {case:?}: expected the one movement the pair settled on, got {causes:?}"
         );
     }
     // The movement the target ended on is the winner's, whatever else the log holds: it names
@@ -827,13 +826,13 @@ async fn drive_cooldown_direction(row: &CooldownDirectionRow) {
     );
 
     // The log says the same: one MOVEMENT per leg, oldest first, the newest naming the
-    // scale-out policy and the alarm that triggered it. The record of each invocation itself is
-    // beside them and names no capacity, so the movements are the records that do.
+    // scale-out policy and the alarm that triggered it. A decision that moved nothing names no
+    // capacity, so the movements are the records that do.
     let listed = activities(&emulator, &resource_id, case).await;
     let descriptions: Vec<String> = listed
         .iter()
         .rev()
-        .filter(|activity| !is_policy_invocation(activity))
+        .filter(|activity| !is_not_scaled_record(activity))
         .map(|activity| {
             activity["Description"]
                 .as_str()

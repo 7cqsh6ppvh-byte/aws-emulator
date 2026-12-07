@@ -4,19 +4,19 @@
 //! `DescribeScalingActivities`.
 //!
 //! RULE: an invocation of an alarm-driven scaling policy that moves a scalable target's capacity
-//! appends TWO scaling activities to that target's history — the capacity-sizing record of the
-//! movement it issued, and the record of the INVOCATION itself — each carrying every member the
-//! model requires of a `ScalingActivity`: `ActivityId`, the `ServiceNamespace`, `ResourceId` and
-//! `ScalableDimension` of the target it moved, a `Description` ("a simple description of what
-//! action the scaling activity intends to accomplish", the fixed sentence "Setting desired count
-//! to <N>." for an ECS service's task count, and for the invocation record the fixed text that
-//! names the trigger instead), a `Cause` ("a simple description of what caused the
+//! appends exactly ONE scaling activity to that target's history — the record of the movement it
+//! issued — carrying every member the model requires of a `ScalingActivity`: `ActivityId`, the
+//! `ServiceNamespace`, `ResourceId` and `ScalableDimension` of the target it moved, a
+//! `Description` ("a simple description of what action the scaling activity intends to
+//! accomplish", the fixed sentence "Setting desired count to <N>." for an ECS service's task
+//! count), a `Cause` ("a simple description of what caused the
 //! scaling activity to happen") naming the invoking alarm, the state that invoked it and the
 //! policy, and a `StartTime` ("the Unix timestamp for when the scaling activity began") — and
 //! settling with a terminal `ScalingActivityStatusCode` and an `EndTime` ("the Unix timestamp for
-//! when the scaling activity ended") at or after that `StartTime`: the movement once the service
-//! that owns the scaled resource holds the capacity it set, and the invocation as soon as the
-//! capacity change is issued, which this service does by itself.
+//! when the scaling activity ended") at or after that `StartTime` once the service that owns the
+//! scaled resource holds the capacity it set. The fixed text that names the trigger instead of a
+//! capacity is not this record's: AWS writes it only on an activity that moved nothing and
+//! carries its `NotScaledReasons`.
 //! `DescribeScalingActivities` serves that
 //! activity for every filter form that selects the target — the namespace alone, the namespace
 //! and the resource, and the namespace, the resource and the dimension — and whatever
@@ -477,15 +477,16 @@ fn scaled_only(log: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
-/// policy: the record of the invocation itself, which names the trigger rather than a capacity.
-const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// The `Description` of an activity that moved NO capacity: the fixed text that names the
+/// trigger rather than a capacity, which AWS writes only on a record carrying its
+/// `NotScaledReasons`.
+const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
-/// The activities of `log` that are capacity MOVEMENTS: the ones that are not the record of an
-/// invocation ([`POLICY_INVOCATION_DESCRIPTION`]).
+/// The activities of `log` that are capacity MOVEMENTS: the ones that name a capacity rather
+/// than carry the wording of a decision that moved nothing ([`NOT_SCALED_DESCRIPTION`]).
 fn movements_only(log: &[Value]) -> Vec<Value> {
     log.iter()
-        .filter(|activity| activity["Description"] != json!(POLICY_INVOCATION_DESCRIPTION))
+        .filter(|activity| activity["Description"] != json!(NOT_SCALED_DESCRIPTION))
         .cloned()
         .collect()
 }
@@ -570,9 +571,9 @@ async fn invocation_records_its_activity(row: &Row) {
          {activity}"
     );
 
-    // ONE invocation, one movement: the log holds exactly one activity that scaled and moved
-    // capacity, the record of the invocation that issued it beside that, and the capacity the
-    // movement says it set is the capacity the owning service holds.
+    // ONE invocation, one activity: the log holds exactly one activity that scaled, it is the
+    // record of the movement, and the capacity it says it set is the capacity the owning service
+    // holds.
     let log = whole_log(&router, case).await;
     let scaled = scaled_only(&log);
     let movements = movements_only(&scaled);
@@ -582,39 +583,10 @@ async fn invocation_records_its_activity(row: &Row) {
         "case {case:?}: expected exactly one activity that scaled and moved capacity, got \
          {scaled:?}"
     );
-    let invocations: Vec<Value> = scaled
-        .iter()
-        .filter(|activity| activity["Description"] == json!(POLICY_INVOCATION_DESCRIPTION))
-        .cloned()
-        .collect();
     assert_eq!(
-        invocations.len(),
-        1,
-        "case {case:?}: expected the record of the one invocation beside it, got {scaled:?}"
-    );
-    let invocation = &invocations[0];
-    assert_eq!(
-        invocation["StatusCode"],
-        json!(SUCCESSFUL),
-        "case {case:?}: expected the invocation that issued the change to report {SUCCESSFUL}, \
-         got {invocation}"
-    );
-    let invocation_start = invocation["StartTime"]
-        .as_f64()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a StartTime, got {invocation}"));
-    let invocation_end = invocation["EndTime"]
-        .as_f64()
-        .unwrap_or_else(|| panic!("case {case:?}: expected an EndTime, got {invocation}"));
-    assert!(
-        invocation_end >= invocation_start,
-        "case {case:?}: expected EndTime {invocation_end} at or after StartTime \
-         {invocation_start}, got {invocation}"
-    );
-    assert_eq!(
-        invocation["Cause"],
-        json!(cause),
-        "case {case:?}: expected the invocation to report the same Cause as the movement it \
-         issued, got {invocation}"
+        scaled.len(),
+        movements.len(),
+        "case {case:?}: expected that movement to be every activity that scaled, got {scaled:?}"
     );
     let moved = desired_count(&router, case).await;
     assert_eq!(

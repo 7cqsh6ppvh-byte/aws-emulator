@@ -40,8 +40,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{json, Value};
 
 use super::emulator::{
-    alarm_triggered_cause, is_policy_invocation, Emulator, PolicyAlarm,
-    POLICY_INVOCATION_DESCRIPTION,
+    alarm_triggered_cause, is_not_scaled_record, Emulator, PolicyAlarm, NOT_SCALED_DESCRIPTION,
 };
 
 /// How long a case polls for what the clock performs: well past the quarter-second the
@@ -56,11 +55,6 @@ const POLL_EVERY: Duration = Duration::from_millis(200);
 const METRIC_NAMESPACE: &str = "AWS/ECS";
 /// See [`METRIC_NAMESPACE`].
 const METRIC_NAME: &str = "CPUUtilization";
-
-/// The description every activity that records the INVOCATION an alarm breach raised carries,
-/// whether that invocation scaled or a bound withheld the movement
-/// ([`POLICY_INVOCATION_DESCRIPTION`]).
-const NOT_SCALED_DESCRIPTION: &str = POLICY_INVOCATION_DESCRIPTION;
 
 /// One breach a registered bound withholds.
 struct WithheldRow {
@@ -242,7 +236,6 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
         let scaled: Vec<Value> = listed
             .iter()
             .filter(|activity| activity["NotScaledReasons"].is_null())
-            .filter(|activity| !is_policy_invocation(activity))
             .cloned()
             .collect();
         assert_eq!(
@@ -250,24 +243,22 @@ async fn a_decision_a_bound_withholds_is_recorded_as_a_not_scaled_activity() {
             1,
             "case {case:?}: expected the delivered movement to be recorded once, got {scaled:?}"
         );
-        // And the INVOCATION that delivered it is recorded beside it, settled: what that record
-        // reports is that the policy acted, which this service decided by itself.
-        let invocations: Vec<&Value> = listed
-            .iter()
-            .filter(|activity| {
-                is_policy_invocation(activity) && activity["NotScaledReasons"].is_null()
-            })
-            .collect();
+        // And that ONE record NAMES the capacity it set: the fixed wording of a decision that
+        // moved nothing ([`NOT_SCALED_DESCRIPTION`]) belongs only to a record that carries its
+        // `NotScaledReasons`.
+        let expected_description = format!("Setting desired count to {}.", row.delivered);
         assert_eq!(
-            invocations.len(),
-            1,
-            "case {case:?}: expected the invocation that issued the delivered movement to be \
-             recorded once, got {listed:?}"
+            scaled[0]["Description"],
+            json!(expected_description),
+            "case {case:?}: expected the delivered movement to report Description \
+             {expected_description:?}, got {:?}",
+            scaled[0]
         );
-        assert_eq!(
-            invocations[0]["StatusCode"],
-            json!("Successful"),
-            "case {case:?}: expected that invocation to be settled, got {invocations:?}"
+        assert!(
+            !is_not_scaled_record(&scaled[0]),
+            "case {case:?}: expected no delivered movement to carry the wording of a decision \
+             that moved nothing, got {:?}",
+            scaled[0]
         );
     }
 }
@@ -552,12 +543,9 @@ async fn a_decision_a_suspended_direction_withholds_is_dropped_rather_than_repla
             .collect();
         assert_eq!(
             descriptions,
-            vec![
-                format!("Setting desired count to {}.", row.transitioned),
-                NOT_SCALED_DESCRIPTION.to_string(),
-            ],
-            "case {case:?}: expected the fresh transition's movement, beside the invocation that \
-             issued it, to be the activities of the target, got {listed:?}"
+            vec![format!("Setting desired count to {}.", row.transitioned)],
+            "case {case:?}: expected the fresh transition's movement to be the one activity of \
+             the target, got {listed:?}"
         );
         let cause = listed[0]["Cause"].as_str().unwrap_or_default().to_string();
         let expected_cause = alarm_triggered_cause(alarm_name, "the-policy");
@@ -960,9 +948,9 @@ async fn drive_maintenance_window(row: &MaintenanceRow) {
     let listed = activities(&emulator, &target, true).await;
     assert_eq!(
         listed.len(),
-        before + 2,
-        "case {case:?}: expected that transition to add its movement and the invocation that \
-         issued it, got {listed:?}"
+        before + 1,
+        "case {case:?}: expected that transition to add the one movement it asked for, \
+         got {listed:?}"
     );
     let newest = &listed[0];
     assert_eq!(
@@ -973,11 +961,6 @@ async fn drive_maintenance_window(row: &MaintenanceRow) {
         )),
         "case {case:?}: expected the newest activity to be the movement that transition raised, \
          got {newest:?}"
-    );
-    assert_eq!(
-        listed[1]["Description"],
-        json!(NOT_SCALED_DESCRIPTION),
-        "case {case:?}: expected the invocation record beside that movement, got {listed:?}"
     );
     assert_eq!(
         newest["Cause"],

@@ -762,9 +762,10 @@ async fn activities(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
         .unwrap_or_else(|| panic!("case {case:?}: expected a ScalingActivities list, got {body}"))
 }
 
-/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
-/// policy: the record of the invocation itself, which names the trigger rather than a capacity.
-const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// The `Description` of an activity that moved NO capacity: the fixed text that names the
+/// trigger rather than a capacity, which AWS writes only on a record carrying its
+/// `NotScaledReasons`.
+const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// That same log in the view that holds the activities a policy declined to scale on too
 /// (`DescribeScalingActivitiesRequest$IncludeNotScaledActivities`) — the view a client polling
@@ -991,9 +992,8 @@ pub(crate) async fn a_converged_service_settles_its_movement(row: &Row) {
          got {cause:?}"
     );
 
-    // And the ONE movement the policy made is the one terminal MOVEMENT a client filtering the
-    // log on that status finds, beside the record of the invocation that issued it, in the view
-    // that holds the not-scaled activities too.
+    // And the ONE movement the policy made is the one terminal activity a client filtering the
+    // log on that status finds, in the view that holds the not-scaled activities too.
     let whole_log = activities_including_not_scaled(&router, case).await;
     let terminal: Vec<&Value> = whole_log
         .iter()
@@ -1001,21 +1001,17 @@ pub(crate) async fn a_converged_service_settles_its_movement(row: &Row) {
         .collect();
     assert_eq!(
         terminal.len(),
-        2,
-        "case {case:?}: expected the movement and the invocation that issued it to be the \
-         {SUCCESSFUL} activities once Amazon ECS had reconciled to {}, got {terminal:?} of \
-         {whole_log:?}",
+        1,
+        "case {case:?}: expected the one movement to be the only {SUCCESSFUL} activity once \
+         Amazon ECS had reconciled to {}, got {terminal:?} of {whole_log:?}",
         row.scaled
     );
-    let invocations: Vec<&&Value> = terminal
-        .iter()
-        .filter(|activity| activity["Description"] == json!(POLICY_INVOCATION_DESCRIPTION))
-        .collect();
-    assert_eq!(
-        invocations.len(),
-        1,
-        "case {case:?}: expected exactly one of them to be the record of the invocation, got \
-         {terminal:?}"
+    assert_ne!(
+        terminal[0]["Description"],
+        json!(NOT_SCALED_DESCRIPTION),
+        "case {case:?}: expected that movement to name the capacity it set rather than carry \
+         the wording of a decision that moved nothing, got {:?}",
+        terminal[0]
     );
 
     // And reading the log is a read: it does not change what the next reader sees.

@@ -402,15 +402,15 @@ async fn alarm_state(router: &MultiServiceRouter, case: &str) -> (String, Value)
     )
 }
 
-/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
-/// policy: the record of the invocation itself, which names the trigger rather than a capacity.
-const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
-
+/// The `Description` of an activity that moved NO capacity: the fixed text that names the
+/// trigger rather than a capacity, which AWS writes only on a record carrying its
+/// `NotScaledReasons`.
+const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// Every capacity MOVEMENT the target's log holds, oldest first.
 ///
-/// Two kinds of activity are not such a movement: the record of the INVOCATION the alarm raised
-/// ([`POLICY_INVOCATION_DESCRIPTION`]), and a decision that moved no capacity, which reports why
+/// One kind of activity is not such a movement: a decision that moved no capacity, recorded
+/// with the fixed wording above ([`NOT_SCALED_DESCRIPTION`]) beside the reason it was withheld
 /// (`ScalingActivity$NotScaledReasons`). So the movements are the activities that are neither:
 /// this is the log of what the invocations the alarm raised really did to the resource.
 async fn movements(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
@@ -424,7 +424,7 @@ async fn movements(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
     listed.reverse();
     listed
         .into_iter()
-        .filter(|activity| activity["Description"] != json!(POLICY_INVOCATION_DESCRIPTION))
+        .filter(|activity| activity["Description"] != json!(NOT_SCALED_DESCRIPTION))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .collect()
 }

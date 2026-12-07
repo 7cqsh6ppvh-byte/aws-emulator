@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{Emulator, POLICY_INVOCATION_DESCRIPTION};
+use crate::emulator::Emulator;
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -481,14 +481,13 @@ async fn a_published_breach_executes_the_policy_the_alarm_names() {
              got {state:?}"
         );
 
-        // And the movement is recorded as the pair of activities one invocation leaves: the
-        // sizing record naming the capacity it set, newest, and the record of the invocation
-        // itself beside it — both naming the alarm and policy that caused them.
+        // And the movement is recorded as the ONE activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and policy that asked for it.
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            2,
-            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
+            1,
+            "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
@@ -497,11 +496,6 @@ async fn a_published_breach_executes_the_policy_the_alarm_names() {
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
         );
-        assert_eq!(
-            listed[1]["Description"],
-            json!(POLICY_INVOCATION_DESCRIPTION),
-            "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
-        );
         let expected_cause = format!(
             "monitor alarm {alarm_name} in state ALARM triggered policy published-breach"
         );
@@ -509,12 +503,6 @@ async fn a_published_breach_executes_the_policy_the_alarm_names() {
             activity["Cause"],
             json!(expected_cause),
             "case {case:?}: expected Cause {expected_cause:?}, got {activity:?}"
-        );
-        assert_eq!(
-            listed[1]["Cause"],
-            json!(expected_cause),
-            "case {case:?}: expected the invocation to report the same Cause \
-             {expected_cause:?}, got {listed:?}"
         );
     }
 }

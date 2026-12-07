@@ -819,9 +819,8 @@ async fn drives_the_endpoint(
          with {last_body:?}"
     );
 
-    // And the decision is recorded as the pair of activities one invocation leaves: the sizing
-    // record naming the capacity it set, newest, and the record of the invocation itself beside
-    // it — both naming the alarm and the policy that caused them.
+    // And the decision is recorded as the ONE activity the movement leaves: the record naming
+    // the capacity it set, caused by the alarm and the policy that asked for it.
     let deadline = Instant::now() + LEG_BUDGET;
     let mut listed;
     loop {
@@ -852,8 +851,8 @@ async fn drives_the_endpoint(
     }
     assert_eq!(
         listed.len(),
-        2,
-        "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
+        1,
+        "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
     );
     let cause = format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy}");
     let expected = json!({
@@ -866,22 +865,6 @@ async fn drives_the_endpoint(
             &listed[0][name], want,
             "case {case:?}: expected {name} {want:?}, got {:?}",
             listed[0]
-        );
-    }
-    let expected_invocation = json!({
-        "Cause": cause,
-        // The record of the invocation itself names the trigger rather than a capacity.
-        "Description": "Attempting to scale due to alarm triggered",
-        "StatusCode": "Successful",
-    });
-    for (name, want) in expected_invocation
-        .as_object()
-        .expect("an object of members")
-    {
-        assert_eq!(
-            &listed[1][name], want,
-            "case {case:?}: expected the invocation's {name} {want:?}, got {:?}",
-            listed[1]
         );
     }
 }

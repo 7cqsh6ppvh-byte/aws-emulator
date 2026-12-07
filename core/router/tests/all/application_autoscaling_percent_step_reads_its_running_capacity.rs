@@ -626,9 +626,10 @@ async fn activities(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
         .unwrap_or_else(|| panic!("case {case:?}: expected a ScalingActivities list, got {body}"))
 }
 
-/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
-/// policy: the record of the invocation itself, which names the trigger rather than a capacity.
-const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// The `Description` of an activity that moved NO capacity: the fixed text that names the
+/// trigger rather than a capacity, which AWS writes only on a record carrying its
+/// `NotScaledReasons`.
+const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
 /// The activity whose `Description` is `description` and which has ENDED, read again until there
 /// is one. Answers the whole log beside it, for a failure to quote.
@@ -732,10 +733,9 @@ async fn percent_step_settles(row: &Row) {
         if later["ActivityId"] == activity_id {
             continue;
         }
-        // The record of an invocation is not a movement of the target: it reports that the
-        // policy was invoked and the change issued, at the instant of the movement it belongs
-        // to, so the window is about the movements beside it.
-        if later["Description"] == json!(POLICY_INVOCATION_DESCRIPTION) {
+        // A record of a decision that moved NOTHING is not a movement of the target: the window
+        // is about the movements beside it.
+        if later["Description"] == json!(NOT_SCALED_DESCRIPTION) {
             continue;
         }
         let later_start = later["StartTime"]
@@ -752,7 +752,7 @@ async fn percent_step_settles(row: &Row) {
     // wait adds nothing beyond the movement it is a wait on.
     let newest = log
         .iter()
-        .filter(|logged| logged["Description"] != json!(POLICY_INVOCATION_DESCRIPTION))
+        .filter(|logged| logged["Description"] != json!(NOT_SCALED_DESCRIPTION))
         .find(|logged| {
             logged["NotScaledReasons"]
                 .as_array()

@@ -946,19 +946,20 @@ pub fn alarm_triggered_cause(alarm_name: &str, policy_name: &str) -> String {
     format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy_name}")
 }
 
-/// The `Description` of the activity that records the INVOCATION an alarm breach raised on a
-/// scaling policy — the record of the invocation itself, which names the trigger rather than a
-/// capacity.
+/// The `Description` of an activity that moved NO capacity: the fixed text that names the
+/// trigger rather than a capacity, because a decision a registered bound withheld set no
+/// capacity for it to name.
 ///
-/// One invocation leaves two kinds of record where it moved capacity: this one, and the
-/// capacity-sizing activity whose `Description` states the capacity that was set. Spelled HERE,
-/// once, so every suite reads one wording.
-pub const POLICY_INVOCATION_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
+/// A decision that DID move capacity names the capacity it set instead ("Setting desired count
+/// to 3."), so this wording belongs only to a record that carries its `NotScaledReasons`.
+/// Spelled HERE, once, so every suite reads one wording.
+pub const NOT_SCALED_DESCRIPTION: &str = "Attempting to scale due to alarm triggered";
 
-/// Whether `activity` is the record of a policy INVOCATION rather than of a capacity movement,
-/// by the `Description` only the former carries ([`POLICY_INVOCATION_DESCRIPTION`]).
-pub fn is_policy_invocation(activity: &Value) -> bool {
-    activity["Description"] == POLICY_INVOCATION_DESCRIPTION
+/// Whether `activity` is the record of a decision that moved NO capacity rather than of a
+/// capacity movement, by the `Description` only the former carries
+/// ([`NOT_SCALED_DESCRIPTION`]).
+pub fn is_not_scaled_record(activity: &Value) -> bool {
+    activity["Description"] == NOT_SCALED_DESCRIPTION
 }
 
 /// How many hexadecimal digits a scalable target's own identifier carries.

@@ -61,9 +61,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_applicationautoscaling_anyscalefrontendservice::state::ACTIVITY_FULFILMENT;
 
-use crate::emulator::{
-    is_policy_invocation, resource_id_for, Emulator, POLICY_INVOCATION_DESCRIPTION,
-};
+use crate::emulator::{is_not_scaled_record, resource_id_for, Emulator};
 
 /// The status a movement carries until the owning service has the capacity it set in effect.
 const IN_PROGRESS: &str = "InProgress";
@@ -937,11 +935,9 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
 
         if !row.runs_tasks {
             // The loop's movement landed on an estate with nowhere to run what the count asks
-            // for, so Amazon ECS never realises it: the SIZING activity is still in flight with
-            // no `EndTime`, and no movement of this target has succeeded. The INVOCATION that
-            // issued the change is settled all the same — what that record reports is that the
-            // policy acted — so the one successful activity in the ledger is that record
-            // ([`a_policy_invocation_settles_beside_the_sizing_activity_it_issued`]).
+            // for, so Amazon ECS never realises it: the movement's activity is still in flight
+            // with no `EndTime`, and NO activity of this target has succeeded — the ledger holds
+            // exactly the one record that movement left.
             let stalled =
                 watched_status(&emulator, &target, IN_PROGRESS, stalled_watch(), case).await;
             assert_awaiting(&stalled, ECS_NOUN, row.capacity, "ecs", case);
@@ -951,15 +947,9 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
                 .filter(|entry| field(entry, "StatusCode") == SUCCESSFUL)
                 .collect();
             assert!(
-                successful.iter().all(|entry| is_policy_invocation(entry)),
-                "case {case:?}: expected no MOVEMENT to be {SUCCESSFUL} for a count Amazon ECS \
+                successful.is_empty(),
+                "case {case:?}: expected no activity to be {SUCCESSFUL} for a count Amazon ECS \
                  cannot realise, got {listed:?}"
-            );
-            assert_eq!(
-                successful.len(),
-                1,
-                "case {case:?}: expected the invocation that issued the change to be the one \
-                 {SUCCESSFUL} activity, got {listed:?}"
             );
             continue;
         }
@@ -978,8 +968,8 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
         let held = watched_status(&emulator, &target, SUCCESSFUL, settled_watch(), case).await;
         assert_fulfilled(&held, ECS_NOUN, row.capacity, "ecs", case);
 
-        // Read as a client reads it: the default view of the ledger holds this one movement and
-        // the invocation that issued it, and both are reported as having succeeded.
+        // Read as a client reads it: the default view of the ledger holds this one movement,
+        // reported as having succeeded.
         let listed = activities(&emulator, &target, case).await;
         let successful: Vec<&Value> = listed
             .iter()
@@ -987,18 +977,9 @@ async fn a_target_tracking_movement_settles_on_the_count_the_ecs_service_realise
             .collect();
         assert_eq!(
             successful.len(),
-            2,
-            "case {case:?}: expected the movement and the invocation that issued it to be the \
-             {SUCCESSFUL} activities in the ledger, got {listed:?}"
-        );
-        assert_eq!(
-            successful
-                .iter()
-                .filter(|entry| is_policy_invocation(entry))
-                .count(),
             1,
-            "case {case:?}: expected exactly one of them to be the invocation record, \
-             got {listed:?}"
+            "case {case:?}: expected the one movement to be the only {SUCCESSFUL} activity in \
+             the ledger, got {listed:?}"
         );
     }
 }
@@ -1108,26 +1089,22 @@ async fn a_stalled_movement_settles_once_the_capacity_to_realise_it_arrives() {
 }
 
 // ---------------------------------------------------------------------------
-// A policy invocation settles beside the sizing activity it issued
+// One alarm-driven movement leaves exactly one activity
 // ---------------------------------------------------------------------------
 //
-// One alarm-driven policy invocation leaves TWO records in the ledger, because they report two
-// different things. The SIZING activity reports a capacity change, so it is outstanding until
-// the owning service has realised that capacity and stays `InProgress` for ever on an estate
-// that cannot (the suites above). The INVOCATION activity reports that the alarm invoked the
-// policy and that the capacity change was issued — which this service decides by itself — so it
-// is terminal at the instant it is recorded: `Successful`, with an `EndTime`, whatever the
-// owning service does with the capacity afterwards.
+// One alarm-driven policy invocation that moves capacity leaves ONE record in the ledger: the
+// activity that names the capacity it set, caused by the alarm that triggered the policy. That
+// record reports a capacity CHANGE, so it is outstanding until the owning service has realised
+// that capacity and stays `InProgress` for ever on an estate that cannot (the suites above),
+// and it settles `Successful` on one that can.
 //
-// That is the answer `DescribeScalingActivities` owes a client asking "did my policy fire, and
-// did the invocation succeed?": a policy that really moved capacity leaves at least one
-// `Successful` activity even where the new capacity is never realised, so a client filtering the
-// log on that status can tell a policy that was never invoked from one whose target has not
-// caught up.
+// So a client counting scaling events counts one per movement, and the record it reads to learn
+// what the target did always NAMES a capacity. The fixed wording of a decision that moved
+// nothing is never attached to a movement that happened: that text goes only on a record
+// carrying its `NotScaledReasons` (`crate::not_scaled_activities`).
 //
-// The rows differ in the policy TYPE whose invocation is recorded, in the direction and
-// magnitude of the movement it issues, and in whether the estate can realise that movement at
-// all.
+// The rows differ in the policy TYPE that is invoked, in the direction and magnitude of the
+// movement it issues, and in whether the estate can realise that movement at all.
 
 /// Which kind of policy a row's invocation comes from, and so what invokes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1303,33 +1280,25 @@ async fn given_invoked_policy(
     Some(alarm_name)
 }
 
-/// The two activities one invocation left for `target`: the capacity-sizing record and the
-/// invocation record, told apart by the `Description` only the latter carries.
-async fn invocation_pair(emulator: &Emulator, target: &Value, case: &str) -> (Value, Value) {
+/// The ONE activity the invocation left for `target`, which is every activity the ledger holds
+/// for it: a movement records one record and nothing else.
+async fn sole_activity(emulator: &Emulator, target: &Value, case: &str) -> Value {
     let listed = activities(emulator, target, case).await;
-    let invocations: Vec<&Value> = listed
-        .iter()
-        .filter(|activity| is_policy_invocation(activity))
-        .collect();
     assert_eq!(
-        invocations.len(),
+        listed.len(),
         1,
-        "case {case:?}: expected exactly one invocation record, got {listed:?}"
+        "case {case:?}: expected the one activity the movement left, got {listed:?}"
     );
-    let sizing: Vec<&Value> = listed
-        .iter()
-        .filter(|activity| !is_policy_invocation(activity))
-        .collect();
-    assert_eq!(
-        sizing.len(),
-        1,
-        "case {case:?}: expected exactly one capacity-sizing record, got {listed:?}"
+    assert!(
+        !is_not_scaled_record(&listed[0]),
+        "case {case:?}: expected a delivered movement to name the capacity it set rather than \
+         carry the wording of a decision that moved nothing, got {listed:?}"
     );
-    (sizing[0].clone(), invocations[0].clone())
+    listed[0].clone()
 }
 
 #[tokio::test]
-async fn a_policy_invocation_settles_beside_the_sizing_activity_it_issued() {
+async fn one_alarm_driven_movement_leaves_exactly_one_activity() {
     for row in INVOCATION_CATALOG {
         let case = row.case;
         let emulator = Emulator::empty();
@@ -1355,56 +1324,39 @@ async fn a_policy_invocation_settles_beside_the_sizing_activity_it_issued() {
             activities(&emulator, &target, case).await,
         );
 
-        // The pair the invocation left: the sizing record naming the capacity it set, and the
-        // invocation record naming the trigger, both caused by the same transition.
-        let (sizing, invocation) = invocation_pair(&emulator, &target, case).await;
+        // The one record the invocation left: it names the capacity it set, and the alarm and
+        // policy that caused it.
+        let sizing = sole_activity(&emulator, &target, case).await;
         let expected_description = format!("Setting {ECS_NOUN} to {}.", row.capacity);
         assert_eq!(
             field(&sizing, "Description"),
             expected_description,
-            "case {case:?}: expected the sizing record's Description {expected_description:?}, \
+            "case {case:?}: expected the movement's Description {expected_description:?}, \
              got {sizing:?}"
         );
-        assert_eq!(
-            field(&invocation, "Description"),
-            POLICY_INVOCATION_DESCRIPTION,
-            "case {case:?}: expected the invocation record's Description \
-             {POLICY_INVOCATION_DESCRIPTION:?}, got {invocation:?}"
-        );
-        let cause = field(&invocation, "Cause");
+        let cause = field(&sizing, "Cause");
         assert!(
             cause.contains(INVOCATION_POLICY_NAME),
-            "case {case:?}: expected the invocation's Cause to name the policy \
+            "case {case:?}: expected the movement's Cause to name the policy \
              {INVOCATION_POLICY_NAME:?}, got {cause:?}"
         );
         if let Some(alarm_name) = &alarm_name {
             assert!(
                 cause.contains(alarm_name),
-                "case {case:?}: expected the invocation's Cause to name the alarm \
+                "case {case:?}: expected the movement's Cause to name the alarm \
                  {alarm_name:?}, got {cause:?}"
             );
         }
         assert_eq!(
-            cause,
-            field(&sizing, "Cause"),
-            "case {case:?}: expected both records of one invocation to report the same Cause, \
-             got {invocation:?} beside {sizing:?}"
-        );
-        assert_eq!(
-            invocation["NotScaledReasons"],
+            sizing["NotScaledReasons"],
             Value::Null,
-            "case {case:?}: expected an invocation that scaled to carry no NotScaledReasons, \
-             got {invocation:?}"
-        );
-        assert_ne!(
-            invocation["ActivityId"], sizing["ActivityId"],
-            "case {case:?}: expected the two records to carry ActivityIds of their own, \
-             got {invocation:?} beside {sizing:?}"
+            "case {case:?}: expected a movement that scaled to carry no NotScaledReasons, \
+             got {sizing:?}"
         );
 
-        // The invocation's own record is terminal from the instant it was written, and stays so
-        // for the whole of a watch — while the sizing record of an estate that cannot realise
-        // the capacity is still in flight with no `EndTime` throughout.
+        // And it stays the ONE record for the whole of a watch, however long the alarm goes on
+        // standing in `ALARM`: an estate that cannot realise the capacity keeps it in flight
+        // with no `EndTime` throughout rather than adding a second, settled record.
         let watch = if row.runs_tasks {
             settled_watch()
         } else {
@@ -1412,27 +1364,18 @@ async fn a_policy_invocation_settles_beside_the_sizing_activity_it_issued() {
         };
         let deadline = Instant::now() + watch;
         loop {
-            let (sizing, invocation) = invocation_pair(&emulator, &target, case).await;
-            assert_eq!(
-                field(&invocation, "StatusCode"),
-                SUCCESSFUL,
-                "case {case:?}: expected the invocation that issued the change to report \
-                 {SUCCESSFUL}, got {invocation:?}"
-            );
-            let start = invocation["StartTime"].as_f64().unwrap_or_default();
-            let end = invocation["EndTime"].as_f64().unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: expected a settled invocation to carry an EndTime, \
-                     got {invocation:?}"
-                )
-            });
-            assert!(
-                end >= start,
-                "case {case:?}: expected EndTime {end} at or after StartTime {start}, \
-                 got {invocation:?}"
-            );
-            if !row.runs_tasks {
-                assert_awaiting(&sizing, ECS_NOUN, row.capacity, "ecs", case);
+            let held = sole_activity(&emulator, &target, case).await;
+            if row.runs_tasks {
+                let start = held["StartTime"].as_f64().unwrap_or_default();
+                if let Some(end) = held["EndTime"].as_f64() {
+                    assert!(
+                        end >= start,
+                        "case {case:?}: expected EndTime {end} at or after StartTime {start}, \
+                         got {held:?}"
+                    );
+                }
+            } else {
+                assert_awaiting(&held, ECS_NOUN, row.capacity, "ecs", case);
             }
             if Instant::now() >= deadline {
                 break;
@@ -1441,8 +1384,7 @@ async fn a_policy_invocation_settles_beside_the_sizing_activity_it_issued() {
         }
 
         if row.runs_tasks {
-            // And the estate that CAN realise the capacity settles the sizing record too, which
-            // is the second successful activity of the same invocation.
+            // And the estate that CAN realise the capacity settles that same record.
             let settled =
                 awaited_status(&emulator, &target, SUCCESSFUL, settling_wait(), case).await;
             assert_fulfilled(&settled, ECS_NOUN, row.capacity, "ecs", case);

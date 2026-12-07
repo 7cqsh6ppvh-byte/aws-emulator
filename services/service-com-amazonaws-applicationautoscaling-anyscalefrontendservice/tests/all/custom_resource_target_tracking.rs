@@ -34,7 +34,7 @@ use super::custom_resource_endpoint_targets::{
     application_auto_scaling, dynamodb, given_capacity_table, given_endpoint, given_item, router,
     CAPACITY_TABLE, DEPLOYED_STAGE, DIMENSION, DIMENSION_PATH,
 };
-use super::emulator::{POLICY_INVOCATION_DESCRIPTION, REGION};
+use super::emulator::REGION;
 
 /// The metric namespace the rows publish their load into. A customer namespace, so every
 /// datapoint goes over the wire exactly as a client's does.
@@ -498,9 +498,8 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
              with {last_body:?}"
         );
 
-        // And the decision is recorded as the pair of activities one invocation leaves: the
-        // sizing record naming the capacity it set, newest, and the record of the invocation
-        // itself beside it — both naming the alarm and the policy that caused them.
+        // And the decision is recorded as the ONE activity the movement leaves: the record
+        // naming the capacity it set, caused by the alarm and the policy that asked for it.
         let deadline = SystemTime::now() + POLL_FOR;
         let mut listed = activities(&router, &resource_id).await;
         while !listed
@@ -513,8 +512,8 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
         }
         assert_eq!(
             listed.len(),
-            2,
-            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
+            1,
+            "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
         let cause = format!("monitor alarm {alarm_name} in state ALARM triggered policy {policy}");
         let expected = json!({
@@ -527,21 +526,6 @@ async fn a_target_tracking_policy_drives_a_custom_resource_endpoint() {
                 &listed[0][name], want,
                 "case {case:?}: expected {name} {want:?}, got {:?}",
                 listed[0]
-            );
-        }
-        let expected_invocation = json!({
-            "Cause": cause,
-            "Description": POLICY_INVOCATION_DESCRIPTION,
-            "StatusCode": SUCCESSFUL,
-        });
-        for (name, want) in expected_invocation
-            .as_object()
-            .expect("an object of members")
-        {
-            assert_eq!(
-                &listed[1][name], want,
-                "case {case:?}: expected the invocation's {name} {want:?}, got {:?}",
-                listed[1]
             );
         }
     }

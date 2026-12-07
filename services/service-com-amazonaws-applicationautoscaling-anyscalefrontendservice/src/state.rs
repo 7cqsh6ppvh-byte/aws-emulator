@@ -615,13 +615,14 @@ impl ComAmazonawsApplicationautoscalingAnyscalefrontendserviceState {
     /// Two things this service does to a scalable target are recorded here rather than by
     /// [`Self::record_capacity_change`]: a scheduled action's DISPATCH, which sets the
     /// target's capacity bounds and is what a client joins an action to the history it
-    /// produced by, and the INVOCATION an alarm breach raised on a policy, which is what a
-    /// client joins a policy to the decision it took — whether that decision issued a
-    /// capacity change or a registered bound withheld it, the latter being the "not scaled
-    /// activity" the model's `NotScaledReason` describes. Neither moves the capacity of the
-    /// resource the target scales, so neither queues a delivery to the owning
-    /// service, neither ends a scaling decision the target's policies settled, and neither
-    /// takes an earlier movement over.
+    /// produced by, and the decision an alarm breach raised on a policy that a registered
+    /// bound WITHHELD the movement of — the "not scaled activity" the model's
+    /// `NotScaledReason` describes. Neither moves the capacity of the resource the target
+    /// scales, so neither queues a delivery to the owning service, neither ends a scaling
+    /// decision the target's policies settled, and neither takes an earlier movement over.
+    ///
+    /// A decision that DID move capacity is recorded by [`Self::record_capacity_change`]
+    /// alone, as the ONE activity that movement leaves.
     ///
     /// The status is the one the entry states, and it is terminal from the instant the
     /// activity was recorded: what it reports was decided by this service alone, so there

@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::emulator::{alarm_triggered_cause, is_policy_invocation, Emulator};
+use crate::emulator::{alarm_triggered_cause, is_not_scaled_record, Emulator};
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
 const NAMESPACE: &str = "ecs";
@@ -360,16 +360,16 @@ async fn activities(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<V
 
 /// Every activity that MOVED capacity, oldest first.
 ///
-/// Two kinds of activity are not such a movement: the record of the INVOCATION an alarm breach
-/// raised ([`crate::emulator::POLICY_INVOCATION_DESCRIPTION`]), which names the trigger rather
-/// than a capacity, and a decision that moved nothing, which carries the reason it was withheld
-/// (`ScalingActivity$NotScaledReasons`).
+/// One kind of activity is not such a movement: a decision that moved nothing, recorded with
+/// the fixed wording of a decision taken on an alarm
+/// ([`crate::emulator::NOT_SCALED_DESCRIPTION`]), which names the trigger rather than a
+/// capacity, beside the reason it was withheld (`ScalingActivity$NotScaledReasons`).
 async fn movements(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<Value> {
     let mut listed = activities(emulator, resource_id, case).await;
     listed.reverse();
     listed
         .into_iter()
-        .filter(|activity| !is_policy_invocation(activity))
+        .filter(|activity| !is_not_scaled_record(activity))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .collect()
 }

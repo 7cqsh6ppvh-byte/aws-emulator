@@ -82,8 +82,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::emulator::{
-    alarm_triggered_cause, is_policy_invocation, Emulator, PolicyAlarm,
-    POLICY_INVOCATION_DESCRIPTION,
+    alarm_triggered_cause, is_not_scaled_record, Emulator, PolicyAlarm,
 };
 
 /// The namespace an `ecs:service:DesiredCount` target is registered in.
@@ -437,14 +436,13 @@ async fn an_alarm_breach_executes_the_policy_clamped_into_the_registered_window(
             row.capacity
         );
 
-        // The movement is reported as the pair of activities one invocation leaves: the sizing
-        // record naming the capacity it set, newest, and the record of the invocation itself
-        // beside it — both naming the alarm and policy that caused them.
+        // The movement is reported as the ONE activity it leaves: the record naming the
+        // capacity it set, caused by the alarm and policy that asked for it.
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            2,
-            "case {case:?}: expected the invocation and the movement it issued, got {listed:?}"
+            1,
+            "case {case:?}: expected the one movement the breach asked for, got {listed:?}"
         );
         let activity = &listed[0];
         let expected_description = format!("Setting desired count to {}.", row.capacity);
@@ -453,23 +451,11 @@ async fn an_alarm_breach_executes_the_policy_clamped_into_the_registered_window(
             json!(expected_description),
             "case {case:?}: expected Description {expected_description:?}, got {activity:?}"
         );
-        let invocation = &listed[1];
-        assert_eq!(
-            invocation["Description"],
-            json!(POLICY_INVOCATION_DESCRIPTION),
-            "case {case:?}: expected the invocation record beside the movement, got {listed:?}"
-        );
         let expected_cause = alarm_triggered_cause(&alarm_name, "step-policy");
         assert_eq!(
             activity["Cause"],
             json!(expected_cause),
             "case {case:?}: expected Cause {expected_cause:?}, got {activity:?}"
-        );
-        assert_eq!(
-            invocation["Cause"],
-            json!(expected_cause),
-            "case {case:?}: expected the invocation to report the same Cause \
-             {expected_cause:?}, got {invocation:?}"
         );
         assert_eq!(
             activity["NotScaledReasons"],
@@ -608,13 +594,13 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     );
 
     // The alarm is STILL in ALARM: that is the same transition, which has already been
-    // performed, so no further pass performs it again — the log keeps the two records that one
-    // invocation left.
+    // performed, so no further pass performs it again — the log keeps the one record that one
+    // movement left.
     for _ in 0..3 {
         let listed = activities(&emulator, &resource_id, case).await;
         assert_eq!(
             listed.len(),
-            2,
+            1,
             "case {case:?}: expected the one transition to be executed once, got {listed:?}"
         );
         tokio::time::sleep(CLOCK_POLL).await;
@@ -633,7 +619,7 @@ async fn one_transition_is_executed_once_and_the_next_waits_for_the_cooldown() {
     let listed = activities(&emulator, &resource_id, case).await;
     assert_eq!(
         listed.len(),
-        2,
+        1,
         "case {case:?}: expected a breach inside the cooldown to record no activity, \
          got {listed:?}"
     );
@@ -1162,9 +1148,8 @@ async fn not_scaled_reasons(emulator: &Emulator, resource_id: &str, case: &str) 
 
 /// What each activity that MOVED capacity says it set the capacity to, oldest first.
 ///
-/// Two kinds of activity are not such a movement: the record of the INVOCATION an alarm breach
-/// raised, which names the trigger rather than a capacity, and a decision that moved nothing,
-/// which is that same record carrying the reason it was withheld
+/// One kind of activity is not such a movement: a decision that moved nothing, recorded with
+/// the fixed wording of a decision taken on an alarm beside the reason it was withheld
 /// (`ScalingActivity$NotScaledReasons`). So the movements are the activities that are neither,
 /// and this is the log of what the successive executions really did to the resource.
 async fn movement_descriptions(emulator: &Emulator, resource_id: &str, case: &str) -> Vec<String> {
@@ -1172,7 +1157,7 @@ async fn movement_descriptions(emulator: &Emulator, resource_id: &str, case: &st
     listed.reverse();
     listed
         .iter()
-        .filter(|activity| !is_policy_invocation(activity))
+        .filter(|activity| !is_not_scaled_record(activity))
         .filter(|activity| activity["NotScaledReasons"] == Value::Null)
         .map(|activity| {
             activity["Description"]
@@ -2163,15 +2148,14 @@ async fn drive_settled(row: &SettledRow) {
         .collect();
     assert_eq!(
         successful.len(),
-        2,
-        "case {case:?}: expected the fulfilled movement and the invocation that issued it \
-         to be the successful activities, got {listed:?}"
+        1,
+        "case {case:?}: expected the fulfilled movement to be the one successful activity, \
+         got {listed:?}"
     );
     assert_eq!(
         listed.len(),
-        2,
-        "case {case:?}: expected the breach to record the invocation and its movement in \
-         all, got {listed:?}"
+        1,
+        "case {case:?}: expected the breach to record its one movement in all, got {listed:?}"
     );
 }
 
@@ -2720,7 +2704,7 @@ async fn drive_twin(row: &TwinRow) {
     let listed = activities(&emulator, &resource_id, case).await;
     let by_control: Vec<String> = listed
         .iter()
-        .filter(|activity| !is_policy_invocation(activity))
+        .filter(|activity| !is_not_scaled_record(activity))
         .filter_map(|activity| activity["Cause"].as_str())
         .filter(|cause| cause.ends_with(&format!("triggered policy {CONTROL_POLICY}")))
         .map(ToString::to_string)
@@ -3371,13 +3355,13 @@ async fn drive_resumed(row: &ResumedRow) {
         "case {case:?}: expected one activity for the other direction and one for the resumed \
          action, got {moved:?}"
     );
-    // Each MOVEMENT names the alarm that caused it and the policy that alarm triggered; the
-    // record of each invocation names the same cause beside it.
+    // Each MOVEMENT names the alarm that caused it and the policy that alarm triggered, and the
+    // log holds nothing else.
     let mut listed = activities(&emulator, &resource_id, case).await;
     listed.reverse();
     let causes: Vec<String> = listed
         .iter()
-        .filter(|activity| !is_policy_invocation(activity))
+        .filter(|activity| !is_not_scaled_record(activity))
         .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
         .collect();
     assert_eq!(
@@ -3388,15 +3372,10 @@ async fn drive_resumed(row: &ResumedRow) {
         ],
         "case {case:?}: expected each movement to name its own alarm and policy, got {causes:?}"
     );
-    let invocation_causes: Vec<String> = listed
-        .iter()
-        .filter(|activity| is_policy_invocation(activity))
-        .map(|activity| activity["Cause"].as_str().unwrap_or_default().to_string())
-        .collect();
     assert_eq!(
-        invocation_causes, causes,
-        "case {case:?}: expected one invocation record per movement, naming the same causes, \
-         got {invocation_causes:?}"
+        listed.len(),
+        causes.len(),
+        "case {case:?}: expected the movements to be every activity of the target, got {listed:?}"
     );
 }
 
