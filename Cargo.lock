@@ -16154,6 +16154,7 @@ dependencies = [
  "service-com-amazonaws-elasticloadbalancing-elasticloadbalancing-v7",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-route53-awsdnsv20130401",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",

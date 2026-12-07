@@ -149,8 +149,8 @@ use crate::state::{
 // reserved path namespace, the first path segment, the host without its port, the port a
 // client addressed, and whether a host names a service at all.
 use ::service_common::data_plane_addressing::{
-    addressed_authority, addressed_authority_of, addressed_port, first_segment, host_only,
-    names_a_service, service_named_by_host, EMULATOR_PATH_NAMESPACE,
+    addressed_authority, addressed_authority_of, addressed_port, addresses_an_aws_endpoint,
+    first_segment, host_only, names_a_service, service_named_by_host, EMULATOR_PATH_NAMESPACE,
 };
 
 /// The segment that names THIS service's data plane behind [`EMULATOR_PATH_NAMESPACE`]:
@@ -560,6 +560,50 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
             .load_balancers
             .values()
             .find(|record| addresses_published_name(&record.dns_name, addressed_authority))
+        {
+            return resolved(&store, record, addressed.path);
+        }
+    }
+
+    // RESOLVED-NAME STYLE: a name of the ACCOUNT's own that its DNS resolves to the address a
+    // load balancer published — the record a client publishes to reach a load balancer under a
+    // name of its own ([`super::aliased_names`], which states the rule). A request carrying AWS
+    // API credentials is a control-plane call whatever its host, and a host under a zone AWS
+    // publishes its own endpoints in keeps answering as the service it names, so neither is
+    // resolved this way.
+    //
+    // The DNS is read only where this store holds a load balancer a name COULD resolve to — one
+    // that carries traffic and published an address — so the ordinary request, which this
+    // service's own records can answer nothing for, neither takes the DNS service's store nor
+    // walks a zone.
+    let could_resolve = || {
+        store
+            .load_balancers
+            .values()
+            .any(|record| !record.dns_name.is_empty() && serves_traffic(&store, record))
+    };
+    if let Some(addressed_host) = host.filter(|host| {
+        !addressed.aws_api_call
+            && !addresses_an_aws_endpoint(host)
+            && !host.is_empty()
+            && could_resolve()
+    }) {
+        let resolves_to = super::aliased_names::resolved_targets(engine, addressed_host);
+        if let Some(record) = (!resolves_to.is_empty())
+            .then(|| {
+                store.load_balancers.values().find(|record| {
+                    resolves_to.iter().any(|target| {
+                        super::aliased_names::names_the_published_address(
+                            &record.dns_name,
+                            target,
+                        ) || super::aliased_names::names_the_published_address(
+                            &record.served_authority,
+                            target,
+                        )
+                    })
+                })
+            })
+            .flatten()
         {
             return resolved(&store, record, addressed.path);
         }

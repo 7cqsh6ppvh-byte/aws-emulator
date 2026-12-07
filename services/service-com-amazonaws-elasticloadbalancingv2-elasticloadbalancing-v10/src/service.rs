@@ -96,6 +96,10 @@ pub mod shared_endpoint;
 
 pub mod data_plane;
 
+/// The names a load balancer answers at BESIDES the address it published: the names the
+/// account's own DNS resolves to it.
+pub mod aliased_names;
+
 pub mod access_logs;
 
 /// The CloudWatch series a load balancer publishes for the traffic it answered: how many

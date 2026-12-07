@@ -146,6 +146,12 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # accessors on the shared engine, so a policy `iam:PutRolePolicy` wrote decides the next call.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The account's own DNS, for the one fact this service READS from it: which names resolve to
+# the address a load balancer published, since a client reaching a load balancer under a name
+# of its own publishes a record for that name and points it at the load balancer
+# (`src/service/aliased_names.rs`). Read through that service's own accessor on the shared
+# engine, so a record a caller publishes or deletes changes the answer with it.
+service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
