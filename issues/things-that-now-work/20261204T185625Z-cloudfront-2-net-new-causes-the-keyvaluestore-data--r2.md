@@ -9,6 +9,37 @@ Issue-Commit: 2367485e2bbb391ca7dee2c626db595c9a10d86f
 
 # cloudfront: 2 net-new causes — the KeyValueStore data plane is announced on an account-id-prefixed host the emulator does not serve, and CreateDistribution reports MinTTL-required ahead of the Comment-too-big refusal
 
+## Resolution
+
+Cause 2 — the refusal ORDER a submitted `DistributionConfig` carrying several faults is
+answered in — is FIXED. A member the document STATES is now judged before a member it does
+not: the value checks of `Comment`, `CacheTagConfig$HeaderName` and
+`OriginCustomHeader$HeaderName` run ahead of the one member the service demands of a document
+that left it out (a cache behaviour's deprecated cache key), so a 129-character `Comment` on a
+behaviour that attaches no cache policy is refused `InvalidArgument` / "The parameter Comment
+is too big." rather than for the absent `MinTTL`, and nothing is stored. The order is stated
+once, on the shared reading every operation that writes a whole `DistributionConfig` takes
+(`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/src/state/config_members.rs`,
+`config_member_refusal`), so `CreateDistribution`, `CreateDistributionWithTags`,
+`UpdateDistribution`, `UpdateDistributionWithStagingConfig` and `CopyDistribution` all answer
+it; covered by
+`tests/all/distribution_refusal_precedence.rs`. The check
+`cloudfront.distribution-oversized-comment-without-cache-policy-rejected` passes.
+
+Cause 1 — the key value store DATA-PLANE ADDRESS and the check
+`cloudfront.cf-keyvaluestore-put-key-visible-to-function-at-edge` — is unchanged here, and the
+emulator half of it is already implemented and pinned: the control plane mints the 12-digit
+account segment the endpoint resolution reads, and all six data-plane operations are answered
+at every address that resolution builds, the account-id-labelled one included
+(`core/router/tests/all/cloudfront_key_value_store_derived_host.rs`,
+`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/tests/all/function_runtime_modules.rs`).
+What blocks the check is outside this repository: the host is built CLIENT-side from the
+`KvsARN` by the modelled endpoint rules (both branches prepend the ARN's account id as a
+leading DNS label), and a run may dial only the endpoint under test, so the address never
+becomes a request. The full account lives in
+`issues/things-that-now-work/20261202T063641Z-cloudfront-keyvaluestore-the-data-plane-host-a-client-derives-resolves-nowhere.md`,
+which carries this same trace id and key.
+
 > _Note: this issue was identified against the code base at commit `2367485e2bbb391ca7dee2c626db595c9a10d86f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

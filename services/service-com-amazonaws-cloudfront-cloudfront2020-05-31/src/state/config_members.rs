@@ -260,17 +260,31 @@ pub const CUSTOM_ERROR_STATUS_CODES: std::ops::RangeInclusive<i32> = 400..=599;
 ///
 /// The counts come first — a configuration past a published quota is refused on its size
 /// before any of its values is read — then the member values, then the one reference a
-/// configuration resolves against ITSELF (the origin a cache behaviour targets). The order is
-/// what decides which refusal a configuration carrying several faults is answered with, and
-/// it is stated once here so every handler answers the same one.
+/// configuration resolves against ITSELF (the origin a cache behaviour targets), and LAST the
+/// one member the service demands of a document that left it out. The order is what decides
+/// which refusal a configuration carrying several faults is answered with, and it is stated
+/// once here so every handler answers the same one.
+///
+/// A member the document STATES is judged before a member it does not: every value the
+/// configuration carries is weighed against the domain documented for the member that carried
+/// it, and only a configuration whose stated members are all inside their domains is asked for
+/// a member it left out ([`missing_legacy_cache_key_member`], the one member of this document
+/// the service demands rather than the model). Recorded behaviour: a configuration whose
+/// `Comment` is past the documented 128 characters AND whose default cache behaviour states
+/// neither a cache policy nor the deprecated cache key is refused for the COMMENT — "The
+/// parameter Comment is too big." — rather than for the absent `MinTTL`, so the caller is told
+/// about the value it sent before it is told about a value it did not send.
 ///
 /// The ORIGIN a cache behaviour targets is resolved BEFORE the cache key that behaviour
-/// caches under is demanded of it ([`missing_legacy_cache_key_member`]): a behaviour whose
-/// `TargetOriginId` names nothing the configuration carries describes no route at all, so the
-/// reference is what the service answers of such a behaviour rather than a member of the cache
-/// key it would have cached the route's responses under. Recorded behaviour: a configuration
-/// whose behaviour both targets an absent origin and states no cache key is refused with
-/// `NoSuchOrigin`.
+/// caches under is demanded of it: a behaviour whose `TargetOriginId` names nothing the
+/// configuration carries describes no route at all, so the reference is what the service
+/// answers of such a behaviour rather than a member of the cache key it would have cached the
+/// route's responses under. Recorded behaviour: a configuration whose behaviour both targets
+/// an absent origin and states no cache key is refused with `NoSuchOrigin`. Where that
+/// reference sits relative to the three member VALUES read after it is not pinned by any
+/// recording — nothing records a configuration that both targets an absent origin and carries
+/// a value outside its member's domain — so that much of this order is arbitrary rather than
+/// stated behaviour.
 pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRefusal> {
     if let Some(refusal) = config_count_refusal(config) {
         return Some(refusal);
@@ -306,16 +320,16 @@ pub fn config_member_refusal(config: &DistributionConfig) -> Option<ConfigMember
     }) {
         return Some(refusal);
     }
-    if let Some(member) = missing_legacy_cache_key_member(config) {
-        return Some(parameter_required(member));
-    }
     if let Some(refusal) = comment_refusal(config) {
         return Some(refusal);
     }
     if let Some(refusal) = cache_tag_config_refusal(config) {
         return Some(refusal);
     }
-    origin_custom_header_refusal(config)
+    if let Some(refusal) = origin_custom_header_refusal(config) {
+        return Some(refusal);
+    }
+    missing_legacy_cache_key_member(config).map(parameter_required)
 }
 
 /// The first count in `config` past the published quota for that list, or `None`.
@@ -876,7 +890,10 @@ fn behavior_member_refusal(config: &DistributionConfig) -> Option<ConfigMemberRe
 ///
 /// The two are read in the order the service demands them of a behaviour that takes the
 /// deprecated path — the minimum first, as the recorded refusal of a behaviour stating neither
-/// names `MinTTL` — so a behaviour that states neither is refused for that one.
+/// names `MinTTL` — so a behaviour that states neither is refused for that one. The question
+/// is asked LAST of a submitted configuration ([`config_member_refusal`]): a member the
+/// document left out is demanded only of a document whose stated members all carry a value
+/// inside the domain documented for them.
 ///
 /// Which KIND of distribution the configuration describes decides whether the rule applies at
 /// all, for the reason [`super::resolve_distribution_config`] reads the same question: the
