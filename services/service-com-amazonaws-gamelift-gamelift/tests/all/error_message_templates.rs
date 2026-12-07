@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The TEXT of four refusals, over the wire, each asserted over a table that spans its
+//! The TEXT of five refusals, over the wire, each asserted over a table that spans its
 //! class rather than the one request a recording happened to carry.
 //!
 //! A refusal's `Message` is the service's own text for that error class, and it has
@@ -16,7 +16,10 @@
 //!   active and available carries no fleet, location or count — the text has no slot for
 //!   one, and a generated id in it would move with every environment;
 //! * a custom location whose name is taken names the resource kind and the requested name,
-//!   and adds no clause of its own.
+//!   and adds no clause of its own;
+//! * a fleet none of the operations on a fleet's LOCATIONS can find is reported as the
+//!   identifier the request named, between the two fixed fragments of that plane's own
+//!   sentence, whichever of those operations was called.
 //!
 //! The fifth refusal of this class — a rule set body the rule language version cannot be
 //! read out of — is already asserted over a wider table by
@@ -34,12 +37,16 @@ use serde_json::{json, Value};
 
 use crate::hosting_loop::{
     anywhere_fleet, create_fleet, ec2_fleet, error_code, error_message, gamelift_arn,
-    wait_for_due_transitions, GameLift,
+    wait_for_due_transitions, GameLift, REGION,
 };
 
 /// The longest `BuildId` a request may carry: `BuildIdOrArn`
 /// (`smithy_query operation=DescribeBuild`) is len 1..512.
 const MAX_BUILD_ID_LENGTH: usize = 512;
+
+/// The longest `FleetId` a request may carry: `FleetIdOrArn`
+/// (`smithy_query operation=CreateFleetLocations`) is len 1..512.
+const MAX_FLEET_ID_LENGTH: usize = 512;
 
 /// The `OperatingSystem` the control builds below declare, from the model's own enum
 /// (`smithy_query shape=OperatingSystem`).
@@ -476,4 +483,174 @@ async fn a_location_name_already_taken_names_the_kind_and_the_requested_name() {
             "case {label:?}: the location must be stored exactly once, got {held} in {listed}"
         );
     }
+}
+
+/// The location this suite's control rows add to the stored fleet and then take away again,
+/// and that the refused rows name so each request is complete apart from the fleet it could
+/// not find.
+const ADDED_LOCATION: &str = "custom-wording-added";
+
+/// Every operation on a fleet's LOCATIONS reports a fleet it cannot find with the one
+/// sentence that plane answers a missing fleet with: the fixed `Fleet `, then the identifier
+/// the REQUEST named, verbatim, then the fixed ` is not found` — the same text whichever of
+/// those operations was called, and the identifier between the two fragments rather than
+/// appended after them.
+///
+/// The rows span the forms `FleetIdOrArn` accepts
+/// (`smithy_query operation=CreateFleetLocations` — `^[a-z]*fleet-[a-zA-Z0-9\-]+$|^arn:.*:[a-z]*fleet\/[a-z]*fleet-[a-zA-Z0-9\-]+$`)
+/// and its modelled length bound (len 1..512), including an ARN in another account for a
+/// fleet id that IS stored — which proves the identifier is copied from the request rather
+/// than from anything the service resolved.
+#[tokio::test]
+async fn a_fleet_the_location_operations_cannot_find_is_the_identifier_asked_for() {
+    let gamelift = GameLift::new();
+    // An Anywhere fleet is ACTIVE as soon as it is created and owns no instance to start or
+    // shut down, so every control row below observes the state the call left behind with no
+    // clock-owed change to wait for.
+    let remote = "custom-wording-remote";
+    let stored_id = create_fleet(&gamelift, anywhere_fleet("location-wording", &[remote])).await;
+
+    let identifiers = [
+        ("a bare id no fleet carries", "fleet-does-not-exist".to_string()),
+        (
+            "a UUID-shaped id no fleet carries",
+            "fleet-00000000-0000-0000-0000-000000000000".to_string(),
+        ),
+        (
+            "a prefixed id the pattern allows",
+            "containerfleet-absent".to_string(),
+        ),
+        (
+            "an ARN no fleet carries",
+            gamelift_arn("fleet/fleet-absent-by-arn"),
+        ),
+        (
+            "an ARN in another account for a stored id",
+            format!("arn:aws:gamelift:{REGION}:999999999999:fleet/{stored_id}"),
+        ),
+        (
+            "the longest identifier the model allows",
+            format!(
+                "fleet-{}",
+                "f".repeat(MAX_FLEET_ID_LENGTH - "fleet-".len())
+            ),
+        ),
+    ];
+
+    // Every operation that acts on the locations of ONE named fleet, with the rest of each
+    // request held valid so the refusal is about the fleet it could not find.
+    type FleetRequest = fn(&str) -> Value;
+    let operations: [(&str, FleetRequest); 3] = [
+        ("CreateFleetLocations", |id| {
+            json!({"FleetId": id, "Locations": [{"Location": ADDED_LOCATION}]})
+        }),
+        ("DeleteFleetLocations", |id| {
+            json!({"FleetId": id, "Locations": [ADDED_LOCATION]})
+        }),
+        ("DescribeFleetLocationAttributes", |id| {
+            json!({"FleetId": id})
+        }),
+    ];
+
+    for (label, identifier) in &identifiers {
+        for (operation, request) in &operations {
+            let expected = format!("Fleet {identifier} is not found");
+            assert_refused(
+                &gamelift,
+                operation,
+                request(identifier),
+                "NotFoundException",
+                &expected,
+                label,
+            )
+            .await;
+        }
+    }
+
+    // The control: the fleet that IS stored takes a location, reports it, and gives it up
+    // again — so the refusals above are about the identifier each request named and not a
+    // blanket answer. Its ARN selects the same fleet, which is why the other account's ARN
+    // above is refused for the account it names rather than for being an ARN.
+    let stored_arn = gamelift_arn(&format!("fleet/{stored_id}"));
+    let added = gamelift
+        .ok(
+            "CreateFleetLocations",
+            json!({"FleetId": &stored_arn, "Locations": [{"Location": ADDED_LOCATION}]}),
+        )
+        .await;
+    assert_eq!(
+        added["FleetId"],
+        json!(&stored_id),
+        "the stored fleet must take the location, got {added}"
+    );
+
+    let reported = |answered: &Value| -> Vec<String> {
+        answered["LocationAttributes"]
+            .as_array()
+            .map(|attributes| {
+                attributes
+                    .iter()
+                    .map(|entry| {
+                        entry["LocationState"]["Location"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let described = gamelift
+        .ok(
+            "DescribeFleetLocationAttributes",
+            json!({"FleetId": &stored_id}),
+        )
+        .await;
+    let held = reported(&described);
+    for location in [remote, ADDED_LOCATION] {
+        assert!(
+            held.contains(&location.to_string()),
+            "the stored fleet must report {location:?} among its remote locations, got \
+             {held:?} in {described}"
+        );
+    }
+
+    let deleted = gamelift
+        .ok(
+            "DeleteFleetLocations",
+            json!({"FleetId": &stored_id, "Locations": [ADDED_LOCATION]}),
+        )
+        .await;
+    assert_eq!(
+        deleted["FleetId"],
+        json!(&stored_id),
+        "the stored fleet must give the location up, got {deleted}"
+    );
+    let described = gamelift
+        .ok(
+            "DescribeFleetLocationAttributes",
+            json!({"FleetId": &stored_id}),
+        )
+        .await;
+    let held = reported(&described);
+    assert_eq!(
+        held,
+        vec![remote.to_string()],
+        "the deleted location must be gone and the fleet's other locations untouched, got \
+         {described}"
+    );
+
+    // And a location the fleet does not deploy to is a DIFFERENT refusal of the same plane:
+    // the fleet is found, so the sentence names the location too instead of reporting the
+    // fleet as missing.
+    let expected = format!("Fleet {stored_id} is not present in location {ADDED_LOCATION}");
+    assert_refused(
+        &gamelift,
+        "DescribeFleetLocationAttributes",
+        json!({"FleetId": &stored_id, "Locations": [ADDED_LOCATION]}),
+        "NotFoundException",
+        &expected,
+        "a location the stored fleet no longer deploys to",
+    )
+    .await;
 }

@@ -682,7 +682,7 @@ async fn a_fleets_remote_locations_are_reported_as_requested() {
     );
     assert_eq!(
         error_message(&answered),
-        format!("Cannot find fleet with ID {absent}"),
+        format!("Fleet {absent} is not found"),
         "the refusal must name the identifier the caller supplied, got {answered}"
     );
 
@@ -1180,7 +1180,8 @@ async fn created_fleet_locations_go_into_the_record_every_read_reports() {
     }
 
     // A fleet this service does not hold is the modelled `NotFoundException`, by the one
-    // template every operation that names ONE fleet this way answers.
+    // template this service's per-location plane answers a missing fleet with (asserted over
+    // a table of identifiers and operations in `error_message_templates.rs`).
     let gamelift = GameLift::new();
     let absent = "fleet-00000000-0000-4000-8000-000000000000";
     let (status, body) = gamelift
@@ -1190,7 +1191,7 @@ async fn created_fleet_locations_go_into_the_record_every_read_reports() {
         )
         .await;
     let got = format!("{}|{}", error_code(&body), error_message(&body));
-    let wanted = format!("NotFoundException|Cannot find fleet with ID {absent}");
+    let wanted = format!("NotFoundException|Fleet {absent} is not found");
     assert_eq!(
         (status, got.as_str()),
         (400, wanted.as_str()),
@@ -1430,7 +1431,8 @@ async fn deleting_a_fleet_location_takes_it_and_what_is_hosted_there_out_of_the_
     }
 
     // A fleet this service does not hold is the modelled `NotFoundException`, by the one
-    // template every operation that names ONE fleet this way answers.
+    // template this service's per-location plane answers a missing fleet with (asserted over
+    // a table of identifiers and operations in `error_message_templates.rs`).
     let gamelift = GameLift::new();
     let absent = "fleet-00000000-0000-4000-8000-000000000000";
     let (status, body) = gamelift
@@ -1440,7 +1442,7 @@ async fn deleting_a_fleet_location_takes_it_and_what_is_hosted_there_out_of_the_
         )
         .await;
     let got = format!("{}|{}", error_code(&body), error_message(&body));
-    let wanted = format!("NotFoundException|Cannot find fleet with ID {absent}");
+    let wanted = format!("NotFoundException|Fleet {absent} is not found");
     assert_eq!(
         (status, got.as_str()),
         (400, wanted.as_str()),

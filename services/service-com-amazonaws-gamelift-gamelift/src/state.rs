@@ -1038,10 +1038,26 @@ fn port_span(range: &(i32, i32)) -> usize {
 /// accepts selects the same fleet.
 ///
 /// Each operation has its own template for this (`DeleteFleet` answers `Unable to find
-/// fleet '<id>'.`), so this one is shared only by the operations that answer THIS
-/// sentence, and is the one place that sentence is written.
+/// fleet '<id>'.`, and the operations on a fleet's locations answer
+/// [`fleet_not_found_message_for_locations`]), so this one is shared only by the operations
+/// that answer THIS sentence, and is the one place that sentence is written.
 pub fn fleet_not_found_message(id_or_arn: &str) -> String {
     format!("Cannot find fleet with ID {id_or_arn}")
+}
+
+/// What the service answers when no fleet is stored under the `FleetIdOrArn` an operation on
+/// a fleet's LOCATIONS was asked to act on — the message of the modelled `NotFoundException`,
+/// in the template the per-location plane answers a missing fleet with, so the same missing
+/// fleet reads the same way whichever of those operations was called.
+///
+/// The one variable part is the identifier the CALLER supplied, verbatim, since either of the
+/// two forms `FleetIdOrArn` accepts selects the same fleet. This plane names the fleet first
+/// and ends on the fixed `is not found`, exactly as its companion refusal for a location the
+/// fleet does not deploy to names it (see [`fleet_location_not_found_message`]), which is the
+/// wording recorded for the per-location steps of the `gamelift-fleet-error-paths`,
+/// `gamelift-fleet-locations-management` and `gamelift-anywhere-fleet-lifecycle` fixtures.
+pub fn fleet_not_found_message_for_locations(id_or_arn: &str) -> String {
+    format!("Fleet {id_or_arn} is not found")
 }
 
 /// What the service answers when a request names a LOCATION of a fleet that the fleet does

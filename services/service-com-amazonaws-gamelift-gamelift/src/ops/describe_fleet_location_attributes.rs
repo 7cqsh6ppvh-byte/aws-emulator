@@ -214,10 +214,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A unique identifier for the fleet to retrieve remote locations for. You can use
         // either the fleet ID or ARN value": both forms select the same fleet, and a fleet
-        // this service does not hold is the modelled `NotFoundException`.
+        // this service does not hold is the modelled `NotFoundException`, in the one sentence
+        // this service's per-location plane answers a missing fleet with.
         let not_found = || -> Self::Error {
             DescribeFleetLocationAttributesErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::fleet_not_found_message(&input.fleet_id)),
+                message: Some(crate::state::fleet_not_found_message_for_locations(
+                    &input.fleet_id,
+                )),
             })
             .into()
         };
