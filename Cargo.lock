@@ -2605,6 +2605,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-sesv2"
+version = "1.150.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32ef4f26ec1504a15b1b494e525f5098a176d161f651dac4f351994418bcd51a"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.1",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.2.0",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-sfn"
 version = "1.129.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14198,6 +14223,7 @@ dependencies = [
  "aws-sdk-kms",
  "aws-sdk-lambda",
  "aws-sdk-s3",
+ "aws-sdk-sesv2",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -14227,6 +14253,7 @@ dependencies = [
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
  "service-com-amazonaws-s3-amazons3",
+ "service-com-amazonaws-sesv2-simpleemailservice-v2",
  "service-com-amazonaws-sqs-amazonsqs",
  "service-com-amazonaws-wafv2-awswaf-20190729",
  "service-common",

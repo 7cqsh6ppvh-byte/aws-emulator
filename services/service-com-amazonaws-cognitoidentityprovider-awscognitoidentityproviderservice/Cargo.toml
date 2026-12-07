@@ -44,6 +44,12 @@ aws-sdk-cloudwatchlogs = { version = "1", default-features = false }
 # sender trigger's code travels in (`src/state/lambda_triggers/custom_email.rs`), over the
 # in-process callback into this same emulator.
 aws-sdk-kms = { version = "1", default-features = false }
+# The Amazon SES identity a pool's `EmailConfiguration.SourceArn` or its risk
+# configuration's `NotifyConfiguration.SourceArn` names is resolved and judged where Amazon
+# SES holds it (`src/state/ses_sender_gate.rs`): its sending-authorization policies and its
+# verification state are read through this client, over the in-process callback into this
+# same emulator. No network client feature is enabled: the transport is the emulator's own.
+aws-sdk-sesv2 = { version = "1", default-features = false }
 # Pinned: from 1.127.0 this client requires `aws-smithy-http` 0.64.3, which the
 # workspace's signing stack does not resolve to; 1.126.0 is the newest release that
 # builds against the `aws-smithy-http` this lock already holds.
@@ -173,6 +179,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # does — because `SetLogDeliveryConfiguration` resolves each destination by calling
 # them in process.
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The email-sender suite mounts Amazon SES's v2 surface beside this one on a single
+# engine for the same reason: a pool's sender is an Amazon SES identity, created,
+# authorized and verified through that service's own wire and resolved there.
+service-com-amazonaws-sesv2-simpleemailservice-v2 = { workspace = true }
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The log-delivery suite reads an exported record back out of a destination bucket the way a

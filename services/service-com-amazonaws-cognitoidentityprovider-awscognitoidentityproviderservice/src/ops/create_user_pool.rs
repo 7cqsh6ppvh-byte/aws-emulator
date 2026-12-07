@@ -538,6 +538,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
+        // "The ARN of a verified email address or an address from a verified domain
+        // in Amazon SES" (`EmailConfigurationType.SourceArn` in this service's
+        // model): a pool that names one sends its messages FROM that Amazon SES
+        // identity, so the identity is resolved and judged where Amazon SES holds it
+        // — is it an email identity of this account, does it authorize this service
+        // to send through it, and has Amazon SES verified it — before the pool
+        // exists, so a refused create leaves no pool behind
+        // ([`crate::state::email_sender_verdict`], the same gate `UpdateUserPool`
+        // and `SetRiskConfiguration` apply to the sender THEY name). The send would
+        // be made FOR this pool, so it is judged against this pool's own ARN.
+        // Awaited with no state guard held.
+        let source_arn = pool.email_configuration.source_arn.clone();
+        match crate::state::email_sender_verdict(ctx, &region, &pool.arn, source_arn.as_deref())
+            .await
+        {
+            crate::state::EmailSender::Usable => {}
+            crate::state::EmailSender::ForeignArn => {
+                return Err(not_authorized(
+                    crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE.to_string(),
+                ))
+            }
+            crate::state::EmailSender::WithholdsSending => {
+                return Err(invalid_email_role_access_policy(
+                    crate::state::EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE.to_string(),
+                ))
+            }
+            crate::state::EmailSender::Unverified { identity_arn } => {
+                return Err(invalid_parameter(
+                    crate::state::unverified_email_identity_message(&region, &identity_arn),
+                ))
+            }
+        }
 
         // A pool configuration member whose feature plan the pool is not on is
         // refused before the pool exists, so nothing is stored: the plan judged
@@ -625,6 +657,28 @@ fn invalid_sms_role_access_policy() -> CreateUserPoolError {
     CreateUserPoolErrorModeled::InvalidSmsRoleAccessPolicyException(
         InvalidSmsRoleAccessPolicyException {
             message: Some(crate::state::SMS_ROLE_ACCESS_POLICY_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `NotAuthorizedException` for an `EmailConfiguration.SourceArn`
+/// that names no email identity of this account
+/// ([`crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE`]).
+fn not_authorized(message: String) -> CreateUserPoolError {
+    CreateUserPoolErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidEmailRoleAccessPolicyException` for an email identity
+/// whose sending-authorization policies do not let this service send through it
+/// ([`crate::state::EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE`]).
+fn invalid_email_role_access_policy(message: String) -> CreateUserPoolError {
+    CreateUserPoolErrorModeled::InvalidEmailRoleAccessPolicyException(
+        InvalidEmailRoleAccessPolicyException {
+            message: Some(message),
         },
     )
     .into()

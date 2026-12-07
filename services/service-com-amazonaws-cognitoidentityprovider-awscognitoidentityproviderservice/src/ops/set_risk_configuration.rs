@@ -192,7 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
@@ -201,6 +200,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settings are moved into the stored configuration below.
         let client_id = input.client_id.clone();
         let now = ::std::time::SystemTime::now();
+        let region = crate::state::request_region(ctx.parts());
+
+        // "The Amazon Resource Name (ARN) of the identity that is associated with
+        // the sending authorization policy. This identity permits Amazon Cognito to
+        // send for the email address specified in the From parameter"
+        // (`NotifyConfigurationType.SourceArn` in this service's model): the
+        // notification mail this configuration would send leaves through that Amazon
+        // SES identity, so the identity is resolved and judged where Amazon SES holds
+        // it — is it an email identity of this account, does it authorize this service
+        // to send through it, and has Amazon SES verified it — BEFORE anything is
+        // stored, and a refused call leaves the configuration this level already held
+        // exactly as it was ([`crate::state::email_sender_verdict`], the same gate the
+        // user-pool writes apply to their own `EmailConfiguration.SourceArn`).
+        //
+        // The send would be made FOR this pool, so it is judged against this pool's
+        // own ARN, read in a scope of its own so no state guard is held across the
+        // await. A `UserPoolId` this account holds no pool under names no sender to
+        // judge: it is answered as the missing pool it is, where the pool is looked up
+        // below.
+        let notify_source_arn = input
+            .account_takeover_risk_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.notify_configuration.as_ref())
+            .map(|notify| notify.source_arn.clone());
+        let pool_arn = {
+            let guard = state.lock();
+            guard
+                .pool(&input.user_pool_id)
+                .map(|pool| pool.arn.clone())
+        };
+        if let Some(pool_arn) = pool_arn {
+            match crate::state::email_sender_verdict(
+                ctx,
+                &region,
+                &pool_arn,
+                notify_source_arn.as_deref(),
+            )
+            .await
+            {
+                crate::state::EmailSender::Usable => {}
+                crate::state::EmailSender::ForeignArn => {
+                    return Err(not_authorized(
+                        crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE.to_string(),
+                    ))
+                }
+                crate::state::EmailSender::WithholdsSending => {
+                    return Err(invalid_email_role_access_policy(
+                        crate::state::NOTIFY_SENDING_AUTHORIZATION_MESSAGE.to_string(),
+                    ))
+                }
+                crate::state::EmailSender::Unverified { identity_arn } => {
+                    return Err(code_delivery_failure(
+                        crate::state::unverified_email_identity_message(&region, &identity_arn),
+                    ))
+                }
+            }
+        }
 
         // This call SETS the whole configuration of the level it names, so the
         // stored settings are exactly the ones the request carries: a request
@@ -303,6 +359,38 @@ fn user_pool_not_found(user_pool_id: &str) -> SetRiskConfigurationError {
 /// app client of another pool.
 fn client_not_found(message: String) -> SetRiskConfigurationError {
     SetRiskConfigurationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `NotAuthorizedException` for a `NotifyConfiguration.SourceArn`
+/// that names no email identity of this account
+/// ([`crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE`]).
+fn not_authorized(message: String) -> SetRiskConfigurationError {
+    SetRiskConfigurationErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidEmailRoleAccessPolicyException` for an email identity
+/// whose sending-authorization policies do not let this service send through it
+/// ([`crate::state::NOTIFY_SENDING_AUTHORIZATION_MESSAGE`]).
+fn invalid_email_role_access_policy(message: String) -> SetRiskConfigurationError {
+    SetRiskConfigurationErrorModeled::InvalidEmailRoleAccessPolicyException(
+        InvalidEmailRoleAccessPolicyException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// This operation's `CodeDeliveryFailureException` for an identity Amazon SES has
+/// not verified for sending, carrying the refusal Amazon SES answered the send with
+/// ([`crate::state::unverified_email_identity_message`]).
+fn code_delivery_failure(message: String) -> SetRiskConfigurationError {
+    SetRiskConfigurationErrorModeled::CodeDeliveryFailureException(CodeDeliveryFailureException {
         message: Some(message),
     })
     .into()

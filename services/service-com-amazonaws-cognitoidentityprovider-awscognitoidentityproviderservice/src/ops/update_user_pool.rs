@@ -472,6 +472,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(invalid_parameter(message));
         }
+        // "The ARN of a verified email address or an address from a verified domain
+        // in Amazon SES" (`EmailConfigurationType.SourceArn` in this service's
+        // model): an update that would leave the pool sending FROM an Amazon SES
+        // identity has that identity resolved and judged where Amazon SES holds it —
+        // is it an email identity of this account, does it authorize this service to
+        // send through it, and has Amazon SES verified it — before the pool is
+        // written, so a refused update leaves the pool's email configuration exactly
+        // as it was ([`crate::state::email_sender_verdict`], the same gate
+        // `CreateUserPool` applies to the same member). Awaited with no state guard
+        // held.
+        let source_arn = input
+            .email_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.source_arn.clone());
+        match crate::state::email_sender_verdict(ctx, &region, &user_pool_arn, source_arn.as_deref())
+            .await
+        {
+            crate::state::EmailSender::Usable => {}
+            crate::state::EmailSender::ForeignArn => {
+                return Err(not_authorized(
+                    crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE.to_string(),
+                ))
+            }
+            crate::state::EmailSender::WithholdsSending => {
+                return Err(invalid_email_role_access_policy(
+                    crate::state::EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE.to_string(),
+                ))
+            }
+            crate::state::EmailSender::Unverified { identity_arn } => {
+                return Err(invalid_parameter(
+                    crate::state::unverified_email_identity_message(&region, &identity_arn),
+                ))
+            }
+        }
         let mut guard = state.lock();
         let pool = guard
             .pool_mut(&input.user_pool_id)
@@ -648,6 +682,28 @@ fn invalid_sms_role_access_policy() -> UpdateUserPoolError {
     UpdateUserPoolErrorModeled::InvalidSmsRoleAccessPolicyException(
         InvalidSmsRoleAccessPolicyException {
             message: Some(crate::state::SMS_ROLE_ACCESS_POLICY_MESSAGE.to_string()),
+        },
+    )
+    .into()
+}
+
+/// This operation's `NotAuthorizedException` for an `EmailConfiguration.SourceArn`
+/// that names no email identity of this account
+/// ([`crate::state::FOREIGN_EMAIL_IDENTITY_MESSAGE`]).
+fn not_authorized(message: String) -> UpdateUserPoolError {
+    UpdateUserPoolErrorModeled::NotAuthorizedException(NotAuthorizedException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidEmailRoleAccessPolicyException` for an email identity
+/// whose sending-authorization policies do not let this service send through it
+/// ([`crate::state::EMAIL_IDENTITY_NOT_ALLOWED_MESSAGE`]).
+fn invalid_email_role_access_policy(message: String) -> UpdateUserPoolError {
+    UpdateUserPoolErrorModeled::InvalidEmailRoleAccessPolicyException(
+        InvalidEmailRoleAccessPolicyException {
+            message: Some(message),
         },
     )
     .into()

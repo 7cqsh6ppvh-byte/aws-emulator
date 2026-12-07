@@ -42,6 +42,9 @@ mod client_preconditions;
 /// The customer managed key a user pool is encrypted at rest under: whether the
 /// key a pool write names is one this service could seal the pool's data with.
 mod pool_encryption_key;
+/// The Amazon SES identity a pool's email is sent from: whether the identity a
+/// write names authorizes this service to send through it and is verified.
+mod ses_sender_gate;
 /// The always-block address ranges a pool's threat protection evaluates an
 /// authentication request against.
 mod risk_exceptions;
@@ -184,6 +187,7 @@ pub use refresh_token_auth::*;
 pub use saml_signing_certificate::*;
 pub use explicit_auth_flow_order::*;
 pub use scope_order::*;
+pub use ses_sender_gate::*;
 pub use sessions::*;
 pub use software_tokens::*;
 pub use token_validity::*;
