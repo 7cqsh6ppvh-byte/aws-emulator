@@ -59,8 +59,11 @@ const WHOLE_REPORT: usize = 1_000;
 /// product (`arc-region-switch`), a name that spells the product out where the prefix
 /// abbreviates it (`arc-zonal-shift`), a name belonging to the product that owns the
 /// capability rather than to the prefix (`autoscaling`), the service whose AGENT prefix the
-/// data does not cover (`discovery`), and two rows from far later in the order
-/// (`mediatailor`, `xray`) so the rows are not one alphabetical neighbourhood.
+/// data does not cover (`discovery`), the two rows that show the name cannot be derived from
+/// the prefix either way — the product's SHORT name where the prefix spells it out (`ec2`) and
+/// its LONG one where the prefix abbreviates it (`elasticmapreduce`) — and two rows from far
+/// later in the order (`mediatailor`, `xray`) so the rows are not one alphabetical
+/// neighbourhood.
 const COVERED: &[(&str, &str)] = &[
     ("arc-region-switch", "Amazon ARC Region switch"),
     (
@@ -72,6 +75,8 @@ const COVERED: &[(&str, &str)] = &[
     ("auditmanager", "AWS Audit Manager"),
     ("autoscaling", "Amazon EC2 Auto Scaling"),
     ("discovery", "AWS Application Discovery Service"),
+    ("ec2", "Amazon EC2"),
+    ("elasticmapreduce", "Amazon Elastic MapReduce"),
     ("mediatailor", "AWS Elemental MediaTailor"),
     ("xray", "AWS X-Ray"),
 ];
@@ -84,8 +89,12 @@ const COVERED: &[(&str, &str)] = &[
 /// data does not report on — the prefix an Application Discovery agent's own calls are made
 /// under (`arsenal`, beside the `discovery` prefix of the service itself, which IS covered),
 /// the administrative prefixes of Amplify beside `amplify`, the prefix of a service whose
-/// coverage ended (`application-cost-profiler`) and one more capability prefix
-/// (`appintegrations`) — which is why the published set and the reported set are not one set.
+/// coverage ended (`application-cost-profiler`), one more capability prefix
+/// (`appintegrations`), and six more each published beside the prefix of its own service,
+/// which stays covered: the marketplace subscription prefix, the data-interchange prefix, the
+/// directory-data prefix beside `ds`, the EBS direct-API prefix beside `ec2`, the
+/// instance-connect prefix beside `ec2` and the EKS authentication prefix beside `eks`. That
+/// is why the published set and the reported set are not one set.
 const UNCOVERED: &[(&str, &str)] = &[
     ("amplifybackend", "AWS Amplify Admin"),
     ("amplifyuibuilder", "AWS Amplify UI Builder"),
@@ -95,6 +104,12 @@ const UNCOVERED: &[(&str, &str)] = &[
         "AWS Application Cost Profiler Service",
     ),
     ("arsenal", "Application Discovery Arsenal"),
+    ("aws-marketplace", "AWS Marketplace"),
+    ("b2bi", "AWS B2B Data Interchange"),
+    ("ds-data", "AWS Directory Service Data"),
+    ("ebs", "Amazon Elastic Block Store"),
+    ("ec2-instance-connect", "Amazon EC2 Instance Connect"),
+    ("eks-auth", "Amazon EKS Auth"),
 ];
 
 /// A run of prefixes whose entries are CONSECUTIVE in the report, in this order.

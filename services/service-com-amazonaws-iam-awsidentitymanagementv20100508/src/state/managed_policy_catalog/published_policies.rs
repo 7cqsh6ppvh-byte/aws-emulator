@@ -55,8 +55,9 @@ use super::*;
 /// say so itself, so it is said once here. An entry's path and friendly name — the ARN
 /// a client addresses it by, and so the catalog's membership — are always AWS's, taken
 /// from the reference above. An entry's id, version and instants are AWS's where this
-/// project has read them (the pages
-/// `tests/all/published_catalog_constants.rs` pins literally are those), and for the
+/// project has read them (the members `tests/all/published_catalog_constants.rs`,
+/// `tests/all/published_catalog_membership.rs` and
+/// `tests/all/published_catalog_revision_data.rs` pin literally are those), and for the
 /// rest they stand for the FORM AWS publishes them in: an `ANPA` id out of the id
 /// space, a version number consistent with whether the entry has been revised, and
 /// instants no later than the revision they name. A field standing for the form is the
@@ -2236,7 +2237,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "AWSEC2SpotServiceRolePolicy",
         policy_id: "ANPAQX6MZJWKT5PVNHLRD",
         default_version_id: "v4",
-        published: "2017-09-18T18:51:04Z",
+        published: "2017-09-18T18:51:54Z",
         revised: "2021-06-17T19:12:28Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["ec2:CreateTags","ec2:DescribeInstances","ec2:DescribeInstanceStatus","ec2:RunInstances","ec2:StartInstances","ec2:StopInstances","ec2:TerminateInstances"],"Resource":"*"}]}"#),
@@ -2274,7 +2275,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/aws-service-role/",
         policy_name: "AWSElasticBeanstalkServiceRolePolicy",
-        policy_id: "ANPARY3ZQTMWJ7KVPNHLB",
+        policy_id: "ANPAIID62QSI3OSIPQXTM",
         default_version_id: "v8",
         published: "2017-09-13T23:46:37Z",
         revised: "2024-10-29T16:44:52Z",
@@ -2805,7 +2806,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         path: "/aws-service-role/",
         policy_name: "AmazonRedshiftServiceLinkedRolePolicy",
         policy_id: "ANPAGQ2ZQTMWK6PVNHLJD",
-        default_version_id: "v5",
+        default_version_id: "v15",
         published: "2019-09-18T20:12:34Z",
         revised: "2023-04-12T17:33:26Z",
         is_attachable: true,
@@ -3008,8 +3009,8 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/job-function/",
         policy_name: "DatabaseAdministrator",
-        policy_id: "ANPATC7MQZWKJ4PVNHLRY",
-        default_version_id: "v6",
+        policy_id: "ANPAIGBMAW4VUQKOQNVT6",
+        default_version_id: "v5",
         published: "2016-11-10T17:25:43Z",
         revised: "2023-02-28T18:17:52Z",
         is_attachable: true,
@@ -3030,7 +3031,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "SupportUser",
         policy_id: "ANPAI3V4GSSN5SJY3P2RO",
         default_version_id: "v11",
-        published: "2016-11-10T17:21:46Z",
+        published: "2016-11-10T17:21:53Z",
         revised: "2024-03-07T18:28:19Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["acm:Describe*","acm:Get*","acm:List*","autoscaling:Describe*","cloudformation:Describe*","cloudformation:List*","cloudwatch:Describe*","cloudwatch:Get*","cloudwatch:List*","ec2:Describe*","ecs:Describe*","ecs:List*","iam:Get*","iam:List*","logs:Describe*","logs:Get*","rds:Describe*","s3:Get*","s3:List*","support:*","trustedadvisor:Describe*"],"Resource":"*"}]}"#),
@@ -3038,7 +3039,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/job-function/",
         policy_name: "SystemAdministrator",
-        policy_id: "ANPAWF6MZQWKJ5PVNHLTB",
+        policy_id: "ANPAITJPEZXCYCBXANDSW",
         default_version_id: "v12",
         published: "2016-11-10T17:23:56Z",
         revised: "2023-12-05T17:36:48Z",
@@ -3054,7 +3055,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "ViewOnlyAccess",
         policy_id: "ANPAID22R6XPJATWOFDK6",
         default_version_id: "v46",
-        published: "2016-11-10T17:20:27Z",
+        published: "2016-11-10T17:20:15Z",
         revised: "2025-06-10T18:44:33Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["*:Describe*","*:List*","*:View*"],"Resource":"*"},{"Effect":"Allow","Action":["s3:GetBucketLocation","s3:GetAccountPublicAccessBlock","tag:GetResources"],"Resource":"*"}]}"#),
@@ -3074,20 +3075,17 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     // a prefix, which is why these entries' ids do. None of the five has been revised since,
     // so each reports its publication instant as its revision instant too.
     //
-    // All five ids, and the instants `S3UnlockBucketPolicy` and `SQSUnlockQueuePolicy` were
-    // published at, are the published values. The three other instants are not recorded
-    // anywhere this emulator can read, so what stands for them is the family's own FORM — an
-    // instant inside the same minutes-long window AWS published the family in, which the two
-    // known instants bound; the publication order inside that window is AWS's own and is not
-    // the order the names sort in. Those three fields are the ones to replace first when the
-    // published values become available.
+    // All five ids and all five instants are the published values. They are spread across the
+    // hour AWS published the family in rather than clustered inside one minute, and their
+    // order inside that hour is AWS's own: it is not the order the names sort in, which is why
+    // each entry carries its own instant instead of one stamped on the family.
     AwsManagedPolicy {
         path: "/root-task/",
         policy_name: "IAMAuditRootUserCredentials",
         policy_id: "ANPAZKAPJZG4BDSCREYVS",
         default_version_id: "v1",
-        published: "2024-11-06T21:50:58Z",
-        revised: "2024-11-06T21:50:58Z",
+        published: "2024-11-06T22:27:58Z",
+        revised: "2024-11-06T22:27:58Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:GetAccountSummary","iam:GetLoginProfile","iam:ListAccessKeys","iam:ListMFADevices","iam:ListSigningCertificates","iam:ListVirtualMFADevices"],"Resource":"*"}]}"#),
     },
@@ -3096,8 +3094,8 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "IAMCreateRootUserPassword",
         policy_id: "ANPAZKAPJZG4OEGTN7YT5",
         default_version_id: "v1",
-        published: "2024-11-06T21:50:59Z",
-        revised: "2024-11-06T21:50:59Z",
+        published: "2024-11-06T22:32:59Z",
+        revised: "2024-11-06T22:32:59Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:CreateLoginProfile"],"Resource":"*"}]}"#),
     },
@@ -3106,8 +3104,8 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         policy_name: "IAMDeleteRootUserCredentials",
         policy_id: "ANPAZKAPJZG4CX73XKORQ",
         default_version_id: "v1",
-        published: "2024-11-06T21:51:00Z",
-        revised: "2024-11-06T21:51:00Z",
+        published: "2024-11-06T22:47:58Z",
+        revised: "2024-11-06T22:47:58Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:DeactivateMFADevice","iam:DeleteAccessKey","iam:DeleteLoginProfile","iam:DeleteSigningCertificate","iam:DeleteVirtualMFADevice","iam:ListAccessKeys","iam:ListMFADevices","iam:ListSigningCertificates"],"Resource":"*"}]}"#),
     },
@@ -3216,8 +3214,8 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         path: "/service-role/",
         policy_name: "AWSCodeDeployRole",
         policy_id: "ANPAJ2NKMKD73QS5NBFLA",
-        default_version_id: "v6",
-        published: "2015-05-19T18:10:14Z",
+        default_version_id: "v12",
+        published: "2015-05-04T18:05:37Z",
         revised: "2019-03-29T18:40:31Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["autoscaling:CompleteLifecycleAction","autoscaling:DeleteLifecycleHook","autoscaling:DescribeAutoScalingGroups","autoscaling:DescribeLifecycleHooks","autoscaling:PutLifecycleHook","autoscaling:RecordLifecycleActionHeartbeat","autoscaling:UpdateAutoScalingGroup","cloudwatch:DescribeAlarms","ec2:DescribeInstances","ec2:DescribeInstanceStatus","ec2:TerminateInstances","elasticloadbalancing:DescribeLoadBalancers","elasticloadbalancing:DescribeInstanceHealth","elasticloadbalancing:RegisterInstancesWithLoadBalancer","elasticloadbalancing:DeregisterInstancesFromLoadBalancer","elasticloadbalancing:DescribeTargetGroups","elasticloadbalancing:DescribeTargetHealth","elasticloadbalancing:RegisterTargets","elasticloadbalancing:DeregisterTargets","lambda:InvokeFunction","s3:GetObject","s3:GetObjectVersion","s3:ListBucket","sns:Publish","tag:GetResources"],"Resource":"*"}]}"#),
@@ -3529,9 +3527,9 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         path: "/service-role/",
         policy_name: "AWSLambdaDynamoDBExecutionRole",
         policy_id: "ANPAIP7WNAGMIPYNW4WQG",
-        default_version_id: "v2",
+        default_version_id: "v1",
         published: "2015-04-09T15:09:29Z",
-        revised: "2018-05-24T18:18:50Z",
+        revised: "2015-04-09T15:09:29Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["dynamodb:DescribeStream","dynamodb:GetRecords","dynamodb:GetShardIterator","dynamodb:ListStreams","logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],"Resource":"*"}]}"#),
     },
@@ -3550,7 +3548,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         path: "/service-role/",
         policy_name: "AWSLambdaKinesisExecutionRole",
         policy_id: "ANPAJHOLKJPXV4GBRMJUQ",
-        default_version_id: "v3",
+        default_version_id: "v2",
         published: "2015-04-09T15:14:16Z",
         revised: "2018-11-19T20:09:24Z",
         is_attachable: true,
@@ -3841,7 +3839,7 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AmazonEC2RoleforAWSCodeDeploy",
-        policy_id: "ANPAW5FZQTMWKJ4PVNHLY",
+        policy_id: "ANPAIAZKXZ27TAJ4PVWGK",
         default_version_id: "v2",
         published: "2015-05-19T18:10:14Z",
         revised: "2017-03-20T17:14:10Z",

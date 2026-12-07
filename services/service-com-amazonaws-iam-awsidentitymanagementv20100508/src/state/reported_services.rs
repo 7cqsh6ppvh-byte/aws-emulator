@@ -148,9 +148,15 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("auditmanager", "AWS Audit Manager"),
     PublishedService::new("autoscaling", "Amazon EC2 Auto Scaling"),
     PublishedService::new("autoscaling-plans", "AWS Auto Scaling"),
-    PublishedService::new("aws-marketplace", "AWS Marketplace"),
+    // Two more prefixes the Service Authorization Reference publishes that last-accessed data
+    // reports no entry for, so a policy can name an action of either and a report enumerates
+    // neither: the prefix the subscription and entitlement calls of a marketplace are made
+    // under, and the data-interchange prefix. They sit between `autoscaling-plans` and
+    // `backup` in the published order, which is where an entry enumerated for a prefix the
+    // data does not cover pushes every later entry along.
+    PublishedService::unreported("aws-marketplace", "AWS Marketplace"),
     PublishedService::new("aws-portal", "AWS Billing Console"),
-    PublishedService::new("b2bi", "AWS B2B Data Interchange"),
+    PublishedService::unreported("b2bi", "AWS B2B Data Interchange"),
     PublishedService::new("backup", "AWS Backup"),
     PublishedService::new("backup-gateway", "AWS Backup Gateway"),
     PublishedService::new("batch", "AWS Batch"),
@@ -219,23 +225,41 @@ pub const PUBLISHED_SERVICES: &[PublishedService] = &[
     PublishedService::new("docdb-elastic", "Amazon DocumentDB Elastic Clusters"),
     PublishedService::new("drs", "AWS Elastic Disaster Recovery"),
     PublishedService::new("ds", "AWS Directory Service"),
-    PublishedService::new("ds-data", "AWS Directory Service Data"),
+    // The directory-data prefix the Service Authorization Reference publishes beside the
+    // directory service's own prefix (`ds`, which IS covered), for calls last-accessed data
+    // reports no entry for.
+    PublishedService::unreported("ds-data", "AWS Directory Service Data"),
     PublishedService::new("dsql", "Amazon Aurora DSQL"),
     PublishedService::new("dynamodb", "Amazon DynamoDB"),
-    PublishedService::new("ebs", "Amazon Elastic Block Store"),
-    PublishedService::new("ec2", "Amazon Elastic Compute Cloud"),
-    PublishedService::new("ec2-instance-connect", "Amazon EC2 Instance Connect"),
+    // The EBS direct-API prefix the Service Authorization Reference publishes beside the
+    // compute prefix that carries the volume actions (`ec2`, which IS covered), for calls
+    // last-accessed data reports no entry for.
+    PublishedService::unreported("ebs", "Amazon Elastic Block Store"),
+    // The name last-accessed data publishes for the compute prefix is the product's SHORT
+    // name, not the long one the prefix spells out, which is why it is carried per prefix
+    // rather than read off the service: the recorded report binds this prefix to it.
+    PublishedService::new("ec2", "Amazon EC2"),
+    // The browser-based SSH prefix the Service Authorization Reference publishes beside the
+    // compute prefix (`ec2`, which IS covered), for calls last-accessed data reports no entry
+    // for.
+    PublishedService::unreported("ec2-instance-connect", "Amazon EC2 Instance Connect"),
     PublishedService::new("ec2messages", "Amazon Message Delivery Service"),
     PublishedService::new("ecr", "Amazon Elastic Container Registry"),
     PublishedService::new("ecr-public", "Amazon Elastic Container Registry Public"),
     PublishedService::new("ecs", "Amazon Elastic Container Service"),
     PublishedService::new("eks", "Amazon Elastic Kubernetes Service"),
-    PublishedService::new("eks-auth", "Amazon EKS Auth"),
+    // The EKS authentication prefix the Service Authorization Reference publishes beside the
+    // cluster service's own prefix (`eks`, which IS covered), for calls last-accessed data
+    // reports no entry for.
+    PublishedService::unreported("eks-auth", "Amazon EKS Auth"),
     PublishedService::new("elasticache", "Amazon ElastiCache"),
     PublishedService::new("elasticbeanstalk", "AWS Elastic Beanstalk"),
     PublishedService::new("elasticfilesystem", "Amazon Elastic File System"),
     PublishedService::new("elasticloadbalancing", "Elastic Load Balancing"),
-    PublishedService::new("elasticmapreduce", "Amazon EMR"),
+    // The opposite case to `ec2` above, and the reason the name cannot be derived from the
+    // prefix either way: last-accessed data publishes the cluster service's LONG name here
+    // where the prefix spells it out, as the recorded report binds it.
+    PublishedService::new("elasticmapreduce", "Amazon Elastic MapReduce"),
     PublishedService::new("elastictranscoder", "Amazon Elastic Transcoder"),
     PublishedService::new("emr-containers", "Amazon EMR on EKS"),
     PublishedService::new("emr-serverless", "Amazon EMR Serverless"),
