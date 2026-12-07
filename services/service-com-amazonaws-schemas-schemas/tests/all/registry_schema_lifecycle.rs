@@ -894,6 +894,19 @@ pub(crate) fn schema_names(answer: &Answer) -> Vec<String> {
         .collect()
 }
 
+/// The order a listing of schemas serves the names `names` in, computed here rather
+/// than read off the service: a schema name's PARTS — the event source before the `@`,
+/// then the event name after it — compared as a tuple, each part by its own codepoints.
+/// `schema_name_collation.rs` owns that rule; here it only puts an expectation in the
+/// order the comparison needs.
+pub(crate) fn in_collated_order(mut names: Vec<String>) -> Vec<String> {
+    names.sort_by_key(|name| match name.split_once('@') {
+        Some((source, event_name)) => (source.to_string(), Some(event_name.to_string())),
+        None => (name.clone(), None),
+    });
+    names
+}
+
 pub(crate) fn registry_names(answer: &Answer) -> Vec<String> {
     answer.body["Registries"]
         .as_array()

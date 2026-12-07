@@ -26,7 +26,8 @@ use service_com_amazonaws_schemas_schemas::state::{
 };
 
 use crate::registry_schema_lifecycle::{
-    listed_versions, published_summary, schema_names, schema_uri, versions_uri, walk, Emulator,
+    in_collated_order, listed_versions, published_summary, schema_names, schema_uri, versions_uri,
+    walk, Emulator,
 };
 
 /// The listing of the AWS-managed registry's schemas.
@@ -272,8 +273,8 @@ fn source_rows() -> Vec<SourceRow> {
 }
 
 /// Every `<source>@<EventName>` the catalogue publishes for one row, in the order a
-/// listing serves them (the codepoint order of the names, which
-/// `schema_name_collation.rs` owns).
+/// listing serves them: one source's entries share the source part of their names, so
+/// the event names decide the order (the rule `schema_name_collation.rs` owns).
 fn published_names(row: &SourceRow) -> Vec<String> {
     let mut names: Vec<String> = row
         .own
@@ -337,43 +338,43 @@ async fn one_source_block_follows_another_at_the_offset_membership_implies() {
     let emulator = Emulator::new();
 
     // Rows: pairs of namespaces that collate next to one another, where one is a prefix
-    // of the other (`aws.health-agent@` before `aws.health@`, because `-` collates
-    // before `@`) and where they merely share a stem. Each pair is a place the walk
-    // would skew if the earlier source were missing.
+    // of the other (`aws.health@` before `aws.health-agent@`, because the separator ends
+    // a source name before any character a longer one carries there) and where they
+    // merely share a stem. Each pair is a place the walk would skew if the earlier
+    // source were missing.
     let neighbours = [
         ("aws.b2bi@", "aws.backup@"),
+        ("aws.chime@", "aws.chime-sdk-media-pipelines@"),
         ("aws.chime-sdk-media-pipelines@", "aws.chime-sdk-voice@"),
-        ("aws.chime-sdk-voice@", "aws.chime@"),
         ("aws.dms@", "aws.drs@"),
         ("aws.ds@", "aws.dynamodb@"),
         ("aws.ec2fleet@", "aws.ec2spotfleet@"),
         ("aws.ec2spotfleet@", "aws.ecr@"),
         ("aws.epfs@", "aws.es@"),
-        ("aws.factstore@", "aws.finspace-api@"),
-        ("aws.finspace-api@", "aws.finspace@"),
+        ("aws.factstore@", "aws.finspace@"),
+        ("aws.finspace@", "aws.finspace-api@"),
         ("aws.gamelift@", "aws.glacier@"),
-        ("aws.glue-autodebug@", "aws.glue@"),
+        ("aws.glue@", "aws.glue-autodebug@"),
         ("aws.goshawk@", "aws.grafana@"),
-        ("aws.health-agent@", "aws.health@"),
+        ("aws.health@", "aws.health-agent@"),
         ("aws.inspector-scan@", "aws.inspector2@"),
         ("aws.iotsecuredtunneling@", "aws.iotsitewise@"),
-        ("aws.ivs@", "aws.kafka-cluster@"),
-        ("aws.kafka-cluster@", "aws.kafka@"),
+        ("aws.ivs@", "aws.kafka@"),
+        ("aws.kafka@", "aws.kafka-cluster@"),
         ("aws.oam@", "aws.opensearch@"),
         ("aws.ses@", "aws.shield@"),
         ("aws.sns@", "aws.social-messaging@"),
         ("aws.social-messaging@", "aws.sqs@"),
-        ("aws.ssm-contacts@", "aws.ssm@"),
+        ("aws.ssm@", "aws.ssm-contacts@"),
     ];
 
     // Page sizes: the default, a size the catalogue is no multiple of, and the largest
     // page the service serves. The offsets a walk reads must not depend on it.
     for limit in [None, Some(64), Some(MAX_PAGE_SIZE)] {
         let walked = walk(&emulator, &catalogue_uri(), limit, schema_names).await;
-        let mut sorted = walked.clone();
-        sorted.sort();
         assert_eq!(
-            walked, sorted,
+            walked,
+            in_collated_order(walked.clone()),
             "case limit={limit:?}: a walk reads the catalogue in the order it collates \
              names in"
         );
@@ -646,8 +647,8 @@ fn membership_rows() -> Vec<MembershipRow> {
             source: "aws.autoscaling",
             own: &["EC2InstanceLaunchSuccessful"],
             cloud_trail_family: true,
-            legacy_api_call: false,
-            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+            legacy_api_call: true,
+            pinned: Some((0, LEGACY_CLOUD_TRAIL_EVENT_NAME)),
         },
         MembershipRow {
             source: "aws.sagemaker",
@@ -677,7 +678,8 @@ fn membership_rows() -> Vec<MembershipRow> {
 }
 
 /// Every `<source>@<EventName>` the catalogue publishes for one row, in the order a
-/// listing serves them (the codepoint order of the names).
+/// listing serves them: one source's entries share the source part of their names, so
+/// the event names decide the order.
 fn published_membership(row: &MembershipRow) -> Vec<String> {
     let mut names: Vec<String> = row
         .own
@@ -780,16 +782,19 @@ async fn a_newly_held_sources_block_does_not_displace_the_next_source() {
 
     // Pairs of namespaces that collate next to one another, each the place a walk would
     // skew if the earlier source were absent from the catalogue or carried rows the
-    // catalogue does not publish for it. Source: the recorded pages of the fixture,
-    // which reach the later source only after the earlier source's block.
+    // catalogue does not publish for it. WHICH of a pair collates first is the rule
+    // `schema_name_collation.rs` owns (the source part of the name decides, so a source
+    // whose namespace extends another's follows it); what the recorded pages establish
+    // is that both sources are published and that one source's block does not reach into
+    // the other's.
     let neighbours = [
         ("aws.application-autoscaling@", "aws.application-insights@"),
         ("aws.moonsail@", "aws.moontide@"),
         ("aws.moontide@", "aws.mq@"),
         ("aws.qapps@", "aws.qbusiness@"),
         ("aws.qbusiness@", "aws.qldb@"),
-        ("aws.route53-recovery-control-config@", "aws.route53@"),
-        ("aws.sagemaker-geospatial@", "aws.sagemaker@"),
+        ("aws.route53@", "aws.route53-recovery-control-config@"),
+        ("aws.sagemaker@", "aws.sagemaker-geospatial@"),
         ("aws.securityagent@", "aws.securityhub@"),
     ];
 

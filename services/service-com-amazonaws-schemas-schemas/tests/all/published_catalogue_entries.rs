@@ -144,7 +144,7 @@ fn source_rows() -> Vec<SourceRow> {
             source: "aws.autoscaling",
             own: &["EC2InstanceLaunchSuccessful"],
             cloud_trail_family: true,
-            extra_cloud_trail_spelling: None,
+            extra_cloud_trail_spelling: Some(LEGACY_CLOUD_TRAIL_EVENT_NAME),
         },
         SourceRow {
             source: "aws.account",
@@ -188,9 +188,9 @@ async fn a_source_publishes_every_event_type_the_catalogue_holds_for_it() {
             row.extra_cloud_trail_spelling
                 .map(|event| format!("{}@{event}", row.source)),
         );
-        // The order a listing serves is the codepoint order of the names, which
-        // `schema_name_collation.rs` owns; here it only puts the expectation in the
-        // order the comparison needs.
+        // The order a listing serves is decided by the names' parts, which
+        // `schema_name_collation.rs` owns; one source's entries share the source part,
+        // so here a plain sort puts the expectation in the order the comparison needs.
         expected.sort();
         assert_eq!(
             published, expected,
@@ -353,8 +353,8 @@ fn api_call_rows() -> Vec<ApiCallRow> {
     vec![
         ApiCallRow {
             source: "aws.autoscaling",
-            legacy: false,
-            legacy_published: None,
+            legacy: true,
+            legacy_published: Some("2019-12-01T00:59:43Z"),
         },
         ApiCallRow {
             source: "aws.ec2",

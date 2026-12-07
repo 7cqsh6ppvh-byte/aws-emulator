@@ -23,8 +23,8 @@ use service_com_amazonaws_schemas_schemas::state::{
 };
 
 use crate::registry_schema_lifecycle::{
-    create_registry, export_uri, listed_versions, registry_names, registry_uri, schema_names,
-    schema_uri, versions_uri, walk, Emulator,
+    create_registry, export_uri, in_collated_order, listed_versions, registry_names, registry_uri,
+    schema_names, schema_uri, versions_uri, walk, Emulator,
 };
 
 /// A schema body `CreateSchema` accepts, distinct per `marker`.
@@ -236,11 +236,11 @@ async fn the_aws_managed_catalogue_is_visible_to_every_account() {
     );
 
     // Source: `crate::state::aws_managed_schemas`, the catalogue the store seeds, in
-    // the codepoint order of the schema names a listing serves
-    // (`crate::state::in_schema_name_order`).
+    // the order a listing serves the schema names in (`in_collated_order`, whose rule
+    // `schema_name_collation.rs` owns).
     let catalogue = aws_managed_schemas();
-    let mut expected: Vec<String> = catalogue.iter().map(|entry| entry.name.clone()).collect();
-    expected.sort();
+    let expected: Vec<String> =
+        in_collated_order(catalogue.iter().map(|entry| entry.name.clone()).collect());
     let walked = walk(
         &emulator,
         &format!("{}/schemas", registry_uri(AWS_MANAGED_REGISTRY)),

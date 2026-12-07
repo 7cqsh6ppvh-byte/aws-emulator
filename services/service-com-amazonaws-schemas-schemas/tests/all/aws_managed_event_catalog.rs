@@ -22,7 +22,7 @@ use service_com_amazonaws_schemas_schemas::state::{
 };
 
 use crate::registry_schema_lifecycle::{
-    export_uri, schema_names, schema_uri, walk, Emulator,
+    export_uri, in_collated_order, schema_names, schema_uri, walk, Emulator,
 };
 
 /// The listing of the AWS-managed registry's schemas.
@@ -295,13 +295,12 @@ async fn every_catalogue_member_exports_to_the_draft_4_target() {
 async fn paging_the_catalogue_walks_every_member_exactly_once() {
     let emulator = Emulator::new();
 
-    let mut expected: Vec<String> = aws_managed_schemas()
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect();
-    // The order a listing serves, which is the codepoint order of the schema NAMES.
-    // Source: `crate::state::in_schema_name_order`.
-    expected.sort();
+    let expected: Vec<String> = in_collated_order(
+        aws_managed_schemas()
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect(),
+    );
     assert!(
         expected.len() > MAX_PAGE_SIZE,
         "the catalogue must be larger than one page for this case to page at all, got {}",

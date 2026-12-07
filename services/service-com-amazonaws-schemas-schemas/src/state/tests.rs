@@ -16,20 +16,20 @@ fn served_at() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
 }
 
-/// [`in_schema_name_order`] puts a selection into the CODEPOINT order of its schema
-/// names, whatever order the store handed it over in, and pairs each item with the
-/// name itself — the key [`page_by_key`] then compares.
+/// [`in_schema_name_order`] puts a selection into the order of its schema names' PARTS
+/// — the event source, then the event name — and pairs each item with the key
+/// [`page_by_key`] then compares ([`schema_name_key`]).
 ///
 /// Driven over a generated cross product rather than a handful of names: every
 /// combination of a separator, a casing and a trailing fragment, which is what the
 /// rule generalises over. The expectation is computed independently of the helper,
-/// by comparing the names character by character.
+/// by comparing each name's parts as tuples.
 #[test]
-fn a_selection_is_collated_in_codepoint_order_of_its_names() {
+fn a_selection_is_collated_by_the_parts_of_its_names() {
     // Fragments crossed into names: the separators a schema name carries, both
     // casings of the words around them, and tails that differ in length, in digits
     // and in nothing but case.
-    let separators = ["", ".", "-", "@", "_", "..", "-@"];
+    let separators = ["", ".", "-", "@", "_", "..", "-@", "@-", "@a@"];
     let heads = ["svc", "SVC", "Svc9"];
     let tails = ["a", "A", "ab", "a1", "1a", "", "aB2"];
 
@@ -44,9 +44,19 @@ fn a_selection_is_collated_in_codepoint_order_of_its_names() {
     names.sort_unstable();
     names.dedup();
 
-    // The order the rule names, computed without the helper.
+    // The order the rule names, computed without the helper: the source part and the
+    // event name after the first separator, compared as a tuple, each part by its own
+    // codepoints.
+    let parts = |name: &str| -> (Vec<char>, Option<Vec<char>>) {
+        match name.split_once('@') {
+            Some((source, event_name)) => {
+                (source.chars().collect(), Some(event_name.chars().collect()))
+            }
+            None => (name.chars().collect(), None),
+        }
+    };
     let mut expected = names.clone();
-    expected.sort_by(|left, right| left.chars().cmp(right.chars()));
+    expected.sort_by_key(|name| parts(name));
 
     // Handed over in the REVERSE of it, so no case could pass by reporting the
     // order it was given.
@@ -59,12 +69,16 @@ fn a_selection_is_collated_in_codepoint_order_of_its_names() {
         .collect();
     assert_eq!(
         served, expected,
-        "the selection must come out in the codepoint order of its names"
+        "the selection must come out in the order of its names' parts"
     );
+    // The paging key orders the names the same way, because it IS what the order and
+    // the token compare.
     for (key, name) in &collated {
         assert_eq!(
-            key, *name,
-            "case {name:?}: the paging key of an item is its own name, got {key:?}"
+            key,
+            &schema_name_key(name.as_str()),
+            "case {name:?}: the paging key of an item is its name's collation key, got \
+             {key:?}"
         );
     }
 
@@ -77,6 +91,17 @@ fn a_selection_is_collated_in_codepoint_order_of_its_names() {
         "every distinct name must have its own key, got {} keys for {} names",
         keys.len(),
         collated.len()
+    );
+
+    // And the order is NOT the codepoint order of the whole name: the separator
+    // precedes every character a source name may carry, so a source's entries precede
+    // those of a source whose name extends it.
+    let mut by_whole_name = names.clone();
+    by_whole_name.sort_by(|left, right| left.chars().cmp(right.chars()));
+    assert_ne!(
+        by_whole_name, expected,
+        "the rows must be a case where the whole-name order and the served order \
+         disagree"
     );
 }
 

@@ -133,8 +133,8 @@ async fn keywords_select_exactly_the_schemas_they_occur_in() {
     let emulator = Emulator::new();
     seed(&emulator).await;
 
-    // Results come back in the registry's key order, which is the codepoint order of
-    // the schema names.
+    // Results come back in the registry's key order, which for names carrying no `@`
+    // is the codepoint order of the schema names.
     let everything = vec![
         "MiXeD-case",
         "invoice-v2",

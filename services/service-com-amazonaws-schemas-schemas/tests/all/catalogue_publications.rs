@@ -164,7 +164,7 @@ fn source_rows() -> Vec<SourceRow> {
         },
         SourceRow {
             source: "aws.autoscaling",
-            own: &["EC2InstanceLaunchSuccessful"],
+            own: &["AWSAPICallViaCloudTrail", "EC2InstanceLaunchSuccessful"],
             cloud_trail_family: true,
         },
         // The source that publishes a SECOND `detail-type` spelling of a family event
@@ -183,7 +183,8 @@ fn source_rows() -> Vec<SourceRow> {
 }
 
 /// Every `<source>@<EventName>` the catalogue publishes for one row, in the order a
-/// listing serves them (the codepoint order of the names).
+/// listing serves them: one source's entries share the source part of their names, so
+/// the event names decide the order.
 fn published_names(row: &SourceRow) -> Vec<String> {
     let mut names: Vec<String> = row
         .own
@@ -285,11 +286,16 @@ struct PublicationRow {
 ///
 /// Source: the instants the recorded pages of the published catalogue report for these
 /// entries (`SchemaSummary$LastModified`). They differ along what the rule generalises
-/// over: a publication that wrote several entries of one source, the next publication a
-/// second later, a publication of a single entry, and publications years apart. The
-/// `aws.ec2fleet` and `aws.health` rows are entries the issue did not cite.
+/// over: a publication that wrote several entries of one source, one that wrote entries
+/// of two sources, the next publication a second later, a publication of a single entry,
+/// and publications years apart. The `aws.ec2fleet` and `aws.health` rows are entries the
+/// issue did not cite.
 fn publication_rows() -> Vec<PublicationRow> {
     vec![
+        PublicationRow {
+            published: "2019-12-01T00:59:43Z",
+            entries: &["aws.autoscaling@AWSAPICallViaCloudTrail"],
+        },
         PublicationRow {
             published: "2019-12-01T00:59:47Z",
             entries: &["aws.ecs@AWSAPICallViaCloudTrail"],
@@ -299,6 +305,8 @@ fn publication_rows() -> Vec<PublicationRow> {
             entries: &[
                 "aws.ec2fleet@EC2FleetSpotInstanceRequestChange",
                 "aws.ec2fleet@EC2FleetStateChange",
+                "aws.ec2spotfleet@EC2SpotFleetError",
+                "aws.ec2spotfleet@EC2SpotFleetInformation",
             ],
         },
         PublicationRow {
@@ -307,11 +315,6 @@ fn publication_rows() -> Vec<PublicationRow> {
                 "aws.ec2fleet@EC2FleetError",
                 "aws.ec2fleet@EC2FleetInformation",
                 "aws.ec2fleet@EC2FleetInstanceChange",
-                "aws.ec2fleet@EC2SpotFleetError",
-                "aws.ec2fleet@EC2SpotFleetInformation",
-                "aws.ec2fleet@EC2SpotFleetInstanceChange",
-                "aws.ec2fleet@EC2SpotFleetSpotInstanceRequestChange",
-                "aws.ec2fleet@EC2SpotFleetStateChange",
             ],
         },
         PublicationRow {
@@ -325,10 +328,29 @@ fn publication_rows() -> Vec<PublicationRow> {
     ]
 }
 
+/// The entries whose names another source's publication wrote, paired with the
+/// publication instant that is NOT theirs.
+///
+/// Source: the recorded pages of the catalogue, which report the spot-fleet
+/// publication's instant for the entries of the source that publishes those events and
+/// not for a second source publishing events of the same names.
+const ENTRIES_OF_ANOTHER_SOURCE: &[(&str, &str)] = &[
+    ("aws.ec2fleet@EC2SpotFleetError", "2020-12-17T18:43:39Z"),
+    (
+        "aws.ec2fleet@EC2SpotFleetInformation",
+        "2020-12-17T18:43:39Z",
+    ),
+    (
+        "aws.autoscaling-plans@AWSAPICallviaCloudTrail",
+        "2019-12-01T00:59:43Z",
+    ),
+];
+
 /// RULE: an entry reports the instant of the PUBLICATION that wrote it — every entry of
 /// one publication reports that one instant, at whole-second precision, the same from the
-/// listing and from the read, in every store and on every read; and two publications
-/// report two instants.
+/// listing and from the read, in every store and on every read; two publications report
+/// two instants; and an entry a publication did NOT write does not report its instant,
+/// whatever its name has in common with the entries that publication wrote.
 #[tokio::test]
 async fn an_entry_reports_the_instant_of_the_publication_that_wrote_it() {
     let emulator = Emulator::new();
@@ -374,6 +396,20 @@ async fn an_entry_reports_the_instant_of_the_publication_that_wrote_it() {
                 );
             }
         }
+    }
+
+    // And an entry that publication did NOT write does not report its instant: a
+    // publication belongs to the entries it wrote, so a second source publishing an
+    // event of the same name, or a source whose namespace merely extends the carrier's,
+    // reports the instant of the publication that wrote ITS entry.
+    for (name, not_its_instant) in ENTRIES_OF_ANOTHER_SOURCE {
+        let summary = summary_of(&emulator, name).await;
+        assert_ne!(
+            instant_of(&summary, name),
+            (*not_its_instant).to_string(),
+            "case {name:?}: another source's publication instant is not this entry's, \
+             got {summary:?}"
+        );
     }
 }
 

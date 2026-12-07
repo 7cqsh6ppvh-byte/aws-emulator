@@ -171,9 +171,9 @@ async fn a_next_token_resumes_its_listing_only_until_it_expires() {
                 "ListSchemas",
                 &[("registryName", REGISTRY), ("schemaNamePrefix", "")],
             ),
-            // A listing of schemas resumes after a schema NAME: the order a listing
-            // is served in is the codepoint order of those names, so the name is the
-            // key a token carries.
+            // A listing of schemas resumes after a schema's collation key: the order a
+            // listing is served in is the order of those names' parts, and for a name
+            // carrying no `@` that key is the name itself.
             resume_after: schemas[0].to_string(),
             expected: vec![schemas[1].to_string()],
             items: schema_names,

@@ -1173,4 +1173,4 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
 /// two names for one schema would leave a client's inventory holding an entry that
 /// resolves to nothing, and would displace every later entry of a walk.
 /// Kept in alphabetical order for reading.
-pub const LEGACY_API_CALL_SOURCES: &[&str] = &["aws.ec2", "aws.ecs"];
+pub const LEGACY_API_CALL_SOURCES: &[&str] = &["aws.autoscaling", "aws.ec2", "aws.ecs"];

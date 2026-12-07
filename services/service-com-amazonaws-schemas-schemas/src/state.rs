@@ -2341,6 +2341,10 @@ fn own_event_type_sources() -> &'static [&'static str] {
 /// not the catch-all the rest of the catalogue falls back onto: an entry named by no row
 /// here reports the instant of the pass of the catalogue's own publication that wrote it.
 ///
+/// A row is one publication, and an entry is named by at most one row — so two rows may
+/// report ONE instant, because two publications of different sources' entries can have
+/// run in the same second, and an entry's row is the publication that wrote IT.
+///
 /// Each instant is a whole-second `date-time`, as [`published_instant`] reads it.
 const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
     // The legacy API-call spelling ([`LEGACY_API_CALL_SOURCES`]) was written before the
@@ -2355,13 +2359,17 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         &["aws.ec2@AWSAPICallViaCloudTrail"],
     ),
     (
+        "2019-12-01T00:59:43Z",
+        &["aws.autoscaling@AWSAPICallViaCloudTrail"],
+    ),
+    (
         "2019-12-01T00:59:47Z",
         &["aws.ecs@AWSAPICallViaCloudTrail"],
     ),
     // The EC2 Fleet entries: the two passes that wrote them are a second apart, and
     // WHICH entries each pass wrote is published data rather than the name prefix they
     // share — the first pass wrote two of the fleet events and the second the other
-    // three beside the spot-fleet ones.
+    // three.
     (
         "2020-12-17T18:43:39Z",
         &[
@@ -2375,11 +2383,18 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
             "aws.ec2fleet@EC2FleetError",
             "aws.ec2fleet@EC2FleetInformation",
             "aws.ec2fleet@EC2FleetInstanceChange",
-            "aws.ec2fleet@EC2SpotFleetError",
-            "aws.ec2fleet@EC2SpotFleetInformation",
-            "aws.ec2fleet@EC2SpotFleetInstanceChange",
-            "aws.ec2fleet@EC2SpotFleetSpotInstanceRequestChange",
-            "aws.ec2fleet@EC2SpotFleetStateChange",
+        ],
+    ),
+    // The Spot Fleet entries the catalogue publishes a historic instant for are the
+    // ones the SPOT FLEET source publishes: an event name says nothing about which
+    // source publishes it, so the publication is written against the source whose
+    // entries it wrote rather than against another source that publishes an event of
+    // the same name.
+    (
+        "2020-12-17T18:43:39Z",
+        &[
+            "aws.ec2spotfleet@EC2SpotFleetError",
+            "aws.ec2spotfleet@EC2SpotFleetInformation",
         ],
     ),
     ("2022-03-24T16:40:20Z", &["aws.tag@TagChangeOnResource"]),
@@ -3331,16 +3346,16 @@ pub struct Page<T> {
 }
 
 /// Collate a listing of a registry's schemas: the schemas `entries` names, each paired
-/// with its own `SchemaName`, in the CODEPOINT order of those names — which is the
+/// with the key that name is collated and paged under ([`schema_name_key`]), in the
 /// order `ListSchemas` and `SearchSchemas` serve a registry's schemas in and
 /// [`page_by_key`] then pages over.
 ///
-/// The order is the names' codepoints and nothing else: a name's own characters decide
-/// its place, so an upper-case letter precedes the lower-case one at the same position
-/// and punctuation participates like any other character. That makes the order total
-/// over distinct names — a `NextToken` names a POSITION in it, so an order two distinct
-/// names could share would make a resumed walk skip or repeat one of them — and it is
-/// exactly how [`page_by_key`] compares keys, as strings.
+/// The order is the one [`schema_name_key`] states: a name's PARTS, the event source
+/// before the `@` and the event name after it, each compared by its own codepoints. It
+/// is total over distinct names — a `NextToken` names a POSITION in it, so an order two
+/// distinct names could share would make a resumed walk skip or repeat one of them —
+/// and it is exactly how [`page_by_key`] compares keys, as strings, because the key IS
+/// what a token carries.
 ///
 /// The names are collated, not the values: this orders the WHOLE selection (so the
 /// caller filters cheaply before it, or lazily over the result) and touches nothing but
@@ -3349,11 +3364,50 @@ pub fn in_schema_name_order<'a, V>(
     entries: impl Iterator<Item = (&'a String, V)>,
 ) -> Vec<(String, V)> {
     let mut collated: Vec<(String, V)> = entries
-        .map(|(name, value)| (name.clone(), value))
+        .map(|(name, value)| (schema_name_key(name), value))
         .collect();
     collated.sort_by(|(left, _), (right, _)| left.cmp(right));
     collated
 }
+
+/// The key a `SchemaName` is collated and paged under: the name's PARTS — the event
+/// source, then the event name the `@` separates from it — joined by
+/// [`SCHEMA_NAME_PART_BOUNDARY`], so comparing two keys as strings compares the two
+/// names part by part.
+///
+/// A schema name of this service is a two-part name, `<source>@<EventName>`, and a
+/// listing of a registry is served in the order of those PARTS: every entry of one
+/// source precedes every entry of a source whose name merely begins with it, and within
+/// one source the event names decide the order by their own codepoints (so an
+/// upper-case letter precedes the lower-case one at the same position). Comparing the
+/// concatenated name instead would let the separator lose to a character a longer source
+/// name carries at the same position, and then one source's entries are served where
+/// another's belong.
+///
+/// Source: the order the published catalogue is served in, where a source's whole block
+/// precedes the block of the source whose name extends it with a separator.
+///
+/// The parts are the FIRST `@` and the rest, so a name carrying no separator is one
+/// part and a name carrying several has the separators after the first compared as the
+/// ordinary characters they are. The mapping is injective over the names this service
+/// accepts ([`SCHEMA_NAME`]), which may hold no [`SCHEMA_NAME_PART_BOUNDARY`], so no two
+/// distinct names share a key and a token can never name an ambiguous position.
+pub fn schema_name_key(name: &str) -> String {
+    match name.split_once(SCHEMA_NAME_PART_SEPARATOR) {
+        Some((source, event_name)) => {
+            format!("{source}{SCHEMA_NAME_PART_BOUNDARY}{event_name}")
+        }
+        None => name.to_string(),
+    }
+}
+
+/// The character a schema name separates its event source from its event name with.
+pub const SCHEMA_NAME_PART_SEPARATOR: char = '@';
+
+/// What [`schema_name_key`] joins a schema name's parts with: a character no name this
+/// service accepts may carry ([`SCHEMA_NAME`]) and that precedes every character they
+/// may, so a key comparison reaches the end of one part before it reads the next.
+const SCHEMA_NAME_PART_BOUNDARY: char = '\u{1}';
 
 /// Render the fingerprint of a listing's selection: the listing itself, and the
 /// request members that decide WHICH items it contains, each with the value this

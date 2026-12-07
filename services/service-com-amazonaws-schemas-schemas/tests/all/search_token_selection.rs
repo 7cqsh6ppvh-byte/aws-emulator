@@ -49,7 +49,7 @@ struct Selection {
     /// selection looks at.
     spellings: &'static [&'static str],
     /// Every schema the selection reports, in the order a search serves them (the
-    /// codepoint order of their names).
+    /// order of their names' parts).
     expected: &'static [&'static str],
 }
 
