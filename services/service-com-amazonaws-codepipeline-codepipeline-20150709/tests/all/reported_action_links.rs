@@ -328,10 +328,15 @@ fn declaration_of(row: &Row, name: &str) -> (Value, usize) {
     )
 }
 
-/// `template` with every `{Config:<property>}` reference replaced by `configuration`'s
-/// value for that property.
-fn resolved(template: &str, configuration: &Value) -> String {
-    let mut link = template.to_string();
+/// `template` as a link a caller FOLLOWS: the two placeholders a published template
+/// carries for the console it opens in (`{Console}`) and the Region that console is read
+/// in (`{Region}`) resolved for this read — the console being this emulator, the only one
+/// a client of this deployment reaches — and every `{Config:<property>}` reference
+/// replaced by `configuration`'s value for that property.
+fn resolved(template: &str, configuration: &Value, region: &str, origin: &str) -> String {
+    let mut link = template
+        .replace("{Console}", origin)
+        .replace("{Region}", region);
     for (property, value) in configuration.as_object().into_iter().flatten() {
         let value = value.as_str().unwrap_or_default();
         link = link.replace(&format!("{{Config:{property}}}"), value);
@@ -439,7 +444,8 @@ async fn an_action_state_announces_its_action_types_page_on_this_emulator() {
             continue;
         };
 
-        let resource = resolved(&template, &row.configuration);
+        let origin = format!("{ANNOUNCED_SCHEME}{}", announced_of(&row));
+        let resource = resolved(&template, &row.configuration, row.region, &origin);
         assert!(
             !resource.contains("{Config:"),
             "case {:?}: every reference of the published template is resolved by the \
@@ -451,8 +457,7 @@ async fn an_action_state_announces_its_action_types_page_on_this_emulator() {
         let resource = row
             .expected_resource
             .map_or_else(|| announced_resource(&resource), str::to_string);
-        let expected = format!("{ANNOUNCED_SCHEME}{}{resource}", announced_of(&row));
-        assert_eq!(
+        let expected = format!("{ANNOUNCED_SCHEME}{}{resource}", announced_of(&row));        assert_eq!(
             reported,
             Some(expected.as_str()),
             "case {:?}: expected the published template's resource announced on this \
@@ -560,7 +565,6 @@ async fn one_stored_action_is_announced_on_each_endpoint_it_is_read_at() {
     let template = published_template(&emulator, &row)
         .await
         .unwrap_or_else(|| panic!("the S3 deploy action type publishes a template"));
-    let resource = announced_resource(&resolved(&template, &row.configuration));
 
     for host in endpoints {
         let state = emulator
@@ -575,10 +579,18 @@ async fn one_stored_action_is_announced_on_each_endpoint_it_is_read_at() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let expected = format!(
-            "{ANNOUNCED_SCHEME}{}{resource}",
-            host.unwrap_or_else(unserved_authority)
-        );
+        let authority = host.unwrap_or_else(unserved_authority);
+        let origin = format!("{ANNOUNCED_SCHEME}{authority}");
+        // The resource the published template names for this action, read for the endpoint
+        // this read arrived at: the console placeholder resolves to the console this
+        // deployment serves, which is the emulator the read reached.
+        let resource = announced_resource(&resolved(
+            &template,
+            &row.configuration,
+            row.region,
+            &origin,
+        ));
+        let expected = format!("{ANNOUNCED_SCHEME}{authority}{resource}");
         assert_eq!(
             reported, expected,
             "case {host:?}: expected the stored action's resource announced on the \
@@ -589,8 +601,8 @@ async fn one_stored_action_is_announced_on_each_endpoint_it_is_read_at() {
 
 /// RULE, read in the other direction: the Region the state is read FOR is the Region whose
 /// console page the template lays out, so one stored action read in two Regions names that
-/// Region's page — the Region is the template's own `{region}` substitution, and the
-/// announced address is the reader's.
+/// Region's page — the Region is the published template's own `{Region}` placeholder,
+/// resolved for the read, and the announced address is the reader's.
 #[tokio::test]
 async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
     let emulator = Emulator::served_at(None);
@@ -627,11 +639,17 @@ async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
         let template = published_template(&emulator, &in_region)
             .await
             .unwrap_or_else(|| panic!("case {region:?}: the Lambda action type publishes a template"));
-        let resource = announced_resource(&resolved(&template, &in_region.configuration));
+        let origin = format!("{ANNOUNCED_SCHEME}{}", unserved_authority());
+        let resource = announced_resource(&resolved(
+            &template,
+            &in_region.configuration,
+            region,
+            &origin,
+        ));
         assert!(
             resource.contains(region),
-            "case {region:?}: the template the listing publishes for this Region names it, \
-             got {resource:?}"
+            "case {region:?}: the published template names the Region with the placeholder \
+             a read resolves, got {resource:?}"
         );
         let state = emulator
             .ok_addressed(
@@ -645,8 +663,7 @@ async fn the_region_the_state_is_read_for_is_the_one_the_link_names() {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let expected = format!("{ANNOUNCED_SCHEME}{}{resource}", unserved_authority());
-        assert_eq!(
+        let expected = format!("{ANNOUNCED_SCHEME}{}{resource}", unserved_authority());        assert_eq!(
             reported, expected,
             "case {region:?}: expected the page the Region's own template lays out, \
              announced on this emulator ({expected:?}), got {reported:?}"

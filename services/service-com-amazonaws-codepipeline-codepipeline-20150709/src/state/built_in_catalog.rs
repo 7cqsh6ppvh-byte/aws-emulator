@@ -44,12 +44,13 @@
 //! declares `@required`, so it is an attribute of the ONE property it is declared on, and
 //! every row of the tables below states its own: [`key_property`] declares a property the
 //! provider defines as a key of the action's configuration, [`non_key_property`] one it
-//! does not. The two entries the service's own catalog is observed to publish sit at the
-//! ends of that — the properties of an action the SERVICE itself runs are keys of the
-//! configuration it is addressed by (`Source/AWS/S3` publishes all four of its properties
-//! as keys), and a partner integration's are not (`Test/ThirdParty/GhostInspector`
-//! publishes all four of its as non-keys) — but no code reads an entry's owner to decide
-//! it: the row the property is declared on says which it is.
+//! does not. The entries the service's own catalog is observed to publish report it BOTH
+//! ways, and not by owner: `Source/AWS/S3` publishes all four of its properties as keys,
+//! `Source/ThirdParty/GitHub` publishes the four that address the repository as keys and
+//! the credential it is read with as a non-key, and `Test/ThirdParty/GhostInspector`
+//! publishes all four of its as non-keys. No code reads an entry's owner, or any other
+//! member around the property, to decide it: the row the property is declared on says
+//! which it is.
 //!
 //! # This table IS the set the service publishes
 //!
@@ -82,9 +83,9 @@
 //! which is which:
 //!
 //! * the entries whose detail the service's own catalog is observed to publish —
-//!   `Source/AWS/S3`, `Invoke/AWS/Lambda` and `Test/ThirdParty/GhostInspector` — carry that
-//!   text verbatim, property descriptions and URL templates alike (with the Region written as
-//!   [`CATALOG_REGION_PLACEHOLDER`]);
+//!   `Source/AWS/S3`, `Invoke/AWS/Lambda`, `Deploy/AWS/Lambda`,
+//!   `Source/ThirdParty/GitHub` and `Test/ThirdParty/GhostInspector` — carry that text
+//!   verbatim, property descriptions and URL templates alike;
 //! * every other entry's descriptions and console templates are this file's own wording of
 //!   what the provider's reference page documents for that parameter and that console page.
 //!   They state the same facts the reference page states, but they are a paraphrase rather
@@ -98,41 +99,57 @@
 //! CATALOG's, not one derived from the `ActionTypeId` members: `ListActionTypes` is
 //! `@paginated` with no sort member and neither the model nor the provider documentation
 //! states a sequence, while the service's own catalog is observed to publish one that no
-//! ordering of the ids produces — its `AWS` page leads with `Source/AWS/S3` and then
-//! `Invoke/AWS/Lambda`, and its `ThirdParty` page with `Test/ThirdParty/GhostInspector`.
-//! Those three entries therefore lead this table, in that order, and the rest follow
-//! grouped by `ActionCategory` and then by provider, which is this file's own arrangement
-//! for the positions no page publishes: a stable order a listing can page through, not a
-//! claim about where the service holds each of them.
+//! ordering of the ids produces — it leads with `Source/AWS/S3`, `Invoke/AWS/Lambda` and
+//! `Deploy/AWS/Lambda`, and its `ThirdParty` page with `Test/ThirdParty/GhostInspector`
+//! ahead of `Source/ThirdParty/GitHub`. Those entries therefore lead this table, in that
+//! order, and the rest follow grouped by `ActionCategory` and then by provider, which is
+//! this file's own arrangement for the positions no page publishes: a stable order a
+//! listing can page through, not a claim about where the service holds each of them.
 //!
-//! # The Region a deep link names
+//! # A published template keeps every placeholder
 //!
-//! A console deep link is a link into ONE Region's console, so the URL templates below
-//! write the Region as [`CATALOG_REGION_PLACEHOLDER`] and
-//! [`BuiltInActionType::record`] substitutes the Region the catalog is being read for
-//! (`ListActionTypes$regionFilter`, or the Region the request itself was signed for).
-//! A partner's own pages carry no Region and name none.
+//! Each `ActionTypeSettings` member this table fills is a TEMPLATE a console resolves:
+//! `ActionTypeSettings$entityUrlTemplate` is "[t]he URL returned to the CodePipeline
+//! console that provides a deep link to the resources of the external system", and
+//! `CreateCustomActionTypeInput$configurationProperties` documents the `{Config:name}`
+//! reference a template names an action's configuration with. So an entry publishes the
+//! template TEXT, with every substitution point still in it — the configuration
+//! references `{Config:<property>}`, the external system's run of the action
+//! (`{ExternalExecutionId}`), the revision the action consumed (`{RevisionId}`), the
+//! console a deep link opens in ([`CATALOG_CONSOLE_PLACEHOLDER`]) and the Region that
+//! console is read in ([`CATALOG_REGION_PLACEHOLDER`]). Resolving some of them here and
+//! not the others would report half a template, in which a reader cannot tell which parts
+//! were ever placeholders — and a Region or a console resolved into the published text is
+//! a fact about the ONE call that read the catalog rather than about the action type.
 //!
-//! A provider whose reference page states no console page for the resource its action acts
-//! on carries no template at all. These URLs are REPORTED to a console that follows them,
-//! so an entry publishes a link its provider publishes or publishes none; it does not
-//! publish a link composed here.
+//! The place a template IS resolved is the other end of it: the link an action's state
+//! reports for the resource that action acts on ([`super::action_urls`]), which is a URL
+//! a caller FOLLOWS rather than a template a console renders — so there the console
+//! placeholder resolves to the console this deployment serves and the Region placeholder
+//! to the Region the state is read for.
 //!
-//! The URL templates below are REPORTED, never followed: each is the text of a modelled
-//! member (`ActionTypeSettings$entityUrlTemplate` is documented as "[t]he URL returned to
-//! the CodePipeline console that provides a deep link to the resources of the external
-//! system"), so this module is a table of response strings and nothing here opens a
+//! A partner's own pages name no console and no Region, and a provider whose reference
+//! page states no console page for the resource its action acts on carries no template at
+//! all: an entry publishes a link its provider publishes or publishes none, never one
+//! composed here. Every URL below is a response string, so nothing in this module opens a
 //! connection, resolves a name or reads a file.
 
 use super::*;
 
-/// What a URL template in this table writes the Region as, substituted by
-/// [`BuiltInActionType::record`].
+/// What a published template in this table writes the console a deep link opens in as.
+///
+/// A console link is a link into ONE console, which the published template names with
+/// this placeholder rather than with a host: the template is reported as it stands (see
+/// the module note), and only the link RESOLVED from it names a console — the one this
+/// deployment serves ([`super::action_urls`]).
+pub const CATALOG_CONSOLE_PLACEHOLDER: &str = "{Console}";
+
+/// What a published template in this table writes the Region as.
 ///
 /// It is not a `{Config:<property>}` reference ([`super::action_urls`] is what resolves
 /// those, against an action's own configuration), so no action's configuration can be
 /// read as a Region and no Region can be read as a configuration value.
-pub const CATALOG_REGION_PLACEHOLDER: &str = "{region}";
+pub const CATALOG_REGION_PLACEHOLDER: &str = "{Region}";
 
 /// One configuration property of an action type the service provides: the members
 /// `ActionConfigurationProperty` carries that the provider's reference page states.
@@ -238,21 +255,21 @@ impl BuiltInActionType {
         }
     }
 
-    /// The URLs this entry reports for a reader in `region`, or `None` when it names none
-    /// at all.
+    /// The URLs this entry publishes, or `None` when it names none at all.
+    ///
+    /// Reported as the table holds them: a published template keeps every placeholder,
+    /// the console and the Region among them (see the module note).
     ///
     /// `None` and an empty `ActionTypeSettings` state the same fact, and the member is
     /// reported either way ([`ActionTypeRecord::to_action_type`] always carries it), so
     /// this is the record's own shape rather than the wire's.
-    fn settings(&self, region: &str) -> Option<ActionTypeSettings> {
-        let in_region = |template: Option<&'static str>| {
-            template.map(|template| template.replace(CATALOG_REGION_PLACEHOLDER, region))
-        };
+    fn settings(&self) -> Option<ActionTypeSettings> {
+        let published = |template: Option<&'static str>| template.map(str::to_string);
         let settings = ActionTypeSettings {
-            third_party_configuration_url: in_region(self.third_party_configuration_url),
-            entity_url_template: in_region(self.entity_url_template),
-            execution_url_template: in_region(self.execution_url_template),
-            revision_url_template: in_region(self.revision_url_template),
+            third_party_configuration_url: published(self.third_party_configuration_url),
+            entity_url_template: published(self.entity_url_template),
+            execution_url_template: published(self.execution_url_template),
+            revision_url_template: published(self.revision_url_template),
         };
         [
             &settings.third_party_configuration_url,
@@ -265,12 +282,12 @@ impl BuiltInActionType {
         .then_some(settings)
     }
 
-    /// This entry as a stored record, as a caller in `region` reads it: available in
-    /// every Region, carrying the URLs of that Region's console and the configuration
+    /// This entry as a stored record, as every caller reads it: available in every
+    /// Region, publishing its provider's templates as templates and the configuration
     /// properties its provider documents, and tagged by nobody.
-    pub fn record(&self, region: &str) -> ActionTypeRecord {
+    pub fn record(&self) -> ActionTypeRecord {
         ActionTypeRecord {
-            settings: self.settings(region),
+            settings: self.settings(),
             configuration_properties: self
                 .configuration_properties
                 .iter()
@@ -333,13 +350,13 @@ const fn entry(
 ///
 /// See this module's note for where every member of every entry comes from. Every version
 /// is `1`, the only version these actions publish.
-pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
+pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 28] = [
     // ---- The positions the published catalog is observed to report ------------------
     BuiltInActionType {
         // The console page for this action's resource is the Region's bucket list: the
         // object the action polls is named by the action's own configuration, which the
         // console reads from the pipeline rather than from the link.
-        entity_url_template: Some("https://console.aws.amazon.com/s3/home?region={region}#"),
+        entity_url_template: Some("{Console}/s3/home?region={Region}#"),
         configuration_properties: &[
             key_property("S3Bucket", "The Amazon S3 Bucket", true, false),
             key_property("S3ObjectKey", "The Amazon S3 object key", true, false),
@@ -364,10 +381,10 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // Logs — the group name is the function's, URL-encoded into the console's log-group
         // fragment, which is why its slashes are written `%252F`.
         entity_url_template: Some(
-            "https://console.aws.amazon.com/lambda/home?region={region}#/functions/{Config:FunctionName}",
+            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
         ),
         execution_url_template: Some(
-            "https://console.aws.amazon.com/cloudwatch/home?region={region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
+            "{Console}/cloudwatch/home?region={Region}#logStream:group=%252Faws%252Flambda%252F{Config:FunctionName}",
         ),
         configuration_properties: &[
             key_property("FunctionName", "The AWS Lambda function to invoke", true, false),
@@ -379,6 +396,50 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
             ),
         ],
         ..entry("Invoke", "AWS", "Lambda", "1", (0, 5), (0, 5))
+    },
+    BuiltInActionType {
+        // The Lambda DEPLOY action, which moves a function's alias onto the version the
+        // caller published: the resource it acts on and the run it makes are the same
+        // page, the function's own, because the deployment IS a change to that function.
+        entity_url_template: Some(
+            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
+        ),
+        execution_url_template: Some(
+            "{Console}/lambda/home?region={Region}#/functions/{Config:FunctionName}",
+        ),
+        configuration_properties: &[
+            key_property(
+                "FunctionName",
+                "The AWS Lambda function the deployment updates",
+                true,
+                false,
+            ),
+            key_property(
+                "FunctionAlias",
+                "The function alias the deployment moves to the target version",
+                false,
+                false,
+            ),
+            non_key_property(
+                "PublishedTargetVersion",
+                "The published function version the alias is moved to",
+                false,
+                false,
+            ),
+            non_key_property(
+                "DeployStrategy",
+                "How much traffic the alias shifts to the target version, and how fast",
+                false,
+                false,
+            ),
+            non_key_property(
+                "Alarms",
+                "The CloudWatch alarms whose alarm state rolls the deployment back",
+                false,
+                false,
+            ),
+        ],
+        ..entry("Deploy", "AWS", "Lambda", "1", (0, 1), (0, 0))
     },
     BuiltInActionType {
         // A partner test integration: the account's pipeline calls the partner's service
@@ -438,10 +499,10 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     // ---- Build ----------------------------------------------------------------------
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codebuild/projects/{Config:ProjectName}?region={region}",
+            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}",
         ),
         execution_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codebuild/projects/{Config:ProjectName}/history?region={region}",
+            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}",
         ),
         configuration_properties: CODEBUILD_PROPERTIES,
         ..entry("Build", "AWS", "CodeBuild", "1", (1, 5), (0, 5))
@@ -551,7 +612,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     ),
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codedeploy/applications/{Config:ApplicationName}/deployment-groups/{Config:DeploymentGroupName}?region={region}",
+            "{Console}/codesuite/codedeploy/applications/{Config:ApplicationName}/deployment-groups/{Config:DeploymentGroupName}?region={Region}",
         ),
         configuration_properties: &[
             key_property(
@@ -578,7 +639,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     entry("Deploy", "AWS", "CodeDeployToECS", "1", (1, 5), (0, 0)),
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/ecs/home?region={region}#/clusters/{Config:ClusterName}/services/{Config:ServiceName}/details",
+            "{Console}/ecs/home?region={Region}#/clusters/{Config:ClusterName}/services/{Config:ServiceName}/details",
         ),
         configuration_properties: &[
             key_property(
@@ -666,7 +727,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/elasticbeanstalk/home?region={region}#/environment/dashboard?applicationName={Config:ApplicationName}&environmentName={Config:EnvironmentName}",
+            "{Console}/elasticbeanstalk/home?region={Region}#/environment/dashboard?applicationName={Config:ApplicationName}&environmentName={Config:EnvironmentName}",
         ),
         configuration_properties: &[
             key_property(
@@ -686,7 +747,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/opsworks/home?region={region}#/stack/{Config:Stack}",
+            "{Console}/opsworks/home?region={Region}#/stack/{Config:Stack}",
         ),
         configuration_properties: &[
             key_property(
@@ -707,7 +768,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/s3/buckets/{Config:BucketName}?region={region}",
+            "{Console}/s3/buckets/{Config:BucketName}?region={Region}",
         ),
         configuration_properties: &[
             key_property(
@@ -804,7 +865,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/states/home?region={region}#/statemachines/view/{Config:StateMachineArn}",
+            "{Console}/states/home?region={Region}#/statemachines/view/{Config:StateMachineArn}",
         ),
         configuration_properties: &[
             key_property(
@@ -840,7 +901,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
         // changes on, named by the action's own `BranchName` configuration: the template
         // takes that name, not a git ref built around it.
         entity_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codecommit/repositories/{Config:RepositoryName}/browse/{Config:BranchName}?region={region}",
+            "{Console}/codesuite/codecommit/repositories/{Config:RepositoryName}/browse/{Config:BranchName}?region={Region}",
         ),
         configuration_properties: &[
             key_property(
@@ -916,7 +977,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/ecr/repositories/{Config:RepositoryName}?region={region}",
+            "{Console}/ecr/repositories/{Config:RepositoryName}?region={Region}",
         ),
         configuration_properties: &[
             key_property(
@@ -936,26 +997,29 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     },
     BuiltInActionType {
         // The GitHub (OAuth) source action: the repository is the external system, so
-        // every link is a github.com one, the token the caller hands over is secret, and —
-        // as for the other partner integration — none of the parameters is a key, because
-        // they address the partner's system rather than this one.
+        // every link is a github.com one and the token the caller hands over is secret.
+        // The revision link names the COMMIT the action consumed (`{RevisionId}`) rather
+        // than the repository's commit list, because `revisionUrlTemplate` is the link to
+        // the revision that ran. The three parameters that address the repository are keys
+        // of the action's configuration; the credential it is read with is not.
         entity_url_template: Some("https://github.com/{Config:Owner}/{Config:Repo}/tree/{Config:Branch}"),
-        revision_url_template: Some("https://github.com/{Config:Owner}/{Config:Repo}/commits"),
-        third_party_configuration_url: Some("https://github.com/join"),
+        revision_url_template: Some(
+            "https://github.com/{Config:Owner}/{Config:Repo}/commit/{RevisionId}",
+        ),
         configuration_properties: &[
-            non_key_property(
+            key_property(
                 "Owner",
                 "The GitHub account or organization that owns the repository",
                 true,
                 false,
             ),
-            non_key_property(
+            key_property(
                 "Repo",
                 "The repository source changes are detected in",
                 true,
                 false,
             ),
-            non_key_property(
+            key_property(
                 "Branch",
                 "The branch source changes are detected on",
                 true,
@@ -967,7 +1031,7 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
                 true,
                 true,
             ),
-            non_key_property(
+            key_property(
                 "PollForSourceChanges",
                 "The option to poll for source repository changes",
                 false,
@@ -979,17 +1043,17 @@ pub const BUILT_IN_ACTION_TYPES: [BuiltInActionType; 27] = [
     // ---- Test -----------------------------------------------------------------------
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codebuild/projects/{Config:ProjectName}?region={region}",
+            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}?region={Region}",
         ),
         execution_url_template: Some(
-            "https://console.aws.amazon.com/codesuite/codebuild/projects/{Config:ProjectName}/history?region={region}",
+            "{Console}/codesuite/codebuild/projects/{Config:ProjectName}/history?region={Region}",
         ),
         configuration_properties: CODEBUILD_PROPERTIES,
         ..entry("Test", "AWS", "CodeBuild", "1", (1, 5), (0, 5))
     },
     BuiltInActionType {
         entity_url_template: Some(
-            "https://console.aws.amazon.com/devicefarm/home?region={region}#/projects/{Config:ProjectId}/runs",
+            "{Console}/devicefarm/home?region={Region}#/projects/{Config:ProjectId}/runs",
         ),
         configuration_properties: &[
             key_property(

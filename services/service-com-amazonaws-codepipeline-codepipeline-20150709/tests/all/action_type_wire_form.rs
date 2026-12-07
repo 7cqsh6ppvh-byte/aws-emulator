@@ -473,11 +473,7 @@ const DOCUMENTED_ENTRIES: &[DocumentedEntry] = &[
             ("OAuthToken", true, true),
             ("PollForSourceChanges", false, false),
         ],
-        settings: &[
-            "entityUrlTemplate",
-            "revisionUrlTemplate",
-            "thirdPartyConfigurationUrl",
-        ],
+        settings: &["entityUrlTemplate", "revisionUrlTemplate"],
     },
 ];
 

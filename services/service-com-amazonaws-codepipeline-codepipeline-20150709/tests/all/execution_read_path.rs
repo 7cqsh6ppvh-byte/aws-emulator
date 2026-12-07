@@ -20,10 +20,12 @@
 //!   action PROVIDER's own `ConfigurationError` sentence about that misconfiguration,
 //!   built from the action's configuration, and nothing of the emulator's own call to the
 //!   repository service appears in it;
-//! * `ActionState$entityUrl` is the action type's published `entityUrlTemplate` with
-//!   every `{Config:<property>}` reference replaced by the action's configuration value
-//!   for that property, announced on the address the read reached this emulator at, and
-//!   is absent for an action type that publishes no template;
+//! * `ActionState$entityUrl` is the action type's published `entityUrlTemplate` with its
+//!   placeholders resolved for the read \u2014 every `{Config:<property>}` reference replaced
+//!   by the action's configuration value for that property, and the console and Region the
+//!   template names resolved to this emulator and the Region read for \u2014 announced on the
+//!   address the read reached this emulator at, and is absent for an action type that
+//!   publishes no template;
 //! * retrying a stage runs its failed action AGAIN, and each ATTEMPT is an action
 //!   execution of its own: the history holds one record per attempt, each under its own
 //!   `actionExecutionId`.
@@ -723,13 +725,19 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         let template = published("Source", "CodeCommit").unwrap_or_else(|| {
             panic!("case {case:?}: the CodeCommit source type publishes a deep link")
         });
+        // The published template is a template: the console it opens in, the Region that
+        // console is read in and the action's configuration are all placeholders a read
+        // resolves. The console a client of this deployment reaches is this emulator, so
+        // what is compared below is the resource under that address.
         let resolved = template
+            .replace("{Console}", "")
+            .replace("{Region}", "us-east-1")
             .replace("{Config:RepositoryName}", repository)
             .replace("{Config:BranchName}", branch);
         assert!(
-            !resolved.contains("{Config:"),
+            !resolved.contains("{Config:") && !resolved.contains("{Region}"),
             "case {case:?}: every reference of the template is resolved by the action's \
-             configuration, got {resolved}"
+             configuration and the Region read for, got {resolved}"
         );
         // The resource the published template names for this action, which is what the
         // state reports — announced on the address the read reached this emulator at, so

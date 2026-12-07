@@ -77,10 +77,11 @@ struct Row {
 }
 
 /// Source: the catalog table in `state::built_in_catalog`, which states for each entry
-/// where its detail comes from — the two entries whose detail the service's own catalog is
-/// observed to publish (`Source/AWS/S3`, `Test/ThirdParty/GhostInspector`) are its two
-/// ends, and the others follow the reading that table records. The rows differ along the
-/// owner, the category, the number of properties and both values of the flag; two of them
+/// where its detail comes from — the entries whose detail the service's own catalog is
+/// observed to publish (`Source/AWS/S3`, `Source/ThirdParty/GitHub`,
+/// `Test/ThirdParty/GhostInspector`) report the flag both ways and not by owner, and the
+/// others follow the reading that table records. The rows differ along the owner, the
+/// category, the number of properties and both values of the flag; two of them
 /// (`Approval/AWS/Manual`, `Source/ThirdParty/GitHub`) are entries the report that asked
 /// for this rule did not cite.
 const KEYED_PROPERTIES: &[Row] = &[
@@ -119,14 +120,14 @@ const KEYED_PROPERTIES: &[Row] = &[
         ],
     },
     Row {
-        case: "a partner source integration, none of whose properties is a key",
+        case: "a partner source integration, whose repository parameters are its keys",
         id: ("Source", "ThirdParty", "GitHub", "1"),
         properties: &[
-            ("Owner", false),
-            ("Repo", false),
-            ("Branch", false),
+            ("Owner", true),
+            ("Repo", true),
+            ("Branch", true),
             ("OAuthToken", false),
-            ("PollForSourceChanges", false),
+            ("PollForSourceChanges", true),
         ],
     },
 ];
@@ -294,7 +295,7 @@ const SETTINGS_ROWS: &[SettingsRow] = &[
 ];
 
 /// RULE 2: an action type whose provider publishes both a resource page and a page for the
-/// run reports both members, each written for the Region the catalog is read for.
+/// run reports both members, each as the TEMPLATE the provider publishes.
 #[tokio::test]
 async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
     let emulator = Emulator::served_at(None);
@@ -320,8 +321,10 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
         );
     }
 
-    // The two pages the invoke action publishes are DIFFERENT pages, each naming the
-    // function the action is configured with and the Region the catalog was read for.
+    // The two pages the invoke action publishes are DIFFERENT pages, each a template
+    // naming the function the action is configured with and the Region the console that
+    // follows it is read in — reported as the placeholders the service publishes, which no
+    // read of the catalog resolves.
     let lambda = entry(&emulator, ("Invoke", "AWS", "Lambda", "1"), region).await;
     let links: Vec<&str> = ["entityUrlTemplate", "executionUrlTemplate"]
         .iter()
@@ -337,9 +340,14 @@ async fn an_action_type_reports_every_settings_member_its_provider_publishes() {
     );
     for link in &links {
         assert!(
-            link.contains(region) && link.contains("{Config:FunctionName}"),
-            "the published link {link:?} names the Region read for and the function the \
-             action configures"
+            link.contains("{Region}") && link.contains("{Config:FunctionName}"),
+            "the published link {link:?} names the Region and the function the action \
+             configures with the placeholders a console resolves"
+        );
+        assert!(
+            !link.contains(region),
+            "the published link {link:?} is a template, so no Region the catalog was read \
+             for is written into it"
         );
     }
 }

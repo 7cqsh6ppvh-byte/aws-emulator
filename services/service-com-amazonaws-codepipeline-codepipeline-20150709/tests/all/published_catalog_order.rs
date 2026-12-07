@@ -22,9 +22,10 @@
 //!   next registration in id order — the walk neither repeats nor skips an entry.
 //!
 //! The leading positions the service's own catalog is observed to publish (the corpus's
-//! recorded `ListActionTypes` pages: `Source/AWS/S3` then `Invoke/AWS/Lambda` for the
-//! `AWS` owner, `Test/ThirdParty/GhostInspector` for `ThirdParty`) are one row each of the
-//! first table below, beside the owner whose page publishes no documented lead.
+//! recorded `ListActionTypes` pages: `Source/AWS/S3`, `Invoke/AWS/Lambda` then
+//! `Deploy/AWS/Lambda` for the `AWS` owner, `Test/ThirdParty/GhostInspector` for
+//! `ThirdParty`) are one row each of the first table below, beside the owner whose page
+//! publishes no documented lead.
 //!
 //! The per-entry detail each entry carries is `published_action_type_detail.rs`; the
 //! filters, the cursor and the refusals are `action_type_catalog.rs`.
@@ -127,6 +128,7 @@ async fn each_owner_page_is_a_subsequence_of_the_one_listing_and_leads_where_the
             &[
                 ("Source", "AWS", "S3", "1"),
                 ("Invoke", "AWS", "Lambda", "1"),
+                ("Deploy", "AWS", "Lambda", "1"),
             ],
         ),
         (

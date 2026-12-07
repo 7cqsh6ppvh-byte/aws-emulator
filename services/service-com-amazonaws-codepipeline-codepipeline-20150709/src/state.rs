@@ -100,7 +100,7 @@ pub use action_types::{
 pub use announced_address::announced_authority;
 pub use built_in_catalog::{
     BuiltInActionType, BuiltInConfigurationProperty, BUILT_IN_ACTION_TYPES,
-    CATALOG_REGION_PLACEHOLDER,
+    CATALOG_CONSOLE_PLACEHOLDER, CATALOG_REGION_PLACEHOLDER,
 };
 pub use action_type_resolution::{
     action_type_identity, action_type_is_published, artifact_count_message,
@@ -1710,19 +1710,18 @@ impl ComAmazonawsCodepipelineCodepipeline20150709State {
     /// opaque cursor that names a position rather than an offset
     /// ([`action_type_page_start`]).
     ///
-    /// `region` is the Region the catalog is being read for: an action type the service
-    /// provides publishes the deep links of THAT Region's console
-    /// ([`CATALOG_REGION_PLACEHOLDER`]), so two callers reading the catalog from two
-    /// Regions are each pointed at their own.
-    pub fn action_type_catalog(&self, region: &str) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
+    /// The catalog reads the same for every caller: an action type the service provides
+    /// publishes its deep links as TEMPLATES, so neither the Region a call is made in nor
+    /// the console it would be read in resolves anything here
+    /// ([`CATALOG_REGION_PLACEHOLDER`]). WHICH entries a caller may use is the listing's
+    /// own question, which it settles with [`ActionTypeRecord::available_in`].
+    pub fn action_type_catalog(&self) -> Vec<(ActionTypeKey, ActionTypeRecord)> {
         let mut registered = self.action_types.clone();
         let mut catalog: Vec<(ActionTypeKey, ActionTypeRecord)> = BUILT_IN_ACTION_TYPES
             .iter()
             .map(|entry| {
                 let key = entry.key();
-                let record = registered
-                    .remove(&key)
-                    .unwrap_or_else(|| entry.record(region));
+                let record = registered.remove(&key).unwrap_or_else(|| entry.record());
                 (key, record)
             })
             .collect();

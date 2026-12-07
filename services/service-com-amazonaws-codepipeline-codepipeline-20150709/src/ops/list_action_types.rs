@@ -188,15 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Both filters narrow the one catalog: `actionOwnerFilter` to the action
         // types one creator owns (the member is modelled `ActionOwner`, so the
         // boundary validator has already refused anything that is not one of its
-        // values), `regionFilter` to the ones a caller in that Region can use. The
-        // Region is also the console an action type the service provides publishes its
-        // deep links into, so the catalog is read FOR that Region.
+        // values), `regionFilter` to the ones a caller in that Region can use — the
+        // Region the request itself was signed for when it names none. The catalog the
+        // service publishes itself is the same in every Region: its deep links are
+        // TEMPLATES, which name the Region with the placeholder a console resolves
+        // (`crate::state::CATALOG_REGION_PLACEHOLDER`), so no Region is written into
+        // them here.
         let owner_filter = input.action_owner_filter;
         let region_filter = input
             .region_filter
             .unwrap_or_else(|| crate::state::request_region(&ctx.parts().headers));
 
-        let catalog = state.lock().action_type_catalog(&region_filter);
+        let catalog = state.lock().action_type_catalog();
         let start = resume_at
             .map(|resume_at| crate::state::action_type_page_start(&catalog, &resume_at))
             .unwrap_or_default();

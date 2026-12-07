@@ -27,19 +27,19 @@
 //! A link announced on any other host is one no component of this deployment serves: a
 //! client that follows it leaves the emulated environment altogether.
 //!
-//! So a reported link is the published template with its `{Config:<property>}` references
-//! filled in and its scheme and authority replaced by this emulator's
-//! ([`announced_on`]): WHICH resource the link names — the path, the query and the
-//! fragment the template lays out, carrying the segments the action's own configuration
-//! gives — is the action type's and the action's, and WHERE it is served is this
-//! emulator's.
+//! So a reported link is the published template with the console and Region placeholders
+//! it carries resolved for this read, its `{Config:<property>}` references filled in, and
+//! its scheme and authority replaced by this emulator's ([`announced_on`]): WHICH resource
+//! the link names — the path, the query and the fragment the template lays out, carrying
+//! the segments the action's own configuration gives — is the action type's and the
+//! action's, and WHERE it is served is this emulator's.
 //!
 //! That is not the reading for the TEXT of a modelled member this service PUBLISHES about
 //! another system. An action type's `entityUrlTemplate` is "[t]he URL returned to the
 //! CodePipeline console that provides a deep link to the resources of the external
 //! system", a template a console resolves rather than an address this service hands out,
-//! so the catalog reports it as that system publishes it
-//! ([`super::built_in_catalog`]) and only the link RESOLVED from it is announced here.
+//! so the catalog reports it as that system publishes it, placeholders and all
+//! ([`super::built_in_catalog`]), and only the link RESOLVED from it is announced here.
 //!
 //! Nothing here opens a connection or resolves a name: the template is a response string
 //! and the result is one too.
@@ -55,9 +55,8 @@ const CONFIG_REFERENCE_PREFIX: &str = "{Config:";
 /// `@length(min: 1, max: 2048)` (`smithy_query query="shape" shape="ActionState"`).
 const MAX_URL: usize = 2_048;
 
-/// The settings the action type `id` names publishes to a caller in `region`, or `None`
-/// when this account can reach no action type with that identity, or that action type
-/// publishes none.
+/// The settings the action type `id` publishes, or `None` when this account can reach no
+/// action type with that identity, or that action type publishes none.
 ///
 /// A registration of the identity wins over the catalog the service provides itself,
 /// exactly as the listing's own view of both does
@@ -66,11 +65,10 @@ const MAX_URL: usize = 2_048;
 pub fn action_type_settings(
     store: &ComAmazonawsCodepipelineCodepipeline20150709State,
     id: &ActionTypeId,
-    region: &str,
 ) -> Option<ActionTypeSettings> {
     match store.registered_action_type(&ActionTypeKey::from_id(id)) {
         Some(record) => record.settings.clone(),
-        None => built_in_action_type(id)?.record(region).settings,
+        None => built_in_action_type(id)?.record().settings,
     }
 }
 
@@ -84,7 +82,7 @@ pub fn action_type_settings(
 /// really acted on rather than the unresolved `#{namespace.key}` text.
 ///
 /// `region` is the Region the state is being read for — the Region whose console page the
-/// action type's template lays out.
+/// action type's template lays out ([`resolve_catalog_placeholders`]).
 ///
 /// `authority` is the `host[:port]` this emulator was reached at
 /// ([`super::announced_authority`]), which the reported link is announced on (see the
@@ -96,12 +94,34 @@ pub fn action_entity_url(
     region: &str,
     authority: &str,
 ) -> Option<String> {
-    let template = action_type_settings(store, &action.action_type_id, region)?.entity_url_template?;
+    let template = action_type_settings(store, &action.action_type_id)?.entity_url_template?;
+    let template = resolve_catalog_placeholders(&template, region, authority);
     let variables = execution
         .map(PipelineExecutionRecord::resolution_variables)
         .unwrap_or_default();
     let configuration = execution::resolved_configuration(action, &variables);
     announced_on(authority, &resolve_url_template(&template, &configuration)?)
+}
+
+/// `template` with the two placeholders a PUBLISHED template carries for the console it
+/// opens in and the Region that console is read in
+/// ([`super::CATALOG_CONSOLE_PLACEHOLDER`], [`super::CATALOG_REGION_PLACEHOLDER`])
+/// resolved for this read.
+///
+/// A published template keeps both (`super::built_in_catalog` states why), and this is the
+/// one end that resolves them: a link a caller FOLLOWS names one console and one Region,
+/// and the console a client of this deployment can reach is this emulator itself
+/// ([`announced_on`] holds every reported link to that same address), so the console
+/// placeholder resolves to the address this read arrived on and the Region placeholder to
+/// the Region the state is read for. A template naming neither — a partner's own page, or
+/// one a caller registered — resolves to itself.
+fn resolve_catalog_placeholders(template: &str, region: &str, authority: &str) -> String {
+    template
+        .replace(
+            super::CATALOG_CONSOLE_PLACEHOLDER,
+            &format!("{ANNOUNCED_SCHEME}{authority}"),
+        )
+        .replace(super::CATALOG_REGION_PLACEHOLDER, region)
 }
 
 /// The scheme every address this emulator announces is reached over: every listener of
