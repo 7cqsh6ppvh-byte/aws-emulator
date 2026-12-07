@@ -52,6 +52,45 @@ const TRANSACT_ITEM_ACTIONS: [&str; 4] = ["ConditionCheck", "Put", "Delete", "Up
 /// The member a table NAME arrives in, as the model spells it on the wire.
 const TABLE_NAME_MEMBER: &str = "TableName";
 
+/// The batched WRITE, and the member it carries its per-table request lists in, as the model
+/// spells it on the wire.
+const BATCH_WRITE_ITEM: &str = "BatchWriteItem";
+const REQUEST_ITEMS_MEMBER: &str = "RequestItems";
+
+/// The clause a batched write that holds an EMPTY list under one of its `RequestItems` keys
+/// earns, read off `req`'s body — or `None` for every other request.
+///
+/// `None` too for any other operation, for a body that is no document and for a map whose
+/// every list carries a request: this answers for ONE fact of ONE member.
+///
+/// It is read HERE, off the body, because the clause it states is the WHOLE refusal of such a
+/// request: a list a request states no write in asks that table for nothing, and the refusal
+/// states that and nothing of any other member the same request got wrong — which is a
+/// precedence no handler can answer for, because the validating walk refuses the request
+/// before the handler that applies this bound could read it. A request whose ONLY defect is
+/// such a list never reaches that walk's refusal at all, and is answered by the handler's own
+/// clause about the map (`crate::state::batch_write_requests_outside_bound`).
+///
+/// The entry named is the first one the body states, which is the order a caller wrote them
+/// in.
+pub fn empty_write_request_list_clause(operation: &str, req: &RtRequest) -> Option<String> {
+    if operation != BATCH_WRITE_ITEM {
+        return None;
+    }
+    let body = req.body().bytes()?;
+    let document = super::request_body_document::document(body)?;
+    document
+        .get(REQUEST_ITEMS_MEMBER)?
+        .as_object()?
+        .iter()
+        .find(|(_, requests)| {
+            requests
+                .as_array()
+                .is_some_and(|requests| requests.is_empty())
+        })
+        .map(|(key, _)| crate::state::empty_write_request_list_clause(key))
+}
+
 /// The clauses the `TableName` of a request that NAMES the table it creates earns, read off
 /// `req`'s body.
 ///
@@ -89,7 +128,7 @@ pub fn table_name_form_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
 /// Empty for every request that violates none of them, which is every request of every
 /// operation that has no such constraint.
 pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> {
-    if operation != TRANSACT_WRITE_ITEMS {
+    if operation != TRANSACT_WRITE_ITEMS && operation != BATCH_WRITE_ITEM {
         return Vec::new();
     }
     let Some(body) = req.body().bytes() else {
@@ -98,7 +137,42 @@ pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
     let Some(document) = super::request_body_document::document(body) else {
         return Vec::new();
     };
+    if operation == BATCH_WRITE_ITEM {
+        return request_items_key_clauses(&document);
+    }
     transact_items_clauses(&document)
+}
+
+/// The clause a batched write earns for a `RequestItems` KEY that names no table at all,
+/// read off the body.
+///
+/// A map's KEY is a path segment to the validating walk rather than a constrained leaf, so
+/// that walk reports nothing about it — and the key's own form is what tells a caller its map
+/// addresses nothing. It is read HERE so the clause joins the clauses of the other members
+/// the same request broke: a request whose ONLY defect is such a key never reaches that walk's
+/// refusal and is answered by the HANDLER's own check of it
+/// (`crate::state::batch_table_key`), whose clause quotes the map in the object rendering
+/// that check states rather than as the JSON read here.
+///
+/// ONE clause however many keys name no table: the clause names the MAP member, which is
+/// violated once — the path it is reported under names no key.
+fn request_items_key_clauses(document: &Value) -> Vec<String> {
+    let Some(entries) = document.get(REQUEST_ITEMS_MEMBER).and_then(Value::as_object) else {
+        // No map at all is the parameter this operation requires itself carrying nothing,
+        // which is a refusal of its own, and a member that is not a map does not decode into
+        // the operation's input.
+        return Vec::new();
+    };
+    if entries.keys().all(|key| crate::state::names_a_table(key)) {
+        return Vec::new();
+    }
+    // The map as the clause quotes it: the JSON the request carried, with its entries in
+    // name order, which is how the handler's own clause about the same key renders it
+    // (`crate::state::rendered_batch_write_request_items_json`). It restates the members the
+    // BODY carried, so the clause grows with the request rather than faster than it.
+    let ordered: ::std::collections::BTreeMap<&String, &Value> = entries.iter().collect();
+    let quoted = ::serde_json::to_string(&ordered).unwrap_or_default();
+    vec![crate::state::batch_table_key_clause(&quoted)]
 }
 
 /// The clause a `TransactWriteItems` body earns when one of its elements states none of
@@ -110,7 +184,7 @@ pub fn service_checked_clauses(operation: &str, req: &RtRequest) -> Vec<String> 
 /// Only the element that states NONE of them is read here. An element that states SEVERAL
 /// states no single action either, and that one is refused by the handler, which has the
 /// decoded actions in hand and words it as that defect
-/// (`crate::state::exactly_one_operation`, reached from `Requested::of`): it is not read
+/// (`crate::state::several_transact_actions`, reached from `Requested::of`): it is not read
 /// off the body, because a body carrying it reaches the handler — nothing the validating
 /// walk finds can mask it.
 fn transact_items_clauses(document: &Value) -> Vec<String> {

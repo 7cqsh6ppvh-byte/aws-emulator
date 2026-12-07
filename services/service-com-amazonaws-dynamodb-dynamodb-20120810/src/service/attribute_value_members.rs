@@ -35,18 +35,14 @@ use serde_json::{Map, Value};
 /// naming none carries no value at all. Fixed text with no variable part — the sentence names
 /// the API concept and not the member the value stood in, which the clause around it states.
 ///
-/// Stated HERE, beside the one walk that reports it, rather than among the types rendered from
-/// the model: a wording is this emulator's own and a rendered file is rewritten by the next
-/// model update.
-const EMPTY_ATTRIBUTE_VALUE_MESSAGE: &str =
-    "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes";
+/// Read from where this service words that constraint
+/// ([`crate::state::EMPTY_ATTRIBUTE_VALUE_MESSAGE`]), which is also where the handler of a
+/// batched write reads it: one sentence for the constraint, whichever position is held to it.
+const EMPTY_ATTRIBUTE_VALUE_MESSAGE: &str = crate::state::EMPTY_ATTRIBUTE_VALUE_MESSAGE;
 
 /// AWS's fixed text for an `AttributeValue` that carries MORE THAN ONE datatype: the same
-/// constraint stated for the other way of breaking it, and worded here for the same reason as
-/// its empty twin above.
-const AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE: &str =
-    "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the \
-     supported datatypes";
+/// constraint stated for the other way of breaking it, read from the same place.
+const AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE: &str = crate::state::AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE;
 
 /// The datatypes one `AttributeValue` may carry, as the model spells them on the wire —
 /// exactly the ten `smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`
@@ -309,6 +305,57 @@ fn first_carried_defect(node: &Value) -> Option<String> {
         Value::Array(elements) => elements.iter().find_map(first_carried_defect),
         _ => None,
     }
+}
+
+/// The member a batched write states its per-table request lists under, as the model spells it
+/// on the wire (`smithy_query(query="operation", operation="BatchWriteItem")` gives
+/// `RequestItems` targeting a map of table name to a list of `WriteRequest`).
+const BATCH_WRITE_REQUEST_ITEMS: &str = "RequestItems";
+
+/// The operation whose body carries such a list, which is the only input a `WriteRequest`
+/// stands in.
+const BATCH_WRITE_OPERATION: &str = "BatchWriteItem";
+
+/// The sentence refusing `req`'s body for a `WriteRequest` that states NEITHER of its two
+/// operation members, or BOTH — or `None` when every element of every per-table list states
+/// exactly one of them.
+///
+/// A `WriteRequest` is a choice of exactly one operation — "you can only request one of these
+/// operations, not both, in a single WriteRequest" (that shape's doc) — and the model declares
+/// neither member required, so no validating walk ahead of the handler reports the choice.
+/// What AWS states for an element that breaks it is the sentence it states for a value held to
+/// the `AttributeValue` union's own cardinality
+/// ([`crate::state::write_request_operation_choice`]), bare: the constraint is the one
+/// constraint, and the sentence naming it is the sentence for that class.
+///
+/// Read off the body here, beside the datatype walk below, and answered BEFORE it: the element
+/// is what the body states ABOVE the values it carries, so an element that states no operation
+/// at all is reported for the element rather than for something inside it. A member the request
+/// states as an explicit `null` states no member, exactly as the reader of the body treats one
+/// ([`super::request_layer`]).
+///
+/// The answer is the first such element, over the tables in the order the body states them and
+/// the elements of one list in the order it lists them, so one body earns one sentence.
+pub fn write_request_refusal(operation: &str, req: &RtRequest) -> Option<String> {
+    if operation != BATCH_WRITE_OPERATION {
+        return None;
+    }
+    let body = req.body().bytes()?;
+    let document = super::request_body_document::document(body)?;
+    document
+        .as_object()?
+        .get(BATCH_WRITE_REQUEST_ITEMS)?
+        .as_object()?
+        .values()
+        .flat_map(|requests| requests.as_array().into_iter().flatten())
+        .find_map(|element| {
+            let stated = element.as_object()?;
+            let operations = crate::state::WRITE_REQUEST_OPERATIONS
+                .iter()
+                .filter(|member| stated.get(**member).is_some_and(|held| !held.is_null()))
+                .count();
+            crate::state::write_request_operation_choice(operations).map(str::to_string)
+        })
 }
 
 /// The set datatypes a member of which can be stated `null`, each with the sentence AWS

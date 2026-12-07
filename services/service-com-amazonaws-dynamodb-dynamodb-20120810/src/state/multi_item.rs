@@ -104,9 +104,9 @@ pub fn batch_write_request_items_required() -> String {
 /// caller can see WHICH map its rejected key sat in. Each of the two batched operations
 /// renders its own `RequestItems` the way its recorded refusals state it:
 /// `BatchGetItem` as the JSON the request carried
-/// ([`rendered_batch_get_request_items`]), and `BatchWriteItem` as the object form the
-/// service's own request validator states a refused structure value with
-/// ([`rendered_batch_write_request_items`]).
+/// ([`rendered_batch_get_request_items`]), and `BatchWriteItem` as the JSON of its own map
+/// ([`rendered_batch_write_request_items_json`]) — the object rendering beside it is what a
+/// refusal about this map's VALUES states.
 ///
 /// It is a closure rather than a value because it is needed only by the refusal: a served
 /// batch renders nothing.
@@ -133,6 +133,35 @@ pub fn batch_table_key(
     })
 }
 
+/// Whether `key` addresses a table at all: the FORM a `RequestItems` key must take — a bare
+/// name of the documented shape, or a table ARN — asked of the text alone, so a reader that
+/// has no region to resolve the key against can ask it ([`batch_table_key`] resolves the key
+/// the handler then writes through, which also holds an ARN to the region the request
+/// reached).
+pub fn names_a_table(key: &str) -> bool {
+    resolve_table_name(key).is_ok()
+}
+
+/// That same clause ON ITS OWN, for the layer that reads the key off the BODY and counts the
+/// clause beside the clauses of the other members the same request broke
+/// (`crate::service`'s request-constraint reader).
+///
+/// One wording for the two readings of one key, so they cannot drift apart: the requirement
+/// set is the one [`batch_table_key`] states, and `quoted_map` is the map as the reading that
+/// states the clause renders it.
+pub fn batch_table_key_clause(quoted_map: &str) -> String {
+    let requirements = [
+        max_length_requirement(MAX_TABLE_NAME_LENGTH),
+        min_length_requirement(MIN_TABLE_NAME_LENGTH),
+        pattern_requirement(TABLE_NAME_PATTERN),
+    ];
+    constraint_clause(
+        REQUEST_ITEMS_MEMBER_PATH,
+        Some(quoted_map),
+        &::service_common::validation_message::map_key_set_requirement(&requirements),
+    )
+}
+
 /// How many write requests one `BatchWriteItem` must carry at least: the other end of
 /// the bound [`MAX_BATCH_WRITE_REQUESTS`] closes. "A map of one or more table names"
 /// (`BatchWriteItem$RequestItems`), and the model gives that member `@length` min 1, so a
@@ -146,10 +175,10 @@ pub const MIN_BATCH_WRITE_REQUESTS: usize = 1;
 ///
 /// The bound 1..25 is declared on the map's VALUE shape (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a value of
-/// `WriteRequests`, itself `@length{min:1,max:25}`), and a constraint a map's VALUES broke
-/// is stated at the MAP member carrying the value shape's WHOLE declared set, rather than at
-/// the entry whose own list broke it: `Map value must satisfy constraint: [ … ]`, the sibling
-/// of the `Map keys must satisfy constraint: [ … ]` a key that names no table earns
+/// `WriteRequests`, itself `@length{min:1,max:25}`), and a list that is EMPTY is reported at
+/// the MAP member carrying the value shape's WHOLE declared set, rather than at the entry
+/// whose own list broke it: `Map value must satisfy constraint: [ … ]`, the sibling of the
+/// `Map keys must satisfy constraint: [ … ]` a key that names no table earns
 /// ([`batch_table_key`]). The sentence around the set is the tree's one rendering of it
 /// (`service_common::validation_message::map_value_set_requirement`) and the requirements
 /// inside it are this service's own phrases ([`max_length_requirement`],
@@ -162,20 +191,77 @@ fn write_requests_requirement_set() -> String {
     ])
 }
 
+/// The member path a clause about the write-request list ONE TABLE was given names, built
+/// from the key the request held that list under.
+///
+/// A list PAST the maximum is reported at that list rather than at the map: the clause names
+/// it by the path the request validator builds down to it — the map as
+/// the model spells it on the wire, the KEY the caller held the list under, and the `member`
+/// segment that path uses for what a collection holds, exactly as the nested key list of the
+/// batched READ is named (`RequestItems.<table>.member.Keys`).
+fn write_requests_member_path(key: &str) -> String {
+    format!("{REQUEST_ITEMS_WIRE_MEMBER}.{key}.member")
+}
+
+/// That member as the model spells it on the wire, which is how the path above names it.
+const REQUEST_ITEMS_WIRE_MEMBER: &str = "RequestItems";
+
+/// The clause the write-request list held under `key` earns for carrying `requests` of them
+/// PAST the maximum, or `None` for any other count.
+///
+/// ONE END of the bound, the end the list broke — the clause states the requirement the
+/// length failed and not the value shape's whole set — and NO value echoed: the clause is
+/// about a collection the request carried, which the recorded refusal of a list past this
+/// maximum names without quoting. The EMPTY list is reported the other way
+/// ([`write_requests_requirement_set`]); one member, two ends, two recorded refusals.
+fn write_requests_past_the_maximum(key: &str, requests: usize) -> Option<String> {
+    (requests > MAX_BATCH_WRITE_REQUESTS).then(|| {
+        constraint_clause(
+            &write_requests_member_path(key),
+            None,
+            &max_length_requirement(MAX_BATCH_WRITE_REQUESTS),
+        )
+    })
+}
+
+/// The clause the write-request list held under `key` earns for carrying NO write at all: the
+/// `@length` minimum its shape declares, at the path down to that list, echoing nothing.
+///
+/// Stated at that path rather than at the map, and alone: a request that states no write for
+/// one of its tables is refused by that and nothing else, which is the precedence the layer
+/// that reads it off the body answers for (`crate::service`'s request-constraint reader). The
+/// map-value clause beside it is what a request whose ONLY defect is such a list earns
+/// ([`write_requests_requirement_set`]); one member, two recorded refusals, and the one
+/// stated follows which layer answered.
+pub fn empty_write_request_list_clause(key: &str) -> String {
+    constraint_clause(
+        &write_requests_member_path(key),
+        None,
+        &min_length_requirement(MIN_BATCH_WRITE_REQUESTS),
+    )
+}
+
 /// How a `BatchWriteItem` whose `RequestItems` carries a number of write requests outside
 /// its declared bound is refused.
 ///
 /// TWO BOUNDS, TWO REFUSALS, because they are broken by two different things. The `@length`
 /// 1..25 the model declares is on the write-request LIST one table was given, and on the
 /// map's own entries (`smithy_query(query="shape",
-/// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`): a list outside it is a
-/// constraint the map's VALUES broke, so it is reported at the MAP member — the lowerCamel
-/// path the request validator builds ([`REQUEST_ITEMS_MEMBER_PATH`]) — carrying the value
-/// shape's whole declared set ([`write_requests_requirement_set`]) rather than the one end of
-/// the bound the request happened to break, inside the envelope that counts the clauses
-/// ([`validation_message`]). A list outside EITHER end is that same violation, whichever
-/// table of the map carries it, so an entry given no request at all is refused even when
-/// another entry of the same map carries some.
+/// shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`). The two ENDS of the bound on
+/// the list are recorded stated two ways, and nothing about the model distinguishes them, so
+/// both are written out here:
+///
+/// * a list PAST the maximum is that LIST's own violation, reported at the path down to it —
+///   the member as the model spells it on the wire, the key the caller held the list under,
+///   and the `member` segment ([`write_requests_member_path`]) — stating the maximum it broke
+///   and echoing nothing. A map with several such entries earns a clause for each, because
+///   each list is its own member, and they are counted in one envelope
+///   ([`validation_message`]);
+/// * an EMPTY list is a constraint the map's VALUES broke, reported at the MAP member — the
+///   lowerCamel path the request validator builds ([`REQUEST_ITEMS_MEMBER_PATH`]) — carrying
+///   the value shape's whole declared set ([`write_requests_requirement_set`]) and quoting the
+///   map the request sent, whichever table of the map carries it, so an entry given no request
+///   at all is refused even when another entry of the same map carries some.
 ///
 /// The ceiling on the OPERATIONS, "up to 25 item put or delete operations" counted across
 /// every table the request grouped them under, is the CALL's own quota rather than a bound
@@ -193,27 +279,36 @@ fn write_requests_requirement_set() -> String {
 /// map's own shape declares. The batched READ states the generic clause for the same absence
 /// of its own map, so the two are worded apart rather than together.
 ///
-/// WHY THIS SEAM QUOTES THE MAP AND THE FRAMEWORK'S DOES NOT. The bound on the write
-/// REQUESTS is the handler's to apply — the validating walk ahead of it length-checks the
-/// map's ENTRIES, which is a different count — and the handler has the request in hand, so
-/// its clause states the value it refused. A clause the walk raises about the same member
-/// (a map past the entry count the model gives it) reaches
-/// `Service::override_refusal` with the walk's own summary of the collection rather than
-/// the collection, so there is nothing there to render from and that clause states the
-/// member and the bound alone (see "Which form a constraint clause takes" in
-/// `src/service.rs`). One member, one renderer, and the value half follows which seam
-/// could see the map.
+/// WHY THE EMPTY LIST'S CLAUSE QUOTES THE MAP. The bound on the write REQUESTS is the
+/// handler's to apply — the validating walk ahead of it length-checks the map's ENTRIES, which
+/// is a different count — and the handler has the request in hand, so its clause states the
+/// value it refused. A clause the walk raises about the same member (a map past the entry
+/// count the model gives it) reaches `Service::override_refusal` with the walk's own summary
+/// of the collection rather than the collection, so there is nothing there to render from and
+/// that clause states the member and the bound alone (see "Which form a constraint clause
+/// takes" in `src/service.rs`).
 pub fn batch_write_requests_outside_bound(
     request_items: &HashMap<String, Vec<WriteRequest>>,
     requested: usize,
 ) -> Option<RequestError> {
-    // A list outside the bound the model declares for the map's VALUES, whichever table
-    // carries it: the clause is about the MAP, so it states that shape's whole set over the
-    // map the request sent.
-    let bound = MIN_BATCH_WRITE_REQUESTS..=MAX_BATCH_WRITE_REQUESTS;
+    // A list PAST the maximum, whichever table carries it, and one clause per such table. The
+    // entries are walked in NAME order, because a map arrives as a `HashMap` whose iteration
+    // order is not the request's: one submitted map earns one refusal, whatever order its
+    // JSON arrived in — the same reason the rendering of this member sorts its entries.
+    let clauses: Vec<String> = request_items
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .filter_map(|(table, requests)| write_requests_past_the_maximum(table, requests.len()))
+        .collect();
+    if let Some(message) = validation_message(clauses) {
+        return Some(RequestError::Validation(message));
+    }
+    // An EMPTY list, whichever table carries it: the clause is about the MAP, so it states
+    // that shape's whole set over the map the request sent.
     if request_items
         .values()
-        .any(|requests| !bound.contains(&requests.len()))
+        .any(|requests| requests.len() < MIN_BATCH_WRITE_REQUESTS)
     {
         return Some(invalid_member(
             REQUEST_ITEMS_MEMBER_PATH,
@@ -977,6 +1072,67 @@ pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
     out.into_text()
 }
 
+/// A `BatchWriteItem`'s `RequestItems` map as the request carried it: the JSON rendering of
+/// that member, which is the value a refusal of one of its KEYS quotes ([`batch_table_key`],
+/// and the reader that states the same clause off the body).
+///
+/// The KEY refusal of either batched operation quotes the map as JSON
+/// ([`rendered_batch_get_request_items`] is the read's); the object rendering beside it
+/// ([`rendered_batch_write_request_items`]) is what a refusal about this map's VALUES states,
+/// which is a different clause about the same member.
+///
+/// It is the request's own value re-rendered rather than the request bytes, which no handler
+/// is handed: every member the request sent is written, under the name the model spells it on
+/// the wire, and no member it left out is. The rendering therefore grows with the request
+/// rather than faster than it — it restates the members the body carried, where the OBJECT
+/// rendering writes a field frame per attribute value and is held to a ceiling of its own
+/// ([`MAX_RENDERED_VALUE_BYTES`]).
+///
+/// A map arrives as a `HashMap`, whose iteration order
+/// is not the request's, so the table entries are written in NAME order: one submitted map
+/// renders one way, whatever order its JSON arrived in — and the reader that renders the same
+/// map off the BODY orders its entries the same way, so one key earns one clause whichever
+/// layer states it.
+pub fn rendered_batch_write_request_items_json(
+    request_items: &HashMap<String, Vec<WriteRequest>>,
+) -> String {
+    let entries: Vec<String> = request_items
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .map(|(table, requests)| {
+            let rendered: Vec<String> = requests.iter().map(rendered_write_request_json).collect();
+            rendered_json_member(table, &format!("[{}]", rendered.join(",")))
+        })
+        .collect();
+    format!("{{{}}}", entries.join(","))
+}
+
+/// One `WriteRequest` as the JSON object the request carried: the operation member it states,
+/// under the name the model spells it on the wire, and nothing of the one it does not.
+fn rendered_write_request_json(request: &WriteRequest) -> String {
+    let mut members: Vec<String> = Vec::new();
+    if let Some(put) = request.put_request.as_ref() {
+        members.push(rendered_json_member(
+            "PutRequest",
+            &format!(
+                "{{{}}}",
+                rendered_json_member("Item", &item_json(&put.item).to_string())
+            ),
+        ));
+    }
+    if let Some(delete) = request.delete_request.as_ref() {
+        members.push(rendered_json_member(
+            "DeleteRequest",
+            &format!(
+                "{{{}}}",
+                rendered_json_member("Key", &item_json(&delete.key).to_string())
+            ),
+        ));
+    }
+    format!("{{{}}}", members.join(","))
+}
+
 /// A `BatchGetItem`'s `RequestItems` map as the request carried it: the JSON rendering of
 /// that member, which is the value a refusal of one of its KEYS quotes
 /// ([`batch_table_key`]).
@@ -1070,15 +1226,22 @@ pub const BATCH_WRITE_CALL: &str = "BatchWriteItem";
 /// The same for the batched READ.
 pub const BATCH_GET_CALL: &str = "BatchGetItem";
 
-/// How a member that must carry exactly one of a set of operations — a `WriteRequest`
-/// (`PutRequest` or `DeleteRequest`) — is refused when it carries none of them, or more
-/// than one: "You can only request one of these operations, not both, in a single
-/// WriteRequest" (the `WriteRequest` doc).
-pub fn exactly_one_operation(member: &str, choices: &str) -> RequestError {
-    refused(format!(
-        "Value at '{member}' failed to satisfy constraint: Member must contain exactly one of \
-         {choices}"
-    ))
+/// How a `WriteRequest` that states NEITHER of its two operation members, or BOTH, is
+/// refused: the sentence this service words for a value held to the exactly-one-member
+/// constraint ([`crate::state::write_request_operation_choice`]), stated BARE — the constraint
+/// is a fact of the element the request carried rather than a bound reported against one of
+/// the request's own members, so it carries no envelope and no member path, exactly as the
+/// same sentence about a value does.
+///
+/// `stated` is how many of the two the element carried. The one count the constraint admits
+/// cannot reach here — the element it describes is the one this service serves — so it is
+/// answered by the sentence for an element that breaks the choice.
+pub fn write_request_operation_count(stated: usize) -> RequestError {
+    RequestError::Validation(
+        crate::state::write_request_operation_choice(stated)
+            .unwrap_or(crate::state::AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE)
+            .to_string(),
+    )
 }
 
 /// How an element of a transactional write that states MORE THAN ONE of the four actions is

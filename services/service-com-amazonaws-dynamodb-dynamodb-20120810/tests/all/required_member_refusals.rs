@@ -11,7 +11,8 @@
 //!    sentence: `The parameter '<Member>' is required but was not present in the
 //!    request`, naming the member as the model spells it on the wire and nothing of the
 //!    operation — except on the operations that are observed to state the validating
-//!    walk's clause for that member too (`DeleteTable`, `DescribeTable` and `Scan`), and
+//!    walk's clause for that member too (`DeleteTable`, `DescribeTable`, `PutItem`, `Query`,
+//!    `Scan` and `UpdateTable`), and
 //!    except where the SAME request states no value for another required member either,
 //!    which is reported by the clause for each of them in one envelope.
 //!    Every OTHER required member keeps
@@ -74,12 +75,14 @@ async fn refusal(
 async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operation() {
     let router = emulator();
 
-    // The rows span the planes and the shapes the member sits in: a create, an item read,
-    // an item write, a batch of writes, a tagging-adjacent control-plane call and the
-    // Kinesis-destination surface. Every one of them declares `TableName` required, so
-    // every one of them states the same sentence — the member name is the only variable
-    // part, and it is the same member here. The readers observed to state the walk's
-    // clause for the same absence are the test below's rows.
+    // The rows span the planes and the shapes the member sits in: a create, an item read, an
+    // item delete, a tagging-adjacent control-plane call and the Kinesis-destination surface.
+    // Every one of them declares `TableName` required, so every one of them states the same
+    // sentence — the member name is the only variable part, and it is the same member here.
+    // The operations observed to state the walk's clause for the same absence — the single-item
+    // WRITE among them, which is why it is not a row here — are
+    // `src/service.rs`'s validator-null-clause list, driven by the test below's rows and by
+    // `tests/all/request_shape_choice_refusal_wording.rs`.
     let rows: Vec<(&str, &str, Value)> = vec![
         (
             "a create with no table name",
@@ -92,11 +95,6 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
             "an item read with no table name",
             "GetItem",
             json!({"Key": {"pk": {"S": "one"}}}),
-        ),
-        (
-            "an item write with no table name",
-            "PutItem",
-            json!({"Item": {"pk": {"S": "one"}}}),
         ),
         (
             "an item delete with no table name",
@@ -153,9 +151,9 @@ async fn an_absent_table_name_is_the_parameter_required_sentence_on_every_operat
             json!({"Key": {"pk": {"S": "one"}}, "ReturnConsumedCapacity": "NOPE"}),
         ),
         (
-            "no table name and a page size below its minimum",
-            "PutItem",
-            json!({"Item": {"pk": {"S": "one"}}, "ReturnValues": "BOGUS"}),
+            "no table name and a name below its length bound",
+            "CreateBackup",
+            json!({"BackupName": ""}),
         ),
     ] {
         let (code, stated) = refusal(&router, case, operation, request).await;
@@ -473,9 +471,9 @@ async fn a_table_listing_states_its_page_size_clause_before_its_cursor_clause() 
 /// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchGetRequestMap")`
 /// gives a key of `TableArn`, length 1..1024).
 ///
-/// `quoted` is the map the clause states as the value it refused, which `BatchGetItem`
-/// renders as the JSON the request carried and `BatchWriteItem` as the request
-/// validator's own object form (`request_shape_validation_classes` spans that rule).
+/// `quoted` is the map the clause states as the value it refused, which BOTH batched
+/// operations render as the JSON the request carried
+/// (`request_shape_validation_classes` spans that rule).
 fn map_key_clause(quoted: Option<&str>) -> String {
     let value = match quoted {
         Some(rendered) => format!("Value '{rendered}' at"),
@@ -543,10 +541,8 @@ async fn a_request_items_key_that_addresses_no_table_is_refused_as_a_map_key() {
         )
         .await;
         let written = format!(
-            "{{{key}=[WriteRequest(putRequest=PutRequest(item={{pk=AttributeValue(s=one, \
-             n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, \
-             iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, \
-             bOOL=null)}}, workloadProfileName=null), deleteRequest=null)]}}"
+            "{{{}:[{{\"PutRequest\":{{\"Item\":{{\"pk\":{{\"S\":\"one\"}}}}}}}}]}}",
+            serde_json::Value::String(key.clone())
         );
         assert_eq!(
             (code.as_str(), stated.as_str()),

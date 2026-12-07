@@ -40,8 +40,10 @@
 //! (`UpdateExpression` and the legacy `AttributeUpdates`) and `ReturnValues`.
 //!
 //! RULE 5 — `BatchWriteItem` holds the WRITE REQUESTS its `RequestItems` carries to the
-//! 1..25 bound the model declares for the list one table is given, reported over the member
-//! path the request validator builds, and holds the whole CALL to the ceiling of 25
+//! 1..25 bound the model declares for the list one table is given — a list PAST the maximum
+//! reported at the path down to that list and an EMPTY one at the map member, which is the
+//! split `tests/all/map_value_bound_clause.rs` drives — and holds the whole CALL to the
+//! ceiling of 25
 //! operations counted across every table the map groups them under, refused with the fixed
 //! sentence that quota states. The rows span both ends of the bound, the bound itself, and
 //! how the requests are spread over tables.
@@ -652,18 +654,27 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
     create_active_table(&router, "Bounded", &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "Bounded2", &[("pk", "HASH", "S")]).await;
 
-    // The member path the request validator builds for that map, which its clauses name.
+    // The member path the request validator builds for that map, which the clause about an
+    // EMPTY value names.
     let member = "requestItems";
     // The bound the model declares for the list one table is given
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WriteRequests")` gives
     // @length min 1 max 25, and `BatchWriteItemRequestMap` the same for its entries).
     let (least, most) = (1usize, 25usize);
-    // The requirement a clause about that map states for a bound its VALUES broke: the
+    // The requirement a clause about that map states for an EMPTY value: the
     // value shape's whole declared set, maximum first, inside AWS's map-value sentence.
     let value_set = format!(
         "Map value must satisfy constraint: [Member must have length less than or equal to \
          {most}, Member must have length greater than or equal to {least}]"
     );
+    // The clause a list PAST that maximum earns instead: the path down to the list the key
+    // held, and the one end of the bound it broke, echoing nothing.
+    let past_the_maximum = |table: &str| {
+        format!(
+            "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must \
+             have length less than or equal to {most}"
+        )
+    };
 
     // Each row: the case, the map the request sends, and the refusal it must earn — `None`
     // for a map inside both the bound and the ceiling, which is served. The rows span both
@@ -680,12 +691,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "a map whose one table was given no request",
             json!({"Bounded": []}),
-            Some(Refusal::Clause(value_set.clone())),
+            Some(Refusal::MapValueSet),
         ),
         (
             "a map whose two tables were both given no request",
             json!({"Bounded": [], "Bounded2": []}),
-            Some(Refusal::Clause(value_set.clone())),
+            Some(Refusal::MapValueSet),
         ),
         (
             // One entry inside the value bound and one below it: the bound is on EVERY
@@ -693,7 +704,7 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
             // not.
             "a map whose second table was given no request",
             json!({"Bounded": write_requests(1), "Bounded2": []}),
-            Some(Refusal::Clause(value_set.clone())),
+            Some(Refusal::MapValueSet),
         ),
         (
             "one request for one table, at the bound's minimum",
@@ -713,12 +724,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         (
             "one request past the bound for one table",
             json!({"Bounded": write_requests(most + 1)}),
-            Some(Refusal::Clause(value_set.clone())),
+            Some(Refusal::Clauses(vec![past_the_maximum("Bounded")])),
         ),
         (
             "half again past the bound for one table",
             json!({"Bounded": write_requests(most + most / 2)}),
-            Some(Refusal::Clause(value_set.clone())),
+            Some(Refusal::Clauses(vec![past_the_maximum("Bounded")])),
         ),
         (
             // Every list inside its own bound, and the operations summed past the call's
@@ -757,13 +768,20 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         );
         let stated = message(&answered);
         match refusal {
-            Refusal::Clause(requirement) => assert!(
+            Refusal::MapValueSet => assert!(
                 stated.starts_with("1 validation error detected: ")
                     && stated.contains(&format!("at '{member}' failed to satisfy constraint: "))
-                    && stated.ends_with(&requirement),
-                "case {case:?}: expected one clause naming {member:?} and {requirement:?}, got \
+                    && stated.ends_with(&value_set),
+                "case {case:?}: expected one clause naming {member:?} and {value_set:?}, got \
                  {stated:?}"
             ),
+            Refusal::Clauses(clauses) => {
+                let expected = crate::emulator::validation_envelope(&clauses);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
             Refusal::Whole(expected) => assert_eq!(
                 stated, expected,
                 "case {case:?}: expected the message {expected:?}, got {stated:?}"
@@ -774,9 +792,12 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
 
 /// What a refused batched write's message must be.
 enum Refusal {
-    /// One clause about the `RequestItems` member, stating this requirement: a list the
-    /// request sent that is outside the bound the model declares for it.
-    Clause(String),
+    /// One clause about the `RequestItems` member, stating the value shape's whole declared
+    /// set: the refusal an EMPTY list earns.
+    MapValueSet,
+    /// The clauses its envelope counts, in order: one per list the request sent that is
+    /// PAST the maximum declared for it.
+    Clauses(Vec<String>),
     /// The whole message, fixed text: the call's own aggregate ceiling, which names no
     /// member and echoes nothing of the request.
     Whole(&'static str),
@@ -834,26 +855,27 @@ fn nested_value(depth: usize) -> Value {
 async fn a_refused_request_map_renders_the_values_the_request_nested() {
     let router = emulator();
     create_active_table(&router, "Nested", &[("pk", "HASH", "S")]).await;
+    create_active_table(&router, "Nested2", &[("pk", "HASH", "S")]).await;
 
-    // One request past the bound, carrying a value the request nested a map inside a list
-    // inside a map: the clause states the whole structure, each level in the same frame.
-    let mut requests = write_requests(25).as_array().cloned().unwrap_or_default();
-    requests.push(json!({"PutRequest": {"Item": {
+    // A map one of whose entries was given NO write at all, another carrying a value the
+    // request nested a map inside a list inside a map: the clause about the map's VALUES
+    // quotes the map, so the clause states the whole structure, each level in the same frame.
+    let requests = json!([{"PutRequest": {"Item": {
         "pk": {"S": "nested"},
         "doc": {"M": {"inner": {"L": [{"S": "a"}, {"NULL": true}]}}},
-    }}}));
+    }}}]);
     let (status, answered) = call(
         &router,
         "BatchWriteItem",
-        json!({"RequestItems": {"Nested": requests}}),
+        json!({"RequestItems": {"Nested": [], "Nested2": requests}}),
     )
     .await;
     let stated = message(&answered);
     assert_eq!(
         (status, error_code(&answered).as_str()),
         (400, "ValidationException"),
-        "case a nested value past the bound: expected 400 ValidationException, got {status} \
-         with {answered}"
+        "case a nested value beside an entry given no write: expected 400 \
+         ValidationException, got {status} with {answered}"
     );
     let elements = format!("[{}, {}]", frame("s", "a"), frame("nULL", "true"));
     let expected = format!(
@@ -862,22 +884,21 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
     );
     assert!(
         stated.contains(&expected),
-        "case a nested value past the bound: expected the clause to state {expected:?}, got \
-         {stated:?}"
+        "case a nested value beside an entry given no write: expected the clause to state \
+         {expected:?}, got {stated:?}"
     );
 
     // The nesting is the CALLER's, so the walk that renders it is bounded by nothing the
     // request chose: a value nested far past the documented 32 levels is still answered
     // with a refusal rather than taking the emulator down with it.
-    let mut requests = write_requests(25).as_array().cloned().unwrap_or_default();
-    requests.push(json!({"PutRequest": {"Item": {
+    let requests = json!([{"PutRequest": {"Item": {
         "pk": {"S": "deep"},
         "doc": nested_value(100),
-    }}}));
+    }}}]);
     let (status, answered) = call(
         &router,
         "BatchWriteItem",
-        json!({"RequestItems": {"Nested": requests}}),
+        json!({"RequestItems": {"Nested": [], "Nested2": requests}}),
     )
     .await;
     assert_eq!(
@@ -887,8 +908,8 @@ async fn a_refused_request_map_renders_the_values_the_request_nested() {
          got {status} with {answered}"
     );
 
-    // A map inside the bound is still served, so the rows above are about the bound and
-    // not about the nesting.
+    // A map whose every entry carries a write IS still served, so the rows above are about
+    // the entry given none and not about the nesting.
     let served = ok(
         &router,
         "BatchWriteItem",

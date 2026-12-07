@@ -411,13 +411,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved first, in the order the tables were walked in, so which refusal a key that
         // names no table earns does not depend on the request map's iteration order.
         //
-        // The clause a refused key earns quotes the map that key sat in, in the
-        // rendering the refusals of this member state
-        // ([`crate::state::rendered_batch_write_request_items`]).
+        // The clause a refused key earns quotes the map that key sat in, as the JSON the
+        // request carried — the rendering the KEY refusals of this member state
+        // ([`crate::state::rendered_batch_write_request_items_json`]).
         let mut resolved: Vec<(String, &str, &Vec<WriteRequest>)> = Vec::new();
         for (table_key, requests) in addressed {
             let name = crate::state::batch_table_key(table_key, &region, || {
-                Some(crate::state::rendered_batch_write_request_items(
+                Some(crate::state::rendered_batch_write_request_items_json(
                     &input.request_items,
                 ))
             })
@@ -509,10 +509,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         }
                     }
                     _ => {
-                        return Err(lift(crate::state::exactly_one_operation(
-                            "requestItems",
-                            "PutRequest or DeleteRequest",
-                        )))
+                        // The choice the element breaks is the one the walk over the body ahead
+                        // of this handler answers for
+                        // (`crate::service`'s attribute-value walk), stated in the same
+                        // sentence: a request that reaches here stating neither operation, or
+                        // both, earns that sentence rather than a second wording of one
+                        // constraint.
+                        let stated = usize::from(request.put_request.is_some())
+                            + usize::from(request.delete_request.is_some());
+                        return Err(lift(crate::state::write_request_operation_count(stated)));
                     }
                 };
                 // "You cannot put and delete the same item in the same BatchWriteItem

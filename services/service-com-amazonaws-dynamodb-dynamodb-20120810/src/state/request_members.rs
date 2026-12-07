@@ -25,6 +25,49 @@ pub fn missing_parameter_message(member: &str) -> String {
 /// validating walk spells it (lowerCamel).
 pub const KEY_SCHEMA_MEMBER_PATH: &str = "keySchema";
 
+/// AWS's fixed text for a value held to the EXACTLY-ONE-MEMBER constraint that states none of
+/// its members at all.
+///
+/// The sentence names the `AttributeValue` concept and the datatypes that union declares
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")` gives ten of
+/// them, exactly one of which may be set), and it is the sentence this service is RECORDED
+/// stating for every value held to that constraint — the `WriteRequest` of a batched write,
+/// whose two operation members are a choice of exactly one, included. Fixed text with no
+/// variable part: the member the value stood in is named by the clause around it, where the
+/// position that carried it states one.
+///
+/// Here, beside the other facts of a REQUEST's own shape, rather than among the types rendered
+/// from the model: a wording is this emulator's own and a rendered file is rewritten by the
+/// next model update. Both readers of the constraint take their text from here — the walk over
+/// the body that answers before any handler runs, and the handler of a batched write — so the
+/// two cannot drift apart.
+pub const EMPTY_ATTRIBUTE_VALUE_MESSAGE: &str =
+    "Supplied AttributeValue is empty, must contain exactly one of the supported datatypes";
+
+/// AWS's fixed text for such a value that states MORE THAN ONE of them: the same constraint
+/// stated for the other way of breaking it, and worded here for the same reason as its empty
+/// twin above.
+pub const AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE: &str =
+    "Supplied AttributeValue has more than one datatypes set, must contain exactly one of the \
+     supported datatypes";
+
+/// The two members ONE `WriteRequest` of a batched write chooses between, as the model spells
+/// them on the wire: "you can only request one of these operations, not both, in a single
+/// WriteRequest" (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WriteRequest")`
+/// gives `PutRequest DeleteRequest`, neither of them required).
+pub const WRITE_REQUEST_OPERATIONS: [&str; 2] = ["PutRequest", "DeleteRequest"];
+
+/// The sentence a `WriteRequest` that states `stated` of those two earns, or `None` for the
+/// one count the choice admits.
+///
+/// It is the AMBIGUOUS half of the constraint above whichever way the element breaks the
+/// choice: the service is observed to state that one sentence for an element that states NONE
+/// of the two as well as for one that states both, so the count the element carried selects
+/// whether it is refused and not which sentence refuses it.
+pub fn write_request_operation_choice(stated: usize) -> Option<&'static str> {
+    (stated != 1).then_some(AMBIGUOUS_ATTRIBUTE_VALUE_MESSAGE)
+}
+
 /// The sentence an operation that requires a parameter OF ITS OWN states for a request
 /// that carries nothing for it.
 ///

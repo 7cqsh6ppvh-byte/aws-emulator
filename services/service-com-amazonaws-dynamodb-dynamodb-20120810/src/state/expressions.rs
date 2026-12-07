@@ -472,75 +472,29 @@ pub fn expression_syntax_error_at(member: &str, token: &str, near: &str) -> Requ
 /// itself, and the token after it, quoted from the expression's OWN TEXT so the spacing is
 /// the request's.
 ///
-/// Stated over the CHARACTERS, because the lexer stopped before there were tokens: the text
-/// of the token before the offending character is whatever non-whitespace runs up to it, so
-/// the window opens at the start of the run the character sits in — and at the start of the
-/// run BEFORE it where the character opens its own run. It closes at the end of that run
-/// where text follows the character inside it, and at the end of the next run otherwise.
+/// Stated over the CHARACTERS, because the lexer stopped before there were tokens — so what
+/// the neighbouring TOKENS are is read off the characters the way the lexer reads them
+/// ([`token_end_at`], [`previous_token_start`], [`next_token_end`]): a run of word characters
+/// is one token (an alias or placeholder prefix and its name with it), and every other
+/// character stands for a token of its own. The window therefore opens at the start of the
+/// token before the offending character and closes at the end of the token after it, however
+/// much of the run they share — a run of three characters the grammar has no token for is
+/// three tokens, so the window quotes two of them and not the run.
 pub fn lexical_syntax_error(member: &str, characters: &[char], at: usize) -> RequestError {
     let at = at.min(characters.len());
     let token = characters
         .get(at)
         .map_or_else(|| END_OF_EXPRESSION_TOKEN.to_string(), |c| c.to_string());
-    let run_start = characters[..at]
-        .iter()
-        .rposition(|c| c.is_whitespace())
-        .map_or(0, |index| index + 1);
-    let run_end = characters
-        .iter()
-        .enumerate()
-        .skip(at)
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(characters.len(), |(index, _)| index);
-    // The token BEFORE the offending character: the text ahead of it in its own run, or
-    // the run before it where there is none.
-    let start = if at > run_start {
-        run_start
-    } else {
-        previous_run_start(characters, run_start)
-    };
-    // The token AFTER it: the text behind it in its own run, or the run after it where
-    // there is none.
-    let end = if at + 1 < run_end {
-        run_end
-    } else {
-        next_run_end(characters, run_end)
-    };
-    let near: String = characters[start..end.max(start)].iter().collect();
+    // The offending character stands for ONE token here, whatever run it sits in: the lexer
+    // stopped at it because no token of the grammar starts with it.
+    let token_ends = (at + 1).min(characters.len());
+    let start = previous_token_start(characters, at);
+    let end = next_token_end(characters, token_ends).max(start);
+    let near: String = characters
+        .get(start..end)
+        .map(|window| window.iter().collect())
+        .unwrap_or_default();
     expression_syntax_error_at(member, &token, &near)
-}
-
-/// Where the last non-whitespace run before `run_start` begins, or `run_start` itself when
-/// nothing but whitespace precedes it.
-fn previous_run_start(characters: &[char], run_start: usize) -> usize {
-    let Some(last) = characters[..run_start]
-        .iter()
-        .rposition(|c| !c.is_whitespace())
-    else {
-        return run_start;
-    };
-    characters[..=last]
-        .iter()
-        .rposition(|c| c.is_whitespace())
-        .map_or(0, |index| index + 1)
-}
-
-/// Where the first non-whitespace run after `run_end` ends, or `run_end` itself when
-/// nothing but whitespace follows it.
-fn next_run_end(characters: &[char], run_end: usize) -> usize {
-    let Some(first) = characters[run_end..]
-        .iter()
-        .position(|c| !c.is_whitespace())
-        .map(|offset| run_end + offset)
-    else {
-        return run_end;
-    };
-    characters
-        .iter()
-        .enumerate()
-        .skip(first)
-        .find(|(_, c)| c.is_whitespace())
-        .map_or(characters.len(), |(index, _)| index)
 }
 
 /// The refusal for a BRACKETED LIST INDEX the lexer cannot read: the token where the index
@@ -574,10 +528,27 @@ fn malformed_index(member: &str, characters: &[char], at: usize) -> RequestError
     expression_syntax_error_at(member, &token, &near)
 }
 
+/// The character an `ExpressionAttributeNames` entry's name is referenced by, and the one an
+/// `ExpressionAttributeValues` entry's value is: "use the # character in an expression to
+/// dereference an attribute name" (`UpdateItem$ExpressionAttributeNames`) and ":" for a value
+/// (`$ExpressionAttributeValues`). The prefix and the name after it are ONE token of the
+/// grammar, which is what the lexer reads and what a refusal's window quotes.
+const ALIAS_PREFIX: char = '#';
+const PLACEHOLDER_PREFIX: char = ':';
+
 /// Where the token standing at `at` ends: a run of word characters is one token
 /// ([`is_expression_word_char`]), and any other character stands for a token of its own.
+///
+/// With the one refinement the grammar makes inside such a run: a run that BEGINS with a digit
+/// is a NUMBER, and a number ends where its digits do — "an attribute name must … begin with a
+/// letter" is what makes the letters after those digits a token of their own rather than part
+/// of a name (`smithy_query(query="doc", shape="com.amazonaws.dynamodb#ProjectionExpression")`
+/// describes the member as a list of attribute names and document paths, and a number is no
+/// name at all). So the text a refusal reports as the token the parse stopped at is the number
+/// and not the run it opened.
 fn token_end_at(characters: &[char], at: usize) -> usize {
     match characters.get(at) {
+        Some(c) if c.is_ascii_digit() => digits_end(characters, at),
         Some(c) if is_expression_word_char(*c) => characters[at..]
             .iter()
             .position(|held| !is_expression_word_char(*held))
@@ -587,17 +558,41 @@ fn token_end_at(characters: &[char], at: usize) -> usize {
     }
 }
 
+/// Where the run of digits that begins at `from` ends.
+fn digits_end(characters: &[char], from: usize) -> usize {
+    characters[from..]
+        .iter()
+        .position(|held| !held.is_ascii_digit())
+        .map_or(characters.len(), |offset| from + offset)
+}
+
 /// Where the token BEFORE the one at `at` begins, past the whitespace between them — `at`
 /// itself when nothing but whitespace precedes it.
+///
+/// A run of word characters is one token, with the two refinements the lexer makes: a `#alias`
+/// or `:placeholder` prefix belongs to the run that follows it, so the window a refusal quotes
+/// opens at that prefix rather than inside the name; and a run that begins with a digit is a
+/// NUMBER whose digits end it ([`token_end_at`]), so the token before something inside such a
+/// run opens after those digits.
 fn previous_token_start(characters: &[char], at: usize) -> usize {
     let Some(last) = characters[..at].iter().rposition(|c| !c.is_whitespace()) else {
         return at;
     };
     if is_expression_word_char(characters[last]) {
-        return characters[..=last]
+        let start = characters[..=last]
             .iter()
             .rposition(|c| !is_expression_word_char(*c))
             .map_or(0, |index| index + 1);
+        if let Some(before) = start.checked_sub(1) {
+            if matches!(characters[before], ALIAS_PREFIX | PLACEHOLDER_PREFIX) {
+                return before;
+            }
+        }
+        // Inside a run a number opened, the token holding `last` begins past that number.
+        if characters[start].is_ascii_digit() && !characters[last].is_ascii_digit() {
+            return digits_end(characters, start);
+        }
+        return start;
     }
     last
 }
@@ -1139,7 +1134,7 @@ pub fn tokenize_expression_spanned(
                 tokens.push(ExprToken::Index(index));
                 at = end + 1;
             }
-            '#' | ':' => {
+            ALIAS_PREFIX | PLACEHOLDER_PREFIX => {
                 let start = at;
                 at += 1;
                 while at < characters.len() && is_expression_word_char(characters[at]) {
@@ -1149,17 +1144,18 @@ pub fn tokenize_expression_spanned(
                     return Err(lexical_syntax_error(member, &characters, start));
                 }
                 let text: String = characters[start..at].iter().collect();
-                tokens.push(if character == '#' {
+                tokens.push(if character == ALIAS_PREFIX {
                     ExprToken::Alias(text)
                 } else {
                     ExprToken::Placeholder(text)
                 });
             }
             c if is_expression_word_char(c) => {
+                // Where such a run ends is stated once, so the token this reads and the token
+                // a refusal's window quotes are the same token: a run that begins with a digit
+                // is a NUMBER and ends where its digits do ([`token_end_at`]).
                 let start = at;
-                while at < characters.len() && is_expression_word_char(characters[at]) {
-                    at += 1;
-                }
+                at = token_end_at(&characters, at);
                 tokens.push(ExprToken::Word(characters[start..at].iter().collect()));
             }
             _ => return Err(lexical_syntax_error(member, &characters, at)),
@@ -3155,6 +3151,11 @@ pub(crate) struct ExprParser<'a> {
     /// caller read the expression through [`tokenize_expression_spanned`]: what lets a
     /// refusal quote the text the request sent.
     source: Option<ExpressionSource<'a>>,
+    /// Whether an `#alias` the request never defined is KEPT rather than refused on the
+    /// spot — see [`Self::deferring_undefined_names`].
+    defers_undefined_names: bool,
+    /// The first such alias, when they are kept.
+    undefined_name: Option<String>,
 }
 
 impl<'a> ExprParser<'a> {
@@ -3172,6 +3173,8 @@ impl<'a> ExprParser<'a> {
             reserved: None,
             non_distinct: None,
             source: None,
+            defers_undefined_names: false,
+            undefined_name: None,
         }
     }
 
@@ -3185,6 +3188,29 @@ impl<'a> ExprParser<'a> {
         Self {
             source: Some(read.source()),
             ..Self::new(member, &read.tokens, substitutions)
+        }
+    }
+
+    /// The same parser with an `#alias` the request never defined KEPT rather than refused
+    /// where the path it stands in is read, for the one member whose refusals are recorded
+    /// in that order: a projection's paths are held to the overlap rule BEFORE such an alias
+    /// is reported, so two paths that address one location are the mistake whatever the names
+    /// in them would have resolved through ([`Self::check_defined_names`] raises it after).
+    ///
+    /// The path such an alias contributes carries the text the request wrote after the
+    /// prefix, because what the paths are compared by is the text the expression states and
+    /// the name the alias WOULD have stood for is not known.
+    pub(super) fn deferring_undefined_names(mut self) -> Self {
+        self.defers_undefined_names = true;
+        self
+    }
+
+    /// The refusal an `#alias` the request never defined earns, raised ONCE THE PATHS HAVE
+    /// BEEN READ and held to the rules about the paths themselves.
+    pub(crate) fn check_defined_names(&self) -> Result<(), RequestError> {
+        match &self.undefined_name {
+            Some(alias) => Err(undefined_name(self.member, alias)),
+            None => Ok(()),
         }
     }
 
@@ -3363,15 +3389,8 @@ impl<'a> ExprParser<'a> {
             .unwrap_or_default()
     }
 
-    /// The attribute name an `#alias` stands for, with an undefined alias refused by
-    /// the expression member it travelled in.
-    fn alias_name(&self, alias: &str) -> Result<String, RequestError> {
-        self.substitutions
-            .name(alias)
-            .map_err(|error| invalid_expression_member(self.member, error.message()))
-    }
-
-    /// The value a `:placeholder` stands for, refused the same way.
+    /// The value a `:placeholder` stands for, with an undefined placeholder refused by the
+    /// expression member it travelled in.
     fn placeholder_value(&self, placeholder: &str) -> Result<AttributeValue, RequestError> {
         self.substitutions
             .value(placeholder)
@@ -3530,9 +3549,26 @@ impl<'a> ExprParser<'a> {
             }
             ExprToken::Alias(alias) => {
                 self.at += 1;
-                self.alias_name(&alias)
+                self.path_alias_name(&alias)
             }
             _ => Err(self.syntax()),
+        }
+    }
+
+    /// The attribute name an `#alias` in a PATH stands for: the one the request defined for
+    /// it, or — where this parser keeps an undefined alias rather than refusing it
+    /// ([`Self::deferring_undefined_names`]) — the text the request wrote after the prefix,
+    /// with the alias noted for the refusal raised once the paths have been read.
+    fn path_alias_name(&mut self, alias: &str) -> Result<String, RequestError> {
+        match self.substitutions.name(alias) {
+            Ok(name) => Ok(name),
+            Err(_) if self.defers_undefined_names => {
+                if self.undefined_name.is_none() {
+                    self.undefined_name = Some(alias.to_string());
+                }
+                Ok(alias.trim_start_matches(ALIAS_PREFIX).to_string())
+            }
+            Err(error) => Err(invalid_expression_member(self.member, error.message())),
         }
     }
 

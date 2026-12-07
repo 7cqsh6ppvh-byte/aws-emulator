@@ -365,7 +365,13 @@ pub(super) fn table_name_rules(name: &str) -> Vec<TableNameRule> {
 /// `@length` 1..1024, because the member admits a table's ARN as well as its name). A
 /// longer value is outside that bound in every request, so no clause has to quote one
 /// whole.
-pub(super) const MAX_ECHOED_TABLE_NAME: usize = 1024;
+pub(super) const MAX_ECHOED_TABLE_NAME: usize = MAX_TABLE_ARN_LENGTH;
+
+/// The longest value a table-naming MEMBER declares: `@length` 1..1024 on the shape it
+/// targets (the same `TableArn` above), because the member admits a table's ARN as well as
+/// its name. A value past it is outside the MEMBER's own bound, which is the bound the
+/// validating walk reports for it.
+pub(super) const MAX_TABLE_ARN_LENGTH: usize = 1024;
 
 /// The form a table NAME must take ([`MIN_TABLE_NAME_LENGTH`]..=[`MAX_TABLE_NAME_LENGTH`]
 /// characters of [`TABLE_NAME_PATTERN`]), as the requirement phrase for EVERY rule the
@@ -402,25 +408,23 @@ pub(super) fn table_name_violation(name: &str) -> Option<String> {
 /// admits a table's ARN as well as its name (`smithy_query(query="shape",
 /// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024), so a request whose name
 /// is refused ahead of the handler is refused by THIS form — the same clauses the handler
-/// would have worded for the same value ([`table_name_form_clauses`]).
-///
-/// Its CEILING is the one exception, and the reason is the same one: the longest value the
-/// member can carry is a table's ARN, so the maximum a value is held to before it has been
-/// read as one spelling or the other is the one the MEMBER declares, which is the maximum the
-/// validating walk itself reports ([`MAX_ECHOED_TABLE_NAME`] is that same figure). The 255
-/// characters a NAME may carry is a fact of the name the value RESOLVES to, so it is stated by
-/// the handler that resolved it ([`table_name_violations`]) — exactly as the per-element
-/// table-naming members of the transactional surfaces are refused by their declared 1024 and
-/// diagnosed at 255 only once a handler reads them. The floor and the pattern are the other
-/// way round: NO spelling of the value reaches below a table name's own minimum, so both are
-/// stated here.
+/// would have worded for the same value ([`table_name_form_clauses`]), the form's own ceiling
+/// included: a value the member ADMITS and that is not spelled as an ARN is a NAME, so the 255
+/// characters a name may carry is a rule of it whether or not a handler ever reads it, and a
+/// request refused before one does states that rule beside the clauses of the other members it
+/// broke rather than one violation fewer.
 pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     if submitted.starts_with(ARN_PREFIX) {
         return Vec::new();
     }
+    // A value past the MEMBER's own declared ceiling is outside the bound that member
+    // declares, which is the bound the validating walk reports for it, so the form's
+    // narrower ceiling states nothing beside it: one value, one ceiling, and it is the one
+    // the value is first outside of.
+    let past_the_members_ceiling = submitted.chars().count() > MAX_TABLE_ARN_LENGTH;
     table_name_rules(submitted)
         .into_iter()
-        .filter(|rule| !matches!(rule, TableNameRule::TooLong(_)))
+        .filter(|rule| !(past_the_members_ceiling && matches!(rule, TableNameRule::TooLong(_))))
         .collect()
 }
 

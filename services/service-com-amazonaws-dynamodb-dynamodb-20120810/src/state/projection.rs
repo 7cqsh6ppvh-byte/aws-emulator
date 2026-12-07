@@ -72,14 +72,19 @@ pub fn projected_paths(
 /// Every name is resolved before anything is read: a `#alias` the request never defined,
 /// a bare reserved word, a path deeper than a stored value may nest and a list that does
 /// not read as `path (, path)*` are all refusals of the REQUEST, whichever operation
-/// carried it.
+/// carried it. An alias the request never defined is reported AFTER the paths have been held
+/// to the overlap rule, which is the order those two refusals are recorded in.
 pub fn projection_expression_paths(
     member: &'static str,
     expression: &str,
     substitutions: Substitutions<'_>,
 ) -> Result<Vec<DocumentPath>, RequestError> {
     let read = tokenize_expression_spanned(member, expression)?;
-    let mut parser = ExprParser::over(member, &read, substitutions);
+    // An `#alias` the request never defined is KEPT while the paths are read rather than
+    // refused where it stands: the paths of a projection are held to the overlap rule first,
+    // so two of them that address one location are the mistake whatever the names in them
+    // would have resolved through.
+    let mut parser = ExprParser::over(member, &read, substitutions).deferring_undefined_names();
     let mut paths = vec![parser.path()?];
     while parser.eat(&ExprToken::Comma) {
         paths.push(parser.path()?);
@@ -88,6 +93,12 @@ pub fn projection_expression_paths(
         return Err(parser.syntax());
     }
     parser.check_no_reserved_name()?;
+    // The rule about the paths THEMSELVES, before the alias one of them dereferenced is
+    // reported: two paths that address one location, or one inside the other, cannot both be
+    // reported ([`projected_paths`] asks the same of the list it settles, so a caller that
+    // reaches here through either reader is held to it once).
+    check_paths_disjoint(member, &paths.iter().collect::<Vec<&DocumentPath>>())?;
+    parser.check_defined_names()?;
     Ok(paths)
 }
 

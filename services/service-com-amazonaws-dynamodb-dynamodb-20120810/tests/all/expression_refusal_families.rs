@@ -377,7 +377,7 @@ async fn an_update_table_that_asks_for_nothing_earns_one_fixed_sentence() {
     const EXPECTED: &str = "At least one of ProvisionedThroughput, BillingMode, \
                             UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, \
                             ReplicaUpdates, MultiAccountReplicaReady, ReplicaTransitRoleArn, \
-                            MultiRegionConsistency, DeletionProtectionEnabled, \
+                            DeletionProtectionEnabled, \
                             OnDemandThroughput, WarmThroughput or TableClass is required";
 
     // The rows differ in what the request carries BESIDES the table name: nothing, a

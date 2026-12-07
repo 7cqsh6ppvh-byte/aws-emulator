@@ -1132,9 +1132,12 @@ const UPDATABLE_MEMBERS: &[UpdatableMember] = &[
         input.on_demand_throughput.is_some()
     }),
     ("WarmThroughput", |input| input.warm_throughput.is_some()),
-    ("MultiRegionConsistency", |input| {
-        input.multi_region_consistency.is_some()
-    }),
+    // `MultiRegionConsistency` is NOT among them, though the sentence above names it: the
+    // member states the consistency the global table a request CREATES will have — "only
+    // valid when the request creates a global table with one or more Create actions in
+    // ReplicaUpdates" (`crate::state`'s consistency rule) — so it qualifies another member's
+    // change rather than asking for one, and a request naming it and nothing else asks for
+    // nothing at all.
     ("GlobalTableSettingsReplicationMode", |input| {
         input.global_table_settings_replication_mode.is_some()
     }),
@@ -1168,7 +1171,9 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// (`smithy_query(query="operation",operation="UpdateTable")` also declares
 /// `TableThroughputMode`, `GlobalSecondaryIndexUpdates`' siblings
 /// `GlobalTableWitnessUpdates` and `VectorIndexUpdates`,
-/// `GlobalTableSettingsReplicationMode` and `DisassociationProtectionEnabled`). Nothing
+/// `GlobalTableSettingsReplicationMode`, `DisassociationProtectionEnabled` and
+/// `MultiRegionConsistency`, which qualifies another member's change rather than asking for
+/// one — [`UPDATABLE_MEMBERS`] says why). Nothing
 /// in the model derives that list, so the sentence is held here as the one text the
 /// service states, and the members a request may actually ask a change through stay
 /// [`UPDATABLE_MEMBERS`] — a caller reading the message gets the service's own
@@ -1176,8 +1181,8 @@ fn names_an_update(input: &UpdateTableInput) -> bool {
 /// DynamoDB.
 const EMPTY_UPDATE_MESSAGE: &str = "At least one of ProvisionedThroughput, BillingMode, \
      UpdateStreamEnabled, GlobalSecondaryIndexUpdates, SSESpecification, ReplicaUpdates, \
-     MultiAccountReplicaReady, ReplicaTransitRoleArn, MultiRegionConsistency, \
-     DeletionProtectionEnabled, OnDemandThroughput, WarmThroughput or TableClass is required";
+     MultiAccountReplicaReady, ReplicaTransitRoleArn, DeletionProtectionEnabled, \
+     OnDemandThroughput, WarmThroughput or TableClass is required";
 
 /// Whether this request asks DynamoDB for work that OUTLIVES the call, which is the
 /// part of an `UpdateTable` the clock has to finish ("while it's executing, the table

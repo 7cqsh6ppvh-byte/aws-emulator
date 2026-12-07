@@ -11,7 +11,7 @@
 //! clause per violated member, and that clause states the member's dotted input
 //! path as the operation that was served names it, that the member failed a
 //! constraint, and the BOUND it broke — or, where the bound broken is the one
-//! declared on a MAP's VALUES rather than on the member itself, the value
+//! declared on a MAP's VALUES and the value is EMPTY, the value
 //! shape's WHOLE declared set inside AWS's `Map value must satisfy constraint:
 //! [ … ]` sentence, stated at the map member.
 //! It states nothing the emulator computed
@@ -233,7 +233,9 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             // (`tests/all/batch_write_table_key_forms.rs` pins it) rather than a bound.
             // The same member reached by giving the one table it names an empty list: that
             // is a bound on the map's VALUES rather than on its entries, so the clause
-            // quotes the map and states the value shape's whole set.
+            // quotes the map and states the value shape's whole set — while a list past the
+            // maximum of the same bound is stated at the value itself
+            // (`tests/all/map_value_bound_clause.rs` drives both ends).
             "a batched write whose only table was given no request, below the value bound",
             "BatchWriteItem",
             json!({"RequestItems": for_table(json!([]))}),
