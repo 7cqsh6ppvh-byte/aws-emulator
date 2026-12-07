@@ -11,9 +11,10 @@
 //!   counts once however many of its configurations name the provider — and the ARN of the
 //!   association the caller has to remove, which is the qualified ARN of the published
 //!   version that runs on the provider.
-//! * `UpdateCapacityProvider` refuses a provider whose deletion is already under way with
-//!   the same modelled 409, and the sentence is a fixed one that tells the caller to wait
-//!   for the operation under way and try again; it states no internal lifecycle value.
+//! * `UpdateCapacityProvider` refuses a provider whose delete has already been accepted
+//!   with the modelled `ResourceNotFoundException` (404) and the not-found sentence of the
+//!   provider's ARN: the deletion took effect as that delete returned, so the account holds
+//!   no such provider to reconfigure.
 //!
 //! Every row drives real HTTP requests through the router and reads the provider back
 //! afterwards, so a refusal that changed something fails here. The rows differ along what
@@ -22,10 +23,8 @@
 //! provider is addressed, and which members the refused update states.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsgirapiserviceState;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::function_lifecycle::{
@@ -314,10 +313,11 @@ async fn an_in_use_capacity_provider_is_refused_by_its_own_sentence() {
 }
 
 #[tokio::test]
-async fn an_update_during_a_deletion_is_refused_by_its_own_sentence() {
-    // The rule has no variable part, so the rows vary what is asked for instead: each
-    // member `UpdateCapacityProvider` can replace, and the two forms the provider is
-    // addressed by. Every one of them earns the same fixed sentence.
+async fn an_update_after_an_accepted_delete_is_refused_as_a_provider_nothing_holds() {
+    // The rule has no variable part beyond the provider addressed, so the rows vary what is
+    // asked for instead: each member `UpdateCapacityProvider` can replace, and the two forms
+    // the provider is addressed by. Every one of them earns the not-found sentence, because
+    // the delete took effect as it returned and the account holds no such provider.
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let provider = "mid-delete-refusal";
@@ -369,72 +369,47 @@ async fn an_update_during_a_deletion_is_refused_by_its_own_sentence() {
             let refused = update_provider(&router, &reference, &body).await;
             assert_eq!(
                 refused.status,
-                409,
-                "case {named} by {form}: an update during a deletion must be refused 409, got \
+                404,
+                "case {named} by {form}: an update after the delete must be refused 404, got \
                  {} {}",
                 refused.status,
                 String::from_utf8_lossy(&refused.body)
             );
             assert!(
-                refused.error_code().contains("ResourceConflictException"),
-                "case {named} by {form}: expected the modelled ResourceConflictException, got \
+                refused.error_code().contains("ResourceNotFoundException"),
+                "case {named} by {form}: expected the modelled ResourceNotFoundException, got \
                  {:?}",
                 refused.error_code()
             );
             assert_eq!(
                 message(&refused),
-                "The capacity provider can't be updated because it's currently processing \
-                 another operation. Wait for the current operation to complete and try again.",
+                format!(
+                    "Capacity provider not found: {}. Check that the ARN is correct and the \
+                     capacity provider exists in this Region.",
+                    provider_arn(provider)
+                ),
                 "case {named} by {form}: unexpected refusal sentence"
             );
         }
     }
 
-    // The refused updates persisted nothing: the provider is still the one the delete
-    // left, and the clock still owes its removal.
+    // The refused updates persisted nothing, and neither did they bring the deleted
+    // provider back: the read of it is the same 404.
     let fetched = get_provider(&router, provider).await;
     assert_eq!(
-        (
-            fetched.status,
-            fetched.json()["CapacityProvider"]["State"]
-                .as_str()
-                .map(str::to_string)
-        ),
-        (200, Some("Deleting".to_string())),
-        "a refused update must leave the provider on its way out, got {} {}",
+        fetched.status,
+        404,
+        "a read after the delete must be 404, got {} {}",
         fetched.status,
         String::from_utf8_lossy(&fetched.body)
     );
-    assert!(
-        fetched.json()["CapacityProvider"]["CapacityProviderScalingConfig"]["MaxVCpuCount"]
-            .is_null(),
-        "a refused update must persist none of its members, got {}",
-        String::from_utf8_lossy(&fetched.body)
-    );
-
-    // And once the clock has made the removal due the provider is gone, so no state the
-    // refusals left behind outlives it.
-    make_removal_due(&engine);
-    let gone = get_provider(&router, provider).await;
     assert_eq!(
-        gone.status,
-        404,
-        "a read once the removal was due must be 404, got {} {}",
-        gone.status,
-        String::from_utf8_lossy(&gone.body)
+        message(&fetched),
+        format!(
+            "Capacity provider not found: {}. Check that the ARN is correct and the capacity \
+             provider exists in this Region.",
+            provider_arn(provider)
+        ),
+        "a read after the delete must state the not-found sentence"
     );
-}
-
-/// Move every stored provider's removal instant into the past, so the next request
-/// materialises the removal the clock owes. This is what waiting would do, without
-/// waiting.
-pub(crate) fn make_removal_due(engine: &Arc<engine::InMemoryEngine>) {
-    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
-    let mut store = state.lock();
-    let past = SystemTime::now() - Duration::from_secs(1);
-    for provider in store.capacity_providers.values_mut() {
-        if provider.removal_due.is_some() {
-            provider.removal_due = Some(past);
-        }
-    }
 }

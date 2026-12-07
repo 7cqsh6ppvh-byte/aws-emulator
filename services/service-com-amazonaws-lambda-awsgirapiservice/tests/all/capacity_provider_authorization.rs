@@ -799,13 +799,10 @@ async fn a_grant_of_exactly_the_action_on_exactly_the_resource_serves_the_call()
                 "case {case:?}: the update must have landed"
             ),
             Call::Delete => assert_eq!(
-                stored_provider(&router, &provider)
-                    .await
-                    .as_ref()
-                    .and_then(|held| held.get("State"))
-                    .and_then(Value::as_str),
-                Some("Deleting"),
-                "case {case:?}: the delete must have moved the provider's state"
+                stored_provider(&router, &provider).await,
+                None,
+                "case {case:?}: the delete must have removed the provider, got {:?}",
+                stored_provider(&router, &provider).await
             ),
             Call::Get => assert_eq!(
                 answered

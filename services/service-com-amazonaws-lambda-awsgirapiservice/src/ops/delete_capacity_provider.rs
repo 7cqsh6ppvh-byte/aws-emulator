@@ -6,13 +6,14 @@
 //! `CapacityProviderName` addresses, in either of its documented forms. "You cannot
 //! delete a capacity provider that is currently being used by Lambda functions", so a
 //! provider some function version is configured to run on is refused
-//! `ResourceConflictException`; otherwise the provider moves into the model's `Deleting`
-//! state and the call answers that record (HTTP 202 Accepted). Tearing the compute
-//! resources down is owed by the CLOCK, so the record disappears once its removal is due
-//! ([`crate::state::CapacityProviderRecord::begin_delete`]) and a later
-//! `GetCapacityProvider` then reports that no such provider exists. The operation is
-//! `@idempotent`, so a repeat delete of a provider already being deleted answers the same
-//! record rather than refusing.
+//! `ResourceConflictException`; otherwise the deletion takes effect as this call returns:
+//! the answer reports the record in the model's `Deleting` state (HTTP 202 Accepted) and
+//! the account stops holding the provider ([`crate::state::CapacityProviderRecord::deleting`]),
+//! so the name is free again and a later `GetCapacityProvider` reports that no such
+//! provider exists. Tearing the compute resources down happens out of band, which no read
+//! of a provider this account no longer holds reports. The operation is `@idempotent`, so a
+//! repeat delete of a provider already deleted is the modelled `ResourceNotFoundException`
+//! the read of it answers — it deletes nothing twice.
 //!
 //! ## Shape of an operation
 //!
@@ -242,14 +243,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // The model marks this operation `@idempotent`, so a delete of a provider whose
-        // removal the clock already owes answers the record that first delete wrote
-        // rather than restarting the span or refusing.
-        if !record.is_deleting() {
-            record.begin_delete(now);
-        }
+        // The deletion takes effect now: the record is answered in the model's `Deleting`
+        // state — what this 202 reports of the provider it deleted — and the account stops
+        // holding it, so the name is free again and every later call addressing it is
+        // addressing a provider this account holds none of. Nothing of the provider is left
+        // behind for a read to report, which is why this slice owes the clock no removal.
+        record.deleting(now);
+        let deleted = record.reported();
+        // Keyed by the provider's OWN name, which is the key the store holds it under,
+        // whichever documented form the request addressed it by.
+        let stored_under = record.name.clone();
+        store.capacity_providers.remove(&stored_under);
         Ok(DeleteCapacityProviderOutput {
-            capacity_provider: record.reported(),
+            capacity_provider: deleted,
         })
     }
 }

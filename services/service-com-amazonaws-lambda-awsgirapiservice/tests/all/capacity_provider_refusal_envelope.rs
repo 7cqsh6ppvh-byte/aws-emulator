@@ -39,7 +39,6 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::ComAmazonawsLambdaAwsg
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::capacity_provider_operator_role::{given_operator_role, router_with_iam};
-use crate::capacity_provider_refusal_messages::make_removal_due;
 use crate::function_lifecycle::{
     json_call, make_activation_due, router_on, Answer, ACCOUNT, REGION,
 };
@@ -290,13 +289,14 @@ async fn every_operation_refuses_a_provider_that_does_not_exist_with_the_same_en
         );
     }
 
-    // And a provider that DID exist until the clock made its removal due is refused exactly
-    // as one that never existed: the lookup is of the store, not of the name's shape.
-    make_removal_due(&engine);
+    // And a provider that DID exist until its delete was accepted is refused exactly as one
+    // that never existed: the lookup is of what the account holds, not of the name's shape.
+    // The deletion the loop above accepted last took effect as that call returned, so
+    // nothing here waits for it.
     for operation in provider_operations() {
         let answer = call_operation(&router, &operation, "cp-envelope-live").await;
         assert_not_found(
-            "a provider whose removal the clock made due",
+            "a provider whose delete was accepted",
             &operation,
             "cp-envelope-live",
             &answer,

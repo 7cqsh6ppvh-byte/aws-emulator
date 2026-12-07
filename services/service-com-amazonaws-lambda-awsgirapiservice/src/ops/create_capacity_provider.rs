@@ -390,8 +390,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // here.
             state: crate::state::CAPACITY_PROVIDER_STATE_PENDING.to_string(),
             active_due: now + crate::state::CAPACITY_PROVIDER_ACTIVATION_DELAY,
-            // Nobody has asked for this provider's removal, so the clock owes none.
-            removal_due: None,
             last_modified: crate::state::iso8601(now),
         };
         store.capacity_providers.insert(name.clone(), record);

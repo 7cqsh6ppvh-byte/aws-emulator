@@ -10,12 +10,13 @@
 //! members the request states — replacing each one WHOLE — leaves every member it omits at
 //! its stored value, keeps the provider's identity and its clock-owed lifecycle, and
 //! answers the record it wrote, so a following `GetCapacityProvider` reports the same
-//! thing; a provider the account holds none of is the modelled 404 and a provider whose
-//! deletion is already in progress is the modelled 409.
+//! thing; a provider the account holds none of — one never created, or one whose delete
+//! has been accepted — is the modelled 404.
 //!
-//! The rule under test for the delete: it moves that same record into the model's
-//! `Deleting` state and answers it, the removal itself being owed by the clock, and it
-//! refuses a provider a function version is configured to run on with the modelled 409.
+//! The rule under test for the delete: it answers that same record in the model's
+//! `Deleting` state and the account stops holding it as the call returns — so the name is
+//! free again and every later call addressing it is the modelled 404 — and it refuses a
+//! provider a function version is configured to run on with the modelled 409.
 //!
 //! A member of an always-in-force structure that is unset once the update has been applied
 //! is reported at the service's default, which
@@ -30,8 +31,8 @@
 //! and `TargetValue` at each published bound, the number of scaling policies and the
 //! number of propagated tags.
 //!
-//! The clock-driven half — the activation a create owes and the removal a delete owes — is
-//! reached by moving the stored due instant into the past, so nothing here sleeps.
+//! The clock-driven half — the activation a create owes — is reached by moving the stored
+//! due instant into the past, so nothing here sleeps.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -315,19 +316,6 @@ fn make_activation_due(engine: &Arc<engine::InMemoryEngine>) {
     let past = SystemTime::now() - Duration::from_secs(1);
     for provider in store.capacity_providers.values_mut() {
         provider.active_due = past;
-    }
-}
-
-/// Move every stored provider's REMOVAL instant into the past, so the next read
-/// materialises the removal a delete made the clock owe.
-fn make_removal_due(engine: &Arc<engine::InMemoryEngine>) {
-    let state = engine.state::<ComAmazonawsLambdaAwsgirapiserviceState>();
-    let mut store = state.lock();
-    let past = SystemTime::now() - Duration::from_secs(1);
-    for provider in store.capacity_providers.values_mut() {
-        if provider.removal_due.is_some() {
-            provider.removal_due = Some(past);
-        }
     }
 }
 
@@ -773,7 +761,7 @@ async fn an_update_no_capacity_provider_can_satisfy_is_refused_and_persists_noth
 }
 
 #[tokio::test]
-async fn a_delete_moves_the_provider_into_deleting_and_the_clock_removes_it() {
+async fn a_delete_answers_the_provider_deleting_and_the_account_stops_holding_it() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     let name = "deleted-provider";
@@ -802,28 +790,40 @@ async fn a_delete_moves_the_provider_into_deleting_and_the_clock_removes_it() {
         text(&deleted)
     );
 
-    // The removal is owed by the CLOCK, so until it is due the provider is still there,
-    // reported in the state the delete persisted.
+    // The deletion took effect as the delete returned, so the provider is gone: the read
+    // is the modelled 404, the store holds nothing under the name, and a repeat delete and
+    // an update of it are that same 404.
     let fetched = get_provider(&router, name).await;
     assert_eq!(
-        (fetched.status, provider_string(&fetched, "State")),
-        (200, Some(STATE_DELETING.to_string())),
-        "a read before the removal is due must report {STATE_DELETING}, got {} {}",
+        fetched.status,
+        404,
+        "a read after the delete must be 404, got {} {}",
         fetched.status,
         text(&fetched)
     );
+    assert!(
+        fetched.error_code().contains("ResourceNotFoundException"),
+        "a read of a deleted provider must be the modelled 404, got {:?}",
+        fetched.error_code()
+    );
 
-    // `DeleteCapacityProvider` is `@idempotent`: a repeat answers the same record.
+    // `DeleteCapacityProvider` is `@idempotent`: a repeat deletes nothing twice, and the
+    // provider it addressed is one this account no longer holds.
     let again = delete_provider(&router, &provider_arn(name)).await;
     assert_eq!(
-        (again.status, provider_string(&again, "State")),
-        (202, Some(STATE_DELETING.to_string())),
-        "a repeated delete must answer the same record, got {} {}",
+        again.status,
+        404,
+        "a repeated delete must be 404, got {} {}",
         again.status,
         text(&again)
     );
+    assert!(
+        again.error_code().contains("ResourceNotFoundException"),
+        "a repeated delete must be the modelled 404, got {:?}",
+        again.error_code()
+    );
 
-    // An update of a provider whose deletion is in progress is the modelled conflict.
+    // An update of a deleted provider addresses a provider this account holds none of.
     let refused = update_provider(
         &router,
         name,
@@ -832,36 +832,20 @@ async fn a_delete_moves_the_provider_into_deleting_and_the_clock_removes_it() {
     .await;
     assert_eq!(
         refused.status,
-        409,
-        "an update during a deletion must be refused 409, got {} {}",
+        404,
+        "an update of a deleted provider must be 404, got {} {}",
         refused.status,
         text(&refused)
     );
     assert!(
-        refused.error_code().contains("ResourceConflictException"),
-        "an update during a deletion must be the modelled conflict, got {:?}",
+        refused.error_code().contains("ResourceNotFoundException"),
+        "an update of a deleted provider must be the modelled 404, got {:?}",
         refused.error_code()
     );
 
-    // Once the clock has made the removal due, the provider is gone: the read is the
-    // modelled 404 and the name is free again.
-    make_removal_due(&engine);
-    let gone = get_provider(&router, name).await;
-    assert_eq!(
-        gone.status,
-        404,
-        "a read once the removal was due must be 404, got {} {}",
-        gone.status,
-        text(&gone)
-    );
-    assert!(
-        gone.error_code().contains("ResourceNotFoundException"),
-        "a read of a removed provider must be the modelled 404, got {:?}",
-        gone.error_code()
-    );
     assert!(
         stored_names(&engine).is_empty(),
-        "a removed provider must be gone from the store, got {:?}",
+        "a deleted provider must be gone from the store, got {:?}",
         stored_names(&engine)
     );
 
@@ -869,7 +853,7 @@ async fn a_delete_moves_the_provider_into_deleting_and_the_clock_removes_it() {
     assert_eq!(
         recreated.status,
         202,
-        "the name of a removed provider must be free again, got {} {}",
+        "the name of a deleted provider must be free again, got {} {}",
         recreated.status,
         text(&recreated)
     );

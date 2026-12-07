@@ -171,9 +171,10 @@
 //! and [`CapacityProviderRecord::materialize`] brings it up to whatever the clock has
 //! already made due. `UpdateCapacityProvider` rewrites the configuration members its
 //! request states on that same record and leaves the ones it omits alone, and
-//! `DeleteCapacityProvider` moves it into the enum's `Deleting` value with the instant
-//! its removal becomes due ([`CapacityProviderRecord::begin_delete`]), which the clock
-//! then owes exactly as it owes the activation.
+//! `DeleteCapacityProvider` answers the record in the enum's `Deleting` value and the
+//! account stops holding the provider as that call returns
+//! ([`CapacityProviderRecord::deleting`]), so the deletion has taken effect for every
+//! later call.
 //!
 //! The event-source-mapping slice is
 //! [`ComAmazonawsLambdaAwsgirapiserviceState::event_source_mappings`]: one
@@ -2463,9 +2464,9 @@ pub const CAPACITY_PROVIDER_STATE_PENDING: &str = "Pending";
 /// See [`CAPACITY_PROVIDER_STATE_PENDING`].
 pub const CAPACITY_PROVIDER_STATE_ACTIVE: &str = "Active";
 /// See [`CAPACITY_PROVIDER_STATE_PENDING`]. `DeleteCapacityProvider` is the one call that
-/// moves a provider into it: tearing the compute resources it manages down is owed by the
-/// clock, so the record stays visible in this state until the removal is due (see
-/// [`CapacityProviderRecord::begin_delete`]).
+/// moves a provider into it, and the state it reports is the one that call ANSWERS: the
+/// account stops holding the provider as the delete returns, so no later read reports it
+/// (see [`CapacityProviderRecord::deleting`]).
 pub const CAPACITY_PROVIDER_STATE_DELETING: &str = "Deleting";
 
 /// How long after `CreateCapacityProvider` the move from `Pending` to `Active` becomes
@@ -2477,17 +2478,6 @@ pub const CAPACITY_PROVIDER_STATE_DELETING: &str = "Deleting";
 /// sees the `Pending` state the create answered with. The instant it becomes due is
 /// stored on the record and nothing sleeps for it.
 pub const CAPACITY_PROVIDER_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
-
-/// How long after `DeleteCapacityProvider` a provider's REMOVAL becomes due.
-///
-/// An EMULATOR-CHOSEN span (how long Lambda takes to tear the compute resources down is
-/// not in the model), deliberately non-zero for the same reason as
-/// [`CAPACITY_PROVIDER_ACTIVATION_DELAY`]: a caller that reads the provider straight
-/// after deleting it sees the `Deleting` state the delete answered with, and so does an
-/// update that arrives while that deletion is in progress. The instant the removal
-/// becomes due is stored on the record and nothing sleeps for it (see
-/// [`CapacityProviderRecord::begin_delete`]).
-pub const CAPACITY_PROVIDER_DELETE_DELAY: Duration = Duration::from_millis(500);
 
 /// The most capacity providers this emulator keeps.
 ///
@@ -2536,10 +2526,6 @@ pub struct CapacityProviderRecord {
     /// When the move from `Pending` to `Active` becomes due; see
     /// [`CapacityProviderRecord::materialize`].
     pub active_due: SystemTime,
-    /// When this provider's REMOVAL becomes due, once a `DeleteCapacityProvider` has
-    /// asked for it; `None` for a provider nobody has deleted. See
-    /// [`CapacityProviderRecord::begin_delete`].
-    pub removal_due: Option<SystemTime>,
     /// `LastModified`: "The date and time when the capacity provider was last
     /// modified", in the same ISO-8601 form as every other timestamp this service
     /// reports.
@@ -2559,33 +2545,18 @@ impl CapacityProviderRecord {
         }
     }
 
-    /// Accept a `DeleteCapacityProvider` of this provider.
+    /// Put this provider into the model's `Deleting` state, which is the state the
+    /// `DeleteCapacityProvider` that accepted its deletion ANSWERS.
     ///
-    /// The model's `CapacityProviderState` enum carries `Deleting`, so a provider whose
-    /// compute resources are still being torn down is reported in that state: what the
-    /// call persists is the state and the instant the removal becomes due
-    /// ([`CAPACITY_PROVIDER_DELETE_DELAY`]). The removal itself is owed by the CLOCK and
-    /// applied by [`ComAmazonawsLambdaAwsgirapiserviceState::materialize_all`] and
-    /// [`resolve_capacity_provider`]; nothing sleeps for it.
-    pub fn begin_delete(&mut self, now: SystemTime) {
+    /// The deletion takes effect as that call returns: the caller is handed the record in
+    /// this state and the account stops holding the provider, so the name is free again
+    /// and every later read of it reports that this account holds no such provider. The
+    /// compute resources the provider managed are torn down out of band, which no read of a
+    /// provider that no longer exists can report — so this slice owes the clock nothing once
+    /// a delete has been accepted, and nothing sleeps for a removal.
+    pub fn deleting(&mut self, now: SystemTime) {
         self.state = CAPACITY_PROVIDER_STATE_DELETING.to_string();
         self.last_modified = iso8601(now);
-        self.removal_due = Some(now + CAPACITY_PROVIDER_DELETE_DELAY);
-    }
-
-    /// Whether this provider's deletion is in progress, which is what makes a call that
-    /// would change its configuration a conflict with "another operation is in progress"
-    /// rather than an accepted change.
-    #[must_use]
-    pub fn is_deleting(&self) -> bool {
-        self.removal_due.is_some()
-    }
-
-    /// Whether the clock has already made this provider's removal due; see
-    /// [`CapacityProviderRecord::begin_delete`].
-    #[must_use]
-    pub fn is_removed_by(&self, now: SystemTime) -> bool {
-        self.removal_due.is_some_and(|due| now >= due)
     }
 
     /// The `CapacityProvider` the wire reports for this record, built entirely out of
@@ -2980,11 +2951,9 @@ impl ComAmazonawsLambdaAwsgirapiserviceState {
         for function in self.functions.values_mut() {
             function.materialize(now);
         }
-        // A provider whose removal the clock already made due is gone, exactly as a
-        // mapping's is below: it would have been gone at the same instant even if nobody
-        // had called.
-        self.capacity_providers
-            .retain(|_, provider| !provider.is_removed_by(now));
+        // A provider's deletion took effect when the delete that accepted it returned
+        // ([`CapacityProviderRecord::deleting`]), so the clock owes this slice only the
+        // activation a create started.
         for provider in self.capacity_providers.values_mut() {
             provider.materialize(now);
         }
@@ -3509,11 +3478,8 @@ pub fn resolve_capacity_provider<'a>(
     let name = parse_capacity_provider_name(capacity_provider_name).ok_or_else(|| {
         ResolveFailure::Malformed(capacity_provider_name_message(capacity_provider_name))
     })?;
-    // A provider whose removal the clock already made due is gone before this lookup
-    // sees it, so addressing it is addressing a provider this account no longer holds.
-    store
-        .capacity_providers
-        .retain(|_, provider| !provider.is_removed_by(now));
+    // A provider the account no longer holds was removed by the delete that accepted its
+    // deletion, so the lookup below is of what this account holds right now.
     let Some(record) = store.capacity_providers.get_mut(&name) else {
         return Err(ResolveFailure::NotFound(format!(
             "Capacity provider not found: {}. Check that the ARN is correct and the capacity \

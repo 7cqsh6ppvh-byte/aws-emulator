@@ -7,10 +7,11 @@
 //! configuration member the request STATES replaces the stored one; every member it
 //! OMITS leaves the stored value alone, so a partial update is a partial update. The
 //! provider's identity and lifecycle are untouched: the ARN stays the one minted at
-//! creation, and the `State` stays whatever the clock owes it. A provider whose deletion
-//! is already in progress is refused `ResourceConflictException` instead — "another
-//! operation is in progress" — and the answer is read back out of the record this call
-//! wrote, so `GetCapacityProvider` reports exactly the same thing.
+//! creation, and the `State` stays whatever the clock owes it. A provider whose delete has
+//! already been accepted is one this account no longer holds, so it is refused
+//! `ResourceNotFoundException` exactly as a name never created; the answer of an accepted
+//! update is read back out of the record this call wrote, so `GetCapacityProvider` reports
+//! exactly the same thing.
 //!
 //! A member of the stated configuration that is then unset is answered at the service's own
 //! default, the same way the create answers one
@@ -214,29 +215,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into()
             }
         })?;
-
-        // A provider the clock still owes a removal for is on its way out, and there is
-        // nothing left to reconfigure: "another operation is in progress" is what
-        // `ResourceConflictException` covers beside an already existing resource. The
-        // sentence tells the caller what to do about it — wait for the operation under
-        // way and try again — and names no internal lifecycle value, which is not part
-        // of this refusal's contract.
-        if record.is_deleting() {
-            return Err(
-                UpdateCapacityProviderErrorModeled::ResourceConflictException(
-                    ResourceConflictException {
-                        r#type: None,
-                        message: Some(
-                            "The capacity provider can't be updated because it's currently \
-                             processing another operation. Wait for the current operation to \
-                             complete and try again."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
-        }
 
         // Every member the request carries replaces the stored value, and every member
         // it omits leaves the stored value alone — the same rule every other update in
