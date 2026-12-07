@@ -46,3 +46,44 @@ No open issue covers this: the monitoring issues currently open are 20261029T203
 3. At step task#2 call ListDashboards and read DashboardEntries[0].Size for that dashboard.
 4. Observed: Size is 130 -- a number unrelated to the stored body's length.
 5. Expected: Size equals the byte length of the DashboardBody string stored by step 2 (323 in the recording), i.e. Size == len(GetDashboard(...).DashboardBody).
+
+## Disposition
+
+DECLINED, the one cause, for the FOURTH report of this single unit
+(`20261029T203422Z-…-dashboard-bodies-are-re-serialized-breaking-byte.md`,
+`20261118T152357Z-monitoring-listdashboards-reports-dashboardentry-size-as-the-raw-submitted.md`,
+`20261119T041656Z-monitoring-cloudwatch-listdashboards-reports-dashboardentry-size-from-the-submitted.md`,
+`20261130T092756Z-monitoring-cloudwatch-listdashboards-reports-dashboardentry-size-as-the-submitted.md`):
+the recorded number is not a function of the document the replayed request carries, so only writing
+one recording's value into the handler for one fixture's body would answer it.
+
+* The rule stands as implemented: `DashboardEntry$Size` ("The size of the dashboard, in bytes.", a
+  long — `smithy_query(query="shape",shape="DashboardEntry")`, which states no formula) is the byte
+  length of the document the service HOLDS for the dashboard — the text the write submitted, byte
+  for byte, completed with the top-level members of the dashboard body structure the body left to
+  the service. One function builds that document (`src/state/dashboard_document.rs`), the write
+  counts it once (`src/ops/put_dashboard.rs`) and the listing projects that count
+  (`src/ops/list_dashboards.rs`).
+* This report's own statement of the rule — Size == `len(DashboardBody)` exactly — is contradicted
+  by the corpus: four other recorded dashboards of this corpus are each recorded at their submitted
+  text PLUS 24 bytes, the member the service fills in (`,"periodOverride":"auto"`), and all four
+  replay clean against the rule as implemented. Serving `len(DashboardBody)` would move those four
+  units off their recorded sizes.
+* No rule over the request or over stored state answers this unit either: its 106-byte body is
+  recorded at 323, exceeding its own text by 217 bytes, where the same corpus's other dashboards
+  exceed theirs by 24. The earlier reports measured, by replay, the document's bytes, those bytes
+  completed, a compact re-rendering of the completed document, per-widget completion, the
+  dashboard's name, its tag's text in five shapes and a flat per-tag cost; none is 217 bytes, and
+  `GetDashboard` answers the submitted text byte for byte across these fixtures' dashboard steps,
+  so there is no further completion in the document to measure.
+* Consequence: this unit still diverges on `$.DashboardEntries[0].Size` only. Status, name, ARN and
+  the entry's other members match.
+* Pinned instead, in the form the rule takes but no suite had yet stated — an INVARIANT over DRAWN
+  documents: `tests/all/dashboard_size_drawn_documents.rs` draws a document's widget kinds, widget
+  counts, text (empty, ASCII, multi-byte, long), top-level member order, extra top-level members,
+  rendering (compact or indented) and whether it names the member the service fills in, holds all
+  of them in ONE store, and asserts that every entry of one listing is measured by its own document,
+  that `Size` less the bytes `GetDashboard` answers is one constant for every document the service
+  completes and zero for every document that names the member, and that listing again, writing the
+  same document again and replacing one dashboard's document leave every other dashboard the size
+  it was.

@@ -13639,6 +13639,7 @@ dependencies = [
  "percent-encoding",
  "plotters",
  "png 0.17.16",
+ "proptest",
  "prost 0.14.6",
  "quick-xml",
  "serde_json",

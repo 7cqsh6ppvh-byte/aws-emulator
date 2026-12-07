@@ -230,6 +230,12 @@ percent-encoding = "2"
 aws-sigv4 = { workspace = true }
 # The credential pair that signer signs with, as it takes one.
 aws-credential-types = { workspace = true }
+# `proptest`: the generator behind the drawn dashboard documents of the size invariant suite
+# (`tests/all/dashboard_size_drawn_documents.rs`), which draws a document's widgets, its text, its
+# member order, its rendering and the members it leaves to the service rather than choosing them.
+# Only the generator is taken: the cases are drawn from a constant seed, bounded in number, and
+# nothing is persisted to disk.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true
