@@ -268,7 +268,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         };
 
-        let now = crate::state::now();
         let region = crate::state::request_region(ctx);
         // The members that say WHICH subscription this request asks for, which is what a
         // replayed `clientToken` is weighed against ([`crate::state::subscription_identity`]).
@@ -292,7 +291,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // held across that call.
         {
             let mut store = state.lock();
-            store.apply_due_changes(now);
+            // Up to the clock this read is answered from: a change the clock has already made
+            // due has happened, with or without this call. The instant is read HERE, under
+            // the guard this read is answered from, and nothing read under it outlives it —
+            // the write below is dated by the instant of its OWN guard.
+            store.apply_due_changes(crate::state::now());
             if let Some(answer) = replay_answer(&store, client_token.as_deref(), &requested) {
                 return answer;
             }
@@ -322,8 +325,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Up to the clock first, exactly as the read above was: a change that fell due while
         // the eligibility gate ran has happened, with or without this call — so a
         // subscription whose cancellation has taken effect neither fills the account's quota
-        // nor covers its resources any more.
-        store.apply_due_changes(crate::state::now());
+        // nor covers its resources any more. The instant is read HERE and is the one the
+        // mint below is dated by, so the subscription this call stores is dated from the
+        // state it lands in rather than from an instant the gate has since left behind,
+        // exactly as `AssociateResourcesToSubscription` dates the change it starts.
+        let applied_at = crate::state::now();
+        store.apply_due_changes(applied_at);
 
         // The token is resolved AGAIN, inside the guard this call mints under: the read
         // above ran before the gate and this store was open to other calls throughout it,
@@ -379,7 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let sequence = store.next_subscription_sequence();
-        let arn = crate::state::mint_subscription_arn(sequence, now);
+        let arn = crate::state::mint_subscription_arn(sequence, applied_at);
         // What the token this call carries will stand for from here on: the request as it
         // was asked, taken before the members are moved onto the record whose own fields a
         // later change may rewrite.
@@ -393,8 +400,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status_reason: None,
             resource_arns,
             scheduled_change: None,
-            created_at: now,
-            updated_at: now,
+            created_at: applied_at,
+            updated_at: applied_at,
             client_token,
             approval_mode,
             revision: crate::state::FIRST_REVISION,
@@ -403,7 +410,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Activating the subscription is a write of its own, so a subscription this call
         // put into service answers with the revision after the mint; one held for
         // approval answers with the mint's.
-        record.record_initial_activation(now);
+        record.record_initial_activation(applied_at);
 
         let output = CreateSubscriptionOutput {
             subscription: record.to_subscription(),
