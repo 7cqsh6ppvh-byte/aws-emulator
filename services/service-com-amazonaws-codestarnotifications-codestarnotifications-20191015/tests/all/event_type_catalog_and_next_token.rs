@@ -8,7 +8,9 @@
 //!   published values are what `DescribeNotificationRule` resolves a stored id through;
 //! * a `NextToken` a listing cannot decode is refused by naming the rejected input member
 //!   and echoing the token the request submitted, identically on every paginated
-//!   operation, while a token a page really issued keeps paging.
+//!   operation, while a token a page really issued keeps paging — and a token is decodable
+//!   only by the listing that minted it, so one listing's token is refused by the others
+//!   rather than read as a position in an order it never paged over.
 //!
 //! The harness (`Emulator`, `error_code`, `message`, …) is the one
 //! `notification_rule_lifecycle` builds: one shared engine behind the same
@@ -396,4 +398,221 @@ async fn a_token_a_page_issued_still_pages() {
             "case {path:?}: the second page must resume past the first, got {second}"
         );
     }
+}
+
+/// Every paginated operation of this service, as the path a request reaches it at beside
+/// the output member it reports its page in.
+const PAGINATED_LISTINGS: &[(&str, &str)] = &[
+    ("/listEventTypes", "EventTypes"),
+    ("/listNotificationRules", "NotificationRules"),
+    ("/listTargets", "Targets"),
+];
+
+/// Seed `count` rules, each carrying one target address of its own, so the rule listing and
+/// the target listing both hold more entries than any page size below asks for.
+async fn seed_rules(emulator: &Emulator, prefix: &str, count: usize) {
+    for index in 0..count {
+        emulator
+            .ok(
+                "seed",
+                "/createNotificationRule",
+                &json!({
+                    "Name": format!("{prefix}-rule-{index}"),
+                    "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                    "DetailType": "BASIC",
+                    "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+                    "Targets": [{
+                        "TargetType": "SNS",
+                        "TargetAddress":
+                            format!("arn:aws:sns:us-east-1:123456789012:{prefix}-{index}"),
+                    }],
+                }),
+            )
+            .await;
+    }
+}
+
+/// The ids a page reports, whichever listing issued it: one comparable row per entry.
+fn page_rows(body: &Value, member: &str) -> Vec<String> {
+    summaries(body, member)
+        .iter()
+        .map(|summary| summary.to_string())
+        .collect()
+}
+
+/// RULE: a `NextToken` is opaque state of the listing that minted it — the position it
+/// marks is a place in that listing's own total order — so only that listing resumes it
+/// and every other paginated operation refuses it as a token it cannot decode (HTTP 400
+/// `InvalidNextTokenException`), rather than reading it as a position in an order it never
+/// paged over.
+///
+/// The table is every ORDERED PAIR of this service's paginated operations (the diagonal is
+/// the listing resuming its own token) crossed with page sizes that make the minted token
+/// mark a different position each time.
+#[tokio::test]
+async fn a_token_is_resumed_only_by_the_listing_that_minted_it() {
+    let emulator = Emulator::new();
+    seed_rules(&emulator, "scoped", 5).await;
+
+    for (minted_by, minter_member) in PAGINATED_LISTINGS {
+        for page_size in [1_usize, 2, 4] {
+            let case = format!("{minted_by} token at page size {page_size}");
+            let first = emulator
+                .ok(&case, minted_by, &json!({ "MaxResults": page_size }))
+                .await;
+            let token = first
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let Some(token) = token else {
+                panic!("case {case:?}: expected a NextToken after a short page, got {first}");
+            };
+
+            for (consumer, member) in PAGINATED_LISTINGS {
+                let pair = format!("{case} used on {consumer}");
+                if consumer == minted_by {
+                    let second = emulator
+                        .ok(
+                            &pair,
+                            consumer,
+                            &json!({ "MaxResults": page_size, "NextToken": token }),
+                        )
+                        .await;
+                    let resumed = page_rows(&second, member);
+                    assert!(
+                        !resumed.is_empty(),
+                        "case {pair:?}: a listing resumes its own token, got {second}"
+                    );
+                    let walked = page_rows(&first, minter_member);
+                    assert!(
+                        resumed.iter().all(|entry| !walked.contains(entry)),
+                        "case {pair:?}: the resumed page must sit past the first \
+                         ({walked:?}), got {resumed:?}"
+                    );
+                } else {
+                    let (status, body) =
+                        emulator.post(consumer, &json!({ "NextToken": token })).await;
+                    assert_eq!(
+                        status, 400,
+                        "case {pair:?}: expected another listing's token refused, got {status} \
+                         with {body}"
+                    );
+                    assert_eq!(
+                        error_code(&body),
+                        "InvalidNextTokenException",
+                        "case {pair:?}: expected InvalidNextTokenException, got {body}"
+                    );
+                    let expected = format!("Invalid nextToken parameter {token}.");
+                    assert_eq!(
+                        message(&body),
+                        expected,
+                        "case {pair:?}: expected {expected:?}, got {body}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// RULE: because a token only means a position in its OWN listing's order, a listing handed
+/// another one's token refuses it — it never resumes at that position and so never answers
+/// a truncated or empty page while its own order still holds entries.
+///
+/// The rows are the two directions the orders differ in: a token marking a deep position in
+/// the published catalog, which lies past every stored sequence (the store listings would
+/// answer it with nothing), and a token marking a store position, which lies inside the
+/// catalog (the catalog listing would answer it by skipping a prefix).
+#[tokio::test]
+async fn a_foreign_token_never_truncates_a_listings_own_order() {
+    let emulator = Emulator::new();
+    seed_rules(&emulator, "truncation", 3).await;
+
+    // A catalog token deep in the published order, past every sequence the seeded rules and
+    // targets occupy.
+    let deep_page = emulator
+        .ok(
+            "catalog token",
+            "/listEventTypes",
+            &json!({ "MaxResults": 30 }),
+        )
+        .await;
+    let catalog_token = deep_page
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(catalog_token) = catalog_token else {
+        panic!("case \"catalog token\": expected a NextToken after 30 entries, got {deep_page}");
+    };
+
+    for (path, member) in &PAGINATED_LISTINGS[1..] {
+        let whole = emulator.ok(path, path, &json!({})).await;
+        let held = page_rows(&whole, member).len();
+        assert!(
+            held > 0,
+            "case {path:?}: the store must hold entries for this case, got {whole}"
+        );
+
+        let (status, body) = emulator
+            .post(path, &json!({ "NextToken": catalog_token }))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {path:?}: expected the catalog's token refused while this listing holds \
+             {held} entries, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidNextTokenException",
+            "case {path:?}: expected InvalidNextTokenException, got {body}"
+        );
+        let expected = format!("Invalid nextToken parameter {catalog_token}.");
+        assert_eq!(
+            message(&body),
+            expected,
+            "case {path:?}: expected {expected:?}, got {body}"
+        );
+    }
+
+    // The reverse direction: a store listing's token must not resume the published catalog,
+    // which would skip the entries before that position.
+    let first_rule_page = emulator
+        .ok(
+            "store token",
+            "/listNotificationRules",
+            &json!({ "MaxResults": 1 }),
+        )
+        .await;
+    let store_token = first_rule_page
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let Some(store_token) = store_token else {
+        panic!(
+            "case \"store token\": expected a NextToken after a one-rule page, got \
+             {first_rule_page}"
+        );
+    };
+    let whole_catalog = emulator
+        .ok("store token", "/listEventTypes", &json!({ "MaxResults": 100 }))
+        .await;
+    let published = page_rows(&whole_catalog, "EventTypes").len();
+    let (status, body) = emulator
+        .post("/listEventTypes", &json!({ "NextToken": store_token }))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"store token on /listEventTypes\": expected a store token refused rather than \
+         resumed inside the {published}-entry catalog, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "InvalidNextTokenException",
+        "case \"store token on /listEventTypes\": expected InvalidNextTokenException, got {body}"
+    );
+    let expected = format!("Invalid nextToken parameter {store_token}.");
+    assert_eq!(
+        message(&body),
+        expected,
+        "case \"store token on /listEventTypes\": expected {expected:?}, got {body}"
+    );
 }
