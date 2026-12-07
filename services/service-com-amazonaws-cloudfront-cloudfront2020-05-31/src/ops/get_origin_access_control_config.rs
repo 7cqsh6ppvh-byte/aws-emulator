@@ -141,16 +141,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = ctx;
         let store = state.lock();
 
-        // "The unique identifier of the origin access control": the `Id` is resolved against
-        // the STORE whatever it is written like, and one the account holds no control under is
-        // the control that is absent; an `Id` this account really holds a record of ANOTHER kind
-        // of the same mint under names that record instead, so it is the identifier this route
-        // reports it cannot read (`unresolved_origin_access_control_id` words both), exactly as
-        // the control's own read reports them.
+        // "The unique identifier of the origin access control": this route reads NOTHING of the
+        // way the value is written before it resolves it. `Id` is a plain `string` `@httpLabel`
+        // the model constrains no further — no `@pattern`, no `@length` — and the only errors it
+        // models are `AccessDenied` and `NoSuchOriginAccessControl`, so the value is carried
+        // through to the STORE however it is spelled and every `Id` the account holds no control
+        // under is the control reported ABSENT
+        // ([`crate::state::no_such_origin_access_control`]), the way the field-level encryption
+        // configuration's resource read reports every id it cannot resolve. The routes that read
+        // the submitted value's FORM before the store do so because their own recorded answers
+        // refuse one ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]);
+        // this route's do not.
         let Some(stored) = store.origin_access_control(&input.id) else {
             return Err(
                 GetOriginAccessControlConfigErrorModeled::NoSuchOriginAccessControl(
-                    store.unresolved_origin_access_control_id(&input.id),
+                    crate::state::no_such_origin_access_control(),
                 )
                 .into(),
             );

@@ -50,8 +50,8 @@
 //!   stored list carries as the list that is ABSENT, and refuse a value written under the
 //!   namespace LETTER of a kind this service issues entity identifiers under, which claims that
 //!   kind's namespace and never a list's;
-//! * the ORIGIN ACCESS CONTROL reads the ALPHABET, and then whether the value NAMES a record
-//!   of another kind
+//! * the ORIGIN ACCESS CONTROL routes addressed by the CONTROL itself read the ALPHABET, and
+//!   then whether the value NAMES a record of another kind
 //!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]):
 //!   a value written outside the alphabet an entity identifier is written in
 //!   ([`super::is_entity_id_form`]) was never an identifier of this service, so it is the
@@ -61,7 +61,11 @@
 //!   the letter a value opens with nor the width of its body says which kind issued it — only
 //!   the records do: a value this account really holds a record of ANOTHER kind of the same
 //!   mint under NAMES that record and could never have named a control, and every other value
-//!   of the alphabet the account holds no control under is the control reported ABSENT.
+//!   of the alphabet the account holds no control under is the control reported ABSENT. Its
+//!   CONFIGURATION DOCUMENT read reads NEITHER, as its own recorded answers report: it carries
+//!   every `Id` through to the store and reports the control that is absent
+//!   ([`super::no_such_origin_access_control`]), the way the field-level encryption
+//!   configuration's resource read does.
 //!
 //! The same split, for the kinds whose identifier form IS decided by the value alone, is made
 //! by the free functions beside the refusals they answer with:
@@ -92,6 +96,14 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// reports `AccessDenied` and `NoSuchOriginAccessControl` as the only errors covering an
     /// `Id` they cannot resolve), so one code and one status cover two conditions and the
     /// MESSAGE is what tells them apart.
+    ///
+    /// HOW MUCH of the submitted value a route reads before it goes near the store is that
+    /// route's own recorded contract, so this reading is the answer of the routes addressed by
+    /// the CONTROL itself — its resource read, its update and its delete. The CONFIGURATION
+    /// DOCUMENT read (`GetOriginAccessControlConfig`) reads nothing of the value at all and
+    /// reports every `Id` it cannot resolve as the control that is ABSENT
+    /// ([`no_such_origin_access_control`]), exactly as `GetFieldLevelEncryption` does for its
+    /// own kind, so it does not come through here.
     ///
     /// `Id` is a plain `string` `@httpLabel` the model constrains no further — no `@pattern`,
     /// no `@length` — so the route refuses no value for breaking a modelled constraint, and

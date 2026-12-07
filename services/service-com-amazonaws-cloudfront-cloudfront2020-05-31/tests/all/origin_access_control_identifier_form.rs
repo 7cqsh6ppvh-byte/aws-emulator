@@ -3,8 +3,9 @@
 //! What an origin access control `Id` that names no control earns on EVERY route addressed by
 //! one, end to end over HTTP.
 //!
-//! The rule under test: a route addressed by an origin access control `Id` reads the ALPHABET
-//! the value is written in before it resolves it against the store, exactly as the
+//! The rule under test: a route addressed by an origin access control `Id` that addresses the
+//! CONTROL itself reads the ALPHABET the value is written in before it resolves it against the
+//! store, exactly as the
 //! distribution's own routes read one. A value written in the characters CloudFront writes an
 //! entity identifier in (decimal digits and uppercase ASCII) is an identifier of that mint, so
 //! one the account holds no control under is the control reported ABSENT ("The specified origin
@@ -17,7 +18,10 @@
 //! never an identifier of this service at all, so it is the identifier the route reports it
 //! cannot READ ("Id format is invalid"), the sentence
 //! `origin_access_control_identifier_readability` also owes a value naming a record of ANOTHER
-//! kind.
+//! kind. The CONFIGURATION DOCUMENT read reads no form at all: every value it cannot resolve is
+//! the control reported ABSENT, which is the half
+//! `origin_access_control_config_read_reads_no_identifier_form` owns and this suite asserts
+//! beside the others, so the per-route split stays decidable.
 //!
 //! The model is what leaves the message free: `smithy_query(query="operation",
 //! operation="GetOriginAccessControlConfig,GetOriginAccessControl,UpdateOriginAccessControl,DeleteOriginAccessControl")`
@@ -76,6 +80,13 @@ enum Route {
 const ROUTES: [Route; 4] = [Route::Get, Route::GetConfig, Route::Update, Route::Delete];
 
 impl Route {
+    /// Whether this route reads the ALPHABET of the submitted value before it resolves it. The
+    /// routes addressed by the CONTROL do; the configuration document read reads nothing of the
+    /// value and reports every `Id` it cannot resolve as the control that is ABSENT.
+    fn reads_the_alphabet(self) -> bool {
+        !matches!(self, Self::GetConfig)
+    }
+
     /// Send this route at `id`, carrying the live control's current version token so no
     /// conditional route is refused for a precondition, and a configuration the update accepts
     /// so it is never refused for its payload.
@@ -253,18 +264,19 @@ fn mixed_case(value: &str) -> String {
         .collect()
 }
 
-/// Assert one refusal: the status, the code, the sentence the rule owes `id`, and that nothing
-/// of the submitted value reached the wire.
-fn assert_refused(answer: &Answer, case: &str, id: &str) {
-    // The rule reads the ALPHABET of the submitted value before the store: a value written in
-    // the characters CloudFront writes an entity identifier in could have been issued, so one
-    // the account holds no control under is the control reported ABSENT, while a value written
-    // outside that alphabet was never an identifier of this service at all and is the
-    // identifier the route reports it cannot READ.
-    let (expected, excluded) = if in_the_identifier_alphabet(id) {
-        (NO_SUCH_CONTROL, UNREADABLE_IDENTIFIER)
-    } else {
+/// Assert one refusal: the status, the code, the sentence the rule owes `id` on `route`, and
+/// that nothing of the submitted value reached the wire.
+fn assert_refused(answer: &Answer, case: &str, id: &str, route: Route) {
+    // The rule reads the ALPHABET of the submitted value before the store on the routes
+    // addressed by the CONTROL: a value written in the characters CloudFront writes an entity
+    // identifier in could have been issued, so one the account holds no control under is the
+    // control reported ABSENT, while a value written outside that alphabet was never an
+    // identifier of this service at all and is the identifier the route reports it cannot READ.
+    // The configuration document read reads no form, so the store alone decides there.
+    let (expected, excluded) = if route.reads_the_alphabet() && !in_the_identifier_alphabet(id) {
         (UNREADABLE_IDENTIFIER, NO_SUCH_CONTROL)
+    } else {
+        (NO_SUCH_CONTROL, UNREADABLE_IDENTIFIER)
     };
     assert_eq!(
         answer.status, 404,
@@ -322,11 +334,13 @@ async fn assert_live_control_reads_back(router: &MultiServiceRouter, live: &Live
     );
 }
 
-/// RULE: every route addressed by an origin access control `Id` reads the ALPHABET of the value
+/// RULE: every route addressed by an origin access control `Id` that addresses the CONTROL reads
+/// the ALPHABET of the value
 /// before it resolves it against the store, so an `Id` of that alphabet which names no record is
 /// the control reported ABSENT whatever its width or namespace letter, a value written outside
 /// the alphabet is the identifier the route reports it cannot READ — one code and one status for
-/// both — and the control the account does hold is untouched.
+/// both — while the configuration document read reads no form and reports every value it cannot
+/// resolve as the absent control, and the control the account does hold is untouched.
 #[tokio::test]
 async fn an_unresolved_identifier_is_the_absent_control_whatever_form_it_is_written_in() {
     let router = emulator();
@@ -371,7 +385,7 @@ async fn an_unresolved_identifier_is_the_absent_control_whatever_form_it_is_writ
     for route in ROUTES {
         for (case, id) in &rows {
             let answer = route.send(&router, id, &live.document, &live.etag).await;
-            assert_refused(&answer, &format!("{route:?} with {case} ({id:?})"), id);
+            assert_refused(&answer, &format!("{route:?} with {case} ({id:?})"), id, route);
         }
     }
 
@@ -383,7 +397,7 @@ async fn an_unresolved_identifier_is_the_absent_control_whatever_form_it_is_writ
 /// RULE, as the reads it governs: reporting an unresolved control changes nothing, so the same
 /// id earns the same answer however often it is asked for, in either form — and an id that names
 /// a control until a delete retires it earns the served configuration first and the absent
-/// sentence after, its alphabet being the mint's own.
+/// sentence after, the store being what decides on this route.
 #[tokio::test]
 async fn reporting_an_unresolved_control_leaves_the_next_caller_the_same_answer() {
     let router = emulator();
@@ -399,6 +413,7 @@ async fn reporting_an_unresolved_control_leaves_the_next_caller_the_same_answer(
                 &answer,
                 &format!("GetOriginAccessControlConfig attempt {attempt} at {case} ({absent:?})"),
                 absent,
+                Route::GetConfig,
             );
         }
     }
@@ -427,6 +442,7 @@ async fn reporting_an_unresolved_control_leaves_the_next_caller_the_same_answer(
             &answer,
             &format!("GetOriginAccessControlConfig attempt {attempt} after the delete"),
             &live.id,
+            Route::GetConfig,
         );
     }
 }

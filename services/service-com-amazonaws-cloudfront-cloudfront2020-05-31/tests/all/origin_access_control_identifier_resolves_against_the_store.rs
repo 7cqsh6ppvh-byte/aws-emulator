@@ -3,35 +3,37 @@
 //! Which of the two sentences `NoSuchOriginAccessControl` carries an `Id` the service cannot
 //! resolve, end to end over HTTP.
 //!
-//! The rule under test: an operation addressed by an origin access control `Id`
+//! The rule under test: HOW MUCH of a submitted `Id` an operation reads before it resolves it
+//! against the store is that ROUTE's own contract
 //! (`smithy_query(query="operation",operation="GetOriginAccessControlConfig,GetOriginAccessControl,UpdateOriginAccessControl,DeleteOriginAccessControl")`
 //! reports `Id` as a required `@httpLabel` on a plain `string` — no `@pattern`, no `@length` —
 //! and `NoSuchOriginAccessControl` (HTTP 404) as the only error covering an `Id` it cannot
-//! resolve) reads the ALPHABET of the submitted value before it resolves it against the STORE.
-//! A value written in the characters CloudFront writes an entity identifier in could have been
-//! issued, so one the account holds no control under is the control reported ABSENT, "The
-//! specified origin
-//! access control does not exist.", whatever width, namespace letter or body it carries. The
-//! identifier the route reports it cannot READ, "Id format is invalid", is
-//! owed to the two conditions under which no control could EVER answer to the value: it is
-//! written outside that alphabet, or it NAMES a record this account really holds of ANOTHER kind
-//! of the same mint. Both sentences are fixed text in
-//! full — nothing of the request or of the store is interpolated into either.
+//! resolve, so one code covers two conditions and the MESSAGE tells them apart, and nothing in
+//! the model makes a form refusal available anywhere). The CONFIGURATION DOCUMENT read reads
+//! NOTHING of the way the value is written: it carries every `Id` through to the STORE and
+//! reports the control that is ABSENT, "The specified origin access control does not exist.",
+//! whatever alphabet, width, namespace letter or body the value carries and whatever record of
+//! another kind it names. The routes addressed by the CONTROL itself read two things before the
+//! store, and report the identifier they cannot READ, "Id format is invalid", for a value
+//! written outside the alphabet CloudFront writes an entity identifier in and for one this
+//! account really holds a record of ANOTHER kind of the same mint under. Both sentences are
+//! fixed text in full — nothing of the request or of the store is interpolated into either.
 //!
-//! The rows span what the rule generalises over. The absent side varies the FORM of a value of
-//! the alphabet that no record answers to: an identifier of the shared mint at the width this
+//! The rows span what the rule generalises over. The FORM of a value that no record answers to:
+//! an identifier of the shared mint at the width this
 //! service issues one at that was never
-//! minted, one far wider and one a single character, and the identifier of a control a delete
-//! retired. The unreadable side varies both conditions: a hyphenated lower-case token of the
-//! shape a caller invents, a minted identifier in lower case and in mixed case, a UUID, an
+//! minted, one far wider and one a single character, the identifier of a control a delete
+//! retired, a hyphenated lower-case token of the shape a caller invents, a minted identifier in
+//! lower case and in mixed case, a UUID, an
 //! underscored token, a bare word, a domain name and a control's own name, beside the
 //! really-held records — a distribution and an origin access identity, two
 //! kinds of the namespace an origin access control shares, and a public key, a kind minted under
 //! a namespace letter of its own.
 //!
 //! Every row is driven through `GetOriginAccessControlConfig` — the route this rule was filed on
-//! — and one row of each side is driven through all four routes addressed by that `Id`, so no
-//! route can disagree with its siblings. The control this account holds is read back through
+//! — and through the control's own read beside it, so the per-route split stays decidable, and
+//! one row of each side is driven through all four routes addressed by that `Id`. The control
+//! this account holds is read back through
 //! `GetOriginAccessControlConfig` afterwards, reporting the configuration its create submitted:
 //! these are reporting calls and refused mutations, so none of them may change what a later
 //! caller sees.
@@ -51,8 +53,8 @@ use crate::public_key_lifecycle::{create_key, pem, Key};
 /// here rather than read off the crate under test: the WORDING is what this suite holds them to.
 const NO_SUCH_CONTROL: &str = "The specified origin access control does not exist.";
 
-/// The sentence they state "this id names a record of another kind" in, written out here for
-/// the same reason.
+/// The sentence they state "no control could EVER have answered to this id" in, written out here
+/// for the same reason — the answer of the routes that read the submitted value's form.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The code every one of these routes answers an `Id` it cannot resolve under.
@@ -79,6 +81,18 @@ enum Route {
 const ROUTES: [Route; 4] = [Route::GetConfig, Route::Get, Route::Update, Route::Delete];
 
 impl Route {
+    /// The sentence this route owes a value no control could EVER have answered to — one written
+    /// outside the identifier alphabet, or one naming a record this account really holds of
+    /// another kind. The routes addressed by the CONTROL read both before the store and report
+    /// the identifier they cannot READ; the configuration document read reads neither, so the
+    /// store alone decides there and every such value is the control reported ABSENT.
+    fn cannot_read(self) -> &'static str {
+        match self {
+            Self::GetConfig => NO_SUCH_CONTROL,
+            _ => UNREADABLE_IDENTIFIER,
+        }
+    }
+
     /// Send this route at `id`, carrying the live control's current version token so no
     /// conditional route is refused for a precondition, and a configuration the update accepts
     /// so it is never refused for its payload.
@@ -246,7 +260,7 @@ async fn held(router: &MultiServiceRouter) -> Held {
 
 /// The values no record of any kind answers to, each a (case, id) pair — the rows vary the FORM
 /// a value that names nothing can take, inside the identifier alphabet and outside it, which is
-/// what the rule tells the two sentences apart by ([`expected_for`]).
+/// what the routes that READ a form tell the two sentences apart by ([`expected_for`]).
 fn names_no_record(held: &Held) -> Vec<(String, String)> {
     let minted = &held.control_id;
     let body = &minted[1..];
@@ -325,15 +339,15 @@ fn in_the_identifier_alphabet(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
 }
 
-/// The sentence the rule owes an `Id` the account holds no control under: the control reported
-/// ABSENT for a value written in the identifier alphabet, which could have been issued, and the
-/// identifier the route cannot READ for one written outside it, which never was an identifier of
-/// this service at all.
-fn expected_for(id: &str) -> &'static str {
+/// The sentence `route` owes an `Id` the account holds no control under: the control reported
+/// ABSENT for a value written in the identifier alphabet, which could have been issued, and — on
+/// the routes that read a form — the identifier they cannot READ for one written outside it,
+/// which never was an identifier of this service at all.
+fn expected_for(route: Route, id: &str) -> &'static str {
     if in_the_identifier_alphabet(id) {
         NO_SUCH_CONTROL
     } else {
-        UNREADABLE_IDENTIFIER
+        route.cannot_read()
     }
 }
 
@@ -411,12 +425,12 @@ async fn assert_live_control_reads_back(router: &MultiServiceRouter, held: &Held
     held.control.assert_matches(served, context, &read.raw);
 }
 
-/// RULE: an `Id` the account holds no record under is told apart by the ALPHABET it is written
-/// in on `GetOriginAccessControlConfig` — a value of the identifier alphabet is the control
-/// reported ABSENT whatever its width or namespace letter, and a value written outside that
-/// alphabet is the identifier the route reports it cannot READ.
+/// RULE: the configuration document read resolves every `Id` against the STORE — it reads
+/// nothing of the way the value is written — so an `Id` the account holds no record under is the
+/// control reported ABSENT whatever its alphabet, width or namespace letter, while the control's
+/// OWN read tells the same values apart by the alphabet they are written in.
 #[tokio::test]
-async fn an_identifier_that_names_no_record_is_told_apart_by_its_alphabet() {
+async fn an_identifier_that_names_no_record_is_the_absent_control_on_the_config_read() {
     let router = emulator();
     let held = held(&router).await;
 
@@ -426,7 +440,18 @@ async fn an_identifier_that_names_no_record_is_told_apart_by_its_alphabet() {
             &answer,
             &format!("GetOriginAccessControlConfig with {case} ({id:?})"),
             &id,
-            expected_for(&id),
+            NO_SUCH_CONTROL,
+        );
+
+        // The same value on the route addressed by the CONTROL, which reads the alphabet first:
+        // the two routes answer one code and one status, and the per-route split is what decides
+        // the sentence.
+        let own = get_control(&router, &id).await;
+        assert_refused(
+            &own,
+            &format!("GetOriginAccessControl with {case} ({id:?})"),
+            &id,
+            expected_for(Route::Get, &id),
         );
     }
 
@@ -434,10 +459,11 @@ async fn an_identifier_that_names_no_record_is_told_apart_by_its_alphabet() {
 }
 
 /// RULE: an `Id` this account really holds a record of ANOTHER kind under names that record, so
-/// `GetOriginAccessControlConfig` reports the identifier it cannot READ for it — under the same
-/// code and status as the absent control.
+/// the control's own read reports the identifier it cannot READ for it — while the configuration
+/// document read, which reads no record of another kind, reports the control that is ABSENT,
+/// both under the same code and status.
 #[tokio::test]
-async fn an_identifier_that_names_another_kinds_record_is_the_unreadable_identifier() {
+async fn an_identifier_that_names_another_kinds_record_is_told_apart_per_route() {
     let router = emulator();
     let held = held(&router).await;
 
@@ -447,6 +473,14 @@ async fn an_identifier_that_names_another_kinds_record_is_the_unreadable_identif
             &answer,
             &format!("GetOriginAccessControlConfig with {case} ({id:?})"),
             &id,
+            NO_SUCH_CONTROL,
+        );
+
+        let own = get_control(&router, &id).await;
+        assert_refused(
+            &own,
+            &format!("GetOriginAccessControl with {case} ({id:?})"),
+            &id,
             UNREADABLE_IDENTIFIER,
         );
     }
@@ -454,11 +488,12 @@ async fn an_identifier_that_names_another_kinds_record_is_the_unreadable_identif
     assert_live_control_reads_back(&router, &held, "after every refusal").await;
 }
 
-/// RULE, across the routes addressed by that `Id`: all four state the same two conditions in the
-/// same two sentences, so the reads and the mutations cannot disagree about what an `Id` the
-/// service cannot resolve means.
+/// RULE, across the routes addressed by that `Id`: all four answer one code and one status, and
+/// each states the condition IT reads — the three addressed by the control report the identifier
+/// they cannot read for a value naming another kind's record, and the configuration document
+/// read reports the control that is absent for every value it cannot resolve.
 #[tokio::test]
-async fn every_route_addressed_by_the_identifier_states_the_same_two_conditions() {
+async fn every_route_addressed_by_the_identifier_states_the_condition_it_reads() {
     let router = emulator();
     let held = held(&router).await;
 
@@ -472,7 +507,7 @@ async fn every_route_addressed_by_the_identifier_states_the_same_two_conditions(
             (
                 "a live distribution's identifier",
                 held.distribution_id.clone(),
-                UNREADABLE_IDENTIFIER,
+                route.cannot_read(),
             ),
         ] {
             let answer = route
@@ -498,16 +533,14 @@ async fn reporting_an_unresolved_identifier_leaves_the_next_caller_the_same_answ
     let router = emulator();
     let held = held(&router).await;
 
-    for (case, id, expected) in [
+    for (case, id) in [
         (
             "an identifier of the mint's alphabet that names no record",
             "E00000000000Z".to_string(),
-            NO_SUCH_CONTROL,
         ),
         (
             "a live distribution's identifier",
             held.distribution_id.clone(),
-            UNREADABLE_IDENTIFIER,
         ),
     ] {
         for attempt in 1..=3 {
@@ -516,7 +549,7 @@ async fn reporting_an_unresolved_identifier_leaves_the_next_caller_the_same_answ
                 &answer,
                 &format!("GetOriginAccessControlConfig attempt {attempt} with {case} ({id:?})"),
                 &id,
-                expected,
+                NO_SUCH_CONTROL,
             );
         }
     }

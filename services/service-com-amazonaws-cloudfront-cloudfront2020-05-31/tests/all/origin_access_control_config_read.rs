@@ -16,9 +16,9 @@
 //! configuration carries and every form its description takes (absent, empty, ASCII, XML
 //! metacharacters) plus the published name bound, from the crate's own origin access
 //! control table; the configurations an update moves between; and the shapes an id that
-//! names nothing takes — of the identifier alphabet, where the store decides and the control is
-//! reported ABSENT (including one a delete has just retired), and outside it, where the route
-//! reports the identifier it cannot READ. The recorded case is one row.
+//! names nothing takes — of the identifier alphabet and outside it, a retired id, a bare
+//! token, a control's name — every one of which this route resolves against the store and
+//! reports as the control that is ABSENT. The recorded case is one row.
 //!
 //! The harness (the router, the request helpers, the configuration table and the element
 //! reader) is the crate's own, in `distribution_lifecycle.rs` and
@@ -30,10 +30,10 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::distribution_lifecycle::{call, emulator, is_version_token, Answer, API_VERSION};
 use crate::origin_access_control_lifecycle::{create_control, get_control, table, Control};
 
-/// The sentence this route answers an `Id` that names a record of another kind, under the same
-/// code and status as the absent control — spelled out here, so a reworded refusal fails this
-/// suite, and asserted never to be the answer to a value that names no record at all.
-const UNREADABLE_IDENTIFIER_MESSAGE: &str = "Id format is invalid";
+// The sentence this route answers an `Id` no control holds is the crate's own
+// `NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE`, imported above; the routes addressed by the CONTROL
+// itself word a value they cannot READ differently, which
+// `crate::origin_access_control_config_read_reads_no_identifier_form` pins.
 
 // ---------------------------------------------------------------------------
 // Calling the surface under test
@@ -274,7 +274,9 @@ async fn the_config_read_follows_an_update() {
 /// this surface states that condition in, whatever the id is written in: `Id` carries no
 /// `@pattern` and no `@length`, so the id of a control a delete has just retired, a stored id
 /// with a character changed, a lower-cased id, a bare token and a control's NAME are all
-/// resolved against the store and reported as the control that is absent.
+/// resolved against the store and reported as the control that is absent — this route reads
+/// no form of the value, so none of them earns the identifier the control's own routes report
+/// they cannot READ.
 /// The refusals leave the control that does exist readable at its own version.
 #[tokio::test]
 async fn the_config_read_refuses_an_id_no_control_holds() {
@@ -298,44 +300,26 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
 
     // Rows: the retired id, the stored id with its last character changed, the stored id in
     // lower case, a token shaped like no id this service mints, and the control's name
-    // rather than its id. The ALPHABET the value is written in decides the sentence first and
-    // the RECORDS decide the rest: a value of the characters CloudFront writes an identifier in
-    // that names no record is the control reported ABSENT, while a value written outside that
-    // alphabet was never an identifier of this service and earns the identifier the route
-    // reports it cannot READ — the sentence a value naming another kind's record also earns,
-    // which `crate::origin_access_control_identifier_readability` owns.
+    // rather than its id. This route reads NOTHING of the way the value is written before it
+    // resolves it, so the STORE alone decides: every one of them is the control reported
+    // ABSENT. The sentence a value the control's OWN routes cannot read earns is theirs, and
+    // `crate::origin_access_control_identifier_readability` owns it.
     let mut flipped: Vec<char> = id.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
-    let absent: [(&str, String, &str); 5] = [
-        (
-            "an id a delete retired",
-            retired_id.clone(),
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
-        ),
+    let absent: [(&str, String); 5] = [
+        ("an id a delete retired", retired_id.clone()),
         (
             "the stored id with one character changed",
             flipped.into_iter().collect(),
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
-        (
-            "the stored id in lower case",
-            id.to_lowercase(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
-        ),
-        (
-            "a token that is no control id",
-            "not-a-control-id".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
-        ),
-        (
-            "a control name rather than an id",
-            present_name.to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
-        ),
+        ("the stored id in lower case", id.to_lowercase()),
+        ("a token that is no control id", "not-a-control-id".to_string()),
+        ("a control name rather than an id", present_name.to_string()),
     ];
 
-    for (case, candidate, expected) in absent {
+    for (case, candidate) in absent {
+        let expected = NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE;
         let answer = get_control_config(&router, &candidate).await;
         assert_eq!(
             answer.status, 404,
@@ -352,17 +336,6 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
             answer.root().find_text("Message"),
             Some(expected),
             "case {case}: expected the sentence {expected:?} for {candidate:?}, got {}",
-            answer.raw
-        );
-        assert_ne!(
-            answer.root().find_text("Message"),
-            Some(if expected == UNREADABLE_IDENTIFIER_MESSAGE {
-                NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE
-            } else {
-                UNREADABLE_IDENTIFIER_MESSAGE
-            }),
-            "case {case}: the read stated the other of the two conditions this code carries, got \
-             {}",
             answer.raw
         );
     }

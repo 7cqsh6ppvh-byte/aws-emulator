@@ -22,10 +22,12 @@
 //! * an origin access control's identifier comes from the namespace its kind SHARES with the
 //!   distributions and the origin access identities, so within the identifier ALPHABET nothing
 //!   in the way a value is WRITTEN says which of them issued it — neither the letter it opens
-//!   with nor the width of its body: those routes read that alphabet and then let the RECORDS
-//!   decide, reporting the identifier they cannot READ for a value written outside the alphabet
-//!   and for one this account really holds a record of another kind under, and the control that
-//!   is ABSENT for every other identifier they cannot resolve;
+//!   with nor the width of its body: the route addressed by the CONTROL reads that alphabet and
+//!   then lets the RECORDS decide, reporting the identifier it cannot READ for a value written
+//!   outside the alphabet and for one this account really holds a record of another kind under,
+//!   and the control that is ABSENT for every other identifier it cannot resolve, while the
+//!   control's CONFIGURATION DOCUMENT read reads neither and reports the control that is ABSENT
+//!   for every value it cannot resolve;
 //! * a field-level encryption configuration's and a profile's identifiers come from namespaces
 //!   of their OWN (`C` and `P`), and WHICH identifier of a kind was ever issued is a property of
 //!   the STORE rather than of the value: so those routes read whether
@@ -147,8 +149,10 @@ impl Route {
 
     /// The sentence this route owes `id` when nothing of its kind answers to it.
     ///
-    /// How much of the value a route reads is the resource kind's own recorded contract, and
-    /// both families read the identifier ALPHABET before the store: a value written outside the
+    /// How much of the value a route reads is that ROUTE's own recorded contract: the control's
+    /// CONFIGURATION DOCUMENT read reads nothing of it at all, so the store alone decides there
+    /// and every value it cannot resolve is the control ABSENT. The rest read the identifier
+    /// ALPHABET before the store: a value written outside the
     /// characters CloudFront writes an identifier in was never an identifier of this mint and
     /// is unreadable to them. Both read the RECORDS as well: a value this account really HOLDS a
     /// record of another kind under (`held`) NAMES that record — an identifier CloudFront issued
@@ -165,6 +169,11 @@ impl Route {
     /// under one of those letters is unreadable to them, while a value of the alphabet under a
     /// letter no kind issues an identifier under is carried through to their store at any width.
     fn expected(self, id: &str, held: bool) -> &'static str {
+        if matches!(self, Self::OriginAccessControlConfig) {
+            // The control's configuration document read reads NOTHING of the submitted value:
+            // the store alone decides, so every value it cannot resolve is the control ABSENT.
+            return self.absent();
+        }
         if held {
             // A value naming another kind's really-held record could never have named the
             // addressed resource, whichever family is addressed.

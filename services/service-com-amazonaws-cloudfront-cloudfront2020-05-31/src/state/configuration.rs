@@ -3219,9 +3219,11 @@ pub const NO_SUCH_RESPONSE_HEADERS_POLICY_MESSAGE: &str =
 
 /// The modelled `NoSuchOriginAccessControl` (HTTP 404) for an origin access control id
 /// the store does not hold, which is what an operation ADDRESSED by such an id answers one it
-/// cannot resolve (`GetOriginAccessControl`,
-/// `GetOriginAccessControlConfig`, `UpdateOriginAccessControl`,
-/// `DeleteOriginAccessControl`, through
+/// cannot resolve: the WHOLE answer of the configuration document read
+/// (`GetOriginAccessControlConfig`), which reads nothing of the submitted value and resolves
+/// every `Id` against the store, and the absent half for the routes addressed by the control
+/// itself (`GetOriginAccessControl`, `UpdateOriginAccessControl`, `DeleteOriginAccessControl`,
+/// through
 /// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`],
 /// which words the other half).
 ///

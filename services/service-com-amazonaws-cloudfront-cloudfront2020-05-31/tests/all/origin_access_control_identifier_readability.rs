@@ -8,7 +8,8 @@
 //! operation="GetOriginAccessControl")` reports `Id` as a required `@httpLabel` on a plain
 //! `string`, with no `@pattern` and no `@length`, and `errors: [AccessDenied,
 //! NoSuchOriginAccessControl]`) answers that one code for every `Id` it cannot resolve, so the
-//! MESSAGE is what tells two conditions apart. TWO things decide it, both about what could ever
+//! MESSAGE is what tells two conditions apart. On the operations addressed by the CONTROL itself
+//! TWO things decide it, both about what could ever
 //! have named a control: the ALPHABET the value is written in, read before the store, and then
 //! what the RECORDS say. A value written outside the characters CloudFront writes an entity
 //! identifier in was never an identifier of this service, and an `Id` this account really holds
@@ -19,7 +20,10 @@
 //! reports the identifier it cannot READ ("Id format is invalid"); every other `Id` the account
 //! holds no control under is the control reported ABSENT: "The specified origin
 //! access control does not exist." Both sentences are fixed text: each echoes nothing of the
-//! value submitted.
+//! value submitted. The CONFIGURATION DOCUMENT read reads NEITHER of those two things: it
+//! resolves every `Id` against the store and reports the control that is ABSENT, which is what
+//! `origin_access_control_config_read_reads_no_identifier_form` owns and every row below
+//! asserts beside the control's own routes.
 //!
 //! The rows span what the rule generalises over. On the unreadable side, the really-minted
 //! identifiers of three other kinds this account holds: two of the identifier form a
@@ -70,6 +74,18 @@ const OPS: &[Op] = &[
 ];
 
 impl Op {
+    /// The sentence this operation owes a value no control could EVER have answered to — one
+    /// written outside the identifier alphabet, or one naming a record of another kind. The
+    /// operations addressed by the CONTROL read those two things before the store and report the
+    /// identifier they cannot READ; the configuration document read reads neither, so the store
+    /// alone decides there and the answer is the absent control.
+    fn cannot_read(self) -> &'static str {
+        match self {
+            Self::GetOriginAccessControlConfig => NO_SUCH_CONTROL,
+            _ => UNREADABLE_IDENTIFIER,
+        }
+    }
+
     /// Send this operation at `id`, carrying the live control's current version token so the
     /// conditional paths are never refused for a precondition, and a configuration the update
     /// accepts so it is never refused for its payload.
@@ -316,8 +332,9 @@ fn outside_the_identifier_alphabet(live: &Live) -> Vec<(String, String)> {
 
 /// RULE: an identifier this account really HOLDS a record of another kind under names that
 /// record, so no origin access control could ever answer to it: every route addressed by a
-/// control's `Id` reports the identifier it cannot READ for it, under the same code and status
-/// as the absent control.
+/// control's `Id` that reads the records reports the identifier it cannot READ for it, under the
+/// same code and status as the absent control, while the configuration document read, which
+/// reads no record of another kind, reports the control that is absent.
 #[tokio::test]
 async fn another_kinds_held_identifier_is_the_unreadable_identifier() {
     let router = emulator();
@@ -331,7 +348,7 @@ async fn another_kinds_held_identifier_is_the_unreadable_identifier() {
             assert_refusal(
                 &answer,
                 &format!("{op:?} with {case} ({id:?})"),
-                UNREADABLE_IDENTIFIER,
+                op.cannot_read(),
             );
         }
     }
@@ -376,10 +393,11 @@ async fn a_minted_form_that_names_no_record_is_the_absent_control() {
 }
 
 /// RULE: a value written in no alphabet CloudFront mints an identifier in was never an
-/// identifier of this service, so these routes read that alphabet before the store and report
-/// the identifier they cannot READ for it — the same sentence a value naming another kind's
-/// record earns, and never the absent-control sentence, which is owed to a value of the
-/// alphabet that names no control.
+/// identifier of this service, so the routes addressed by the CONTROL read that alphabet before
+/// the store and report the identifier they cannot READ for it — the same sentence a value
+/// naming another kind's record earns, and never the absent-control sentence, which is owed to a
+/// value of the alphabet that names no control — while the configuration document read reads no
+/// alphabet and reports the absent control for it.
 #[tokio::test]
 async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifier() {
     let router = emulator();
@@ -393,7 +411,7 @@ async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifi
             assert_refusal(
                 &answer,
                 &format!("{op:?} with {case} ({id:?})"),
-                UNREADABLE_IDENTIFIER,
+                op.cannot_read(),
             );
         }
     }
@@ -449,7 +467,7 @@ async fn a_deleted_controls_own_identifier_is_the_absent_control() {
             (
                 "a live origin access identity's identifier",
                 live.origin_access_identity_id.as_str(),
-                UNREADABLE_IDENTIFIER,
+                op.cannot_read(),
             ),
         ] {
             let answer = op
