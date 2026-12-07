@@ -342,20 +342,21 @@ async fn a_payload_lambda_refuses_is_reported_to_the_caller_as_its_own_request()
                 );
                 // The sentence is the one the BACKEND worded about the caller's body — the
                 // invoking action's own parse diagnostic, which names which byte of the
-                // payload it could not read — rather than the server-fault sentence.
-                let message = answered
-                    .json()
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string();
+                // payload it could not read — rather than the server-fault sentence. Read as
+                // TEXT rather than parsed: the serializer API Gateway writes its own error
+                // bodies with escapes a single quote in a sentence as backslash + apostrophe,
+                // which is no JSON escape, and the diagnostic names the offending token in
+                // single quotes (`crate::relayed_refusal_sentence_quoting` pins that quoting
+                // byte for byte).
+                let body = answered.text();
+                let opening = format!("{{\"message\": \"{PARSE_FAULT_PREFIX}");
                 assert!(
-                    message.starts_with(PARSE_FAULT_PREFIX),
+                    body.starts_with(&opening),
                     "case {case:?}: expected the backend's own diagnostic, which opens with \
-                     {PARSE_FAULT_PREFIX:?}, got {message:?}"
+                     {opening:?}, got {body:?}"
                 );
-                assert_ne!(
-                    message, INTERNAL_SERVER_ERROR,
+                assert!(
+                    !body.contains(INTERNAL_SERVER_ERROR),
                     "case {case:?}: expected a client-error sentence, got the server-fault one"
                 );
             }

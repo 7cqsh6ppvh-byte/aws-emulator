@@ -35,8 +35,11 @@
 //!   the framework hands this emulator's handlers, exactly as the SDK seam signs its calls
 //!   ([`super::aws_api`]), and any other authentication scheme the guest supplied is DROPPED
 //!   rather than forwarded, so such a request cannot be signed as anything else. The
-//!   addresses no signature of this host's goes on are the two a request carries its OWN
-//!   credential to: a PRESIGNED URL's ([`Addressed::sent_as_stated`]), which is authorized by
+//!   addresses no signature of this host's goes on are the ones a request carries its OWN
+//!   credential to, or none at all: a RESOURCE's own endpoint, whose front door decides on
+//!   what the caller presented ([`addressed_function_url`] for a function URL,
+//!   [`addressed_api_invoke_endpoint`] for an api's invoke endpoint), a PRESIGNED URL's
+//!   ([`Addressed::sent_as_stated`]), which is authorized by
 //!   the credential it was signed with rather than by whoever fetches it, and a request the
 //!   HANDLER signed itself under SigV4 ([`presented_by_the_handler`]), which is code holding
 //!   the invocation's own credential computing the signature for a request it builds. Each is
@@ -123,8 +126,10 @@ const CONNECTION_HEADERS: &[&str] = &[
 ///
 /// What reads it is the one address whose request is otherwise sent EXACTLY AS STATED —
 /// a function URL ([`addressed_function_url`]), where whether the caller presented a
-/// credential is the whole decision the endpoint makes. Every other address is signed as the
-/// invocation's identity whether or not the handler asked, as it was before.
+/// credential is the whole decision the endpoint makes, and an API's own INVOKE endpoint
+/// ([`addressed_api_invoke_endpoint`]), where the method's `authorizationType` rests on the
+/// same question. Every other address is signed as the invocation's identity whether or not
+/// the handler asked, as it was before.
 pub(super) const SIGN_AS_HEADER: &str = "x-amz-emulator-sign-as";
 
 /// The service and Region the handler's own signer asked for a signature under
@@ -318,12 +323,17 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
             | super::runtime_api::Reached::Elsewhere => {}
         }
     }
-    let addressed = addressed_function_url(
-        sending.url,
-        sending.default_region,
-        signature_asked_for(sending.headers).as_ref(),
-    )
-    .or_else(|| addressed(sending.url, sending.default_region))
+    let asked = signature_asked_for(sending.headers);
+    let addressed = addressed_function_url(sending.url, sending.default_region, asked.as_ref())
+        .or_else(|| {
+            addressed_api_invoke_endpoint(
+                sending.url,
+                sending.default_region,
+                asked.as_ref(),
+                sending.published,
+            )
+        })
+        .or_else(|| addressed(sending.url, sending.default_region))
         .or_else(|| {
             addressed_resource_plane(sending.url, sending.published, sending.default_region)
         })
@@ -365,10 +375,13 @@ struct Addressed {
     /// The Region the signature is scoped to.
     region: String,
     /// Whether the request is sent EXACTLY AS THE URL STATES IT, with no credential of this
-    /// host on it: a presigned URL's own address ([`addressed_presigned_url`]), and the
-    /// address of a document this emulator publishes at its own endpoint
-    /// ([`addressed_published_document`]), which a client of that endpoint fetches with no
-    /// credential at all — the two requests this seam makes with no credential of its own.
+    /// host on it: a RESOURCE's own endpoint, whose front door decides on what the caller
+    /// presents (a function URL, [`addressed_function_url`]; an api's invoke endpoint,
+    /// [`addressed_api_invoke_endpoint`]), a presigned URL's own address
+    /// ([`addressed_presigned_url`]), and the address of a document this emulator publishes at
+    /// its own endpoint ([`addressed_published_document`]), which a client of that endpoint
+    /// fetches with no credential at all — the requests this seam makes with no credential of
+    /// its own.
     ///
     /// Such a request is dispatched exactly as the URL states it: the credential the URL
     /// carries is WHO the request is from — "a presigned URL is signed by whoever minted it
@@ -522,6 +535,101 @@ fn addressed_function_url(
         target,
         region,
         sent_as_stated: asked.is_none(),
+    })
+}
+
+/// The endpoint prefix API Gateway serves EVERY api's invoke endpoint under, which is also the
+/// signing name a request to one is signed for: `{api-id}.execute-api.{region}.amazonaws.com`,
+/// "the URI of the API … clients can invoke your API with the default
+/// `https://{api_id}.execute-api.{region}.amazonaws.com` endpoint".
+const API_INVOKE_PREFIX: &str = "execute-api";
+
+/// WHERE a URL addressing an API's own INVOKE endpoint goes, or `None` for a URL that
+/// addresses none.
+///
+/// An api's invoke endpoint is a RESOURCE's own endpoint — the address a deployed stage is
+/// published at — and not a service's own endpoint, so what authenticates a caller there is
+/// what that caller PRESENTS: the method's `authorizationType` says whether it admits an
+/// unauthenticated one ("`NONE` for open access, `AWS_IAM` for using AWS IAM permissions"),
+/// and a request carrying no credential is refused by the endpoint's own front door whoever
+/// sent it. A handler's HTTP client is one such caller, so the request is handed over EXACTLY
+/// AS THE URL STATES IT ([`Addressed::sent_as_stated`]): a handler that signs for the endpoint
+/// itself is judged on the credential it signed with, and one that signs nothing reaches the
+/// stage unsigned and reads the same refusal a stock client reads.
+///
+/// Why it is read AHEAD of the readings below: each of the three addressings would otherwise be
+/// taken for a SERVICE's address and have this host's own credential put on the request — the
+/// documented endpoint host names `execute-api` where a service's endpoint prefix stands
+/// ([`addressed`]), and the listener the core opens for an api's own custom domain name is a
+/// published plane the register answers that same name for ([`addressed_resource_plane`]).
+/// Either way an unsigned request would arrive AUTHENTICATED as the invocation's own identity,
+/// which is the one thing an `AWS_IAM` method's authorization rests on.
+///
+/// The three addressings are the ones an api's endpoint is published at, and nothing else:
+///
+/// * the documented host, whose endpoint prefix is [`API_INVOKE_PREFIX`];
+/// * this emulator's own endpoint with that plane named in the path
+///   (`/_aws/execute-api/{api-id}/{stage}/…`), which is the address a client that resolves the
+///   documented host nowhere is handed, and which [`addressed`] reads for no plane whose label
+///   carries a hyphen;
+/// * an address this emulator PUBLISHED for an api's own listener, which the register answers
+///   that plane's name for ([`addressed_resource_plane`] reads every other published one).
+///
+/// `asked` is what the handler's own SIGNER asked for ([`signature_asked_for`]), read exactly
+/// as [`addressed_function_url`] reads it: a handler that signs through the SDK's signer holds
+/// no secret to sign with, so the runtime signs such a request as the invocation's identity for
+/// the service and Region that signer named — and one that asked for no signature reaches the
+/// endpoint with none, which is the request an `AWS_IAM` method refuses.
+fn addressed_api_invoke_endpoint(
+    url: &str,
+    default_region: &str,
+    asked: Option<&(String, String)>,
+    published: Option<&::service_common::published_data_planes::PublishedPlanes>,
+) -> Option<Addressed> {
+    let (authority, target) = authority_and_target(url)?;
+    if !addresses_an_api_invoke_endpoint(url, authority, &target, published) {
+        return None;
+    }
+    let region = match asked {
+        Some((_, region)) if !region.is_empty() => region.clone(),
+        _ => default_region.to_string(),
+    };
+    Some(Addressed {
+        // Nothing of an unsigned request is signed by this seam, so it is scoped to no
+        // service: WHICH endpoint answers at the address is the front door's own to resolve,
+        // exactly as it is for the same request made from outside this process.
+        signing_name: asked.map(|(service, _)| service.clone()).unwrap_or_default(),
+        host: authority.to_string(),
+        target,
+        region,
+        sent_as_stated: asked.is_none(),
+    })
+}
+
+/// Whether `authority` and `target` address an api's own invoke endpoint, in any of the three
+/// addressings [`addressed_api_invoke_endpoint`] states.
+fn addresses_an_api_invoke_endpoint(
+    url: &str,
+    authority: &str,
+    target: &str,
+    published: Option<&::service_common::published_data_planes::PublishedPlanes>,
+) -> bool {
+    let host = host_only(authority);
+    if endpoint_prefix_of(host).is_some_and(|prefix| prefix == API_INVOKE_PREFIX) {
+        return true;
+    }
+    if let Some((namespace, under)) = first_segment(target) {
+        if namespace == EMULATOR_PATH_NAMESPACE
+            && first_segment(under).is_some_and(|(plane, _)| plane == API_INVOKE_PREFIX)
+        {
+            return true;
+        }
+    }
+    published.is_some_and(|published| {
+        let answered = published.answering_service(authority).or_else(|| {
+            dialled_authority(url, authority).and_then(|dialled| published.answering_service(&dialled))
+        });
+        answered.is_some_and(|service| service == API_INVOKE_PREFIX)
     })
 }
 
@@ -2155,6 +2263,158 @@ mod tests {
         case: &'static str,
         headers: &'static [(&'static str, &'static str)],
         signed_under: Option<(&'static str, &'static str)>,
+    }
+
+    /// RULE: a request to an API's own INVOKE endpoint is sent exactly as the URL states it,
+    /// with no credential of this host on it, so an unsigned one reaches the stage unsigned and
+    /// is decided by the method's own `authorizationType`.
+    ///
+    /// The rows span what the rule generalises over: which addressing names the endpoint (the
+    /// documented `execute-api` host, the reserved path prefix a client that resolves that host
+    /// nowhere is handed, an address this emulator published for an api's own listener), the
+    /// Region the host names, whether the address carries a port, the path and query within the
+    /// stage — beside the addresses that are NOT an api's invoke endpoint and keep the readings
+    /// beside this one.
+    #[test]
+    fn an_api_invoke_endpoint_is_addressed_exactly_as_it_is_stated() {
+        use ::service_common::published_data_planes::PublishedPlanes;
+
+        let engine = ::engine::InMemoryEngine::new();
+        let published = PublishedPlanes::of(&engine).expect("the engine vends the records");
+        // One api's own custom-domain listener, and one listener of another plane entirely.
+        published.publish("127.0.0.1:38441", API_INVOKE_PREFIX);
+        published.publish("127.0.0.1:38442", "aoss");
+
+        // (case, the URL, the target it addresses, or None for an address that is no api's
+        // invoke endpoint)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "a deployed stage on the documented host",
+                "https://a1b2c3d4e5.execute-api.us-east-1.amazonaws.com/live/ping",
+                Some("/live/ping"),
+            ),
+            (
+                "a path and a query within the stage, in another Region",
+                "https://a1b2c3d4e5.execute-api.eu-west-3.amazonaws.com/live/orders?page=2",
+                Some("/live/orders?page=2"),
+            ),
+            (
+                "the endpoint's own root, carrying no path at all",
+                "https://a1b2c3d4e5.execute-api.us-west-2.amazonaws.com",
+                Some("/"),
+            ),
+            (
+                "the same host with a port",
+                "https://a1b2c3d4e5.execute-api.us-west-2.amazonaws.com:9297/live/ping",
+                Some("/live/ping"),
+            ),
+            (
+                "the reserved path prefix on this emulator's own endpoint",
+                "https://127.0.0.1:9297/_aws/execute-api/a1b2c3d4e5/live/ping",
+                Some("/_aws/execute-api/a1b2c3d4e5/live/ping"),
+            ),
+            (
+                "the management surface of a deployed stage, on its own host",
+                "https://a1b2c3d4e5.execute-api.us-east-1.amazonaws.com/live/@connections/abc",
+                Some("/live/@connections/abc"),
+            ),
+            (
+                "an address this emulator published for an api's own listener",
+                "https://127.0.0.1:38441/live/ping",
+                Some("/live/ping"),
+            ),
+            (
+                "a service's own endpoint, which this reading does not claim",
+                "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions",
+                None,
+            ),
+            (
+                "a host whose label is nearly the plane's",
+                "https://a1b2c3d4e5.execute-apix.us-east-1.amazonaws.com/live/ping",
+                None,
+            ),
+            (
+                "another plane's reserved path on the same endpoint",
+                "https://127.0.0.1:9297/_aws/lambda-url/abc/probe",
+                None,
+            ),
+            (
+                "a listener another plane published",
+                "https://127.0.0.1:38442/items/_search",
+                None,
+            ),
+            ("a value that is no URL at all", "not a url", None),
+        ];
+        for (case, url, expected) in rows {
+            let addressed =
+                addressed_api_invoke_endpoint(url, "us-west-2", None, Some(&published));
+            let actual = addressed
+                .as_ref()
+                .map(|addressed| (addressed.target.as_str(), addressed.sent_as_stated));
+            let wanted = expected.map(|target| (target, true));
+            assert_eq!(
+                actual, wanted,
+                "case {case:?}: expected {wanted:?}, got {actual:?}"
+            );
+            assert!(
+                addressed
+                    .as_ref()
+                    .is_none_or(|addressed| addressed.signing_name.is_empty()),
+                "case {case:?}: a request this seam signs nothing for is scoped to no service, \
+                 got {addressed:?}"
+            );
+        }
+    }
+
+    /// RULE: a request to an api's invoke endpoint whose handler's own SIGNER asked for a
+    /// signature is signed by the runtime, for the service and Region that signer named — the
+    /// same reading [`a_function_url_request_the_handlers_signer_asked_for_is_signed_by_the_runtime`]
+    /// pins for the other endpoint whose caller presents its own credential.
+    #[test]
+    fn an_api_invoke_request_the_handlers_signer_asked_for_is_signed_by_the_runtime() {
+        const URL: &str = "https://a1b2c3d4e5.execute-api.us-east-1.amazonaws.com/live/ping";
+        let rows: &[SignatureRow] = &[
+            SignatureRow {
+                case: "the plane's own signing name and a Region",
+                headers: &[(SIGN_AS_HEADER, "execute-api us-east-1")],
+                signed_under: Some(("execute-api", "us-east-1")),
+            },
+            SignatureRow {
+                case: "the service alone",
+                headers: &[(SIGN_AS_HEADER, "execute-api ")],
+                signed_under: Some(("execute-api", "us-west-2")),
+            },
+            SignatureRow {
+                case: "no statement at all",
+                headers: &[],
+                signed_under: None,
+            },
+            SignatureRow {
+                case: "a statement naming nothing",
+                headers: &[(SIGN_AS_HEADER, "  ")],
+                signed_under: None,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let sent: Vec<(String, String)> = row
+                .headers
+                .iter()
+                .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+                .collect();
+            let asked = signature_asked_for(&sent);
+            let addressed = addressed_api_invoke_endpoint(URL, "us-west-2", asked.as_ref(), None)
+                .unwrap_or_else(|| panic!("case {case:?}: the URL addresses an invoke endpoint"));
+            let actual = (!addressed.sent_as_stated)
+                .then(|| (addressed.signing_name.clone(), addressed.region.clone()));
+            let wanted = row
+                .signed_under
+                .map(|(service, region)| (service.to_string(), region.to_string()));
+            assert_eq!(
+                actual, wanted,
+                "case {case:?}: expected {wanted:?}, got {actual:?}"
+            );
+        }
     }
 
     /// RULE: a request to a FUNCTION URL whose handler's own SIGNER asked for a signature is

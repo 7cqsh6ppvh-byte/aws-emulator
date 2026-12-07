@@ -122,6 +122,13 @@ impl GatewayRefusal {
     /// The same message as `$context.error.messageString` carries it — "the quoted value of
     /// `$context.error.message`" — which is a JSON string for a class that sets a message
     /// and JSON `null` for one that sets none ([`GatewayRefusal::message`]).
+    ///
+    /// The quoting a gateway response's own default template applies is JSON's: the sentence
+    /// of a refusal whose body that template renders reaches the caller with the quotes the
+    /// format requires and no others — which is what a recorded refusal of a MIS-SCOPED
+    /// credential shows, whose sentence names the signing name in single quotes and carries
+    /// them bare. The bodies the service serializes ITSELF quote a sentence differently
+    /// ([`serialized_sentence`]).
     pub(super) fn quoted_message(&self) -> String {
         match &self.message {
             Some(message) => ::serde_json::Value::String(message.to_string()),
@@ -129,6 +136,29 @@ impl GatewayRefusal {
         }
         .to_string()
     }
+}
+
+/// One sentence as the serializer API Gateway writes its OWN error bodies with QUOTES it: the
+/// quoted value of the text, by that serializer's string rules.
+///
+/// Those rules are JAVASCRIPT's rather than JSON's alone — "escapes the characters in a string
+/// using JavaScript string rules … any regular single quotes (`'`) [become] escaped ones
+/// (`\'`)", of which AWS states that "escaped single quotes are not valid in JSON" — so a
+/// sentence carrying single quotes reaches the caller with every one of them written BACKSLASH
+/// + apostrophe. It is the same serializer the SPACE after the member separator comes from
+/// ([`serialized_envelope`]), and it is the one that writes the bodies whose sentence carries
+/// text the request influenced: the relayed diagnostic a backend worded about the caller's own
+/// payload names the offending token in single quotes, and a caller matching on that refusal is
+/// matching on these bytes, so quoting it as JSON alone would answer a different string than
+/// the endpoint sends.
+///
+/// The quote, the backslash and every control character are the JSON writer's own escaping,
+/// taken first so that a sentence carrying a real backslash is escaped once; the single quote
+/// is escaped after it, the rules being a superset.
+pub(super) fn serialized_sentence(text: &str) -> String {
+    ::serde_json::Value::String(text.to_string())
+        .to_string()
+        .replace('\'', "\\'")
 }
 
 /// The media type the `execute-api` endpoint states for the refusal it takes at the edge;
@@ -907,8 +937,8 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]) and the ones
 /// its gateway-response template renders carry none, so a client comparing or hashing the
 /// payload sees the bytes the service sends.
-/// The member name and the sentence are both written as JSON strings, so a sentence
-/// carrying a quote or a backslash is escaped as the format requires.
+/// The member name is written as a JSON string and the sentence is quoted the way that
+/// serializer quotes one ([`serialized_sentence`]).
 pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // A refusal the endpoint states with a TEXT media type ([`EDGE_REFUSAL_CONTENT_TYPE`])
     // carries the SENTENCE itself: the body a response declares a media type for has to be
@@ -935,10 +965,11 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
 /// template's is compact ([`crate::state::DEFAULT_GATEWAY_RESPONSE_TEMPLATE`],
 /// `{"message":$context.error.messageString}`) — so both live here rather than in each
 /// caller, and a client comparing or hashing the payload sees the bytes the service sends.
-/// The member name and the sentence are written as JSON strings, so one carrying a quote or
-/// a backslash is escaped as the format requires.
+/// The member name is written as a JSON string and the SENTENCE is quoted the way that
+/// serializer quotes one ([`serialized_sentence`]), so a sentence carrying a quote, a
+/// backslash or a single quote reaches the caller as the endpoint writes it.
 pub(super) fn serialized_envelope(member: &str, message: &str) -> Vec<u8> {
     let member = ::serde_json::Value::String(member.to_string()).to_string();
-    let message = ::serde_json::Value::String(message.to_string()).to_string();
+    let message = serialized_sentence(message);
     format!("{{{member}: {message}}}").into_bytes()
 }
