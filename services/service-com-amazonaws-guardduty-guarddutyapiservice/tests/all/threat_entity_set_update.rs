@@ -55,7 +55,7 @@ use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violat
 use crate::set_delete_terminality::{assert_entity_set_absent, read_entity_set_until_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, THREAT_ENTITY_SET_ID_MEMBER,
 };
 
@@ -830,34 +830,25 @@ async fn a_set_whose_delete_was_served_cannot_be_updated() {
                 &set_id,
             );
 
-            // The refused update revived nothing: while the record the delete
-            // retained is still readable it reports a delete status and what the
-            // create stored, never the name or the location the update asked for.
+            // The refused update revived nothing: a delete takes the record away, so
+            // the read of that id is refused too — it never reports the name or the
+            // location the update asked for.
             let (status, body) = get_set(&router, &detector_id, &set_id).await;
-            if status == 200 {
-                let reported = body["status"].as_str().unwrap_or_default().to_string();
-                assert!(
-                    reported == ENTITY_SET_DELETE_PENDING || reported == ENTITY_SET_DELETED,
-                    "case {case:?}: read {attempt} must report a delete status, got {body:?}"
-                );
-                let written = serde_json::to_string(&body).unwrap_or_default();
-                assert!(
-                    !written.contains("revived"),
-                    "case {case:?}: read {attempt} must carry nothing the refused update asked \
-                     for, got {body:?}"
-                );
-            } else {
-                assert_entity_set_absent(
-                    &format!("{case}: read {attempt}"),
-                    status,
-                    &body,
-                    &set_id,
-                );
-            }
+            assert_entity_set_absent(
+                &format!("{case}: read {attempt}"),
+                status,
+                &body,
+                &set_id,
+            );
+            let written = serde_json::to_string(&body).unwrap_or_default();
+            assert!(
+                !written.contains("revived"),
+                "case {case:?}: read {attempt} must carry nothing the refused update asked \
+                 for, got {body:?}"
+            );
         }
 
-        // And once the retained record is gone the read is refused too, so no update
-        // left a set behind on that id.
+        // And it stays refused, so no update left a set behind on that id.
         read_entity_set_until_absent(&router, &detector_id, "threatentityset", &set_id, case).await;
 
         // Nor did it put anything back into the collection.

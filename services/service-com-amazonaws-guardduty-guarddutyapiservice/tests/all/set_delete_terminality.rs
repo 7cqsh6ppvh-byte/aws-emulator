@@ -13,10 +13,12 @@
 //! the status the set was in when the delete arrived, rather than over one call:
 //!
 //! 1. A delete takes the set off the detector the instant the call is served. What it
-//!    LEAVES on the id is READABLE in every family: the record reports the delete
-//!    member of its own status enum (`smithy_query(shape="IpSetStatus")` and its
-//!    siblings all carry `DELETE_PENDING` and `DELETED`) and still reports what the
-//!    create stored, for as long as the family keeps it.
+//!    LEAVES on the id is the family's own: an uploaded list keeps a READABLE record
+//!    that reports the delete member of its own status enum
+//!    (`smithy_query(shape="IpSetStatus")` carries `DELETE_PENDING` and `DELETED`)
+//!    and still reports what the create stored, while an ENTITY SET keeps nothing —
+//!    its record is gone, so the read is refused from the first call after the
+//!    delete.
 //! 2. An id the detector holds no record for is refused with its family's own
 //!    absence refusal, and the SAME one whatever put the id out of reach — a value
 //!    no create ever minted, or one whose delete has been accepted. The uploaded
@@ -42,7 +44,7 @@ use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     RESOURCE_NOT_FOUND_EXCEPTION,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_ACTIVE, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
+    ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
     IP_SET_ACTIVE, IP_SET_DELETED, IP_SET_INACTIVE, NO_SUCH_RESOURCE_MESSAGE,
     THREAT_INTEL_SET_ACTIVE, THREAT_INTEL_SET_DELETED, THREAT_INTEL_SET_INACTIVE,
 };
@@ -126,10 +128,9 @@ pub(crate) fn assert_not_found_refusal(
 ///
 /// The wait ends on the CONDITION — the first read that is not a 200 — never on a
 /// fixed pause, and [`SETTLE_DEADLINE`] is only the deadline past which the emulator
-/// is considered broken. An id the detector holds no record for at all is refused by
-/// the first read, so this costs such a case nothing; an id whose delete has just
-/// been accepted is still READABLE while its record is retained, so this is the
-/// delete-until-gone loop a client runs to confirm a removal.
+/// is considered broken. An entity set a delete took away, like an id the detector
+/// never held at all, is refused by the FIRST read, so this is the confirmation loop
+/// a client runs after a delete and it costs that case nothing.
 pub(crate) async fn read_entity_set_until_absent(
     router: &Router,
     detector_id: &str,
@@ -212,10 +213,11 @@ enum AfterDelete {
     Readable {
         accepted: &'static [&'static str],
         settled: &'static str,
-        /// Whether the family takes the retained record away once the retention the
-        /// clock owes it runs out, after which the id is refused as absent.
-        removed_after_retention: bool,
     },
+    /// Nothing: the delete takes the record out of the store, so the id names no
+    /// resource from the instant that delete answers and every later call carrying
+    /// it — the read as much as a second delete — is the family's absence refusal.
+    Gone,
 }
 
 /// How a family refuses an id it holds no record for.
@@ -260,12 +262,12 @@ struct Family {
     absence: Absence,
 }
 
-/// Every detector-scoped set family. All four RETAIN a readable record when a delete
-/// is served, reporting the delete member of their own status enum; the entity sets
-/// then let the clock take that record away, after which their id stops resolving.
-/// They differ too in how an id they hold no record for is refused — the uploaded
-/// lists' classified 400 against the entity sets' modelled 404 — in the sentence it
-/// earns, and in whether that id's form is constrained.
+/// Every detector-scoped set family. The two uploaded lists RETAIN a readable record
+/// when a delete is served, reporting the delete member of their own status enum,
+/// while the two entity sets keep NOTHING: their record leaves the store, so the id
+/// stops resolving at once. They differ too in how an id they hold no record for is
+/// refused — the uploaded lists' classified 400 against the entity sets' modelled 404
+/// — in the sentence it earns, and in whether that id's form is constrained.
 fn families() -> Vec<Family> {
     vec![
         Family {
@@ -279,7 +281,6 @@ fn families() -> Vec<Family> {
             after_delete: AfterDelete::Readable {
                 accepted: &[IP_SET_DELETED],
                 settled: IP_SET_DELETED,
-                removed_after_retention: false,
             },
             constrains_id_form: false,
             absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
@@ -295,7 +296,6 @@ fn families() -> Vec<Family> {
             after_delete: AfterDelete::Readable {
                 accepted: &[THREAT_INTEL_SET_DELETED],
                 settled: THREAT_INTEL_SET_DELETED,
-                removed_after_retention: false,
             },
             constrains_id_form: false,
             absence: Absence::Classified(NO_SUCH_RESOURCE_MESSAGE),
@@ -309,11 +309,7 @@ fn families() -> Vec<Family> {
             format: "ALIEN_VAULT",
             active_status: ENTITY_SET_ACTIVE,
             inactive_status: ENTITY_SET_INACTIVE,
-            after_delete: AfterDelete::Readable {
-                accepted: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
-                settled: ENTITY_SET_DELETED,
-                removed_after_retention: true,
-            },
+            after_delete: AfterDelete::Gone,
             constrains_id_form: true,
             absence: Absence::NotFound(ENTITY_SET_NOT_FOUND_MESSAGE),
         },
@@ -325,11 +321,7 @@ fn families() -> Vec<Family> {
             format: "PROOF_POINT",
             active_status: ENTITY_SET_ACTIVE,
             inactive_status: ENTITY_SET_INACTIVE,
-            after_delete: AfterDelete::Readable {
-                accepted: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
-                settled: ENTITY_SET_DELETED,
-                removed_after_retention: true,
-            },
+            after_delete: AfterDelete::Gone,
             constrains_id_form: true,
             absence: Absence::NotFound(ENTITY_SET_NOT_FOUND_MESSAGE),
         },
@@ -541,11 +533,7 @@ async fn a_delete_completes_and_the_deleted_id_is_refused_afterwards() {
             match family.after_delete {
                 // The record is still READABLE on its own id, reporting the status
                 // the delete put it in and everything the create stored.
-                AfterDelete::Readable {
-                    accepted,
-                    settled,
-                    removed_after_retention,
-                } => {
+                AfterDelete::Readable { accepted, settled } => {
                     let (status, body) = family.get(&router, &detector_id, &set_id).await;
                     assert_eq!(
                         status, 200,
@@ -602,13 +590,25 @@ async fn a_delete_completes_and_the_deleted_id_is_refused_afterwards() {
                             "case {case:?}: {settled} is terminal, got {body:?}"
                         );
                     } else {
-                        assert!(
-                            removed_after_retention,
-                            "case {case:?}: this family keeps the record, so the read must stay \
-                             readable, got {status} {body:?}"
-                        );
                         family.assert_absent(&case, status, &body, &set_id);
                     }
+                }
+                // The record is GONE, so the very first read after the delete is the
+                // family's absence refusal, and so is every read after it: nothing is
+                // left to report, and no later call brings the set back.
+                AfterDelete::Gone => {
+                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                    family.assert_absent(&case, status, &body, &set_id);
+
+                    // Rule 3: a second delete is that same refusal.
+                    let (status, body) = family.delete(&router, &detector_id, &set_id).await;
+                    family.assert_absent(&case, status, &body, &set_id);
+
+                    // And the id stays absent: a read after the refused delete is
+                    // refused the same way, so nothing the refusals touched revived
+                    // the record.
+                    let (status, body) = family.get(&router, &detector_id, &set_id).await;
+                    family.assert_absent(&case, status, &body, &set_id);
                 }
             }
 

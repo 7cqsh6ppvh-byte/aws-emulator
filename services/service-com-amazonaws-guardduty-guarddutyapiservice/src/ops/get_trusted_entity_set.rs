@@ -7,11 +7,10 @@
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
 //! that names no set — one no create minted, one minted under another detector and one
-//! a delete has taken away for good — is refused as the MISSING RESOURCE it is,
+//! a delete has taken away — is refused as the MISSING RESOURCE it is,
 //! HTTP 404 `ResourceNotFoundException` with the family's own absence wording
-//! ([`crate::state::entity_set_not_found`]), never a hollow 200. A set whose delete has
-//! been ACCEPTED is still reported, with the status the removal has got to
-//! (`DELETE_PENDING`, then `DELETED`), until the clock takes the record away.
+//! ([`crate::state::entity_set_not_found`]), never a hollow 200: a delete removes the
+//! record, so a deleted id reads back as the absence it is.
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -205,16 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::detector_id_rejection(&input.detector_id),
             ));
         };
-        // Everything the CLOCK already owed this detector's sets, materialised
-        // before the id is resolved: the status each set has got to, and the removal
-        // of every record whose retention has run out. Both were due at their own
-        // instant whether or not anybody called, so this shows no caller a store a
-        // later reader would not have seen.
+        // The status change the CLOCK already owed each of this detector's sets,
+        // materialised before the id is resolved: it was due at its own instant
+        // whether or not anybody called, so this shows no caller a store a later
+        // reader would not have seen.
         detector.settle_trusted_entity_sets(now);
-        // A record the clock has taken away is GONE from the store, so an id the
-        // detector holds no record for is one absence however it came to name no
-        // set: a value no create minted, one minted under another detector and one
-        // whose delete has run its course.
+        // A delete takes the record out of the store, so an id the detector holds no
+        // record for is one absence however it came to name no set: a value no create
+        // minted, one minted under another detector and one a delete took away.
         let Some(set) = detector
             .trusted_entity_sets
             .get(&input.trusted_entity_set_id)

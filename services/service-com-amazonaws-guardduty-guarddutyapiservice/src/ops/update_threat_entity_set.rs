@@ -234,18 +234,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.detector_id,
             )));
         };
-        // An id the detector holds no LIVE record for is one absence, reported the
+        // An id the detector holds no record for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set whose delete has already been accepted is
-        // that same absence: it is no longer one the detector holds — its record is
-        // retained only to be REPORTED, until the clock takes it away — so an update
-        // against it is an update against a set that is on its way out, and nothing
-        // walks a set being deleted back into use.
+        // value's form or its owner. A set a delete took away is that same absence:
+        // its record is gone, so there is nothing for an update to write.
         let Some(set) = detector
             .threat_entity_sets
             .get(&input.threat_entity_set_id)
-            .filter(|set| !set.is_deleting())
         else {
             return Err(
                 UpdateThreatEntitySetErrorModeled::ResourceNotFoundException(
