@@ -20,6 +20,12 @@
 //! management-account rule — is scoped to sharing keys; which account a key may
 //! NAME is scoped to the key's shape.)
 //!
+//! A feature whose documented key form scopes its keys to ONE resource — a
+//! credit, or a Reserved Instance or Savings Plan — also requires every key of
+//! one request to take that form and to name the same resource; a key outside
+//! it is no key of the feature and the request is refused 400
+//! `ValidationException`.
+//!
 //! A key that names an attribute the model records ON the resource it names
 //! SETS that attribute, so the preference takes effect rather than being merely
 //! remembered: `credit/{creditId}/status` is the named credit's own
@@ -170,6 +176,63 @@ fn access_denied(why: String) -> UpdateBillingPreferencesError {
     .into()
 }
 
+/// The key rule of a feature whose preference keys belong to ONE resource: what
+/// a key of it has to look like, and what every key of one request has to
+/// reference.
+struct OneResourceKeyRule {
+    /// The resource such a key names, as a refusal spells it.
+    resource: &'static str,
+    /// The form a key of the feature takes.
+    form: &'static str,
+    /// What all the keys of one request must reference, in the model's own
+    /// words.
+    same_resource: &'static str,
+}
+
+/// The key rule of `feature`, for a feature whose documented key form scopes
+/// every key to one resource; `None` for a feature whose key space the model
+/// leaves to the caller ("Format depends on the feature", `PreferenceKey`),
+/// where there is no form to require and no resource for the keys to agree on.
+fn one_resource_key_rule(feature: &str) -> Option<OneResourceKeyRule> {
+    if feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE {
+        return Some(OneResourceKeyRule {
+            resource: "credit",
+            form: crate::state::CREDIT_KEY_FORM,
+            same_resource: "creditId",
+        });
+    }
+    if crate::state::is_benefit_scoped_feature(feature) {
+        return Some(OneResourceKeyRule {
+            resource: "Reserved Instance or Savings Plan",
+            form: crate::state::BENEFIT_KEY_FORM,
+            same_resource: "Reserved Instance or Savings Plan",
+        });
+    }
+    None
+}
+
+/// The resource a key of such a feature names: the spelling the request used,
+/// beside the identity every key naming that same resource shares. `None` for a
+/// key outside the feature's documented form, which names no resource of it at
+/// all.
+///
+/// A `creditId` is the NUMBER its digits denote, so two keys reference one
+/// credit when they share its canonical spelling
+/// (`state::canonical_credit_id`); a benefit is identified by its kind and id
+/// together (`state::benefit_key_parts`), so two keys reference one benefit when
+/// they carry the same identifier.
+fn key_resource<'a>(feature: &str, key: &'a str) -> Option<(&'a str, &'a str)> {
+    if feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE {
+        let (credit_id, _) = crate::state::credit_key_parts(key)?;
+        return Some((credit_id, crate::state::canonical_credit_id(credit_id)));
+    }
+    if crate::state::is_benefit_scoped_feature(feature) {
+        let (identifier, _) = crate::state::benefit_key_parts(key)?;
+        return Some((identifier, identifier));
+    }
+    None
+}
+
 impl<Eng> UpdateBillingPreferences<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
@@ -259,55 +322,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "All keys in a single request must be valid for the specified
-        // feature": the model documents a key form for exactly one feature, so
-        // that is the one checked here. "For CREDIT_PREFERENCE_OPTIONS, all keys
-        // must reference the same creditId."
-        //
-        // A `creditId` is the NUMBER its digits denote, so which credit two keys
-        // reference is compared as numbers (`state::credit_id_number`): keys
-        // spelling one credit's id differently still reference the same credit.
-        let mut named_credit: Option<&str> = None;
-        // Whether the request sets the credit's own `status` key, which IS the
-        // named credit's `creditStatus`: the write below moves the credit's
-        // record, and that changes which bills the credit owes an application
-        // to.
-        let mut sets_credit_status = false;
-        if feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE {
-            let mut credit: Option<(&str, u128)> = None;
+        // feature", and, for each feature whose keys belong to ONE resource,
+        // every key of one request has to name that same resource ("For
+        // CREDIT_PREFERENCE_OPTIONS, all keys must reference the same creditId";
+        // "For BENEFIT_LEVEL_SHARING, all keys must reference the same Reserved
+        // Instance or Savings Plan"). Both halves are the one rule
+        // `one_resource_key_rule` carries, so a feature whose key form the model
+        // fixes is validated the same way whichever resource its keys name; a
+        // feature whose key space the model leaves to the caller has no form to
+        // require and is not touched here.
+        let mut named_resource: Option<&str> = None;
+        if let Some(rule) = one_resource_key_rule(feature) {
+            let mut resource: Option<&str> = None;
             for preference in &input.billing_preferences_per_key {
-                let Some((credit_id, _)) = crate::state::credit_key_parts(&preference.key) else {
+                let Some((named, identity)) = key_resource(feature, &preference.key) else {
                     return Err(invalid_field(
                         KEYS_MEMBER,
                         &format!(
-                            "key {} is not valid for {}: name a credit as credit/{{creditId}}/{{option}}",
-                            preference.key,
-                            crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE
+                            "key {} is not valid for {feature}: name a {} as {}",
+                            preference.key, rule.resource, rule.form
                         ),
                     ));
                 };
-                // `credit_key_parts` admits only a modelled `CreditId`, which
-                // is exactly what has a number.
-                let Some(number) = crate::state::credit_id_number(credit_id) else {
-                    return Err(invalid_field(
-                        KEYS_MEMBER,
-                        &format!("key {} does not name a credit", preference.key),
-                    ));
-                };
-                sets_credit_status |= crate::state::credit_key_parts(&preference.key)
-                    .is_some_and(|(_, option)| option == crate::state::CREDIT_STATUS_OPTION);
-                match credit {
-                    None => credit = Some((credit_id, number)),
-                    Some((_, first)) if first != number => {
+                match resource {
+                    None => {
+                        resource = Some(identity);
+                        named_resource = Some(named);
+                    }
+                    Some(first) if first != identity => {
                         return Err(invalid_field(
                             KEYS_MEMBER,
-                            "every key in one request must reference the same creditId",
+                            &format!(
+                                "every key in one request must reference the same {}",
+                                rule.same_resource
+                            ),
                         ));
                     }
                     Some(_) => {}
                 }
             }
-            named_credit = credit.map(|(credit_id, _)| credit_id);
         }
+
+        // The credit every key of the request names, when the feature is the one
+        // whose keys name a credit — the id resolved against the stored credits
+        // below.
+        let named_credit = named_resource
+            .filter(|_| feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE);
+        // Whether the request sets the credit's own `status` key, which IS the
+        // named credit's `creditStatus`: the write below moves the credit's
+        // record, and that changes which bills the credit owes an application
+        // to.
+        let sets_credit_status = feature == crate::state::CREDIT_PREFERENCE_OPTIONS_FEATURE
+            && input.billing_preferences_per_key.iter().any(|preference| {
+                crate::state::credit_key_parts(&preference.key)
+                    .is_some_and(|(_, option)| option == crate::state::CREDIT_STATUS_OPTION)
+            });
 
         // Only what needs the store is done under the lock, so a caller's batch
         // never holds the shared mutex for its whole validation.
@@ -335,7 +404,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only an account of the family has. So the trailing account of every
         // account-list key, under any feature, is resolved against the family —
         // the family's management account speaks only for the accounts in that
-        // family — and a key naming an account outside it is refused.
+        // family — and a key naming an account outside it is refused. A key
+        // whose documented form states what its trailing segment carries is not
+        // one of those keys: it names that, not an account
+        // (`state::account_list_key_account`).
         let caller = crate::state::caller_account_id();
         for preference in &input.billing_preferences_per_key {
             // The caller is the payer account of its own consolidated billing

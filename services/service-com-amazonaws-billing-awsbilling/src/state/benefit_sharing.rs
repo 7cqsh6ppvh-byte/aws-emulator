@@ -49,6 +49,63 @@ pub const BENEFIT_IDENTIFIER_FORM: &str = "benefit/{ri|sp}/{benefitId}";
 /// it.
 const KEY_SEGMENT_SEPARATOR: char = '/';
 
+/// The segment every documented preference key of a benefit carries right after
+/// the benefit identifier: each of them is
+/// `benefit/{ri|sp}/{benefitId}/sharing/…`.
+pub const BENEFIT_SHARING_SEGMENT: &str = "sharing";
+
+/// The form a PREFERENCE KEY of a benefit takes, as the documented keys spell
+/// it — the form a refusal names.
+///
+/// The model documents three such keys —
+/// `…/sharing/costCategoryArn/{costCategoryArn}`,
+/// `…/sharing/ruleName/{ruleName}` and
+/// `…/sharing/mode/{prioritized|restricted}`
+/// (`UpdateBillingPreferencesRequest$billingPreferencesPerKey`) — and they
+/// share one shape: the identifier of the benefit the key belongs to, then the
+/// attribute of its sharing the key sets, then the value that attribute takes.
+pub const BENEFIT_KEY_FORM: &str = "benefit/{ri|sp}/{benefitId}/sharing/{attribute}/{value}";
+
+/// How many segments [`BENEFIT_KEY_FORM`] fixes: the three of the identifier,
+/// the `sharing` segment, the attribute, and then the value — which is the rest
+/// of the key, since a documented value (a Cost Category ARN) carries separators
+/// of its own.
+const BENEFIT_KEY_SEGMENTS: usize = 6;
+
+/// The benefit a preference key belongs to and the attribute of its sharing the
+/// key sets, for a key in the documented [`BENEFIT_KEY_FORM`]; `None` for a key
+/// outside that form.
+///
+/// The benefit comes back as the identifier [`benefit_identifier`] reads, so the
+/// key a write sets and the value a read names are compared as the same thing.
+/// Everything after the attribute is that attribute's VALUE: one documented
+/// value is a Cost Category ARN, which carries `/` itself, so the value is the
+/// rest of the key rather than one segment of it.
+pub fn benefit_key_parts(key: &str) -> Option<(&str, &str)> {
+    let mut segments = key.splitn(BENEFIT_KEY_SEGMENTS, KEY_SEGMENT_SEPARATOR);
+    let prefix = segments.next()?;
+    let kind = segments.next()?;
+    let benefit_id = segments.next()?;
+    let sharing = segments.next()?;
+    let attribute = segments.next()?;
+    let value = segments.next()?;
+    if prefix != BENEFIT_KEY_PREFIX
+        || !BENEFIT_KINDS.contains(&kind)
+        || benefit_id.is_empty()
+        || sharing != BENEFIT_SHARING_SEGMENT
+        || attribute.is_empty()
+        || value.is_empty()
+    {
+        return None;
+    }
+    // The identifier is the first three segments of the key, with the two
+    // separators between them — an offset `splitn` has already proved lies
+    // inside the key and on a separator, read fallibly so no arithmetic over
+    // caller input can reach past its end.
+    let identifier = key.get(..prefix.len() + kind.len() + benefit_id.len() + 2)?;
+    Some((identifier, attribute))
+}
+
 /// Whether a read of `feature` has to NAME the resource whose preferences it
 /// reports, so a request that names none selects nothing at all.
 ///

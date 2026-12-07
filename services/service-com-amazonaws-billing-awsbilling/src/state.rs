@@ -454,13 +454,23 @@ pub fn primary_view_description(owner_account_id: &str) -> String {
 pub const ORGANIZATION_SCOPED_FEATURES: &[&str] =
     &["BILLING_ALERTS", "RI_SHARING", "RI_SHARING_HISTORY"];
 
-/// The `BillingFeature` values whose preferences are *sharing* preferences.
+/// The `BillingFeature` values whose preferences are *sharing* preferences,
+/// every key of which only the management account of a consolidated billing
+/// family may set.
 ///
-/// From the `UpdateBillingPreferences` doc: "Sharing keys (`RI_SHARING`,
-/// `CREDIT_SHARING`, `CREDIT_LEVEL_SHARING`, and sharing keys under
-/// `CREDIT_PREFERENCE_OPTIONS`) may only be set by the management account of a
-/// consolidated billing family."
-pub const SHARING_FEATURES: &[&str] = &["RI_SHARING", "CREDIT_SHARING", "CREDIT_LEVEL_SHARING"];
+/// From the `UpdateBillingPreferences` doc: "To set sharing keys (`RI_SHARING`,
+/// `CREDIT_SHARING`, `CREDIT_LEVEL_SHARING`, `BENEFIT_LEVEL_SHARING`, and
+/// sharing keys under `CREDIT_PREFERENCE_OPTIONS`), you must use the management
+/// account of a consolidated billing family." The set is that list, less the
+/// feature only SOME of whose keys are sharing keys
+/// ([`CREDIT_PREFERENCE_OPTIONS_FEATURE`], which [`is_sharing_key`] decides per
+/// key).
+pub const SHARING_FEATURES: &[&str] = &[
+    "RI_SHARING",
+    "CREDIT_SHARING",
+    "CREDIT_LEVEL_SHARING",
+    BENEFIT_LEVEL_SHARING_FEATURE,
+];
 
 /// `CREDIT_PREFERENCE_OPTIONS`, the one `BillingFeature` whose keys name a single
 /// credit (`credit/{creditId}/status`, from the `UpdateBillingPreferences` doc).
@@ -469,6 +479,12 @@ pub const CREDIT_PREFERENCE_OPTIONS_FEATURE: &str = "CREDIT_PREFERENCE_OPTIONS";
 /// The first segment of a `CREDIT_PREFERENCE_OPTIONS` key, from the documented
 /// `credit/{creditId}/status` form.
 pub const CREDIT_KEY_PREFIX: &str = "credit";
+
+/// The form a `CREDIT_PREFERENCE_OPTIONS` key takes — the form a refusal names.
+/// The `UpdateBillingPreferences` doc fixes the first two segments
+/// (`credit/{creditId}/status`, "sharing keys under
+/// `CREDIT_PREFERENCE_OPTIONS`") and leaves the option itself open.
+pub const CREDIT_KEY_FORM: &str = "credit/{creditId}/{option}";
 
 /// The one `CREDIT_PREFERENCE_OPTIONS` option that is NOT a sharing key: the
 /// `UpdateBillingPreferences` doc singles out `credit/{creditId}/status` as
@@ -1892,7 +1908,18 @@ pub fn is_account_id(value: &str) -> bool {
 
 /// The account an account-list key names: the key's last `/`-separated segment
 /// when it is a 12-digit account id (`AccountId`'s modelled `^[0-9]{12}$`).
+///
+/// A segment is read for an account only where the model leaves to the caller
+/// what that segment carries — `PreferenceKey`'s "Format depends on the
+/// feature". A key whose documented form STATES what its last segment carries
+/// names that and not an account: a key of a benefit ([`benefit_key_parts`])
+/// ends in the value of the sharing attribute it sets — a Cost Category ARN, a
+/// Cost Category rule name, or a sharing mode — so a value of twelve digits is
+/// that rule or that ARN, never an account of the family.
 pub fn account_list_key_account(key: &str) -> Option<&str> {
+    if benefit_key_parts(key).is_some() {
+        return None;
+    }
     let last = key.split('/').next_back()?;
     is_account_id(last).then_some(last)
 }

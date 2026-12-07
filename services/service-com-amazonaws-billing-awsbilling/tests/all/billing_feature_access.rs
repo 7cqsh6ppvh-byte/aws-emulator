@@ -59,8 +59,11 @@ const OTHER_ACCOUNT: &str = "111111111111";
 /// request through.
 const HISTORY_FEATURES: &[&str] = &["CREDIT_SHARING_HISTORY", "RI_SHARING_HISTORY"];
 
-/// A preference key that is legal for every feature under test except
-/// `CREDIT_PREFERENCE_OPTIONS`, whose keys must name one credit.
+/// A preference key that is legal for every feature whose key space the model
+/// leaves to the caller — every feature under test except the two whose
+/// documented key form scopes their keys to one resource
+/// (`CREDIT_PREFERENCE_OPTIONS`, whose keys name one credit, and
+/// [`BENEFIT_FEATURE`], whose keys name one Reserved Instance or Savings Plan).
 pub(crate) const PLAIN_KEY: &str = "sharing";
 
 /// The `creditId` the credit this suite seeds carries, and the key naming it.
@@ -93,13 +96,23 @@ pub(crate) const BENEFIT_FEATURE: &str = "BENEFIT_LEVEL_SHARING";
 /// `benefit/{ri|sp}/{benefitId}` form the same doc states.
 pub(crate) const BENEFIT_IDENTIFIER: &str = "benefit/ri/AAA";
 
+/// The key an update of [`BENEFIT_FEATURE`] carries, in the documented
+/// `benefit/{ri|sp}/{benefitId}/sharing/{attribute}/{value}` form its keys are
+/// listed in (`smithy_query(query="doc",
+/// shape="UpdateBillingPreferencesRequest", member="billingPreferencesPerKey")`),
+/// naming the benefit [`BENEFIT_IDENTIFIER`]. The per-key rules of that feature
+/// are pinned in `tests/all/benefit_level_sharing_keys.rs`.
+pub(crate) const BENEFIT_KEY: &str = "benefit/ri/AAA/sharing/mode/prioritized";
+
 /// The key an update of `feature` carries.
 pub(crate) fn key_for(feature: &str) -> &'static str {
     if feature == "CREDIT_PREFERENCE_OPTIONS" {
-        CREDIT_KEY
-    } else {
-        PLAIN_KEY
+        return CREDIT_KEY;
     }
+    if feature == BENEFIT_FEATURE {
+        return BENEFIT_KEY;
+    }
+    PLAIN_KEY
 }
 
 /// `GetBillingPreferences` for one feature: a request that satisfies the
