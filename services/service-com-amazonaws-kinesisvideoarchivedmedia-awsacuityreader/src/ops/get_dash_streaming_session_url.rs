@@ -25,14 +25,12 @@
 //!   `EndTimestamp` is required for ON_DEMAND and optional for LIVE_REPLAY, and
 //!   an `EndTimestamp` must be later than the `StartTimestamp` and within 24
 //!   hours of it.
-//! * A session is minted over media the stream RETAINS, so a stated
-//!   `EndTimestamp` must fall inside the stream's retention period — the span of
-//!   its `DataRetentionInHours` that ends at the newest media the archive holds,
-//!   and nothing of the past at all for a stream retaining no media — and an end
-//!   before that period is `InvalidArgumentException` (400) naming that end in
-//!   epoch milliseconds, decided before the manifest is selected. An end AFTER
-//!   the period names media nothing has ingested yet, which is the no-fragments
-//!   `ResourceNotFoundException` (404) below.
+//! * Those two clauses on its own timestamps are the ONLY bounds a range
+//!   carries: the model states no further condition on where the window sits, so
+//!   a window the archive holds no fragment in — before the stream's retention
+//!   reaches, in a gap, past the stream head or ahead of the clock — is the
+//!   no-fragments `ResourceNotFoundException` (404) below rather than an
+//!   argument error.
 //! * The session is RECORDED in state with the selection it plays and the
 //!   manifest it starts from — by the same selection rule
 //!   `GetHLSStreamingSessionURL` uses — so two calls
@@ -223,7 +221,7 @@ use super::types::*;
 use crate::service::media_requirements::{session_media_refusal, MediaRefusal, SessionContainer};
 use crate::state::{
     date_time_millis, service_state, session_parameters, session_url, PlaylistCap,
-    SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, SessionWindow,
+    SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest,
     StreamLookupError, StreamingSession, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
     NO_FRAGMENTS_MESSAGE,
 };
@@ -450,24 +448,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
 
-            // How far BACK a session's range may reach is the stream's own
-            // retention period: a range whose end falls before the period starts
-            // asks only about media this stream dropped for being older than it
-            // retains, which is a parameter it may not be asked about rather
-            // than an empty window of the archive — so it is refused BEFORE the
-            // manifest below decides there is nothing to serve. An archive
-            // holding no media has dropped nothing and bounds nothing, so every
-            // window over it is the archive's own answer below.
-            if let SessionWindow::Range { end_millis, .. } = window {
-                if let Some(message) = stream.out_of_retention_refusal(origin, end_millis) {
-                    return Err(invalid(message));
-                }
-            }
-
             // The manifest the session starts from, by the one selection rule
             // both streaming-session operations share — the maximum filled the
             // way this mode fills it, with no playback elapsed yet. A session
-            // with nothing to serve does not exist.
+            // with nothing to serve does not exist: the only bounds this
+            // operation puts on a range are the ones its two timestamps carry
+            // (decided above), so an admitted window the stream holds no
+            // fragment in — however far back it reaches — is the ABSENCE
+            // reported here rather than an argument error.
             let selected = stream.minted_session_fragment_numbers(
                 window,
                 origin,
