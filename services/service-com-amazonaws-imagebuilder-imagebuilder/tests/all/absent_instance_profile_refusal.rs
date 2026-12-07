@@ -12,12 +12,15 @@
 //! The rule under test: a request whose `instanceProfileName` names no instance profile of
 //! this account is refused HTTP 400 `InvalidParameterValueException`
 //! (`smithy_query(query="shape",shape="InvalidParameterValueException")`: a client error,
-//! `@httpError` 400) stating `The value supplied for parameter '<member>' is not valid. The
-//! provided instance profile does not exist. Please specify a different instance profile and
-//! try again.`, where
+//! `@httpError` 400) stating `Invalid parameter value for <member>: The provided instance
+//! profile does not exist. Please specify a different instance profile and try again.`, where
 //! `<member>` is the input member the value arrived in and the name the caller submitted is
-//! withheld — the same sentence from every operation that carries that member, with nothing
+//! withheld — the same words from every operation that carries that member, with nothing
 //! of the store changed.
+//!
+//! A value the member's own modelled `@pattern` does not admit is a different class and
+//! keeps this service's parameter-value sentence; the two are read side by side in
+//! `tests/all/instance_profile_refusal_prefix.rs`.
 //!
 //! The rows span what the rule generalises over: which operation carried the value (the
 //! create that mints a configuration and the update that replaces one), and the form of the
@@ -66,11 +69,11 @@ const EC2_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Ef
 /// The configuration the update rows replace, created with the profile this account holds.
 const UPDATED_CONFIGURATION: &str = "absent-profile-update-target";
 
-/// The sentence the refusal of `member` has to state: this service's ONE parameter-value
-/// sentence, naming the member the value arrived in, then the requirement that value had to
-/// satisfy.
+/// The words the refusal of `member` has to state: the prefix Image Builder states an
+/// unresolvable instance profile behind, naming the member the value arrived in, then the
+/// requirement that value had to satisfy.
 fn expected_message(member: &str) -> String {
-    format!("The value supplied for parameter '{member}' is not valid. {REQUIREMENT}")
+    format!("Invalid parameter value for {member}: {REQUIREMENT}")
 }
 
 /// One emulator: imagebuilder and IAM on a single shared engine behind the production
@@ -302,7 +305,7 @@ async fn read(router: &MultiServiceRouter, arn: &str) -> (u16, Value) {
 }
 
 #[tokio::test]
-async fn an_instance_profile_the_account_holds_none_of_is_refused_in_aws_s_own_sentence() {
+async fn an_instance_profile_the_account_holds_none_of_is_refused_in_aws_s_own_words() {
     let router = emulator();
     stage_iam(&router).await;
 
