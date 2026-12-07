@@ -130,14 +130,11 @@ impl From<CreateCertificateAuthorityAuditReportErrorModeled> for CreateCertifica
 /// crate names no concrete engine type: a migrated service that needs state picks a
 /// concrete engine where it mounts the service, not here.
 ///
-/// One rule this operation's documentation states is deliberately NOT enforced here: "You
-/// can generate a maximum of one report every 30 minutes." A rate limit is only as good as
-/// the refusal it answers with, and nothing records which code or sentence Amazon Web
-/// Services Private CA refuses the second report in a window with — the operation models
-/// `RequestInProgressException` and `RequestFailedException`, and picking one would be this
-/// emulator inventing a refusal a caller would then branch on. So every request for a
-/// report this service can produce is answered with one, and a caller that depends on the
-/// published limit gets a report where production would refuse it.
+/// The rate this operation publishes — "You can generate a maximum of one report every 30
+/// minutes." — is enforced per CA: a CA that had a report accepted less than
+/// [`crate::state::AUDIT_REPORT_INTERVAL`] ago is answered the modelled
+/// `RequestInProgressException`, and nothing is minted, deposited or recorded for the
+/// refused call.
 pub struct CreateCertificateAuthorityAuditReport<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
@@ -295,6 +292,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>
                 CreateCertificateAuthorityAuditReportErrorModeled::InvalidStateException(
                     InvalidStateException {
                         message: Some(crate::state::not_in_state_to_have_issued_message(arn)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "You can generate a maximum of one report every 30 minutes." (this operation's
+        // docs.) The interval belongs to the CA, so what decides is when THIS CA last had a
+        // report accepted ([`crate::state::AUDIT_REPORT_INTERVAL`]): inside it, the report
+        // this service is already producing is the one the caller gets, and the second
+        // request is the one already in progress. Refused HERE, before an id is minted and
+        // before anything is written, so a refused call leaves the bucket and the CA's
+        // reports exactly as they were.
+        if record.in_audit_report_interval(now) {
+            return Err(
+                CreateCertificateAuthorityAuditReportErrorModeled::RequestInProgressException(
+                    RequestInProgressException {
+                        message: Some(
+                            crate::state::AUDIT_REPORT_IN_PROGRESS_MESSAGE.to_string(),
+                        ),
                     },
                 )
                 .into(),

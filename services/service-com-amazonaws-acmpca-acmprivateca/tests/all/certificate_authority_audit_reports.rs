@@ -16,10 +16,13 @@
 //! storage its reports go to over one engine, so the `S3Key` it answers is checked by
 //! fetching the object.
 
+use std::time::{Duration, UNIX_EPOCH};
+
 use serde_json::{json, Value};
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    not_in_state_to_have_issued_message, AUDIT_REPORT_NOT_FOUND_MESSAGE, BUCKET_ABSENT_MESSAGE,
-    CA_NOT_FOUND_MESSAGE,
+    audit_report_interval_open, next_audit_report_due_at, not_in_state_to_have_issued_message,
+    AUDIT_REPORT_IN_PROGRESS_MESSAGE, AUDIT_REPORT_INTERVAL, AUDIT_REPORT_NOT_FOUND_MESSAGE,
+    BUCKET_ABSENT_MESSAGE, CA_NOT_FOUND_MESSAGE,
 };
 
 use crate::crl_bucket_resolution::Emulator;
@@ -29,6 +32,10 @@ use crate::resource_policy::error_message;
 
 /// The bucket every report in this suite is deposited in.
 const BUCKET: &str = "acme-audit-reports";
+
+/// A second bucket the account holds, so a row can vary the bucket a repeat request names
+/// without varying whether that bucket exists.
+const OTHER_BUCKET: &str = "acme-audit-reports-elsewhere";
 
 /// Call `operation` requiring the modelled error `code` with HTTP 400, and answer the
 /// sentence it carries.
@@ -546,4 +553,240 @@ async fn an_id_no_report_was_produced_under_is_refused_with_the_fixed_sentence()
             &json!({"CertificateAuthorityArn": audited, "AuditReportId": produced}),
         )
         .await;
+}
+
+/// How many objects `bucket` holds under `prefix`, read through S3's own `ListObjectsV2` —
+/// which is what says whether a refused report deposited anything.
+async fn objects_under(emulator: &Emulator, case: &str, bucket: &str, prefix: &str) -> usize {
+    let (status, body) = emulator
+        .s3(
+            "GET",
+            &format!("{bucket}?list-type=2&prefix={prefix}"),
+            &[],
+            Vec::new(),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the listing of {bucket:?} to answer 200, got {status}"
+    );
+    let text = String::from_utf8(body).expect("an object listing is XML text");
+    text.matches("<Key>").count()
+}
+
+/// THE RULE: "You can generate a maximum of one report every 30 minutes."
+/// (`CreateCertificateAuthorityAuditReport` docs.) A CA that has just had a report accepted
+/// is already producing one, so the next request for it is refused with the in-progress
+/// sentence until that interval has elapsed — whatever the repeat asks for — and the refusal
+/// mints, deposits and records nothing.
+#[tokio::test]
+async fn a_second_report_inside_the_published_interval_is_refused() {
+    let emulator = Emulator::new();
+    for bucket in [BUCKET, OTHER_BUCKET] {
+        assert_eq!(
+            emulator.create_bucket(bucket).await,
+            200,
+            "bucket {bucket:?}: the buckets the reports are deposited in are created through S3"
+        );
+    }
+    let suite = "an audited CA";
+    let (arn, _) = audited_ca(&emulator, suite, "interval-owner").await;
+    let prefix = format!("audit-report/{}/", certificate_authority_id(&arn));
+
+    let created = emulator
+        .ok(
+            suite,
+            "CreateCertificateAuthorityAuditReport",
+            &report_request(&arn, "JSON"),
+        )
+        .await;
+    let report_id = string(&created, "AuditReportId", suite);
+    let key = string(&created, "S3Key", suite);
+    assert_eq!(
+        objects_under(&emulator, suite, BUCKET, &prefix).await,
+        1,
+        "case {suite:?}: the accepted report deposited exactly one object under {prefix:?}"
+    );
+
+    // Rows: what the SECOND request asks for. The rule is about the CA and the interval, so
+    // none of them is served — repeating the first request, asking for the other format,
+    // naming another bucket the account holds, or both at once.
+    // (the row, the bucket it names, the format it asks for)
+    let rows: [(&str, &str, &str); 4] = [
+        ("the first request again", BUCKET, "JSON"),
+        ("the other report format", BUCKET, "CSV"),
+        ("another bucket the account holds", OTHER_BUCKET, "JSON"),
+        ("another bucket and the other format", OTHER_BUCKET, "CSV"),
+    ];
+    for (row, bucket, format) in rows {
+        let case = format!("a second report asking for {row}");
+        let answer = emulator
+            .refused(
+                &case,
+                "CreateCertificateAuthorityAuditReport",
+                &report_request_to(&arn, bucket, format),
+                "RequestInProgressException",
+            )
+            .await;
+        let message = error_message(&answer, &case);
+        assert_eq!(
+            message, AUDIT_REPORT_IN_PROGRESS_MESSAGE,
+            "case {case:?}: expected the sentence for a request already in progress, got \
+             {message:?}"
+        );
+        assert!(
+            !message.contains(&arn) && !message.contains(&report_id),
+            "case {case:?}: the sentence is fixed text and names no CA or report, got {message:?}"
+        );
+        assert!(
+            answer.get("AuditReportId").is_none() && answer.get("S3Key").is_none(),
+            "case {case:?}: a refused report answers no id and no key, got {answer:?}"
+        );
+        // Nothing was written for it: the one report this CA produced is still the only
+        // object under its folder, and the bucket a refused request named holds none.
+        let expected = usize::from(bucket == BUCKET);
+        let held = objects_under(&emulator, &case, bucket, &prefix).await;
+        assert_eq!(
+            held, expected,
+            "case {case:?}: expected {bucket:?} to hold {expected} report(s) under \
+             {prefix:?}, got {held}"
+        );
+    }
+
+    // And the report that WAS produced is untouched: it is still described, by the bucket
+    // and key it went to.
+    let described = emulator
+        .ok(
+            suite,
+            "DescribeCertificateAuthorityAuditReport",
+            &json!({"CertificateAuthorityArn": arn, "AuditReportId": report_id}),
+        )
+        .await;
+    assert_eq!(
+        string(&described, "S3BucketName", suite),
+        BUCKET,
+        "case {suite:?}: the refusals left the report where it went, got {described:?}"
+    );
+    assert_eq!(
+        string(&described, "S3Key", suite),
+        key,
+        "case {suite:?}: the refusals left the report at the key it answered, got {described:?}"
+    );
+}
+
+/// The interval belongs to the CA that produced the report: every other CA is asked in the
+/// same instant and produces its own, whatever it has signed.
+#[tokio::test]
+async fn the_interval_bars_only_the_ca_that_produced_the_report() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        emulator.create_bucket(BUCKET).await,
+        200,
+        "the bucket the reports are deposited in is created through S3"
+    );
+    let case = "three CAs asked in the same instant";
+    // CAs differing in what their reports have to state: two that have issued and revoked
+    // certificates, and one that holds its certificate and has issued nothing.
+    let (first, _) = audited_ca(&emulator, case, "interval-neighbour-one").await;
+    let (second, _) = audited_ca(&emulator, case, "interval-neighbour-two").await;
+    let (third, _) = active_ca(&emulator, case, "interval-neighbour-three", None).await;
+    let authorities = [
+        ("a CA with issued certificates", first),
+        ("another CA with issued certificates", second),
+        ("a CA that has issued nothing", third),
+    ];
+
+    // Each produces its first report, inside the interval every CA before it opened.
+    let mut produced: Vec<(&str, String, String)> = Vec::new();
+    for (row, arn) in &authorities {
+        let created = emulator
+            .ok(row, "CreateCertificateAuthorityAuditReport", &report_request(arn, "JSON"))
+            .await;
+        produced.push((
+            row,
+            arn.clone(),
+            string(&created, "AuditReportId", row),
+        ));
+    }
+
+    // And each is now the one CA its own interval bars.
+    for (row, arn, report_id) in &produced {
+        let case = format!("{row}, asked again");
+        let answer = emulator
+            .refused(
+                &case,
+                "CreateCertificateAuthorityAuditReport",
+                &report_request(arn, "JSON"),
+                "RequestInProgressException",
+            )
+            .await;
+        let message = error_message(&answer, &case);
+        assert_eq!(
+            message, AUDIT_REPORT_IN_PROGRESS_MESSAGE,
+            "case {case:?}: expected the sentence for a request already in progress, got \
+             {message:?}"
+        );
+        // The report each CA did produce is still its own, described by the CA that made it.
+        emulator
+            .ok(
+                &case,
+                "DescribeCertificateAuthorityAuditReport",
+                &json!({"CertificateAuthorityArn": arn, "AuditReportId": report_id}),
+            )
+            .await;
+    }
+}
+
+/// The published interval itself, and the instant it makes the next report due: the
+/// arithmetic every refusal above is decided by, asserted at the interval's own bound and
+/// past it — which no end-to-end row can reach without waiting out the published half hour.
+#[test]
+fn the_published_interval_decides_when_the_next_report_is_due() {
+    // "You can generate a maximum of one report every 30 minutes."
+    // (`CreateCertificateAuthorityAuditReport` docs, from
+    // smithy_query(query="doc",shape="com.amazonaws.acmpca#CreateCertificateAuthorityAuditReport").)
+    assert_eq!(
+        AUDIT_REPORT_INTERVAL,
+        Duration::from_secs(30 * 60),
+        "the published interval is half an hour, got {AUDIT_REPORT_INTERVAL:?}"
+    );
+
+    // A FIXED instant, so every row below is arithmetic rather than a reading of the clock.
+    let accepted = UNIX_EPOCH + Duration::from_secs(1_767_225_600);
+    assert_eq!(
+        next_audit_report_due_at(accepted),
+        accepted + AUDIT_REPORT_INTERVAL,
+        "the next report is due one interval after the last one was accepted"
+    );
+
+    // (the case, how long after the accepted report the next one is asked for, whether the
+    // interval is still open then)
+    let rows: [(&str, Duration, bool); 7] = [
+        ("the instant the report was accepted", Duration::ZERO, true),
+        ("a second later", Duration::from_secs(1), true),
+        ("half the interval later", AUDIT_REPORT_INTERVAL / 2, true),
+        (
+            "a millisecond before the interval elapses",
+            AUDIT_REPORT_INTERVAL - Duration::from_millis(1),
+            true,
+        ),
+        ("the instant the interval elapses", AUDIT_REPORT_INTERVAL, false),
+        (
+            "a second past the interval",
+            AUDIT_REPORT_INTERVAL + Duration::from_secs(1),
+            false,
+        ),
+        (
+            "a day past the interval",
+            AUDIT_REPORT_INTERVAL + Duration::from_secs(24 * 60 * 60),
+            false,
+        ),
+    ];
+    for (case, elapsed, open) in rows {
+        let decided = audit_report_interval_open(accepted, accepted + elapsed);
+        assert_eq!(
+            decided, open,
+            "case {case:?}: expected the interval to be open: {open}, got {decided}"
+        );
+    }
 }

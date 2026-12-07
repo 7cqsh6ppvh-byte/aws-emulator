@@ -31,6 +31,34 @@ pub const AUDIT_REPORT_STATUS_SUCCESS: &str = "SUCCESS";
 /// names.
 pub const AUDIT_REPORT_NOT_FOUND_MESSAGE: &str = "Could not find specified Audit Report.";
 
+/// How long one accepted audit report bars the CA that produced it from producing another:
+/// "You can generate a maximum of one report every 30 minutes."
+/// (`CreateCertificateAuthorityAuditReport` docs.) The interval is the DOCUMENTED one, so a
+/// caller that respects the published limit is never refused and one that does not is.
+pub const AUDIT_REPORT_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// What Amazon Web Services Private CA answers a CA's request for a report inside the
+/// interval the report it already produced opened: the model's own sentence for
+/// `RequestInProgressException`, the refusal this operation models for a request it is
+/// already serving — worded the same way as this service's other in-progress refusal
+/// ([`REPLICA_REQUEST_IN_PROGRESS_MESSAGE`]), and carrying no ARN, id or instant of its own.
+pub const AUDIT_REPORT_IN_PROGRESS_MESSAGE: &str = "Your request is already in progress.";
+
+/// When a CA whose last report was accepted at `last_report_at` may be asked for its next
+/// one: one [`AUDIT_REPORT_INTERVAL`] after that report.
+pub fn next_audit_report_due_at(last_report_at: SystemTime) -> SystemTime {
+    last_report_at + AUDIT_REPORT_INTERVAL
+}
+
+/// Whether `now` still falls inside the interval a report accepted at `last_report_at`
+/// opened, which is what makes a request for another report one this service refuses.
+///
+/// The instant the interval is due to have elapsed is already OUTSIDE it, so a caller that
+/// waited the published interval is served.
+pub fn audit_report_interval_open(last_report_at: SystemTime, now: SystemTime) -> bool {
+    now < next_audit_report_due_at(last_report_at)
+}
+
 /// The folder in the bucket a CA's audit reports are written under: `audit-report/<ca-id>`,
 /// so one bucket holds the reports of every CA that writes to it without their keys
 /// colliding.
@@ -261,6 +289,22 @@ impl CertificateAuthorityRecord {
     /// The report `id` names among the ones this CA has produced, when it holds one.
     pub fn audit_report(&self, id: &str) -> Option<&AuditReportRecord> {
         self.audit_reports.iter().find(|report| report.id == id)
+    }
+
+    /// When this CA last had an audit report accepted, when it has produced one.
+    pub fn last_audit_report_at(&self) -> Option<SystemTime> {
+        self.audit_reports
+            .iter()
+            .map(|report| report.created_at)
+            .max()
+    }
+
+    /// Whether asking this CA for a report at `now` falls inside the interval its last
+    /// report opened ([`audit_report_interval_open`]). A CA that has produced none is never
+    /// inside one.
+    pub fn in_audit_report_interval(&self, now: SystemTime) -> bool {
+        self.last_audit_report_at()
+            .is_some_and(|last| audit_report_interval_open(last, now))
     }
 
     /// Keep the record of `report`, dropping the oldest ones past

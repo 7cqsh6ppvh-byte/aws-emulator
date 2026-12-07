@@ -12,8 +12,10 @@
 //!
 //! The rows span what the rule generalises over: the CA's own certificate and the
 //! certificates it issues to a subject, under a named template, under none at all and under a
-//! CA template, each with a window of its own — and a second report produced after the first,
-//! which states the rows of the first plus whatever the CA signed in between.
+//! CA template, each with a window of its own — every one of them asked for in ONE report,
+//! which is all the published rate admits: "You can generate a maximum of one report every 30
+//! minutes." (same docs), so a second report of the same CA in the same instant is a call
+//! this service refuses, which is what the tail of this suite asserts.
 //!
 //! The reports are deposited in the emulator's OWN object storage, so what is asserted is the
 //! object a client downloads.
@@ -22,8 +24,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_acmpca_acmprivateca::state::AUDIT_REPORT_IN_PROGRESS_MESSAGE;
+
 use crate::crl_bucket_resolution::Emulator;
 use crate::private_ca_lifecycle::{blob, csr_pem, root_ca_request, string};
+use crate::resource_policy::error_message;
 
 /// The bucket every report of this suite is deposited in.
 const BUCKET: &str = "acme-audit-report-key-use";
@@ -137,8 +142,9 @@ async fn active_ca(emulator: &Emulator, case: &str, common_name: &str) -> String
     arn
 }
 
-/// Produce a report and answer the rows of the object it was deposited as.
-async fn report_rows(emulator: &Emulator, case: &str, arn: &str) -> Vec<Value> {
+/// Produce a report and answer the rows of the object it was deposited as, together with the
+/// key it went to.
+async fn report_rows(emulator: &Emulator, case: &str, arn: &str) -> (Vec<Value>, String) {
     let created = emulator
         .ok(
             case,
@@ -151,6 +157,12 @@ async fn report_rows(emulator: &Emulator, case: &str, arn: &str) -> Vec<Value> {
         )
         .await;
     let key = string(&created, "S3Key", case);
+    let rows = report_object(emulator, case, &key).await;
+    (rows, key)
+}
+
+/// The rows of the report object deposited at `key`, as the array it carries.
+async fn report_object(emulator: &Emulator, case: &str, key: &str) -> Vec<Value> {
     let (status, body) = emulator
         .s3("GET", &format!("{BUCKET}/{key}"), &[], Vec::new())
         .await;
@@ -244,7 +256,7 @@ async fn a_report_lists_every_certificate_the_ca_has_issued() {
         ));
     }
 
-    let report = report_rows(&emulator, suite, &arn).await;
+    let (report, first_key) = report_rows(&emulator, suite, &arn).await;
     for (case, stated_template, certificate_arn) in &issued {
         let row = row_for(&report, certificate_arn, case);
         assert_eq!(
@@ -278,10 +290,12 @@ async fn a_report_lists_every_certificate_the_ca_has_issued() {
          {report:?}"
     );
 
-    // A second report states the rows of the first plus whatever the CA signed in between —
-    // again with nothing waiting on the new certificate.
-    let case = "a certificate issued after the first report";
-    let answered = emulator
+    // Whatever the CA signs next belongs in the report it produces NEXT, and the next one is
+    // one published interval away: a second report asked for in the same instant is the
+    // request this service is already serving, and the object the first report was deposited
+    // as is left exactly as it was.
+    let case = "a second report inside the published interval";
+    emulator
         .ok(
             case,
             "IssueCertificate",
@@ -293,17 +307,31 @@ async fn a_report_lists_every_certificate_the_ca_has_issued() {
             }),
         )
         .await;
-    let certificate_arn = string(&answered, "CertificateArn", case);
-    let second = report_rows(&emulator, case, &arn).await;
+    let refused = emulator
+        .refused(
+            case,
+            "CreateCertificateAuthorityAuditReport",
+            &json!({
+                "CertificateAuthorityArn": arn,
+                "S3BucketName": BUCKET,
+                "AuditReportResponseFormat": "JSON",
+            }),
+            "RequestInProgressException",
+        )
+        .await;
+    let message = error_message(&refused, case);
     assert_eq!(
-        second.len(),
-        report.len() + 1,
-        "case {case:?}: expected the later report to add exactly the new issuance, got {second:?}"
+        message, AUDIT_REPORT_IN_PROGRESS_MESSAGE,
+        "case {case:?}: expected the sentence for a request already in progress, got {message:?}"
     );
-    let row = row_for(&second, &certificate_arn, case);
+    assert!(
+        refused.get("AuditReportId").is_none() && refused.get("S3Key").is_none(),
+        "case {case:?}: a refused report answers no id and no key, got {refused:?}"
+    );
+    // The report that WAS produced is still the one in the bucket, rows and all.
+    let deposited = report_object(&emulator, case, &first_key).await;
     assert_eq!(
-        string(row, "templateArn", case),
-        DEFAULT_TEMPLATE_ARN,
-        "case {case:?}: the row states the template the certificate was issued under, got {row:?}"
+        deposited, report,
+        "case {case:?}: the refused call must deposit nothing, got {deposited:?}"
     );
 }
