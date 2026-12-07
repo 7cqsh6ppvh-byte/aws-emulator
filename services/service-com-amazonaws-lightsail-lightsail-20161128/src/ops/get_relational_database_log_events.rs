@@ -194,8 +194,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // discriminator of its own, rather than one the generic constraint envelope
         // may report. What is left after it is what the model cannot express: the
         // interval has to be an interval, the database has to exist, the stream has
-        // to be one that database publishes, `startFromHead` has to name an end its
-        // engine serves, and a page token has to be one a previous page reported.
+        // to be one that database publishes, `startFromHead` has to be a choice
+        // the database's engine leaves the reader, and a page token has to be one a
+        // previous page reported.
         //
         // A required member that carried NO VALUE supplies none, so it is
         // reported exactly as one the request left out — in the one sentence this
@@ -263,8 +264,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Parameter to specify if the log should start from head or tail. If
         // true is specified, the log event starts from the head of the log. If
         // false is specified, the log event starts from the tail of the log."
-        // Absent is the documented default, false — the tail.
-        let start_from_head = input.start_from_head.unwrap_or(false);
+        // Absent is the documented default, false — the tail. The supplied value
+        // is carried as the option it arrived as, because an engine that leaves
+        // the reader no choice refuses the member whatever it carries, and that
+        // refusal cannot tell a supplied `false` from an absent member once the
+        // default has been folded in.
+        let start_from_head = input.start_from_head;
 
         let page = crate::state::with_state(&*self.engine, |store| {
             let database = store
@@ -272,12 +277,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ok_or_else(|| not_found(&input.relational_database_name))?;
 
             // "For PostgreSQL, the default value of false is the only option
-            // available": a PostgreSQL database serves the tail of its log and
-            // nothing else, so asking it for the head is a value the service
-            // does not accept for that engine rather than one it quietly
-            // ignores.
-            if start_from_head && crate::state::is_postgres_engine(database.blueprint.engine) {
-                return Err(head_not_available(database.blueprint.engine));
+            // available": a database whose engine's log reader serves one end
+            // and nothing else
+            // (`crate::state::log_read_selects_an_end`) leaves the reader no end
+            // to choose, so the member itself is what it does not accept —
+            // SUPPLYING it is the fault, whichever value it carries, while a
+            // request that leaves it out asks for no choice and is served from
+            // the only end there is.
+            if start_from_head.is_some()
+                && !crate::state::log_read_selects_an_end(database.blueprint.engine)
+            {
+                return Err(head_not_available());
             }
 
             // "The name of the log stream. Use the get relational database log
@@ -293,7 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.log_stream_name,
                 from_ms,
                 to_ms,
-                start_from_head,
+                start_from_head.unwrap_or(false),
                 page_token,
             ))
         })
@@ -339,15 +349,17 @@ fn stream_is_not_valid() -> GetRelationalDatabaseLogEventsError {
     invalid_rule(crate::state::INVALID_LOG_STREAM_NAME_MESSAGE.to_string())
 }
 
-/// `startFromHead` asked for the head of the log of a database whose engine
-/// serves only its tail: the modelled `InvalidInputException`, documented as
-/// "user input does not conform to the validation rules of an input field",
-/// whose message names the member, the engine and the rule.
-fn head_not_available(engine: &str) -> GetRelationalDatabaseLogEventsError {
-    invalid(format!(
-        "startFromHead true is not available for a {engine} database: for PostgreSQL, the \
-         default value of false is the only option available"
-    ))
+/// `startFromHead` was supplied on a database whose engine's log reader selects
+/// no end: the modelled `InvalidInputException`, documented as "user input does
+/// not conform to the validation rules of an input field", carrying the
+/// service's fixed sentence for that member
+/// (`crate::state::INVALID_START_FROM_HEAD_MESSAGE`).
+///
+/// The WHOLE sentence is fixed text, like the one a stream name outside the
+/// published set is refused with, so this builder takes nothing: neither the
+/// engine nor the value the request carried appears in it.
+fn head_not_available() -> GetRelationalDatabaseLogEventsError {
+    invalid(crate::state::INVALID_START_FROM_HEAD_MESSAGE.to_string())
 }
 
 /// `pageToken` is not a token this operation issued, so it names no page of any

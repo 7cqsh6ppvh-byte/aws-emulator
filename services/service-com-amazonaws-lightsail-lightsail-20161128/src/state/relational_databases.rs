@@ -190,6 +190,31 @@ pub fn relational_database_engine_log_stream(engine: &str, stream: &str) -> bool
 /// from the request or from state.
 pub const INVALID_LOG_STREAM_NAME_MESSAGE: &str = "Sorry, the input log stream name is not valid.";
 
+/// Whether a database of `engine` lets a log read CHOOSE which end of the log
+/// its first page comes from.
+///
+/// A PostgreSQL log read serves the tail and nothing else — the modelled
+/// `startFromHead` documentation states it ("For PostgreSQL, the default value
+/// of false is the only option available") — so that engine's reader has no end
+/// to select and the member names nothing it can honour. Every other engine the
+/// catalog serves reads from either end.
+pub fn log_read_selects_an_end(engine: &str) -> bool {
+    !is_postgres_engine(engine)
+}
+
+/// The sentence `GetRelationalDatabaseLogEvents` refuses a SUPPLIED
+/// `startFromHead` with, on a database whose engine's log reader selects no end
+/// ([`log_read_selects_an_end`]).
+///
+/// The rule is on the member being supplied at all, whatever value it carries:
+/// an engine with one end to read has no end to choose, so there is no value of
+/// the member it accepts, while a request that leaves the member out asks for no
+/// choice and is served. The WHOLE sentence is fixed text — it names neither the
+/// database, nor the engine, nor the value the request carried — so this
+/// constant takes no part of either.
+pub const INVALID_START_FROM_HEAD_MESSAGE: &str =
+    "Sorry, the input startFromHead is not a valid option for Postgres.";
+
 /// The ARN of the managed relational database `id` in `region`.
 pub fn relational_database_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(

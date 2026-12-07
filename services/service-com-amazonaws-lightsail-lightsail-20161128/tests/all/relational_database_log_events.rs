@@ -25,8 +25,9 @@
 //!   the lines of a page are always reported in the order they were written, and
 //!   `nextForwardToken` / `nextBackwardToken` walk the rest of the log from
 //!   there without reporting a line twice or skipping one;
-//! * a PostgreSQL database serves only the tail of its log, so asking it for the
-//!   head is refused with the modelled 400 `InvalidInputException`, as is an
+//! * a PostgreSQL database's log reader serves one end of the log and selects
+//!   none, so a request SUPPLYING `startFromHead` is refused with the modelled
+//!   400 `InvalidInputException` whatever value it carries, as is an
 //!   interval whose end does not follow its start and a page token this
 //!   operation never issued; and
 //! * a name the account holds no database for is refused with the service's
@@ -702,60 +703,113 @@ async fn the_tokens_walk_the_whole_log_from_either_end() {
 // Refusals
 // ---------------------------------------------------------------------------
 
-/// RULE: a PostgreSQL database serves only the tail of its log, so asking it for
-/// the head is refused with the modelled 400 `InvalidInputException` — while a
-/// MySQL database serves both ends.
+/// RULE: a database whose engine's log reader selects no end of the log — the
+/// PostgreSQL engine, which reads the tail and nothing else — refuses a SUPPLIED
+/// `startFromHead` whatever value it carries, with the modelled 400
+/// `InvalidInputException` and the service's one fixed sentence for that member;
+/// a request that leaves the member out asks for no choice and is served, and an
+/// engine that does read from either end serves every supplied value.
 #[tokio::test]
-async fn postgres_serves_only_the_tail_of_its_log() {
+async fn an_engine_that_selects_no_end_refuses_a_supplied_start_from_head() {
+    /// The sentence the service refuses a supplied `startFromHead` with. The
+    /// whole sentence is fixed text: nothing in it comes from the request or
+    /// from state.
+    const REFUSAL: &str = "Sorry, the input startFromHead is not a valid option for Postgres.";
+
+    /// One read to drive: what the request carries beside the two required
+    /// members, and whether it supplies `startFromHead` at all.
+    struct Supplied {
+        case: &'static str,
+        request: &'static [(&'static str, bool)],
+        supplies_the_member: bool,
+    }
+
+    // The rows differ along the member's PRESENCE and its value, and along the
+    // other optional members accompanying it — the rule is on the presence
+    // alone, so neither the value nor what else the request carries changes it.
+    let cases: &[Supplied] = &[
+        Supplied {
+            case: "no startFromHead member at all",
+            request: &[],
+            supplies_the_member: false,
+        },
+        Supplied {
+            case: "startFromHead true",
+            request: &[("startFromHead", true)],
+            supplies_the_member: true,
+        },
+        Supplied {
+            case: "startFromHead false, the documented default sent explicitly",
+            request: &[("startFromHead", false)],
+            supplies_the_member: true,
+        },
+    ];
+
     for row in ROWS {
         let name = format!("logevents-head-{}-{}", row.blueprint_id, row.bundle_id);
         let emulator = create_available(row, &name).await;
         let stream = want_streams(row.engine)[0];
-        let (status, body) = events_call(
-            &emulator,
-            &name,
-            stream,
-            &[("startFromHead", json!(true))],
-        )
-        .await;
-        if row.engine == "postgres" {
-            assert_eq!(
-                status, 400,
-                "case {}: expected the head of a PostgreSQL log to be refused, got {status} \
-                 {body:?}",
-                row.case
-            );
-            assert_eq!(
-                error_code(&body),
-                "InvalidInputException",
-                "case {}: expected InvalidInputException, got {body:?}",
-                row.case
-            );
-            let message = body["message"].as_str().unwrap_or("<no message>");
-            assert!(
-                message.contains("startFromHead"),
-                "case {}: expected the refusal to name the member, got {message:?}",
-                row.case
-            );
-        } else {
-            assert_eq!(
-                status, 200,
-                "case {}: expected a {} database to serve the head of its log, got {status} \
-                 {body:?}",
-                row.case, row.engine
-            );
+        // The engine's own answer to "is there an end to choose?", taken from
+        // the service's classification rather than from how a blueprint id is
+        // spelled.
+        let selects_an_end = state::log_read_selects_an_end(row.engine);
+        assert_eq!(
+            selects_an_end,
+            row.engine != "postgres",
+            "case {}: expected only the PostgreSQL engine to select no end of its log",
+            row.case
+        );
+
+        for supplied in cases {
+            // The same read, once bare and once with an open interval beside the
+            // flag, so what else the request carries cannot be what decides it.
+            for extra in [Vec::new(), vec![("startTime", json!(0))]] {
+                let mut request: Vec<(&str, Value)> = supplied
+                    .request
+                    .iter()
+                    .map(|(member, value)| (*member, json!(*value)))
+                    .collect();
+                request.extend(extra.iter().cloned());
+                let case = format!("{} / {} / {request:?}", row.case, supplied.case);
+                let (status, body) = events_call(&emulator, &name, stream, &request).await;
+
+                if supplied.supplies_the_member && !selects_an_end {
+                    assert_eq!(
+                        status, 400,
+                        "case {case}: expected a supplied startFromHead to be refused, got \
+                         {status} {body:?}"
+                    );
+                    assert_eq!(
+                        error_code(&body),
+                        "InvalidInputException",
+                        "case {case}: expected InvalidInputException, got {body:?}"
+                    );
+                    assert_eq!(
+                        body["message"].as_str(),
+                        Some(REFUSAL),
+                        "case {case}: expected the service's fixed sentence, got {body:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case}: expected the read to be served, got {status} {body:?}"
+                    );
+                    assert!(
+                        body["resourceLogEvents"].is_array(),
+                        "case {case}: expected a page of lines, got {body:?}"
+                    );
+                }
+            }
         }
 
-        // Either engine serves the tail, which is the documented default.
-        for request in [vec![], vec![("startFromHead", json!(false))]] {
-            let (status, body) = events_call(&emulator, &name, stream, &request).await;
-            assert_eq!(
-                status, 200,
-                "case {}: expected the tail of the log to be served for {request:?}, got {status} \
-                 {body:?}",
-                row.case
-            );
-        }
+        // The refused reads changed nothing a later caller sees: the stream the
+        // engine does serve still answers its page.
+        let after = events_page(&emulator, &name, stream, &[]).await;
+        assert!(
+            after["resourceLogEvents"].is_array(),
+            "case {}: expected the default read to still be served, got {after:?}",
+            row.case
+        );
     }
 }
 
