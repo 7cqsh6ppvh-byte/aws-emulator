@@ -248,7 +248,13 @@ async fn poll_instance(
 }
 
 /// Move the instance's exported log types, and wait until it REPORTS the list this phase
-/// expects.
+/// expects AND is running again.
+///
+/// `ApplyImmediately` is what makes the modification apply at once, which takes the instance
+/// through `modifying` before it settles back to `available` on its own. The engine behind the
+/// published endpoint admits a login only while the instance is RUNNING — a PostgreSQL server
+/// that is coming up refuses the startup — so each phase waits for the instance to report
+/// itself available again rather than dialling into the span it is applying the change in.
 async fn export_postgresql(router: &MultiServiceRouter, case: &str, enabled: bool) {
     let member = match enabled {
         true => "CloudwatchLogsExportConfiguration.EnableLogTypes.member.1",
@@ -267,6 +273,7 @@ async fn export_postgresql(router: &MultiServiceRouter, case: &str, enabled: boo
     .await;
     poll_instance(router, case, |body| {
         exports_of(body).contains(&POSTGRESQL_LOG_TYPE.to_string()) == enabled
+            && opt_element(body, "DBInstanceStatus").as_deref() == Some("available")
     })
     .await;
 }
