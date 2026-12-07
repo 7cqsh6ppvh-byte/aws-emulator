@@ -62,13 +62,46 @@ const ESCAPED_LEVEL_SEPARATOR: &str = "%2F";
 /// request this emulator cannot rebuild.
 #[must_use]
 pub fn collapsed_topic_label(req: &RtRequest) -> Option<RtRequest> {
-    let uri = req.uri();
+    let collapsed = collapsed_target(req.method(), req.uri())?;
+    let Some(mut served) = req.try_clone() else {
+        // A body this request cannot replay cannot be carried into a rewritten one. Traced,
+        // because it is the one path where this rule is not applied.
+        ::tracing::warn!(
+            "a hierarchical topic was left as the caller wrote it: the request cannot be \
+             rebuilt"
+        );
+        return None;
+    };
+    match served.set_uri(collapsed) {
+        Ok(()) => Some(served),
+        Err(_) => {
+            ::tracing::warn!(
+                "a hierarchical topic was left as the caller wrote it: the rewritten URI does \
+                 not parse"
+            );
+            None
+        }
+    }
+}
+
+/// The request target `method` and `target` name with the hierarchical MQTT topic collapsed
+/// into the one path segment the `@httpLabel` stands at, or `None` where there is nothing to
+/// collapse.
+///
+/// The target alone, so the one reading of a hierarchical topic serves both the request the
+/// gate rewrites ([`collapsed_topic_label`]) and the route this plane CLAIMS such a request on
+/// ([`super::device_routes`]): a request line is read one way here, and the two cannot drift.
+///
+/// `None` covers: a request to a route that names no topic, a topic written with no literal
+/// level separator (already one segment, whichever way the client escaped it), and a target
+/// whose path this reading cannot locate.
+#[must_use]
+pub fn collapsed_target(method: &str, uri: &str) -> Option<String> {
     let (target, query) = match uri.find('?') {
         Some(at) => uri.split_at(at),
         None => (uri, ""),
     };
     let (origin, path) = origin_and_path(target)?;
-    let method = req.method();
     let (_method, prefix) = TOPIC_LABEL_ROUTES
         .iter()
         .find(|(bound, prefix)| *bound == method && path.starts_with(prefix))?;
@@ -80,25 +113,7 @@ pub fn collapsed_topic_label(req: &RtRequest) -> Option<RtRequest> {
     // client wrote itself — is carried over as it arrived, so the label reader decodes the
     // topic the caller named.
     let collapsed = topic.replace('/', ESCAPED_LEVEL_SEPARATOR);
-    let Some(mut served) = req.try_clone() else {
-        // A body this request cannot replay cannot be carried into a rewritten one. Traced,
-        // because it is the one path where this rule is not applied.
-        ::tracing::warn!(
-            "a hierarchical topic was left as the caller wrote it: the request cannot be \
-             rebuilt"
-        );
-        return None;
-    };
-    match served.set_uri(format!("{origin}{prefix}{collapsed}{query}")) {
-        Ok(()) => Some(served),
-        Err(_) => {
-            ::tracing::warn!(
-                "a hierarchical topic was left as the caller wrote it: the rewritten URI does \
-                 not parse"
-            );
-            None
-        }
-    }
+    Some(format!("{origin}{prefix}{collapsed}{query}"))
 }
 
 /// `target` split into whatever precedes its path — the scheme and authority of a request

@@ -69,16 +69,22 @@
 //!
 //! ## The caller every request this plane serves carries
 //!
-//! `can_handle` claims the requests the framework's own routing key names for this service
-//! and nothing else. AWS also serves these REST routes to a DEVICE on the account's data
-//! endpoint, where the device's X.509 certificate presented in the mutual-TLS handshake is
-//! the principal and the request carries no SigV4 credential scope at all — and this
-//! emulator cannot serve that half: the core terminates every TLS handshake with a server
-//! configuration built with no client authentication, so no certificate is requested and
-//! none reaches a handler, leaving no device principal to admit such a request as. Claiming
-//! it on its address and its route alone would serve a data plane AWS serves to no
-//! anonymous caller, so it is left to the front door, which refuses it. Serving it needs a
-//! core listener that requests the certificate and an authenticator that admits it.
+//! AWS publishes ONE host for an account's data endpoint and serves these REST routes on it to
+//! two callers: an API caller, which signs its request with a credential of the account and is
+//! governed by that identity's IAM policies ([`authorization`]), and a DEVICE, whose X.509
+//! client certificate is the principal, which presents no SigV4 credential at all and is
+//! governed by the IoT policies attached to that principal ([`device_routes`]). A device call
+//! names no service in any of the three signals the framework resolves one from, so
+//! `can_handle` claims it on the ROUTE this model binds — the way AWS dispatches a REST
+//! request that carries nothing naming a service — and the decision in front of it is the IoT
+//! policies', not IAM's.
+//!
+//! This emulator cannot authenticate the certificate itself: the core terminates every TLS
+//! handshake with a server configuration built with no client authentication, so no
+//! certificate is requested and none reaches a handler. A device call therefore presents no
+//! principal, no policy is in effect for it and it is refused — but it is refused BY this
+//! plane, on authorization grounds, having published nothing, rather than answered as a
+//! request that addresses no service at all.
 //!
 //! ## How a request the front door refuses is worded
 //!
@@ -117,13 +123,19 @@
 //! framework reaches for a request that named no operation.
 
 use smithy_server_runtime::{
-    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, Refusal, Refused,
+    Service,
 };
 use std::sync::Arc;
 
 /// Whether IAM lets the principal a request speaks for perform the action it asks for, taken
 /// in front of every operation of this service ([`AuthorizationGate`]).
 pub mod authorization;
+
+/// The DEVICE half of this plane: the routes a thing's own client addresses, which name no
+/// service and present no SigV4 credential, and the IoT policies that decide them
+/// ([`device_routes`]).
+pub mod device_routes;
 
 /// How this plane words a request the framework refused before any handler ran, and the
 /// envelope every failure it answers is completed in ([`input_validation`]).
@@ -190,7 +202,11 @@ fn carries_json_document(output_schema: &Schema) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the FRONT DOOR's refusal of a DEVICE call worded as this
+    /// plane's own authorization refusal ([`device_routes::DeviceCallDefinition`]): the
+    /// authentication layer reaches such a call before the gate does, and its verdict is about
+    /// a SigV4 credential a device call never presents.
+    entry: device_routes::DeviceCallDefinition<crate::ServiceDefinition<Eng>>,
     /// THE AUTHORIZATION GATE every request of this service passes through, which serves the
     /// modelled operation the request named once IAM permits the action
     /// ([`AuthorizationGate`]).
@@ -267,12 +283,28 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for AuthorizationGate<Eng> {
             // request never reaches the delegate, so it publishes nothing and moves nothing.
             // The answer states no reason — see [`authorization`] — so the sentence IAM
             // refused with goes to this service's own log instead.
-            if let Err(denial) = authorization::authorize(&*self.engine, ctx, operation, &resource)
-            {
+            //
+            // WHICH decision is taken is decided by WHO the request is from, as AWS decides
+            // it: a call presenting a SigV4 credential speaks for an identity of the account
+            // and is governed by that identity's IAM policies, while a DEVICE call presents
+            // none — its principal is the client certificate of its mutual-TLS connection —
+            // and is governed by the IoT policies in effect for that principal
+            // ([`device_routes`]). Both are refused the same way, because both are the one
+            // answer this plane is recorded to give a call it is not authorized to perform.
+            let refused = if device_routes::is_device_call(ctx.parts()) {
+                device_routes::authorized(&*self.engine, ctx.parts(), operation, &resource)
+                    .err()
+                    .map(|denial| denial.reason)
+            } else {
+                authorization::authorize(&*self.engine, ctx, operation, &resource)
+                    .err()
+                    .map(|denial| denial.reason)
+            };
+            if let Some(reason) = refused {
                 ::tracing::debug!(
                     operation,
-                    reason = %denial.reason,
-                    "an iot data plane request was refused by the account's identity policies"
+                    reason = %reason,
+                    "an iot data plane request was refused by the policies in effect for its caller"
                 );
                 return authorization::refusal_response();
             }
@@ -311,7 +343,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: device_routes::DeviceCallDefinition::new(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
             gate: AuthorizationGate::new(engine),
         }
     }
@@ -425,9 +459,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
+        //
+        // Beside it, the DEVICE half of this plane: a request that names no service at all
+        // and addresses a route this model binds is a thing's own call on the account's data
+        // endpoint, which carries no credential scope to name a service by
+        // ([`device_routes`]). It is claimed on that route, as AWS dispatches a REST request
+        // that names no service, and still authorized before any operation runs.
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
+            None => device_routes::claims_device_route(parts, &self.entry),
         }
     }
 
