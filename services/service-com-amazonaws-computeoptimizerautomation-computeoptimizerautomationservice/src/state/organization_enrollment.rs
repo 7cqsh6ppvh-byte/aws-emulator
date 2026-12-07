@@ -8,7 +8,8 @@
 //! supplies the organization rule mode of every account that target covers:
 //! "The organization enrollment configuration sets the organization rule mode on
 //! the specified account, organizational unit (OU), or organization root and
-//! enables Automation for affected member accounts"
+//! enables Automation for affected member accounts that have opted in to Compute
+//! Optimizer"
 //! (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
 //! and a target the configuration does not sit on directly "inherit[s] the
 //! organization rule mode from the closest parent that has an organization
@@ -31,7 +32,8 @@ use service_com_amazonaws_organizations_awsorganizationsv20161128::state as orga
 use super::{
     caller_account_id, canonical_membership,
     ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
-    ORGANIZATION_RULE_MODE_ANY_ALLOWED, ORGANIZATION_RULE_MODE_NONE_ALLOWED,
+    ComputeOptimizerOptIns, ORGANIZATION_RULE_MODE_ANY_ALLOWED,
+    ORGANIZATION_RULE_MODE_NONE_ALLOWED,
 };
 use crate::ops::types::{
     OrganizationEnrollmentConfiguration, OrganizationRuleModeSource, OrganizationTarget,
@@ -348,11 +350,16 @@ impl OrganizationHierarchy {
     /// The organization's member accounts a configuration on `target_id`
     /// AFFECTS, in ascending account id order.
     ///
-    /// The accounts the documented sentence enables Automation for: the target
-    /// itself when it names one of the organization's member accounts, and every
-    /// member account the organization places at or under the target when it
-    /// names an OU or the organization root — the same reach every other reader
-    /// of a configuration resolves ([`Self::ancestors_of`]).
+    /// The accounts the documented sentence calls AFFECTED: the target itself
+    /// when it names one of the organization's member accounts, and every member
+    /// account the organization places at or under the target when it names an OU
+    /// or the organization root — the same reach every other reader of a
+    /// configuration resolves ([`Self::ancestors_of`]).
+    ///
+    /// Being affected is the hierarchy's answer alone; which of these accounts a
+    /// configuration ENABLES Automation for is restricted further by the
+    /// Compute Optimizer opt-in the same sentence requires
+    /// ([`ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::put_organization_enrollment_configuration`]).
     ///
     /// NEVER the management account: a configuration "can't be created for the
     /// management account"
@@ -625,16 +632,28 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// leaves them with no mode of their own.
     ///
     /// And the configuration ENABLES Automation for the member accounts it
-    /// affects — "sets the organization rule mode on the specified account,
-    /// organizational unit (OU), or organization root and enables Automation for
-    /// affected member accounts"
+    /// affects THAT HAVE OPTED IN to Compute Optimizer — "sets the organization
+    /// rule mode on the specified account, organizational unit (OU), or
+    /// organization root and enables Automation for affected member accounts that
+    /// have opted in to Compute Optimizer"
     /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`)
     /// — whichever of the two modes it names: "An organization enrollment
     /// configuration with either `AnyAllowed` or `NoneAllowed` enables Automation
     /// for affected member accounts"
     /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfigurationRequest",member="organizationRuleMode")`).
-    /// So every affected member account ([`OrganizationHierarchy::member_accounts_affected_by`])
-    /// is enabled through the one write that enabling Automation for an account
+    /// That relative clause RESTRICTS the set: the accounts enabled are the
+    /// affected member accounts ([`OrganizationHierarchy::member_accounts_affected_by`])
+    /// that Compute Optimizer holds an opt-in for ([`ComputeOptimizerOptIns`]),
+    /// which is why the node reports that a configuration applies and "enables
+    /// Automation for ELIGIBLE member accounts beneath" it
+    /// (`smithy_query(query="doc",shape="OrganizationalUnitInfo",member="autoEnrollMemberAccounts")`)
+    /// rather than for every account under it. An affected account that has opted
+    /// in to nothing keeps the enrollment it had — none, so this service reports
+    /// no such account at all — while the rule-mode half of the put still applies
+    /// to it.
+    ///
+    /// Each eligible account is enabled through the one write that enabling
+    /// Automation for an account
     /// consists of ([`Self::enable_automation`]), which `UpdateEnrollmentConfiguration`
     /// performs for the caller's own account and which `AssociateAccounts`
     /// records for a member account it associates — which is why a node a
@@ -649,16 +668,23 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     pub fn put_organization_enrollment_configuration(
         &mut self,
         hierarchy: &OrganizationHierarchy,
+        opt_ins: &ComputeOptimizerOptIns,
         target_id: &str,
         target_type: &str,
         mode: &str,
         at: ::aws_smithy_types::DateTime,
     ) -> bool {
-        // The enabling half of the documented sentence. The accounts come from
-        // the organization's own records rather than from the request, so this
-        // grows the enrollment store by no more than the member accounts that
-        // organization holds.
-        for account_id in hierarchy.member_accounts_affected_by(target_id) {
+        // The enabling half of the documented sentence, over the accounts its
+        // relative clause leaves: the affected member accounts that have opted in
+        // to Compute Optimizer. The accounts come from the organization's own
+        // records and the opt-ins from Compute Optimizer's, rather than from the
+        // request, so this grows the enrollment store by no more than the member
+        // accounts that organization holds an opt-in for.
+        for account_id in hierarchy
+            .member_accounts_affected_by(target_id)
+            .into_iter()
+            .filter(|account_id| opt_ins.includes(account_id))
+        {
             self.enable_automation(&account_id, at);
         }
         // The rule-mode half: the setting an association wrote on each account

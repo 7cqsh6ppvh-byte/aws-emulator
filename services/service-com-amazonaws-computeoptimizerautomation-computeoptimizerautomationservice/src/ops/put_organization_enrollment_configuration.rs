@@ -5,7 +5,8 @@
 //! IMPLEMENTED. Stores the organization rule mode the request names on the ONE
 //! target it names — a member account, an organizational unit (OU) or the
 //! organization root — as that target's organization enrollment configuration,
-//! and ENABLES Automation for the member accounts that target affects. Every
+//! and ENABLES Automation for the member accounts that target affects that have
+//! opted in to Compute Optimizer. Every
 //! reader of an organization rule mode resolves it through those stored
 //! configurations ([`crate::state::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::effective_rule_mode_for_account`]),
 //! so a configuration takes effect for every account its target covers,
@@ -222,6 +223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Which accounts have opted in to Compute Optimizer, read from the
+        // service that owns that record: the configuration enables Automation
+        // for the affected member accounts "that have opted in to Compute
+        // Optimizer", so the accounts it may enable are those
+        // (`crate::state::ComputeOptimizerOptIns`). Taken as a snapshot here,
+        // beside the hierarchy, so neither sibling store's lock is held while
+        // this service's is.
+        let opt_ins = crate::state::ComputeOptimizerOptIns::read(&*self.engine);
+
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): only the token itself is
         // left out, because both other members are stored as sent, so another
@@ -257,13 +267,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 }
                 // Stores the configuration AND enables Automation for the
-                // member accounts the target affects — the two halves of the
-                // documented sentence, written together so no reader can report
-                // a node whose configuration enables Automation beside an
+                // member accounts the target affects that have opted in to
+                // Compute Optimizer — the two halves of the documented
+                // sentence, written together so no reader can report a node
+                // whose configuration enables Automation beside an eligible
                 // account under it for which it is off
                 // (`crate::state::…::put_organization_enrollment_configuration`).
                 guard.put_organization_enrollment_configuration(
                     &hierarchy,
+                    &opt_ins,
                     &target_id,
                     target_type,
                     &organization_rule_mode,

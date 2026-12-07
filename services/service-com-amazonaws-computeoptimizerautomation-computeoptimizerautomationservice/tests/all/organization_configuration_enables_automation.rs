@@ -5,17 +5,23 @@
 //!
 //! RULE: storing an organization enrollment configuration enables the Automation
 //! feature for every member account the organization places at or under the
-//! configuration's target — the account's enrollment reports the enabled status
+//! configuration's target THAT HAS OPTED IN to Compute Optimizer — the account's
+//! enrollment reports the enabled status
 //! and the recommended actions the analysis that enrollment starts produces are
 //! recorded for it — whichever organization rule mode the configuration names,
 //! and never for the organization's management account. "The organization
 //! enrollment configuration sets the organization rule mode on the specified
 //! account, organizational unit (OU), or organization root and enables Automation
-//! for affected member accounts"
+//! for affected member accounts that have opted in to Compute Optimizer"
 //! (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
 //! and "[a]n organization enrollment configuration with either `AnyAllowed` or
 //! `NoneAllowed` enables Automation for affected member accounts"
 //! (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfigurationRequest",member="organizationRuleMode")`).
+//!
+//! Every member account of this suite's organization has opted in to Compute
+//! Optimizer, so each case here is about the REACH of a configuration; which of
+//! the accounts it reaches are eligible at all is the restriction asserted in
+//! [`crate::organization_configuration_opt_in_restriction`].
 //!
 //! The rows span what the rule generalises over: both `OrganizationTargetType`s
 //! (an account target and an OU target) and the organization root, both
@@ -40,19 +46,20 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::account_association::seed_enrollment;
 use super::automation_rule_lifecycle::{call_ok, emulator_with_engine, member, string_member};
+use super::organization_configuration_opt_in_restriction::seed_compute_optimizer_opt_in;
 
 /// The `OrganizationRuleMode` values, from
 /// `smithy_query(query="shape",shape="OrganizationRuleMode")` — spelled out here
 /// rather than imported so a wrong value in the implementation cannot make this
 /// suite pass.
-const ANY_ALLOWED: &str = "AnyAllowed";
-const NONE_ALLOWED: &str = "NoneAllowed";
+pub(crate) const ANY_ALLOWED: &str = "AnyAllowed";
+pub(crate) const NONE_ALLOWED: &str = "NoneAllowed";
 
 /// The `EnrollmentStatus` of an account the Automation feature is enabled for,
 /// from `smithy_query(query="shape",shape="EnrollmentStatus")`: "Active -
 /// Enables the Automation feature for your account"
 /// (`UpdateEnrollmentConfigurationRequest$status`).
-const ENABLED_STATUS: &str = "Active";
+pub(crate) const ENABLED_STATUS: &str = "Active";
 
 /// The one `OrganizationEnrollmentConfigurationType` the model declares
 /// (`smithy_query(query="shape",shape="OrganizationEnrollmentConfigurationType")`).
@@ -62,30 +69,30 @@ const CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
 /// carries, so that a write to THAT account's enrollment would be observable:
 /// enabling Automation for an account drops the reason that explained the status
 /// it was in.
-const MANAGEMENT_STATUS_REASON: &str = "opt-in complete";
+pub(crate) const MANAGEMENT_STATUS_REASON: &str = "opt-in complete";
 
 /// Member account ids in the modelled `AccountId` form (`^[0-9]{12}$`), none of
 /// them the calling account: one directly under the outer OU, one in the OU
 /// nested inside it, one in a sibling OU, one directly under the organization
 /// root, and one the organization does not hold at all.
-const UNDER_OUTER: &str = "111111111111";
-const UNDER_INNER: &str = "222222222222";
-const UNDER_SIBLING: &str = "333333333333";
-const UNDER_ROOT: &str = "444444444444";
-const OUTSIDE_THE_ORGANIZATION: &str = "555555555555";
+pub(crate) const UNDER_OUTER: &str = "111111111111";
+pub(crate) const UNDER_INNER: &str = "222222222222";
+pub(crate) const UNDER_SIBLING: &str = "333333333333";
+pub(crate) const UNDER_ROOT: &str = "444444444444";
+pub(crate) const OUTSIDE_THE_ORGANIZATION: &str = "555555555555";
 
 /// Every member account this suite's organization holds, the management account
 /// aside.
-const MEMBERS: [&str; 4] = [UNDER_OUTER, UNDER_INNER, UNDER_SIBLING, UNDER_ROOT];
+pub(crate) const MEMBERS: [&str; 4] = [UNDER_OUTER, UNDER_INNER, UNDER_SIBLING, UNDER_ROOT];
 
 /// The organization the cases are resolved through, as the Organizations control
 /// plane holds it: the root, an OU under it, an OU nested in that one, and a
 /// sibling OU beside it.
-struct Organization {
-    root: String,
-    outer: String,
-    inner: String,
-    sibling: String,
+pub(crate) struct Organization {
+    pub(crate) root: String,
+    pub(crate) outer: String,
+    pub(crate) inner: String,
+    pub(crate) sibling: String,
 }
 
 /// Seed the organization every case is resolved through and answer its node ids.
@@ -95,7 +102,7 @@ struct Organization {
 /// produced; the member accounts are recorded the way `CreateOrganization`
 /// records the management account — an `AccountRecord` plus the hierarchy edge
 /// that says which node holds it.
-fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
+pub(crate) fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
     let organizations = organizations_state::service_state(&**engine)
         .expect("the engine bears the Organizations store");
     let mut guard = organizations.lock();
@@ -179,17 +186,17 @@ fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
 }
 
 /// The `accountId` member of the `OrganizationTarget` union.
-fn account_target(account_id: &str) -> Value {
+pub(crate) fn account_target(account_id: &str) -> Value {
     json!({"accountId": account_id})
 }
 
 /// The `organizationalUnitId` member of the `OrganizationTarget` union.
-fn organizational_unit_target(id: &str) -> Value {
+pub(crate) fn organizational_unit_target(id: &str) -> Value {
     json!({"organizationalUnitId": id})
 }
 
 /// Store `mode` on `target`.
-async fn put(router: &MultiServiceRouter, target: &Value, mode: &str, case: &str) {
+pub(crate) async fn put(router: &MultiServiceRouter, target: &Value, mode: &str, case: &str) {
     let stored = call_ok(
         router,
         "PutOrganizationEnrollmentConfiguration",
@@ -238,7 +245,7 @@ async fn listed_accounts(router: &MultiServiceRouter, case: &str) -> Vec<Value> 
 
 /// The `AccountInfo` `ListAccounts` reports for `account_id`, or `None` when this
 /// service knows no such account.
-async fn listed_account(
+pub(crate) async fn listed_account(
     router: &MultiServiceRouter,
     account_id: &str,
     case: &str,
@@ -251,7 +258,10 @@ async fn listed_account(
 
 /// The `recommendedActionId`s the store holds for `account_id`, read where the
 /// enrolling operations record them.
-fn stored_action_ids(engine: &Arc<engine::InMemoryEngine>, account_id: &str) -> Vec<String> {
+pub(crate) fn stored_action_ids(
+    engine: &Arc<engine::InMemoryEngine>,
+    account_id: &str,
+) -> Vec<String> {
     let service_state =
         state::service_state(&**engine).expect("the engine bears this service's state");
     let guard = service_state.lock();
@@ -300,10 +310,12 @@ async fn listed_action_ids(
     }
 }
 
-/// A harness whose organization is seeded and whose calling (management) account
-/// is opted in with a `statusReason`, so a write to its enrollment would show.
-fn emulator_with_an_organization() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Organization)
-{
+/// A harness whose organization is seeded, whose calling (management) account is
+/// opted in with a `statusReason`, so a write to its enrollment would show, and
+/// each of whose member accounts has opted in to Compute Optimizer — the
+/// eligibility a configuration enables Automation for them under.
+pub(crate) fn emulator_with_an_organization(
+) -> (MultiServiceRouter, Arc<engine::InMemoryEngine>, Organization) {
     let (router, engine) = emulator_with_engine();
     seed_enrollment(
         &engine,
@@ -313,6 +325,9 @@ fn emulator_with_an_organization() -> (MultiServiceRouter, Arc<engine::InMemoryE
         None,
     );
     let organization = seed_organization(&engine);
+    for account_id in MEMBERS {
+        seed_compute_optimizer_opt_in(&engine, account_id);
+    }
     (router, engine, organization)
 }
 

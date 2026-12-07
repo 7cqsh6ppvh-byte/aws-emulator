@@ -70,6 +70,13 @@ pub use analysed_inventory::*;
 // service's state, so there is nothing to re-export.
 mod automation_enablement;
 
+// Which accounts have opted in to Compute Optimizer — the fact that restricts
+// the member accounts an organization enrollment configuration enables
+// Automation for, read from the service that owns it. Re-exported, so a handler
+// reaches it under `crate::state::…` exactly like everything else here.
+mod compute_optimizer_opt_in;
+pub use compute_optimizer_opt_in::*;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)

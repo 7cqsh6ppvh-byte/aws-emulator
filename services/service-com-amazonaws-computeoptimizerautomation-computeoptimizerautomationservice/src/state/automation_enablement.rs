@@ -9,7 +9,8 @@
 //! the Automation feature" for a member account that "has not previously enabled"
 //! it) and `PutOrganizationEnrollmentConfiguration`, whose configuration "sets
 //! the organization rule mode on the specified account, organizational unit (OU),
-//! or organization root and enables Automation for affected member accounts"
+//! or organization root and enables Automation for affected member accounts that
+//! have opted in to Compute Optimizer"
 //! (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`).
 //!
 //! What "enabled" IS has to be the same fact in all three, so it is written in

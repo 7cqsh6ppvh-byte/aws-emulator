@@ -19,6 +19,12 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # `state::OrganizationHierarchy`), so this service reads it from that service's store
 # rather than keeping a second copy of the organization.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
+# Whether an account has opted in to Compute Optimizer is a record THAT service
+# owns, and an organization enrollment configuration enables Automation only for
+# affected member accounts that have opted in to it (see
+# `state::ComputeOptimizerOptIns`), so this service reads the opt-in from that
+# service's store rather than keeping a second copy of the flag.
+service-com-amazonaws-computeoptimizer-computeoptimizerservice = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

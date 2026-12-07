@@ -43,6 +43,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::automation_rule_lifecycle::{
     assert_refused, call, call_ok, emulator_with_engine, member, string_member, timestamp,
 };
+use super::organization_configuration_opt_in_restriction::seed_compute_optimizer_opt_in;
 use super::organization_enrollment_configurations::listed_account;
 
 /// The `OrganizationRuleMode` values, from
@@ -223,6 +224,19 @@ fn seed_organization(engine: &Arc<engine::InMemoryEngine>, placement: Placement)
                 id: management,
                 child_type: organizations_state::CHILD_TYPE_ACCOUNT.to_string(),
             });
+    }
+
+    drop(guard);
+
+    // Every member account of this organization has OPTED IN to Compute
+    // Optimizer, which is what makes it one a configuration enables Automation
+    // for and therefore one this service reports at all: the cases below read
+    // each account's effective organization rule mode back through
+    // `ListAccounts` (see
+    // [`crate::organization_configuration_opt_in_restriction`], which owns the
+    // rows where an account has opted in to nothing).
+    for account_id in [MEMBER_UNDER_ROOT, MEMBER_UNDER_OUTER, MEMBER_UNDER_INNER] {
+        seed_compute_optimizer_opt_in(engine, account_id);
     }
 
     organization
