@@ -658,7 +658,7 @@ async fn unknown_identifiers_are_refused_and_a_shift_that_is_over_is_a_conflict(
             "case {unknown}: expected AccessDeniedException, got {body}"
         );
 
-        let (status, body) = call(
+        let (status, class, body) = refused(
             &router,
             "GET",
             &format!("/managedresources/{}", encoded(unknown)),
@@ -666,8 +666,9 @@ async fn unknown_identifiers_are_refused_and_a_shift_that_is_over_is_a_conflict(
         )
         .await;
         assert_eq!(
-            status, 404,
-            "case {unknown}: GetManagedResource is not found, got {status} {body}"
+            (status, class.as_str()),
+            (403, "AccessDeniedException"),
+            "case {unknown}: GetManagedResource is denied, got {status} {body}"
         );
     }
 

@@ -25,13 +25,15 @@
 //! a target the store DOES hold is authorized, so the same operations proceed —
 //! the refusal is computed from the store, not returned unconditionally.
 //!
-//! The same ordering decides the branch a REPORTING operation on a named target
-//! takes, which is where the two refusals separate: `GetManagedResource` can only be
-//! authorized on an identifier shaped like a resource ARN (`ResourceArn`'s
-//! `@pattern`, `^arn:.*$`), because that is what an IAM policy grants an ARC action
-//! on, so an identifier that is not ARN-shaped is denied 403 before the store is
-//! consulted, while an ARN-shaped identifier ARC holds no record of is resolved and
-//! reported as `ResourceNotFoundException` (404).
+//! The same ordering decides the branch the READ of one managed resource takes, and the
+//! read discloses existence no more than a mutation does: `GetManagedResource` can only be
+//! authorized on an identifier shaped like a resource ARN (`ResourceArn`'s `@pattern`,
+//! `^arn:.*$`), because that is what an IAM policy grants an ARC action on, so an identifier
+//! that is not ARN-shaped is denied 403 with no reason at all, while an ARN-shaped identifier
+//! ARC holds no record of is denied 403 stating the same non-disclosing reason a mutation's
+//! target gets (`managed_resource_read_denial.rs`). The one operation of this service that
+//! reports the miss as `ResourceNotFoundException` (404) instead is the practice-run start
+//! (`practice_run_target_not_found.rs`).
 
 use super::zonal_shift_lifecycle::{
     call, emulator, encoded, error_code, refused, seeded, start_body,
@@ -372,10 +374,10 @@ async fn a_target_the_store_holds_is_authorized_and_the_mutation_proceeds() {
 }
 
 #[tokio::test]
-async fn a_read_of_an_arn_shaped_resource_arc_has_no_record_of_is_reported_as_not_found() {
-    // The boundary of the rule: an ARN-shaped identifier is one authorization CAN be
-    // decided on, so `GetManagedResource` resolves it, and the model declares
-    // `ResourceNotFoundException` (404) for a resource ARC holds no record of.
+async fn a_read_of_an_arn_shaped_resource_arc_has_no_record_of_is_denied_403() {
+    // The read takes the same ordering as a mutation: an ARN-shaped identifier is one
+    // authorization CAN be decided on, and ARC holds no managed resource for it, so the read
+    // is denied with the non-disclosing reason rather than reporting the resource absent.
     let (router, engine) = emulator();
     let mut arns: Vec<(String, String)> = UNKNOWN_RESOURCE_ARNS
         .iter()
@@ -388,21 +390,20 @@ async fn a_read_of_an_arn_shaped_resource_arc_has_no_record_of_is_reported_as_no
         "a near miss on an ARN the store holds".to_string(),
     ));
     for (identifier, class) in &arns {
-        let (status, body) = call(
+        let (status, answered, body) = refused(
             &router,
             "GET",
             &format!("/managedresources/{}", encoded(identifier)),
             "",
         )
         .await;
-        assert_eq!(
-            status, 404,
-            "case {class:?}: GetManagedResource is not found, got {status} {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "ResourceNotFoundException",
-            "case {class:?}: expected ResourceNotFoundException, got {body}"
+        assert_refused(
+            class,
+            identifier,
+            Some(TARGET_UNAVAILABLE_MESSAGE),
+            status,
+            &answered,
+            &body,
         );
     }
 }

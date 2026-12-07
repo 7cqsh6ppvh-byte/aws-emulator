@@ -11,7 +11,8 @@
 //! makes that load balancer a managed resource of ARC: `GetManagedResource` on its ARN
 //! answers 200 with one `appliedWeights` entry per Availability Zone the load balancer is
 //! deployed in, a zonal shift can then be started, updated and read back through it, and
-//! the integration turned off or the load balancer deleted takes it away again.
+//! the integration turned off or the load balancer deleted takes it away again — after which
+//! the read of it is refused without disclosing whether anything exists.
 //!
 //! This suite lives beside the router because the three stores are distinct: the VPC and
 //! the subnets are EC2's, so every subnet id below is one EC2 minted and every Availability
@@ -196,6 +197,27 @@ pub(crate) async fn get_managed_resource(router: &MultiServiceRouter, arn: &str)
     .await
 }
 
+/// The sentence ARC refuses a call about a resource it holds no record of with, read from
+/// the service that words it rather than written out here.
+const TARGET_UNAVAILABLE: &str =
+    service_com_amazonaws_arczonalshift_percdataplane::state::TARGET_UNAVAILABLE_MESSAGE;
+
+/// Assert ARC holds no managed resource for `arn`: the read of one is refused 403 without
+/// disclosing whether anything exists, carrying the denial text alone.
+pub(crate) async fn assert_no_managed_resource(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    situation: &str,
+) {
+    let (status, body) = get_managed_resource(router, arn).await;
+    assert_eq!(
+        (status, body["Message"].as_str()),
+        (403, Some(TARGET_UNAVAILABLE)),
+        "case {case:?}: {situation}, got {status} {body}"
+    );
+}
+
 /// The wire error code of a restJson1 error envelope, with any `shapeId#` prefix dropped.
 pub(crate) fn error_code(body: &Value) -> String {
     body["__type"]
@@ -371,13 +393,13 @@ async fn a_load_balancer_with_zonal_shift_enabled_is_a_managed_resource_of_arc()
         let lb_arn = element(&created, "LoadBalancerArn");
 
         // Before the integration is turned on, ARC has no record of the load balancer.
-        let (status, body) = get_managed_resource(&router, &lb_arn).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: a load balancer without the integration is not a managed \
-             resource, got {status} {body}"
-        );
+        assert_no_managed_resource(
+            &router,
+            case,
+            &lb_arn,
+            "a load balancer without the integration is not a managed resource",
+        )
+        .await;
 
         // Turned on, it is one — with one weight per zone EC2 put it in.
         set_zonal_shift(&router, case, &lb_arn, "true").await;
@@ -492,13 +514,13 @@ async fn a_load_balancer_with_zonal_shift_enabled_is_a_managed_resource_of_arc()
         // The integration turned off, ARC has no record of it again — and turning it back
         // on makes it a managed resource once more.
         set_zonal_shift(&router, case, &lb_arn, "false").await;
-        let (status, body) = get_managed_resource(&router, &lb_arn).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: the integration turned off takes the managed resource away, \
-             got {status} {body}"
-        );
+        assert_no_managed_resource(
+            &router,
+            case,
+            &lb_arn,
+            "the integration turned off takes the managed resource away",
+        )
+        .await;
         set_zonal_shift(&router, case, &lb_arn, "true").await;
         let (status, view) = get_managed_resource(&router, &lb_arn).await;
         assert_eq!(
@@ -529,8 +551,8 @@ async fn a_load_balancer_with_zonal_shift_enabled_is_a_managed_resource_of_arc()
         .await;
         let (status, body) = get_managed_resource(&router, &lb_arn).await;
         assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
+            (status, body["Message"].as_str()),
+            (403, Some(TARGET_UNAVAILABLE)),
             "case {case:?}: a deleted load balancer is no managed resource, got {status} \
              {body}"
         );

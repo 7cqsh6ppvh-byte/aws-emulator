@@ -118,10 +118,11 @@ pub const MAX_COMPLETED_SHIFTS_RETAINED: usize = 1_000;
 /// what does or does not exist.
 pub const TARGET_UNAVAILABLE_MESSAGE: &str = "Requested resource is not available.";
 
-/// The refusal a TRAFFIC-SHIFT mutation keyed by a `resourceIdentifier` answers when the
-/// resource it names is not one this account's ARC holds for the caller.
+/// The refusal a call keyed by a `resourceIdentifier` that does not disclose existence —
+/// a TRAFFIC-SHIFT mutation, and the MANAGED-RESOURCE READ — answers when the resource it
+/// names is not one this account's ARC holds for the caller.
 ///
-/// A mutation keyed by a `zonalShiftId` states no reason at all
+/// A call keyed by a `zonalShiftId` states no reason at all
 /// ([`identifier_not_attributable`]): this message is about the RESOURCE a call named, so
 /// it is answered only where a call named one. A call on a resource's PRACTICE RUN
 /// CONFIGURATION names its subject instead ([`not_a_managed_resource`]) — what a denial
@@ -131,10 +132,10 @@ pub const TARGET_UNAVAILABLE_MESSAGE: &str = "Requested resource is not availabl
 /// resolved, so an identifier it cannot attribute to the caller is answered
 /// `AccessDeniedException` — "You do not have sufficient access to perform this
 /// action.", `@error client` with `@httpError 403` and a service-common error of
-/// `PercDataPlane`. The operations that RESOLVE the named resource and report what they
-/// found answer [`managed_resource_not_found`] (404) instead, which is also per
-/// operation. Built here, once, so the handlers cannot drift apart on which branch they
-/// take.
+/// `PercDataPlane`. The one operation that RESOLVES the named resource and reports what it
+/// found — the practice-run start — answers [`managed_resource_not_found`] (404) instead,
+/// which is also per operation. Built here, once, so the handlers cannot drift apart on
+/// which branch they take.
 #[must_use]
 pub fn target_unavailable() -> AccessDeniedException {
     AccessDeniedException {
@@ -154,10 +155,10 @@ pub const MANAGED_RESOURCE_NOT_FOUND_MESSAGE: &str = "The managed resource was n
 /// `@error client`, `@httpError 404`, member `message` `@required`, "The input requested a
 /// resource that was not found." — stating [`MANAGED_RESOURCE_NOT_FOUND_MESSAGE`].
 ///
-/// WHICH operations resolve-and-report rather than deny is per operation: the
-/// managed-resource read and the practice-run start report the miss, while a traffic-shift
-/// mutation ([`target_unavailable`]), a call on a resource's practice run configuration
-/// ([`not_a_managed_resource`]) and a call keyed by a `zonalShiftId`
+/// WHICH operation resolves-and-reports rather than denies is per operation: the
+/// practice-run start reports the miss, while a traffic-shift mutation and the
+/// managed-resource read ([`target_unavailable`]), a call on a resource's practice run
+/// configuration ([`not_a_managed_resource`]) and a call keyed by a `zonalShiftId`
 /// ([`identifier_not_attributable`]) each answer the denial their class answers. Built
 /// here, once, so every operation that reports the miss words it the same way.
 #[must_use]
@@ -222,7 +223,7 @@ pub fn names_a_resource_arn(identifier: &str) -> bool {
 /// recorded denials on both kinds of identifier carry an empty message). The denial that
 /// does state a reason is the one taken on a RESOURCE the caller named, which is the
 /// subject the refusal can speak about ([`target_unavailable`]); an ARN-shaped
-/// identifier a reporting operation resolves and ARC holds no record of is that
+/// identifier the practice-run start resolves and ARC holds no record of is that
 /// operation's own `ResourceNotFoundException` (404).
 #[must_use]
 pub fn identifier_not_attributable() -> AccessDeniedException {
@@ -545,14 +546,15 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
         }
     }
 
-    /// The managed resource a TRAFFIC-SHIFT mutation may act on, or the refusal it
-    /// answers instead.
+    /// The managed resource a call that does not disclose existence may act on, or the
+    /// refusal it answers instead.
     ///
-    /// This is the ordering a TRAFFIC-SHIFT mutation takes: the authorization
-    /// decision on the named target is taken FIRST, so a `resourceIdentifier`
-    /// ARC holds no resource for is refused with [`target_unavailable`]
-    /// rather than reported as not found. An operation that resolves its target and
-    /// reports what it found takes [`Self::resolved_resource`] instead.
+    /// This is the ordering a TRAFFIC-SHIFT mutation and the MANAGED-RESOURCE READ take:
+    /// the authorization decision on the named target is taken FIRST, so a
+    /// `resourceIdentifier` ARC holds no resource for is refused with
+    /// [`target_unavailable`] rather than reported as not found. The one operation that
+    /// resolves its target and reports what it found — the practice-run start — takes
+    /// [`Self::resolved_resource`] instead.
     ///
     /// `published` is what the services that own their resources have registered
     /// ([`published_resources`]), so a resource registered through one of them is as
@@ -574,11 +576,10 @@ impl ComAmazonawsArczonalshiftPercdataplaneState {
     ///
     /// The same resolution as [`Self::authorized_resource`] — this store's own resources
     /// merged with what the services that own theirs have registered — with the refusal
-    /// the operations that resolve-and-report answer: a `resourceIdentifier` ARC holds no
+    /// an operation that resolves-and-reports answers: a `resourceIdentifier` ARC holds no
     /// managed resource for is reported as [`managed_resource_not_found`] (404) rather
-    /// than denied, which is what the practice-run start and the managed-resource read do.
-    /// WHICH refusal an operation answers is per operation, so each handler selects the
-    /// seam its own class takes.
+    /// than denied, which is what the practice-run start does. WHICH refusal an operation
+    /// answers is per operation, so each handler selects the seam its own class takes.
     pub fn resolved_resource(
         &self,
         published: &[::service_common::arc_managed_resources::RegisteredResource],

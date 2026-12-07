@@ -10,7 +10,8 @@
 //! per Availability Zone the resource is deployed in, `ListManagedResources` lists it, and
 //! a zonal shift can be started, updated and read back for it. A resource the owner
 //! deregisters — its integration turned off, or the resource itself gone — is a resource
-//! ARC no longer reports.
+//! ARC no longer reports, and the read of it is refused without disclosing existence
+//! (`managed_resource_read_denial.rs`).
 //!
 //! This suite drives the ARC side of that hand-off: the registry is written here the way
 //! the owning service writes it (one shared store, keyed by type in the shared engine), and
@@ -28,7 +29,7 @@ use std::collections::BTreeMap;
 
 use service_common::arc_managed_resources::ManagedResourceRegistry;
 
-use super::zonal_shift_lifecycle::{call, emulator, encoded, error_code, seeded, start_body};
+use super::zonal_shift_lifecycle::{call, emulator, encoded, refused, seeded, start_body};
 
 /// Register `arn` with ARC the way the service that OWNS the resource does: by writing the
 /// ONE shared registry in the shared engine.
@@ -41,7 +42,7 @@ pub(crate) fn register(engine: &engine::InMemoryEngine, arn: &str, name: &str, z
 
 /// Withdraw a registration the way the owning service does when the integration is turned
 /// off or the resource is deleted.
-fn deregister(engine: &engine::InMemoryEngine, arn: &str) {
+pub(crate) fn deregister(engine: &engine::InMemoryEngine, arn: &str) {
     engine
         .state::<ManagedResourceRegistry>()
         .lock()
@@ -156,12 +157,20 @@ async fn a_resource_its_owner_registered_is_reported_as_a_managed_resource() {
 
     for resource in REGISTERED {
         let case = resource.case;
-        // Before the owner registers it, ARC holds no record of the ARN at all.
-        let (status, body) = get_managed_resource(&router, resource.arn).await;
+        // Before the owner registers it, ARC holds no record of the ARN at all, and the
+        // read refuses without disclosing whether anything exists
+        // (`managed_resource_read_denial.rs`).
+        let (status, class, body) = refused(
+            &router,
+            "GET",
+            &format!("/managedresources/{}", encoded(resource.arn)),
+            "",
+        )
+        .await;
         assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case}: an unregistered resource is not found, got {status} {body}"
+            (status, class.as_str()),
+            (403, "AccessDeniedException"),
+            "case {case}: an unregistered resource is denied, got {status} {body}"
         );
 
         register(&engine, resource.arn, resource.name, resource.zones);
@@ -354,11 +363,17 @@ async fn arc_follows_the_registry_when_the_owner_changes_or_withdraws_a_registra
     // Withdrawn — the integration turned off, or the resource deleted — it is a resource
     // ARC holds no record of again, and the resources ARC already held are untouched.
     deregister(&engine, resource.arn);
-    let (status, body) = get_managed_resource(&router, resource.arn).await;
+    let (status, class, body) = refused(
+        &router,
+        "GET",
+        &format!("/managedresources/{}", encoded(resource.arn)),
+        "",
+    )
+    .await;
     assert_eq!(
-        (status, error_code(&body).as_str()),
-        (404, "ResourceNotFoundException"),
-        "case {case}: a deregistered resource is not found again, got {status} {body}"
+        (status, class.as_str()),
+        (403, "AccessDeniedException"),
+        "case {case}: a deregistered resource is denied again, got {status} {body}"
     );
     let listed = listed_arns(&router).await;
     assert!(
@@ -383,7 +398,7 @@ async fn arc_follows_the_registry_when_the_owner_changes_or_withdraws_a_registra
 
     // And a shift cannot be started for it any more: the target is one ARC holds nothing
     // for, which is refused before existence is reported.
-    let (status, answered, body) = super::zonal_shift_lifecycle::refused(
+    let (status, answered, body) = refused(
         &router,
         "POST",
         "/zonalshifts",

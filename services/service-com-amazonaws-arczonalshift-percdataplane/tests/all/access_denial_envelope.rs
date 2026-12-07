@@ -14,17 +14,18 @@
 //! The rows below span the whole class rather than one recorded call: every operation
 //! that declares `AccessDeniedException` and can be denied over the wire, each of the
 //! five HTTP methods this service binds, and every document the rule produces — the one
-//! that states the non-disclosing reason about a RESOURCE a traffic-shift mutation named
-//! (`crate::state::target_unavailable`), the one that names its subject for a call on a
-//! resource's practice run configuration (`crate::state::not_a_managed_resource`), and the
+//! that states the non-disclosing reason about a RESOURCE a traffic-shift mutation or the
+//! managed-resource read named (`crate::state::target_unavailable`), the one that names its
+//! subject for a call on a resource's practice run configuration
+//! (`crate::state::not_a_managed_resource`), and the
 //! empty one for a denial taken on an identifier no target was resolved from
 //! (`crate::state::identifier_not_attributable`). Which of them a given call gets is
 //! `access_denied_precedence.rs`'s, `refusal_disclosure.rs`'s and
 //! `unmanaged_configuration_target.rs`'s subject; here it is one row's expected document.
 //! An operation that RESOLVES the resource it was named and reports the miss — the
-//! managed-resource read, the practice-run start — is denied on an identifier that is not
-//! ARN-shaped and answers `ResourceNotFoundException` (404) for an ARN-shaped one ARC holds
-//! no resource for, which is `practice_run_target_not_found.rs`'s subject.
+//! practice-run start — is denied on an identifier that is not ARN-shaped and answers
+//! `ResourceNotFoundException` (404) for an ARN-shaped one ARC holds no resource for, which
+//! is `practice_run_target_not_found.rs`'s subject.
 //!
 //! The BOUNDARY is asserted too: an error the OPERATION answers — a modelled refusal and
 //! a framework-level one — keeps the protocol's own envelope, `__type` and the modelled
@@ -114,6 +115,13 @@ fn rows() -> Vec<Row> {
             uri: format!("/managedresources/{}", encoded(NON_ARN_IDENTIFIER)),
             body: String::new(),
             reason: None,
+        },
+        Row {
+            case: "GetManagedResource on a resource ARC holds nothing for",
+            method: "GET",
+            uri: format!("/managedresources/{}", encoded(UNREGISTERED_ARN)),
+            body: String::new(),
+            reason: Some(TARGET_UNAVAILABLE_MESSAGE.to_string()),
         },
         Row {
             case: "StartPracticeRun on an identifier that is not a resource ARN",

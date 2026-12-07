@@ -5,11 +5,13 @@
 //! `appliedWeights` they move, both derived from the shifts the store holds.
 //!
 //! The caller's authorization on the named target is decided BEFORE the target is
-//! resolved: a `resourceIdentifier` that is not shaped like a resource ARN
-//! (`crate::state::names_a_resource_arn`) matches no resource ARN an IAM policy could
-//! have granted this action on, so it is denied `AccessDeniedException` (403) rather
-//! than looked up; only an ARN-shaped identifier reaches the store, where a resource
-//! ARC holds no record of is `ResourceNotFoundException` (404).
+//! resolved, and this read discloses nothing about what exists: a `resourceIdentifier`
+//! that is not shaped like a resource ARN (`crate::state::names_a_resource_arn`) matches
+//! no resource ARN an IAM policy could have granted this action on, so it is denied
+//! `AccessDeniedException` (403) with no reason at all; an ARN-shaped identifier ARC
+//! holds no managed resource for — never registered, or registered and since withdrawn —
+//! is denied with the same class, stating the non-disclosing reason
+//! (`crate::state::target_unavailable`), rather than reported as not found.
 //!
 //! The store is merged with the shared registry the services that OWN their resources
 //! write (`crate::state::published_resources`), so a resource another service registered
@@ -184,8 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Authorization on the named target is decided BEFORE the target is resolved:
         // an identifier that is not shaped like a resource ARN matches no resource ARN
         // an IAM policy could have granted this action on, so it is denied rather than
-        // looked up. Only an attributable identifier reaches the store below, where a
-        // resource ARC holds no record of is reported as not found.
+        // looked up, with no reason to state about a target nothing was resolved from.
         if !crate::state::names_a_resource_arn(&input.resource_identifier) {
             return Err(GetManagedResourceErrorModeled::AccessDeniedException(
                 crate::state::identifier_not_attributable(),
@@ -212,10 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.expire_due_shifts(SystemTime::now());
 
         let resource = store
-            // The one seam that resolves a named resource and reports the miss, so this
-            // read and the practice-run start word a managed-resource miss alike.
-            .resolved_resource(&published, &input.resource_identifier)
-            .map_err(GetManagedResourceErrorModeled::ResourceNotFoundException)?;
+            // The one seam that decides authorization on a named resource before
+            // resolving it, so this read and the traffic-shift mutations refuse an
+            // identifier ARC holds no managed resource for alike: the denial that states
+            // the non-disclosing reason, never a report that the resource is absent.
+            .authorized_resource(&published, &input.resource_identifier)
+            .map_err(GetManagedResourceErrorModeled::AccessDeniedException)?;
 
         Ok(GetManagedResourceOutput {
             arn: Some(resource.arn.clone()),
