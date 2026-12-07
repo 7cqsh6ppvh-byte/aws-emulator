@@ -140,7 +140,9 @@ const ROWS: &[Row] = &[
         adjustable: true,
         description: Some(
             "The maximum number of inbound or outbound rules per security group. This quota \
-             counts the inbound rules and the outbound rules of a security group separately.",
+             counts the inbound rules and the outbound rules of a security group separately. \
+             This quota, multiplied by the quota for security groups per network interface, \
+             cannot exceed 1000.",
         ),
         resource_plane: Some(("AWS::EC2::SecurityGroup", LEVEL_ACCOUNT)),
     },

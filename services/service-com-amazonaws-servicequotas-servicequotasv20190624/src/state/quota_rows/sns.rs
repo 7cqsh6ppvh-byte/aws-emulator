@@ -85,7 +85,12 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// of `Publish` calls, at 9000 messages per second and metered by the account's
 /// `NumberOfMessagesPublishedPerAccount` series) and under `L-1A43D3DB` (the account's
 /// PENDING SUBSCRIPTION plane, metered by the service's `AWS/Usage` resource count under
-/// its `ApproximateNumberOfPendingSubscriptions` series). Those are the bindings carried
+/// its `ApproximateNumberOfPendingSubscriptions` series). It also states the rate
+/// published under `L-93CEC191` (`ListTagsForResource`, TEN calls per second), under
+/// `L-6A04D1EB` (`RemovePermission`, ten per second) and under `L-41B81227`
+/// (`ListPlatformApplications`, a row of the RATE class — so it carries the one-second
+/// window and that action's `AWS/Usage` call count rather than the counted plane this
+/// catalog had served under the code). Those are the bindings carried
 /// here, and every member of each of those rows is that one quota's.
 ///
 /// THE CODES NO SOURCE BINDS. The other codes of this catalog are codes no source
@@ -94,14 +99,16 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// make a quota that exists in AWS look nonexistent — and such a row carries the NAME, the
 /// SENTENCE and the LIMIT of the quota it has carried, or, where a binding above took that
 /// quota to its own code, of the quota that binding displaced (`L-039289D5`, `L-21C7FFA6`,
-/// `L-6635B4C9`, `L-93CEC191`, `L-A4340BCD`, `L-BCD4AAF3` and `L-BF824DE9` carry the
+/// `L-6635B4C9`, `L-9A72FF33`, `L-A4340BCD`, `L-BCD4AAF3` and `L-BF824DE9` carry the
 /// `CreateSMSSandboxPhoneNumber`, `DeleteSMSSandboxPhoneNumber`, `GetEndpointAttributes`,
 /// `ListSMSSandboxPhoneNumbers`, `PutDataProtectionPolicy`, `UntagResource` and
 /// `PublishBatch` rates, each a published SNS action whose own code no
 /// source states; `L-4126E74A` carries the `ListSubscriptions` rate,
-/// `L-A30AD1BE` the `ListPlatformApplications`
-/// rate and `L-19F66BE5` the per-topic SUBSCRIPTION plane, the
-/// planes the `L-93308085`, `L-4EE37BC0`, `L-856966E8` and `L-E1E48E53` bindings
+/// `L-B96EDA7D` the `GetTopicAttributes`
+/// rate, `L-A30AD1BE` the account's FIFO-TOPIC plane and `L-19F66BE5` the per-topic
+/// SUBSCRIPTION plane, the
+/// planes the `L-93308085`, `L-4EE37BC0`, `L-93CEC191`, `L-6A04D1EB`, `L-41B81227` and
+/// `L-E1E48E53` bindings
 /// displaced; `L-F514C636` carries the `GetSMSAttributes` rate, `L-F6A3071A` the
 /// `TagResource` rate and `L-CC5551AD` the `SetPlatformApplicationAttributes` rate, the
 /// three the `L-61103206`, `L-F35E8445` and `L-BBD4D2FF` bindings displaced). Such a row
@@ -154,12 +161,14 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // plane the `L-93308085` binding displaced, at this code's own recorded
         // adjustability (see the header).
         sns_transaction_rate("L-4126E74A", "ListSubscriptions", 30.0),
-        quota("FIFO Topics per Account", 1000.0)
-            .code("L-41B81227")
-            .fixed()
-            .describe(
-                "The maximum number of FIFO topics in this account in the current Region.",
-            ),
+        // The `ListPlatformApplications` rate, which the recorded listing publishes under
+        // THIS code as a rate row of the class — so it carries the one-second window and
+        // that action's `AWS/Usage` call count — at this code's own recorded adjustability.
+        // Its published figure is not among the data available here, so the row carries the
+        // one this catalog has published for the plane, marked here rather than cited. The
+        // account's FIFO topics this code had carried are published under `L-A30AD1BE`
+        // below, the code this binding vacated.
+        sns_transaction_rate("L-41B81227", "ListPlatformApplications", 15.0).fixed(),
         sns_transaction_rate("L-4659BFC2", "GetDataProtectionPolicy", 30.0).fixed(),
         sns_transaction_rate("L-4738DDCE", "CreatePlatformApplication", 900.0),
         sns_transaction_rate("L-4EE37BC0", "SetEndpointAttributes", 900.0),
@@ -184,15 +193,26 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
             ),
         sns_transaction_rate("L-6521CF3A", "GetSMSSandboxAccountStatus", 30.0).fixed(),
         sns_transaction_rate("L-6635B4C9", "GetEndpointAttributes", 15.0).fixed(),
-        sns_transaction_rate("L-6A04D1EB", "GetTopicAttributes", 30.0).fixed(),
+        // The `RemovePermission` rate, which the recorded listing publishes under THIS code
+        // at ten calls per second and as a fixed quota. The `GetTopicAttributes` rate this
+        // code had carried is published under `L-B96EDA7D` below, the code this binding
+        // vacated.
+        sns_transaction_rate("L-6A04D1EB", "RemovePermission", 10.0).fixed(),
         sns_transaction_rate("L-7B7E3FB8", "ListEndpointsByPlatformApplication", 30.0).fixed(),
         sns_transaction_rate("L-7E62C088", "ListOriginationNumbers", 30.0).fixed(),
         sns_transaction_rate("L-820458B0", "ListPhoneNumbersOptedOut", 30.0),
         sns_transaction_rate("L-856966E8", "OptInPhoneNumber", 20.0).fixed(),
         sns_transaction_rate("L-876E1222", "GetSubscriptionAttributes", 900.0),
         sns_transaction_rate("L-93308085", "Unsubscribe", 100.0).fixed(),
-        sns_transaction_rate("L-93CEC191", "ListSMSSandboxPhoneNumbers", 30.0).fixed(),
-        sns_transaction_rate("L-9A72FF33", "ListTagsForResource", 100.0).fixed(),
+        // The `ListTagsForResource` rate, which the recorded listing publishes under THIS
+        // code at ten calls per second and as a fixed quota. The
+        // `ListSMSSandboxPhoneNumbers` rate this code had carried is published under
+        // `L-9A72FF33` below, the code this binding vacated.
+        sns_transaction_rate("L-93CEC191", "ListTagsForResource", 10.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // rate the `L-93CEC191` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        sns_transaction_rate("L-9A72FF33", "ListSMSSandboxPhoneNumbers", 30.0).fixed(),
         sns_transaction_rate("L-9D5EC8F7", "ListTopics", 30.0),
         // The shape of ONE message: the attributes it may carry and the bytes it may hold.
         quota("Message Attributes per Message", 10.0)
@@ -204,16 +224,24 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .describe("The size, in bytes, of a published message."),
         // A code whose own published quota no source available here states, carrying the
-        // plane the `L-856966E8` binding displaced, at this code's own recorded
-        // adjustability (see the header).
-        sns_transaction_rate("L-A30AD1BE", "ListPlatformApplications", 15.0).fixed(),
+        // plane the `L-41B81227` binding displaced — the account's FIFO topics — at this
+        // code's own recorded adjustability (see the header).
+        quota("FIFO Topics per Account", 1000.0)
+            .code("L-A30AD1BE")
+            .fixed()
+            .describe(
+                "The maximum number of FIFO topics in this account in the current Region.",
+            ),
         sns_transaction_rate("L-A4340BCD", "PutDataProtectionPolicy", 30.0).fixed(),
         sns_transaction_rate("L-AB928142", "CreateTopic", 900.0),
         // The SMS-SANDBOX VERIFICATION rate, which the recorded listing publishes under
         // this code at ONE call per second as a fixed quota.
         sns_transaction_rate("L-B3509C67", "VerifySMSSandboxPhoneNumber", 1.0).fixed(),
         sns_transaction_rate("L-B6107771", "SetSubscriptionAttributes", 900.0),
-        sns_transaction_rate("L-B96EDA7D", "RemovePermission", 30.0),
+        // A code whose own published quota no source available here states, carrying the
+        // rate the `L-6A04D1EB` binding displaced — the `GetTopicAttributes` rate — at this
+        // code's own recorded adjustability (see the header).
+        sns_transaction_rate("L-B96EDA7D", "GetTopicAttributes", 30.0),
         sns_transaction_rate("L-B98ECD3E", "DeleteTopic", 900.0),
         sns_transaction_rate("L-BBD4D2FF", "Subscribe", 100.0).fixed(),
         sns_transaction_rate("L-BCD4AAF3", "UntagResource", 100.0),

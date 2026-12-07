@@ -512,8 +512,9 @@ const DISPLACED_NAMES: &[(&str, &str)] = &[
     ("sso", "Permission sets"),
     ("storagegateway", "Clients per NFS file share"),
     ("storagegateway", "Snapshot schedules per volume"),
+    ("storagegateway", "Gateways per Region"),
     ("vpc", "Traffic mirror filters per Region"),
-    ("vpc-lattice", "Rules per listener"),
+    ("vpc-lattice", "Target groups per rule"),
     ("workspaces", "Rate of StartWorkspaces requests"),
     ("xray", "Rate of GetServiceGraph requests"),
 ];

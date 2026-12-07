@@ -51,7 +51,20 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// NOT adjustable, metered by the `AWS/Usage` resource count of the service's `Table`
 /// series rather than by a call count, with the sentence it words that plane with) and
 /// under `L-BFCD0C9E` (the ACTIVE MAGNETIC STORE PARTITIONS of one database, 250, in
-/// `Unit` `None`, with the sentence that names how long a partition stays active).
+/// `Unit` `None`, with the sentence that names how long a partition stays active). It
+/// states three further bindings: the `DeleteTable` rate is the quota published under
+/// `L-7C9FE50E` (ONE request per second, a row of the rate class), the MEASURES of one
+/// table the quota published under `L-05CF2F29` (8192, a counted plane, so it carries no
+/// rate window), and the DATABASES of the account the quota published under `L-FD5A0C1A`
+/// (metered by the `AWS/Usage` RESOURCE count of the service's `Database` series over the
+/// window those counts are published over rather than by a call count over one second).
+///
+/// A ROW'S MEASUREMENT BLOCK FOLLOWS ITS CLASS, which those bindings are the source for: a
+/// RATE row carries the one-second window and the `CallCount` of the API it throttles,
+/// summed, under the `API` usage type; a counted RESOURCE plane carries that plane's
+/// `ResourceCount`, at its `Maximum`, under the `Resource` usage type and over the
+/// five-minute window those counts are published over. So a counted plane is never
+/// published as a call rate, nor a rate as a resource count.
 ///
 /// Timestream publishes the planes of its data model — the databases, the tables, the
 /// shape of one record and the retention of each store — beside the request rate of each
@@ -61,16 +74,20 @@ fn timestream_request_rate(code: &str, api_name: &str, per_second: f64) -> Quota
 /// carries the unit AWS publishes it in rather than being a bare count.
 ///
 /// The `WriteRecords` request rate, the dimension-name length, the records one
-/// `WriteRecords` request takes, the query timeout and the magnetic-store retention are NOT
-/// published here: the codes this catalog used to key them on are the five the recorded
-/// listing publishes the batch-load, scheduled-query and account-settings rates under, and
+/// `WriteRecords` request takes, the query timeout, the magnetic-store retention and the
+/// `CancelQuery` request rate are NOT
+/// published here: the codes this catalog used to key them on are the ones the recorded
+/// listing publishes the batch-load, scheduled-query, account-settings and measure-count
+/// quotas under, and
 /// no source available here states AWS's code for them, so they are left to the
 /// default-quota-set gap rather than served under another quota's code.
 ///
-/// THE CODES NO SOURCE BINDS. `L-16B72159`, `L-89E3B36D` and `L-279D7B08`
+/// THE CODES NO SOURCE BINDS. `L-16B72159`, `L-89E3B36D`, `L-279D7B08`, `L-6B1915C6` and
+/// `L-3F031494`
 /// are codes this catalog publishes whose own quota no source available here names, so each
 /// carries a plane one of the bindings above displaced — the
-/// account's concurrent queries, the `Query` rate and the `DeleteDatabase` rate — as the
+/// account's concurrent queries, the `Query` rate, the `DeleteDatabase` rate, the
+/// dimensions of one time series and the `UpdateTable` rate — as the
 /// module header says such a row does. That is not a claim that AWS publishes those quotas
 /// under those codes. The `DescribeTable` rate, the query-string length and the per-database
 /// table plane are left with no
@@ -83,7 +100,15 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
     let rate = timestream_request_rate;
     vec![
         rate("L-00158752", "ListScheduledQueries", 5.0),
-        rate("L-05CF2F29", "CancelQuery", 10.0),
+        // The MEASURES of one table, which the recorded listing publishes under this code:
+        // a counted plane rather than a rate, so it carries no rate window, with the
+        // sentence this service words a counted plane of one table with. The `CancelQuery`
+        // rate this code had carried names no code any source available here states, so
+        // this catalog publishes no row for it (see the module header).
+        quota("Measures per table", 8192.0)
+            .code("L-05CF2F29")
+            .fixed()
+            .describe("The maximum number of measures per table."),
         // The `ListDatabases` rate, which the recorded listing publishes under this code.
         // Its published figure is not among the data available here, so the row carries the
         // figure of this service's LIST-rate class (see the header).
@@ -115,14 +140,16 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         // A code whose own published quota no source available here states, carrying the
         // plane the `L-6044E01C` binding displaced (see the header).
         rate("L-279D7B08", "DeleteDatabase", 1.0),
-        quota("Databases per account", 500.0)
-            .code("L-3F031494")
-            .fixed()
-            .describe(
-                "The maximum number of databases in this account in the current Region.",
-            ),
+        // The `UpdateTable` rate, the plane the `L-FD5A0C1A` binding displaced, published
+        // under the code that binding vacated (see the header).
+        rate("L-3F031494", "UpdateTable", 1.0),
         rate("L-6044E01C", "DescribeBatchLoadTask", 5.0),
-        rate("L-6B1915C6", "DeleteTable", 1.0),
+        // The DIMENSIONS of one time series, the plane the `L-7C9FE50E` binding displaced,
+        // published under the code that binding vacated (see the header).
+        quota("Dimensions per series", 128.0)
+            .code("L-6B1915C6")
+            .fixed()
+            .describe("The maximum number of dimensions of one time series."),
         rate("L-6C25862A", "DescribeScheduledQuery", 5.0),
         rate("L-71D80F70", "DescribeEndpoints", 10.0),
         rate("L-7565C2A8", "CreateTable", 1.0),
@@ -131,10 +158,10 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
         // the one request per second Timestream publishes its create APIs at, which is the
         // rate the recorded `CreateScheduledQuery` row carries.
         rate("L-798CB19D", "CreateScheduledQuery", 1.0),
-        quota("Dimensions per series", 128.0)
-            .code("L-7C9FE50E")
-            .fixed()
-            .describe("The maximum number of dimensions of one time series."),
+        // The `DeleteTable` rate, which the recorded listing publishes under this code at
+        // ONE request per second: a row of the rate class, so it carries the one-second
+        // window and that API's `AWS/Usage` call count.
+        rate("L-7C9FE50E", "DeleteTable", 1.0),
         rate("L-8892F7F6", "CreateDatabase", 1.0),
         // A code whose own published quota no source available here states, carrying the
         // plane the `L-AE604CE2` binding displaced (see the header).
@@ -186,7 +213,20 @@ pub(in crate::state) fn timestream_quotas() -> Vec<QuotaRow> {
             .code("L-FA296006")
             .fixed()
             .describe("The maximum number of distinct measure names in one table."),
-        rate("L-FD5A0C1A", "UpdateTable", 1.0),
+        // The DATABASES of the account, which the recorded listing publishes under this
+        // code: a counted plane rather than a rate, so it is built by the catalog's counted
+        // -plane class ([`resource_count_plane`]) — metered by the `AWS/Usage` RESOURCE
+        // count of the service's database series over the window those counts are published
+        // over rather than over a one-second rate window — and published as NOT adjustable.
+        resource_count_plane(
+            "L-FD5A0C1A",
+            "Databases per account",
+            500.0,
+            TIMESTREAM_USAGE_SERVICE,
+            "Database",
+            "databases",
+        )
+        .fixed(),
         quota("Batch load tasks per account", 100.0)
             .code("L-FEB34FC6")
             .fixed()

@@ -55,12 +55,14 @@ struct RateRow {
 /// per second beside the five of a batch-load listing), a write API, a read API and the
 /// scheduled-query and batch-load planes.
 ///
-/// SOURCE: the recorded default-quota listing of `timestream` for the three codes it
+/// SOURCE: the recorded default-quota listing of `timestream` for the codes it
 /// names (`L-F07A9AB4` = `ListBatchLoadTasks` at 5, `L-798CB19D` = `CreateScheduledQuery`
-/// at 1, `L-C49D398A` = `CreateBatchLoadTask`), and AWS's published Service Quotas data
+/// at 1, `L-C49D398A` = `CreateBatchLoadTask`, `L-7C9FE50E` = `DeleteTable` at 1), and
+/// AWS's published Service Quotas data
 /// for the `timestream` service code for the rest
-/// (`src/state/quota_rows/timestream.rs`). Two of the five rows name quotas no reported
-/// instance cited.
+/// (`src/state/quota_rows/timestream.rs`). One of the five rows names a quota no reported
+/// instance cited: the `UpdateTable` rate, which is published under the code the
+/// `Databases per account` binding vacated.
 const RATE_ROWS: &[RateRow] = &[
     RateRow {
         quota_code: "L-F07A9AB4",
@@ -78,12 +80,12 @@ const RATE_ROWS: &[RateRow] = &[
         per_second: 1.0,
     },
     RateRow {
-        quota_code: "L-05CF2F29",
-        api: "CancelQuery",
-        per_second: 10.0,
+        quota_code: "L-7C9FE50E",
+        api: "DeleteTable",
+        per_second: 1.0,
     },
     RateRow {
-        quota_code: "L-FD5A0C1A",
+        quota_code: "L-3F031494",
         api: "UpdateTable",
         per_second: 1.0,
     },

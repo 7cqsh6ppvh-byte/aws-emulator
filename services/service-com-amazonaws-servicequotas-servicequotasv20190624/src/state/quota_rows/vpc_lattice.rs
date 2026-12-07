@@ -24,8 +24,10 @@ use super::*;
 /// security groups of one association, 5, NOT adjustable), under `L-75D4A19E` (the SERVICES
 /// associated with one service network, 500), under `L-73D0F278` (the domain verifications
 /// of the Region, 5), under `L-9CAD07FB` (the SERVICE NETWORKS of the Region, 50), under
-/// `L-CF78395E` (a quota it publishes as ADJUSTABLE, naming none of that quota's other
-/// members) and under
+/// `L-CF78395E` (the RULES of one listener, 10, published as ADJUSTABLE), under
+/// `L-620C821E` (the SERVICES of the Region, 2000 — a counted plane, so no rate window),
+/// under `L-9BC96FEF` (the CHILD resource configurations of one GROUP resource
+/// configuration, 60), under `L-3DEC3B9F` (the TARGET GROUPS of one service, 10) and under
 /// `L-89DEA27F` (the service network endpoints associated with one service network, 200),
 /// beside the sentence it states for each of those.
 ///
@@ -37,8 +39,10 @@ use super::*;
 /// sentence.
 ///
 /// The header-match condition count, the per-resource auth-policy count, the
-/// per-service listener count, the account's target-group count and the service networks
-/// one VPC is associated with, which this catalog used to key
+/// per-service listener count, the account's target-group count, the service networks
+/// one VPC is associated with, the certificate associations of one service, the
+/// per-service request rate and the target groups of one rule, which this catalog used to
+/// key
 /// on those codes, are NOT published here: no source available here states AWS's code for
 /// them, so they are left to the default-quota-set gap rather than served under another
 /// quota's code. A row whose published `Description` no source available here states
@@ -55,9 +59,15 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
                 "The maximum number of resource gateways in a VPC. For additional capacity \
                  and limit increases, contact AWS Support.",
             ),
-        quota("Certificate associations per service", 1.0)
+        // The TARGET GROUPS of one service, which the recorded listing publishes under this
+        // code at 10. The certificate associations of one service this code had carried are
+        // left with no code of their own and are therefore published under no row (see the
+        // header).
+        quota("Target groups per service", 10.0)
             .code("L-3DEC3B9F")
-            .describe("The maximum number of certificates associated with one service."),
+            .describe(
+                "The maximum number of target groups per service.",
+            ),
         quota("Resource configurations per AWS Region", 2000.0)
             .code("L-5FF8F9B9")
             .describe(
@@ -71,10 +81,17 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
                 "The maximum number of resource configurations associated with a service \
                  network. For additional capacity and limit increases, contact AWS Support.",
             ),
-        quota("Requests per second per service", 10_000.0)
+        // The SERVICES of the Region, which the recorded listing publishes under this code
+        // at 2000 and under the name it states for the plane — a counted plane, so the row
+        // carries no rate window — with the sentence of the class this service raises only
+        // by support request. The per-service request rate this code had carried is left
+        // with no code of its own and is therefore published under no row (see the header).
+        quota("Services per region", 2000.0)
             .code("L-620C821E")
-            .period(1, "SECOND")
-            .describe("The maximum number of requests per second that one service serves."),
+            .describe(
+                "The maximum number of services per region. For additional capacity and \
+                 limit increases, contact AWS Support.",
+            ),
         quota("Domain Verifications per AWS Region", 5.0)
             .code("L-73D0F278")
             .describe(
@@ -104,9 +121,20 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
             "The maximum number of service network endpoints associated with a service \
              network. For additional capacity and limit increases, contact AWS Support.",
         ),
-        quota("Services per account", 500.0)
-            .code("L-9BC96FEF")
-            .describe("The maximum number of services in this account in the current Region."),
+        // The CHILD resource configurations of one GROUP resource configuration, which the
+        // recorded listing publishes under this code at 60, with the sentence of the
+        // resource-configuration class this service raises only by support request. The
+        // account's service plane this code had carried is the plane that listing publishes
+        // under `L-620C821E` above, so this catalog publishes no second row for it.
+        quota(
+            "Child Resource Configurations per Group Resource Configuration",
+            60.0,
+        )
+        .code("L-9BC96FEF")
+        .describe(
+            "The maximum number of child resource configurations per group resource \
+             configuration.",
+        ),
         // The SERVICE NETWORKS of the Region, at the limit and with the sentence the
         // recorded listing states for this code.
         quota("Service networks per region", 50.0)
@@ -125,14 +153,13 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
                 "The maximum number of security groups that you can add to an association \
                  between a VPC and a service network.",
             ),
-        // A code whose own published quota no source available here states beyond its
-        // ADJUSTABILITY, which the recorded listing reports for the code itself: the row
-        // carries that published fact and keeps the plane it has carried for the members no
-        // source states, as the module header says such a row does. That is not a claim
-        // that AWS publishes that plane under this code.
-        quota("Target groups per rule", 2.0)
+        // The RULES of one listener, which the recorded listing publishes under this code at
+        // 10 and as ADJUSTABLE. The target groups of one rule this code had carried are left
+        // with no code of their own and are therefore published under no row (see the
+        // header).
+        quota("Rules per listener", 10.0)
             .code("L-CF78395E")
-            .describe("The maximum number of target groups one rule forwards to."),
+            .describe("The maximum number of rules per listener."),
         quota("Targets per target group", 1000.0)
             .code("L-D64E952E")
             .describe("The maximum number of targets in one target group."),
