@@ -30,6 +30,7 @@ use serde_json::{json, Map, Value};
 use crate::inference_deployment_lifecycle::{
     error_code, f64_field, message, str_field, Emulator, ACCOUNT,
 };
+use crate::lineage_entity_noun_in_refusals::lineage_entity_noun;
 
 /// Every member of the modelled `Direction` enum, in the order the model lists them
 /// (`smithy_query(query="shape", shape="Direction")`, mirrored by the generated
@@ -1044,13 +1045,14 @@ async fn query_lineage_refuses_what_it_cannot_serve_and_changes_nothing() {
     }
 
     // The refusals name the fact that stopped them: the lineage family's sentence for an
-    // identifier nothing answers to, and this operation's own for a token it cannot resolve.
+    // identifier nothing answers to — worded with the entity kind the start ARN itself names
+    // (`lineage_entity_noun`) — and this operation's own for a token it cannot resolve.
     let (_, not_found) = emulator
         .call_in(region, "QueryLineage", &json!({ "StartArns": [absent] }))
         .await;
     assert_eq!(
         message(&not_found),
-        format!("Resource '{absent}' does not exist."),
+        format!("{} '{absent}' does not exist.", lineage_entity_noun(&absent)),
         "case \"a-start-that-names-no-entity\": got {not_found}"
     );
     let (_, bad_token) = emulator

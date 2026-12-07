@@ -43,14 +43,14 @@ pub fn tagged_resource_not_found(region: &str, resource_arn: &str) -> String {
     let Some((kind, name)) = tagged_resource_kind(region, resource_arn) else {
         return does_not_exist(TAGGED_RESOURCE_ENTITY, resource_arn);
     };
+    // The lineage and experiment-trial entity kinds: the single-quoted ARN, named by the
+    // label that kind's own reader answers with ([`lineage_entity_label`]), so the kind's
+    // noun is decided in ONE place for the tag path and the lineage path alike.
+    if let Some(entity) = lineage_entity_label(kind) {
+        return does_not_exist(entity, resource_arn);
+    }
     match kind {
-        // The lineage, pipeline and experiment-trial family: the single-quoted ARN.
-        ACTION_KIND => does_not_exist(ACTION_ENTITY, resource_arn),
-        ARTIFACT_KIND => does_not_exist(ARTIFACT_ENTITY, resource_arn),
-        CONTEXT_KIND => does_not_exist(CONTEXT_ENTITY, resource_arn),
-        EXPERIMENT_KIND => does_not_exist(EXPERIMENT_ENTITY, resource_arn),
-        TRIAL_KIND => does_not_exist(TRIAL_ENTITY, resource_arn),
-        TRIAL_COMPONENT_KIND => does_not_exist(TRIAL_COMPONENT_ENTITY, resource_arn),
+        // The lineage-group and pipeline kinds: the same sentence over the quoted ARN.
         LINEAGE_GROUP_KIND => does_not_exist(LINEAGE_GROUP_ENTITY, resource_arn),
         PIPELINE_ARN_KIND => does_not_exist(PIPELINE_ENTITY, resource_arn),
         // The algorithm and model-package family: the same sentence, ARN unquoted.

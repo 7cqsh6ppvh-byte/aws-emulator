@@ -24,6 +24,42 @@ pub const LINEAGE_TYPE_CONTEXT: &str = "Context";
 /// See [`LINEAGE_TYPE_ARTIFACT`].
 pub const LINEAGE_TYPE_TRIAL_COMPONENT: &str = "TrialComponent";
 
+/// How every operation that resolves a lineage-entity ARN to nothing states it: the lineage
+/// family's [`does_not_exist`] sentence, worded with the entity label of the resource KIND the
+/// submitted ARN itself names.
+///
+/// The noun is a function of the ARN, not of the call: the sentence names the kind of entity
+/// the caller asked about, so a missing context and a missing artifact are told apart by
+/// anything reading the message. [`ASSOCIATION_END_ENTITY`] is the fallback for an ARN that
+/// names no lineage entity kind at all — there the generic noun is the honest one, because
+/// there is no kind in the value to report.
+pub fn lineage_entity_does_not_exist(arn: &str) -> String {
+    let entity = ::service_common::arn::parse_of(arn, ARN_SERVICE)
+        .and_then(|parsed| lineage_entity_label(parsed.resource_type()))
+        .unwrap_or(ASSOCIATION_END_ENTITY);
+    does_not_exist(entity, arn)
+}
+
+/// The entity label this service words a not-found sentence about the resource kind `kind`
+/// by, or `None` when `kind` is none of the lineage and experiment-trial entity kinds an
+/// `AssociationEntityArn` and a lineage query address.
+///
+/// Each label is the one that kind's OWN reader answers with, so the kind-to-noun mapping is
+/// stated once: the lineage path ([`lineage_entity_does_not_exist`]) and the tag path
+/// ([`tagged_resource_not_found`]) resolve an ARN's kind segment and cannot word the same
+/// fact about the same kind differently.
+pub fn lineage_entity_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        ACTION_KIND => Some(ACTION_ENTITY),
+        ARTIFACT_KIND => Some(ARTIFACT_ENTITY),
+        CONTEXT_KIND => Some(CONTEXT_ENTITY),
+        EXPERIMENT_KIND => Some(EXPERIMENT_ENTITY),
+        TRIAL_KIND => Some(TRIAL_ENTITY),
+        TRIAL_COMPONENT_KIND => Some(TRIAL_COMPONENT_ENTITY),
+        _ => None,
+    }
+}
+
 /// One lineage entity as the graph knows it: everything a reader of the entity — an
 /// association's end, a vertex of a lineage query — reports about it, read out of the record
 /// the matching create stored.

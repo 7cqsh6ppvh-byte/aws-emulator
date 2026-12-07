@@ -3829,12 +3829,14 @@ pub fn artifact_name_in_use(name: &str, holder_arn: &str) -> String {
 /// The entity label [`does_not_exist`] names a lineage context by.
 pub const CONTEXT_ENTITY: &str = "Context";
 
-/// The entity label [`does_not_exist`] names ONE END of a lineage association by.
+/// The entity label a lineage not-found sentence falls back to when the ARN it reports names
+/// no entity kind at all ([`lineage_entity_does_not_exist`]).
 ///
 /// An `AssociationEntityArn` may name any of five entity kinds (experiment,
-/// experiment-trial-component, artifact, action, context), and the operations that resolve
-/// one do not care which: the refusal names the end generically rather than guessing the
-/// kind out of the ARN it could not resolve.
+/// experiment-trial-component, artifact, action, context), and the refusal names the kind the
+/// submitted ARN itself carries; a value that is no SageMaker resource ARN, or carries a kind
+/// segment this service holds no lineage entities under, names no kind to report, so there —
+/// and only there — the noun is the generic one.
 pub const ASSOCIATION_END_ENTITY: &str = "Resource";
 
 /// The entity label [`does_not_exist`] names a lineage group by — the resource TYPE name,

@@ -341,17 +341,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The starting point has to BE an entity the account holds: an ARN naming none gets
         // the not-found failure this operation models, never a 200 reporting an empty graph.
         // The refusal is the lineage family's recorded sentence
-        // (`crate::state::does_not_exist`), naming the entity generically — an
-        // `AssociationEntityArn` admits five entity kinds and an ARN that resolves to none of
-        // them names no kind to report.
+        // (`crate::state::lineage_entity_does_not_exist`), which names the entity kind the
+        // submitted ARN itself carries, so a caller reading the message can tell which
+        // lineage entity was absent.
         let start_arns = input.start_arns.clone().unwrap_or_default();
         for arn in &start_arns {
             if store.lineage_entity(&region, arn).is_none() {
                 return Err(QueryLineageErrorModeled::ResourceNotFound(ResourceNotFound {
-                    message: Some(crate::state::does_not_exist(
-                        crate::state::ASSOCIATION_END_ENTITY,
-                        arn,
-                    )),
+                    message: Some(crate::state::lineage_entity_does_not_exist(arn)),
                 })
                 .into());
             }
