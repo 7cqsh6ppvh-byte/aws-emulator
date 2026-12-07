@@ -953,6 +953,12 @@ impl Provisioner {
             Self::BatchQuotaShare => {
                 create_batch_quota_share(ctx, region, resource, propagated).await
             }
+            // A consumable resource is taggable the same way: `CreateConsumableResource`
+            // takes the tag map, so the tags CloudFormation gives the resource reach AWS
+            // Batch on the call that makes it.
+            Self::BatchConsumableResource => {
+                create_batch_consumable_resource(ctx, region, resource, propagated).await
+            }
             Self::EksAccessEntry => create_access_entry(ctx, region, resource, propagated).await,
             Self::EksCluster => create_eks_cluster(ctx, region, resource, propagated).await,
             // An add-on and a node group are taggable types whose create takes the tag set

@@ -859,3 +859,79 @@ pub fn scheduled_instance_view(record: &ScheduledInstanceRecord, now_secs: i64) 
         total_scheduled_instance_hours: Some(record.total_scheduled_instance_hours),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One instant, from a date and a time of day, for the table below.
+    fn at(year: i32, month: u32, day: u32, hour: u32) -> ::chrono::NaiveDateTime {
+        ::chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .expect("a real date")
+            .and_hms_opt(hour, 0, 0)
+            .expect("a real time of day")
+    }
+
+    /// A MONTHLY schedule that names no day comes round on the day the term started, in EVERY
+    /// month of the term — including one that is SHORTER than the day the term started on,
+    /// where the slot is that month's last day rather than no slot at all.
+    ///
+    /// The rows differ along what the rule generalises over: the day of the month the term
+    /// starts on (one every month has, and the three that not every month does), and whether
+    /// the period lands on a 31-, 30-, 29- or 28-day month.
+    #[test]
+    fn a_monthly_schedule_has_a_slot_in_a_month_shorter_than_its_day() {
+        for (case, term_start, period, expected) in [
+            (
+                "a day every month has",
+                at(2026, 8, 15, 7),
+                6,
+                at(2027, 2, 15, 7),
+            ),
+            (
+                "the 29th three months on, in a 28-day February",
+                at(2026, 8, 29, 7),
+                6,
+                at(2027, 2, 28, 7),
+            ),
+            (
+                "the 29th three months on, in a 29-day February",
+                at(2027, 8, 29, 7),
+                6,
+                at(2028, 2, 29, 7),
+            ),
+            (
+                "the 31st one month on, in a 30-day month",
+                at(2026, 8, 31, 7),
+                1,
+                at(2026, 9, 30, 7),
+            ),
+            (
+                "the 31st two months on, in a 31-day month",
+                at(2026, 8, 31, 7),
+                2,
+                at(2026, 10, 31, 7),
+            ),
+            (
+                "the 30th six months on, in a 28-day February",
+                at(2026, 8, 30, 7),
+                6,
+                at(2027, 2, 28, 7),
+            ),
+        ] {
+            let slots = scheduled_instance_period_slots(
+                SCHEDULED_INSTANCE_FREQUENCY_MONTHLY,
+                term_start,
+                period,
+                &[],
+                false,
+            );
+            assert_eq!(
+                slots,
+                vec![expected],
+                "case {case:?}: expected exactly {expected} for period {period} of a term \
+                 starting {term_start}, got {slots:?}"
+            );
+        }
+    }
+}

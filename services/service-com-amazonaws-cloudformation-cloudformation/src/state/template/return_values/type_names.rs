@@ -2648,6 +2648,14 @@ pub const BATCH_SCHEDULING_POLICY: &str = "AWS::Batch::SchedulingPolicy";
 /// that service answered ([`crate::state::provisioner::batch_share_policies`] creates the
 /// share).
 pub const BATCH_QUOTA_SHARE: &str = "AWS::Batch::QuotaShare";
+/// An AWS Batch CONSUMABLE RESOURCE's resource type. "Ref returns the consumable resource
+/// ARN"; `Fn::GetAtt`: `ConsumableResourceArn`.
+///
+/// That ARN is what `DescribeConsumableResource`, `UpdateConsumableResource` and
+/// `DeleteConsumableResource` address a resource by, and the identifier a job definition's
+/// `consumableResourceList` names one by — so it is the resource's identity rather than its
+/// name ([`crate::state::provisioner::batch_consumable_resources`] creates the resource).
+pub const BATCH_CONSUMABLE_RESOURCE: &str = "AWS::Batch::ConsumableResource";
 /// AWS Batch's ARN namespace, from its model's `awsService.arnNamespace`.
 pub(super) const BATCH_ARN_NAMESPACE: &str = "batch";
 

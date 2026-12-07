@@ -1541,6 +1541,14 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // environment's state and its capacity limits, so a declaration stating another type
         // asks for a different environment.
         BATCH_SERVICE_ENVIRONMENT => &["ServiceEnvironmentType"],
+        // An AWS Batch CONSUMABLE RESOURCE is the same case again: `resourceType` — whether
+        // the resource is replenished after a job completes — is a member of
+        // `CreateConsumableResource` alone, `UpdateConsumableResource` taking the quantity the
+        // resource holds and nothing else, so a declaration stating another kind asks for a
+        // different resource. Its `TotalQuantity` reaches the resource in place
+        // ([`crate::state::provisioner::in_place_changes`]), and its NAME is in this position
+        // through [`name_is_create_only`].
+        BATCH_CONSUMABLE_RESOURCE => &["ResourceType"],
         // The five Elastic Load Balancing v2 types keep what their create fixed, which the arm
         // that provisions them already names
         // ([`crate::state::provisioning::elastic_load_balancing::create_only_properties`], read

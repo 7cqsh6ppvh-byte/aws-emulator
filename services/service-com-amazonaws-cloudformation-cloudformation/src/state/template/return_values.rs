@@ -350,6 +350,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // for it, and a quota share the ARN that service composes under the queue it is on.
         BATCH_SCHEDULING_POLICY => &[crate::state::provisioner::SCHEDULING_POLICY_ARN_ATTRIBUTE],
         BATCH_QUOTA_SHARE => &[crate::state::provisioner::QUOTA_SHARE_ARN_ATTRIBUTE],
+        // A consumable resource publishes the ARN AWS Batch holds it under.
+        BATCH_CONSUMABLE_RESOURCE => {
+            &[crate::state::provisioner::CONSUMABLE_RESOURCE_ARN_ATTRIBUTE]
+        }
         ECS_TASK_DEFINITION => &["TaskDefinitionArn"],
         ELB_LOAD_BALANCER => &[
             "CanonicalHostedZoneID",

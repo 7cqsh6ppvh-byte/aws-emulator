@@ -249,6 +249,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         BATCH_SERVICE_ENVIRONMENT => Some(Provisioner::BatchServiceEnvironment),
         BATCH_SCHEDULING_POLICY => Some(Provisioner::BatchSchedulingPolicy),
         BATCH_QUOTA_SHARE => Some(Provisioner::BatchQuotaShare),
+        BATCH_CONSUMABLE_RESOURCE => Some(Provisioner::BatchConsumableResource),
         EKS_ACCESS_ENTRY => Some(Provisioner::EksAccessEntry),
         EKS_CLUSTER => Some(Provisioner::EksCluster),
         EKS_ADDON => Some(Provisioner::EksAddon),

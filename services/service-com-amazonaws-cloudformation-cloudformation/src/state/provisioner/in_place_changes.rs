@@ -1322,6 +1322,15 @@ impl Provisioner {
             Self::BatchSchedulingPolicy => {
                 update_batch_scheduling_policy(ctx, region, resource, declared).await
             }
+            // And of the consumable resource: `UpdateConsumableResource` takes the total
+            // quantity the resource now holds, addressed by the ARN AWS Batch holds it
+            // under, which the resource keeps — so a changed `TotalQuantity` reaches the
+            // resource a job definition of the same stack already claims quantity of. Its
+            // name and its `ResourceType` are members of that call at no point, so a
+            // declaration restating either replaces the resource instead.
+            Self::BatchConsumableResource => {
+                update_batch_consumable_resource(ctx, region, resource, declared).await
+            }
             // "Updates an Amazon EKS cluster configuration. Your cluster continues to
             // function during the update": every property of an `AWS::EKS::Cluster` that
             // `UpdateClusterConfig` takes a member for is applied to the cluster Amazon EKS

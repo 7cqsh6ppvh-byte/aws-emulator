@@ -465,6 +465,12 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // identifier every call on a share takes.
         BATCH_SCHEDULING_POLICY => crate::state::provisioner::SCHEDULING_POLICY_ARN_ATTRIBUTE,
         BATCH_QUOTA_SHARE => crate::state::provisioner::QUOTA_SHARE_ARN_ATTRIBUTE,
+        // A consumable resource is identified by the ARN AWS Batch holds it under — "the name
+        // or ARN of the consumable resource" every call on one takes, and the identifier a job
+        // definition's `ConsumableResourceList` names it by.
+        BATCH_CONSUMABLE_RESOURCE => {
+            crate::state::provisioner::CONSUMABLE_RESOURCE_ARN_ATTRIBUTE
+        }
         ECS_TASK_DEFINITION => "TaskDefinitionArn",
         // The three Amazon EFS types, each identified by the identifier that service minted:
         // the `fs-` id every call naming a file system takes, the `fsap-` id of an access

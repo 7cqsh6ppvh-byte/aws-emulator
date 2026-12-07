@@ -494,7 +494,7 @@ use super::template::{
     BACKUP_GATEWAY_HYPERVISOR, BACKUP_PLAN, BACKUP_SELECTION, BACKUP_VAULT,
     BATCH_COMPUTE_ENVIRONMENT,
     BATCH_JOB_DEFINITION, BATCH_JOB_QUEUE, BATCH_SERVICE_ENVIRONMENT, BCM_DASHBOARD,
-    BATCH_QUOTA_SHARE, BATCH_SCHEDULING_POLICY,
+    BATCH_QUOTA_SHARE, BATCH_SCHEDULING_POLICY, BATCH_CONSUMABLE_RESOURCE,
     BCM_SCHEDULED_REPORT, BEDROCK_DATA_SOURCE,
     BEDROCK_FLOW,
     BEDROCK_GUARDRAIL,
@@ -1432,6 +1432,15 @@ pub(super) enum Provisioner {
     /// Its identity is the ARN AWS Batch composed under that queue, which is the only
     /// identifier every call on a share takes.
     BatchQuotaShare,
+    /// `AWS::Batch::ConsumableResource`: the consumable resource `CreateConsumableResource`
+    /// creates under the name the template states, `UpdateConsumableResource` re-quantifies
+    /// and `DeleteConsumableResource` removes, whose arms are
+    /// [`batch_consumable_resources`]'s.
+    ///
+    /// Its identity is the ARN that service holds the resource under — the identifier a job
+    /// definition's `consumableResourceList` names it by — so a definition of the same stack
+    /// can claim quantity of it only once the resource really exists.
+    BatchConsumableResource,
     /// `AWS::Batch::JobDefinition`: the job-definition REVISION `RegisterJobDefinition`
     /// registers and `DeregisterJobDefinition` takes out of `ACTIVE`, whose arms are
     /// [`batch_job_definitions`]'s.
@@ -3019,6 +3028,11 @@ impl Provisioner {
             Self::BatchQuotaShare => {
                 delete_batch_quota_share(ctx, region, physical_resource_id).await
             }
+            // The consumable resource is addressed by the ARN AWS Batch holds it under,
+            // which is this resource's physical id too.
+            Self::BatchConsumableResource => {
+                delete_batch_consumable_resource(ctx, region, physical_resource_id).await
+            }
             // The delete addresses the entry by the PAIR Amazon EKS keys one by, both
             // halves of which are on the resource's own declaration.
             Self::EksAccessEntry => delete_access_entry(ctx, region, resource).await,
@@ -4027,6 +4041,11 @@ mod batch_job_definitions;
 /// scheduled by and the quota share created ON a queue, each identified by the ARN that service
 /// answered rather than by a name.
 mod batch_share_policies;
+/// The AWS Batch CONSUMABLE RESOURCE arms, beside the other arms the same owning service has
+/// in [`network_and_delivery`], [`batch_job_definitions`] and [`batch_share_policies`]: the
+/// resource a job's `consumableResourceProperties` claims quantity of, identified by the ARN
+/// AWS Batch holds it under rather than by a name.
+mod batch_consumable_resources;
 pub(super) mod elasticache_caches;
 /// The Amazon ElastiCache SERVERLESS cache arm: the cache an
 /// `AWS::ElastiCache::ServerlessCache` declares, created in the service that owns it so every
@@ -4202,6 +4221,7 @@ use batch_in_place::*;
 /// new value through — the in-place half of the stream's own arms in [`data_and_storage`].
 mod kinesis_stream_in_place;
 use kinesis_stream_in_place::*;
+pub(crate) use batch_consumable_resources::*;
 pub(crate) use batch_share_policies::*;
 use compute_fleet::*;
 pub(crate) use network_and_delivery::*;

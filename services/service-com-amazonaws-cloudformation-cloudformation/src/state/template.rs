@@ -3262,6 +3262,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     BATCH_QUOTA_SHARE,
     BATCH_SCHEDULING_POLICY,
     BATCH_SERVICE_ENVIRONMENT,
+    // The same service's CONSUMABLE RESOURCE, publishing the ARN AWS Batch holds one under —
+    // the identity its `Ref` returns.
+    BATCH_CONSUMABLE_RESOURCE,
     // The two Billing and Cost Management Dashboards types, each publishing the ARN that
     // service mints for it and the instants of its clock.
     BCM_DASHBOARD,

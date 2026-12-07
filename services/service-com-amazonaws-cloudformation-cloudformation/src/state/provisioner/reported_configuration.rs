@@ -742,6 +742,11 @@ impl Provisioner {
             Self::BatchQuotaShare => {
                 describe_batch_quota_share(ctx, region, physical_resource_id).await
             }
+            // A consumable resource reads back the same way, by the ARN that is the
+            // resource's physical id, through the listing that answers a LIST.
+            Self::BatchConsumableResource => {
+                describe_batch_consumable_resource(ctx, region, physical_resource_id).await
+            }
             // Read back by the same cluster-and-principal pair the delete uses.
             Self::EksAccessEntry => describe_access_entry(ctx, region, resource).await,
             Self::EksCluster => describe_eks_cluster(ctx, region, physical_resource_id).await,

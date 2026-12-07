@@ -43,6 +43,10 @@ mod bedrock_authoring;
 /// its data source, the session, the application inference profile and the three Amazon Bedrock
 /// Data Automation resources — carried in a file of their own for the same reason.
 mod bedrock_estate;
+/// The seven AWS Batch rows — the compute environment, the job queue, the job definition
+/// revision, the service environment, the scheduling policy, the consumable resource and the
+/// quota share — carried in a file of their own for the same reason.
+mod batch_identities;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -1480,111 +1484,27 @@ pub(crate) fn return_values(
             );
             (arn, attributes)
         }
-        // "Ref returns the compute environment ARN"; Fn::GetAtt: ComputeEnvironmentArn.
-        // This is the type `super::provisioning` creates in AWS Batch itself, so the
-        // environment a stack's output names is one `batch describe-compute-environments`
-        // finds — under the same ARN that service mints from the Region and the name
-        // (`compute_environment_arn` in its own state module).
-        BATCH_COMPUTE_ENVIRONMENT => {
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!("compute-environment/{name}"),
-            );
-            attributes.insert("ComputeEnvironmentArn".to_string(), arn.clone());
-            (arn, attributes)
-        }
-        // "Ref returns the job queue ARN"; Fn::GetAtt: JobQueueArn. The same shape one
-        // type along, on the ARN AWS Batch mints for a queue (`job_queue_arn`).
-        BATCH_JOB_QUEUE => {
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!("job-queue/{name}"),
-            );
-            attributes.insert("JobQueueArn".to_string(), arn.clone());
-            (arn, attributes)
-        }
-        // "Ref returns the job definition ARN"; Fn::GetAtt: JobDefinitionArn.
-        //
-        // A job definition is identified by its name AND a revision, not by the name alone:
-        // the ARN AWS Batch mints for one ends `:<revision>` (`job_definition_arn` in that
-        // service's own state module), and that revision is the one the REGISTRATION was
-        // given — "the revision of the job definition", one past the highest the account
-        // already holds under the name. Nothing in a template decides it, so the revision
-        // here is the FIRST one, which is what a name no revision is registered under yet
-        // gets, and the identity in force is the one that service answered
-        // ([`identity_is_service_assigned`] names the type, and
-        // [`crate::state::provisioner::batch_job_definitions`] registers the revision).
-        BATCH_JOB_DEFINITION => {
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!("job-definition/{name}:{FIRST_JOB_DEFINITION_REVISION}"),
-            );
-            attributes.insert(
-                "JobDefinitionArn".to_string(),
-                arn.clone(),
-            );
-            (arn, attributes)
-        }
-        // And one more: "Ref returns the service environment ARN"; Fn::GetAtt:
-        // ServiceEnvironmentArn (`service_environment_arn`).
-        BATCH_SERVICE_ENVIRONMENT => {
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!("service-environment/{name}"),
-            );
-            attributes.insert("ServiceEnvironmentArn".to_string(), arn.clone());
-            (arn, attributes)
-        }
-        // "Ref returns the scheduling policy ARN"; Fn::GetAtt: Arn. The same shape again, on
-        // the ARN AWS Batch mints for a policy from the Region and the name
-        // (`scheduling_policy_arn` in its own state module) — which is the identifier a job
-        // queue's `schedulingPolicyArn` is created against, so a queue of the same stack
-        // resolves `!Ref` of the policy beside it.
-        BATCH_SCHEDULING_POLICY => {
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!("scheduling-policy/{name}"),
-            );
-            attributes.insert(
-                crate::state::provisioner::SCHEDULING_POLICY_ARN_ATTRIBUTE.to_string(),
-                arn.clone(),
-            );
-            (arn, attributes)
-        }
-        // "Ref returns the quota share ARN"; Fn::GetAtt: QuotaShareArn.
-        //
-        // A quota share is identified UNDER the job queue it allocates capacity in: AWS
-        // Batch composes its ARN as `job-queue/<queue>/quota-share/<share>` (`quota_share_arn`
-        // in its own state module), the only identifier `DescribeQuotaShare` takes. So the
-        // ARN is built around the queue the declaration points at — the `JobQueue` property,
-        // evaluated through the template's intrinsics like every other declared value, whose
-        // `Ref` is that queue's own ARN — and the identity really in force is the one that
-        // service answered ([`crate::state::provisioner::batch_share_policies`] creates the
-        // share and reports it).
-        BATCH_QUOTA_SHARE => {
-            let queue = properties
-                .get("JobQueue")
-                .and_then(|value| text(value, scope, 0, budget))
-                .unwrap_or_default();
-            let arn = ::emulator_server::emulator_arn(
-                BATCH_ARN_NAMESPACE,
-                region,
-                &format!(
-                    "job-queue/{}/quota-share/{name}",
-                    crate::state::provisioner::batch_resource_name(&queue)
-                ),
-            );
-            attributes.insert(
-                crate::state::provisioner::QUOTA_SHARE_ARN_ATTRIBUTE.to_string(),
-                arn.clone(),
-            );
-            (arn, attributes)
-        }
+        // The seven AWS Batch rows — the compute environment, the job queue, the job
+        // definition revision, the service environment, the scheduling policy, the consumable
+        // resource and the quota share — carried beside each other
+        // ([`batch_identities`]): each publishes the ARN that service mints as its `Ref` and
+        // as its one attribute, which is the identifier every later call of AWS Batch on the
+        // resource takes.
+        BATCH_COMPUTE_ENVIRONMENT
+        | BATCH_JOB_QUEUE
+        | BATCH_JOB_DEFINITION
+        | BATCH_SERVICE_ENVIRONMENT
+        | BATCH_SCHEDULING_POLICY
+        | BATCH_CONSUMABLE_RESOURCE
+        | BATCH_QUOTA_SHARE => batch_identities::batch_return_values(
+            resource_type,
+            region,
+            name,
+            properties,
+            scope,
+            budget,
+            attributes,
+        ),
         // "Ref returns the Amazon Resource Name (ARN) of the task definition";
         // Fn::GetAtt: TaskDefinitionArn.
         //
