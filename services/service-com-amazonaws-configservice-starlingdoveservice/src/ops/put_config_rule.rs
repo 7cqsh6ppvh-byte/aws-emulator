@@ -246,25 +246,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when owner is set to CUSTOM_POLICY"); for every other owner the rule is
         // identified by its `SourceIdentifier` (a managed rule identifier, or the ARN of
         // the rule's Lambda function) instead.
-        if requested.source.owner == crate::state::OWNER_CUSTOM_POLICY {
-            if requested.source.custom_policy_details.is_none() {
-                return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(format!(
-                            "CustomPolicyDetails is required when Owner is {}",
-                            crate::state::OWNER_CUSTOM_POLICY,
-                        )),
-                    },
-                )
-                .into());
-            }
-        } else if requested
-            .source
-            .source_identifier
-            .as_deref()
-            .map(str::trim)
-            .is_none_or(str::is_empty)
-        {
+        if crate::state::missing_custom_policy_details(&requested.source) {
+            return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(format!(
+                        "CustomPolicyDetails is required when Owner is {}",
+                        crate::state::OWNER_CUSTOM_POLICY,
+                    )),
+                },
+            )
+            .into());
+        }
+        if crate::state::missing_source_identifier(&requested.source) {
             return Err(PutConfigRuleErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException {
                     message: Some(format!(

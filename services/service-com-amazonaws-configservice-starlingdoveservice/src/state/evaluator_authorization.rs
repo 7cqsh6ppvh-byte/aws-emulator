@@ -155,6 +155,50 @@ pub fn invocation_is_allowed(
     resource_decision(document, &request) == Decision::Allowed
 }
 
+/// Why the Config rule `name`, evaluated by what `source` points at, is not one this
+/// account can create, or `None` for one it can — the reading that needs AWS Lambda's own
+/// answer.
+///
+/// A Custom Lambda rule is evaluated by the function the account points it at, so a
+/// function Config could not invoke is a rule nothing would ever evaluate, which is the
+/// precondition `PutConfigRule` enforces on a rule a caller writes directly
+/// (`InsufficientPermissionsException`: "the Lambda function cannot be invoked"). Stated
+/// here so a rule a conformance pack's template declares is judged by the same reading —
+/// nothing can create a Config rule a create of it would refuse — beside the readings of
+/// the definition alone ([`super::unusable_config_rule`]) and the remediation action's own
+/// ([`super::unusable_remediation`]).
+///
+/// A rule of any other owner is evaluated by Config itself, so there is nothing to ask; and
+/// a read that establishes nothing grounds no refusal ([`EvaluatorAuthorization::Unanswered`]),
+/// exactly as it grounds none for a caller's own write.
+///
+/// The answer is a REASON for a deployment that could not be performed, naming the rule the
+/// template declared and the function Config could not invoke for it.
+pub async fn unusable_rule_evaluator(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    name: &str,
+    source: &crate::ops::types::Source,
+) -> Option<String> {
+    if source.owner.trim() != super::OWNER_CUSTOM_LAMBDA {
+        return None;
+    }
+    let function = source
+        .source_identifier
+        .as_deref()
+        .map(str::trim)
+        .filter(|identifier| !identifier.is_empty())?;
+    // The rule does not exist yet, so the invocation would be made for no rule ARN of this
+    // account's: a grant scoped to one rule's ARN is not a grant for a rule being created.
+    let answered = evaluator_authorization(callback, region, function, None).await;
+    (answered == EvaluatorAuthorization::Denied).then(|| {
+        format!(
+            "the Config rule {name} is evaluated by the AWS Lambda function '{function}', \
+             which Config cannot invoke"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

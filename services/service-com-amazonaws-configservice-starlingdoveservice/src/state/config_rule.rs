@@ -920,18 +920,79 @@ fn names_a_value(member: Option<&str>) -> bool {
     member.is_some_and(|value| !value.trim().is_empty())
 }
 
-/// Why the Config rule `name`, scoped by `scope`, is not one this account can create, or
-/// `None` for one it can.
+/// The `Source$Owner` value `source` carries that is not one the model declares
+/// (`com.amazonaws.configservice#Owner`: [`crate::ops::types::OWNER_VALUES`]), or `None`
+/// when it carries one of them.
 ///
-/// This is the precondition `PutConfigRule` enforces on a rule a caller writes directly,
-/// stated in ONE place so a rule a conformance pack's template declares is judged by
-/// exactly the same rule — nothing can create a Config rule a create of it would refuse —
-/// the way [`unusable_remediation`] is the one reading for a declared remediation action.
+/// A rule written through the API cannot reach a handler carrying any other value — the
+/// request walk refuses it against the modelled enum — so this reading is what judges an
+/// owner that reaches the service some other way: the text a conformance pack template
+/// declares a rule's owner as, which nothing has held to that enum.
+pub fn unmodelled_rule_owner(source: &Source) -> Option<&str> {
+    let owner = source.owner.trim();
+    (!crate::ops::types::OWNER_VALUES.contains(&owner)).then_some(owner)
+}
+
+/// Whether `source` names no evaluator for a rule that is identified by one.
+///
+/// "For Config Managed rules, a predefined identifier from a list ... For Config Custom
+/// Lambda rules, the identifier is the Amazon Resource Name (ARN) of the rule's Lambda
+/// function" — so every owner but `CUSTOM_POLICY` identifies the rule's evaluator through
+/// `Source$SourceIdentifier`, and a rule naming none names nothing to evaluate it. A
+/// Custom Policy rule carries its policy instead ([`missing_custom_policy_details`]).
+pub fn missing_source_identifier(source: &Source) -> bool {
+    source.owner.trim() != OWNER_CUSTOM_POLICY
+        && source
+            .source_identifier
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(str::is_empty)
+}
+
+/// Whether `source` carries no `CustomPolicyDetails` for a rule whose evaluator IS that
+/// policy ("Required when owner is set to CUSTOM_POLICY").
+pub fn missing_custom_policy_details(source: &Source) -> bool {
+    source.owner.trim() == OWNER_CUSTOM_POLICY && source.custom_policy_details.is_none()
+}
+
+/// Why the Config rule `name`, defined by `source` and scoped by `scope`, is not one this
+/// account can create, or `None` for one it can.
+///
+/// These are the preconditions `PutConfigRule` enforces on a rule a caller writes directly
+/// — an owner the model does not declare ([`unmodelled_rule_owner`]), a rule that names
+/// neither an evaluator ([`missing_source_identifier`]) nor the policy that is one
+/// ([`missing_custom_policy_details`]), and a scope selecting along both of its dimensions
+/// ([`scope_names_both_dimensions`]) — stated in ONE place so a rule a conformance pack's
+/// template declares is judged by exactly the same rules: nothing can create a Config rule
+/// a create of it would refuse, the way [`unusable_remediation`] is the one reading for a
+/// declared remediation action. The one precondition that is not here is the rule's
+/// evaluator itself, which is another service's answer rather than a reading of the
+/// definition ([`unusable_rule_evaluator`]).
 ///
 /// The answer is a REASON for a deployment that could not be performed rather than the
 /// refusal the API answers a caller with, because that is what the caller of this reports;
 /// it names the rule that was declared and what about it cannot be created.
-pub fn unusable_config_rule(name: &str, scope: Option<&Scope>) -> Option<String> {
+pub fn unusable_config_rule(name: &str, source: &Source, scope: Option<&Scope>) -> Option<String> {
+    if let Some(owner) = unmodelled_rule_owner(source) {
+        return Some(format!(
+            "the Config rule {name} is owned by '{owner}', which is none of the owners a \
+             Config rule may carry ({})",
+            crate::ops::types::OWNER_VALUES.join(", "),
+        ));
+    }
+    if missing_source_identifier(source) {
+        return Some(format!(
+            "the Config rule {name} names no SourceIdentifier, which a rule owned by {} is \
+             identified by",
+            source.owner.trim(),
+        ));
+    }
+    if missing_custom_policy_details(source) {
+        return Some(format!(
+            "the Config rule {name} declares no CustomPolicyDetails, which a rule owned by \
+             {OWNER_CUSTOM_POLICY} is evaluated by",
+        ));
+    }
     scope_names_both_dimensions(scope).then(|| {
         format!(
             "the Config rule {name} is scoped by both a resource and a tag, and a scope \

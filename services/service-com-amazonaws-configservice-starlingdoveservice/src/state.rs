@@ -4090,14 +4090,18 @@ pub async fn publish_service_event_via(
 /// The `ResourceEvaluationId` Config assigns a resource evaluation started in this
 /// emulator.
 ///
-/// The model gives `ResourceEvaluationId` no pattern (only a 1..128 length), and the
-/// identifier Config publishes for a resource evaluation's execution is a uuid, written
-/// in the canonical hyphenated `8-4-4-4-12` form every uuid is published in
-/// ([`uuid_id`], [`UUID_GROUPS`]) — unlike the ids Config spells as one unbroken run of
-/// base-36 characters, and well inside the 128 characters the model allows the member.
-/// It is DRAWN rather than derived from how many evaluations have been started, or from
-/// the request, so one evaluation's id tells a caller nothing about another's and the
-/// text the service assigns is the only handle on the execution.
+/// The model gives `ResourceEvaluationId` NO pattern — only a 1..128 length
+/// (`smithy_query(query="operation", operation="StartResourceEvaluation")`) — so the text
+/// of the id is the service's to choose and no caller may read anything out of its
+/// spelling. It is drawn here in the canonical hyphenated form this crate reports every
+/// uuid-shaped id in ([`uuid_id`], [`UUID_GROUPS`]), well inside the length the member
+/// allows.
+///
+/// What a caller MAY rely on is what the id is for, which is what the suites pin: it is
+/// DRAWN per execution rather than derived from how many evaluations have been started or
+/// from the request, so one evaluation's id tells a caller nothing about another's; it is
+/// unique; and it is the one handle on the execution, echoed character for character by
+/// every read of it.
 pub fn mint_resource_evaluation_id() -> String {
     uuid_id()
 }

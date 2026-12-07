@@ -54,8 +54,9 @@
 //! * a deployment that could not be PERFORMED settles the pack in the modelled
 //!   `CREATE_FAILED` state carrying the reason, with no CloudFormation stack and none of
 //!   the template's resources created: a declared resource the account could not create
-//!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_remediation`]), a
-//!   declared rule whose name is past the published bound on a Config rule's name
+//!   ([`crate::state::unusable_config_rule`], [`crate::state::unusable_rule_evaluator`],
+//!   [`crate::state::unusable_remediation`]), a declared rule whose name is past the
+//!   published bound on a Config rule's name
 //!   ([`crate::state::unnameable_conformance_pack_rule`]), or more Config rules than this
 //!   Region's quota has room for.
 //!
@@ -102,7 +103,9 @@
 //! resource the template declares is judged by the preconditions the operation that
 //! creates that kind of resource enforces: a remediation action by
 //! `PutRemediationConfigurations`' own ([`crate::state::unusable_remediation`]), a Config
-//! rule by `PutConfigRule`'s own ([`crate::state::unusable_config_rule`]) and the declared
+//! rule by `PutConfigRule`'s own ([`crate::state::unusable_config_rule`] for what the
+//! declaration itself states, [`crate::state::unusable_rule_evaluator`] for the function a
+//! Custom Lambda rule is evaluated by) and the declared
 //! Config rules together by this Region's Config rules quota. A deployment that cannot
 //! create what the template declares creates NOTHING — leaving a previous deployment of
 //! the same pack standing — and is reported in the modelled `CREATE_FAILED` state with
@@ -281,6 +284,15 @@ const RULE_SCOPE_MEMBER: &str = "Scope";
 const SOURCE_OWNER_MEMBER: &str = "Owner";
 /// See [`RULE_NAME_MEMBER`].
 const SOURCE_IDENTIFIER_MEMBER: &str = "SourceIdentifier";
+/// See [`RULE_NAME_MEMBER`]: the policy that evaluates a Custom Policy rule, and its own
+/// members (`CustomPolicyDetails`).
+const SOURCE_CUSTOM_POLICY_DETAILS_MEMBER: &str = "CustomPolicyDetails";
+/// See [`SOURCE_CUSTOM_POLICY_DETAILS_MEMBER`].
+const CUSTOM_POLICY_RUNTIME_MEMBER: &str = "PolicyRuntime";
+/// See [`SOURCE_CUSTOM_POLICY_DETAILS_MEMBER`].
+const CUSTOM_POLICY_TEXT_MEMBER: &str = "PolicyText";
+/// See [`SOURCE_CUSTOM_POLICY_DETAILS_MEMBER`].
+const CUSTOM_POLICY_DEBUG_LOG_DELIVERY_MEMBER: &str = "EnableDebugLogDelivery";
 /// See [`RULE_NAME_MEMBER`].
 const SCOPE_COMPLIANCE_RESOURCE_TYPES_MEMBER: &str = "ComplianceResourceTypes";
 /// See [`RULE_NAME_MEMBER`].
@@ -610,11 +622,34 @@ fn read_conformance_pack_template(
                             .and_then(|source| source.get(SOURCE_IDENTIFIER_MEMBER))
                             .and_then(::serde_json::Value::as_str)
                             .map(str::to_string),
-                        // A rule's `SourceDetails` and `CustomPolicyDetails` are not
-                        // read here: neither is required to deploy the rule, and this
-                        // reading reports only what the template states.
+                        // A rule's `SourceDetails` is not read here: it is not required to
+                        // deploy the rule, and this reading reports only what the template
+                        // states. The `CustomPolicyDetails` IS read, because the policy it
+                        // carries is what evaluates a Custom Policy rule — the rule cannot
+                        // be created without it.
                         source_details: None,
-                        custom_policy_details: None,
+                        custom_policy_details: source
+                            .and_then(|source| source.get(SOURCE_CUSTOM_POLICY_DETAILS_MEMBER))
+                            .and_then(::serde_json::Value::as_object)
+                            .map(|details| CustomPolicyDetails {
+                                policy_runtime: details
+                                    .get(CUSTOM_POLICY_RUNTIME_MEMBER)
+                                    .and_then(::serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                policy_text: details
+                                    .get(CUSTOM_POLICY_TEXT_MEMBER)
+                                    .and_then(::serde_json::Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string(),
+                                enable_debug_log_delivery: details
+                                    .get(CUSTOM_POLICY_DEBUG_LOG_DELIVERY_MEMBER)
+                                    .map(|value| match value {
+                                        ::serde_json::Value::Bool(flag) => *flag,
+                                        other => other.as_str() == Some("true"),
+                                    })
+                                    .unwrap_or_default(),
+                            }),
                     },
                     // "A string, in JSON format, that is passed to the Config rule
                     // Lambda function": a template may write it as the JSON string it
@@ -1391,8 +1426,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Judged under the name the TEMPLATE declared the rule with, which is what the
             // reason has to name: the name Config gives a pack's rule is minted below, and
             // the template's author cannot fix a name they never wrote.
-            if let Some(detail) =
-                crate::state::unusable_config_rule(&rule.declared_name, rule.scope.as_ref())
+            if let Some(detail) = crate::state::unusable_config_rule(
+                &rule.declared_name,
+                &rule.source,
+                rule.scope.as_ref(),
+            ) {
+                deployment_failure =
+                    Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
+                break;
+            }
+        }
+        for resource in &declared {
+            // A deployment that cannot be performed is reported by the FIRST resource that
+            // cannot be created, so nothing further is asked of another service for it.
+            if deployment_failure.is_some() {
+                break;
+            }
+            let DeclaredResource::Rule(rule) = resource else {
+                continue;
+            };
+            // The one precondition on a declared rule that another service answers: a
+            // Custom Lambda rule is evaluated by the function the template points it at,
+            // and a function Config cannot invoke is a rule a create of it would refuse
+            // too. Asked of AWS Lambda before the store is locked, the way the remediation
+            // action's target is asked of Systems Manager below.
+            if let Some(detail) = crate::state::unusable_rule_evaluator(
+                ctx.callback(),
+                &region,
+                &rule.declared_name,
+                &rule.source,
+            )
+            .await
             {
                 deployment_failure =
                     Some(crate::state::conformance_pack_deployment_failed_reason(&detail));
